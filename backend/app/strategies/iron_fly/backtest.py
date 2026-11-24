@@ -12,6 +12,8 @@ O -> L -> H -> C (C >= O) or O -> H -> L -> C (C < O), reached in time order, so
 that interval) the last print is carried forward. Settlement is the close of the index
 bar that ends at the session close; after-hours prints are never used.
 
+Orders go through the production ``AlpacaFlyExecutor`` on a ``BacktestPort`` that fills
+marketable orders at the replayed touch (there is no simulated executor in the app).
 ``ModelFeed`` (Black-Scholes on VIX1D) is kept only for the calibration check, which
 showed it underprices real XSP 0DTE premiums; it is not used for results.
 """
@@ -187,6 +189,7 @@ class TradePrintFeed:
                  ticker: str = "XSP") -> None:
         self.clock, self.spot_bars, self.width, self.ticker = clock, spot, width, ticker
         self.expiry = date.fromisoformat(day["date"])
+        self.settle = day.get("settle")
         self.series: dict[str, BarSeries] = {}
         self.meta: dict[str, tuple[str, float]] = {}
         for sym, c in day["contracts"].items():
@@ -221,24 +224,115 @@ class TradePrintFeed:
         return Quote(max(0.0, p - half), p + half, now)
 
     async def settlement_price(self, ticker, d: date, close_dt: datetime, now: datetime):
+        """The official close when the day file has it (SPX close / 10), else the close
+        of the spot bar that ends at the session close."""
         if now < close_dt:
             return None
+        if self.settle is not None:
+            return self.settle
         hit = self.spot_bars.bar_at(close_dt - timedelta(milliseconds=1))
         return None if hit is None else hit[0]["close"]
 
 
 # --------------------------------------------------------------------------- replay
+class BacktestPort:
+    """Alpaca stand-in for the replay, behind the REAL ``AlpacaFlyExecutor``: an order
+    is marketable against the replayed print quotes (combo: limit credit <= natural =
+    shorts at the bid, wings at the ask; single leg: limit through the touch) and then
+    fills in full at the touch; otherwise it rests until the executor cancels it.
+    Never used outside backtests (it can't place anything anywhere)."""
+
+    def __init__(self, feed) -> None:
+        self.feed = feed
+        self.orders: dict[str, dict] = {}
+        self._n = 0
+
+    def _touch(self, sym: str):
+        q = self.feed.quote(sym)
+        return None if q is None else (q.bid, q.ask)
+
+    async def submit(self, body: dict, intent: str, qty: int) -> dict:
+        self._n += 1
+        oid = f"bt{self._n}"
+        self.orders[oid] = {"id": oid, "status": "new", "filled_qty": "0", "body": body,
+                            "legs": []}
+        return {"transmitted": True, "order_id": oid, "ref": oid}
+
+    async def find_by_ref(self, ref):
+        o = self.orders.get(ref)
+        return ("found", o) if o else ("missing", None)
+
+    def _try_fill(self, o: dict) -> None:
+        b = o["body"]
+        if b.get("order_class") == "mleg":
+            t = {x["symbol"]: self._touch(x["symbol"]) for x in b["legs"]}
+            if any(v is None for v in t.values()):
+                return
+            nat = (sum(t[x["symbol"]][0] for x in b["legs"] if x["side"] == "sell")
+                   - sum(t[x["symbol"]][1] for x in b["legs"] if x["side"] == "buy"))
+            if nat + 1e-9 < -float(b["limit_price"]):
+                return
+            o["legs"] = [{"symbol": x["symbol"], "side": x["side"], "filled_qty": b["qty"],
+                          "filled_avg_price": str(t[x["symbol"]][0 if x["side"] == "sell"
+                                                                 else 1])}
+                         for x in b["legs"]]
+        else:
+            t = self._touch(b["symbol"])
+            if t is None:
+                return
+            bid, ask = t
+            lim = float(b["limit_price"])
+            if (b["side"] == "buy" and lim + 1e-9 < ask) or (b["side"] == "sell"
+                                                             and (bid <= 0 or lim > bid)):
+                return
+            o["filled_avg_price"] = str(ask if b["side"] == "buy" else bid)
+        o["filled_qty"], o["status"] = b["qty"], "filled"
+
+    async def get_order(self, oid: str):
+        o = self.orders[oid]
+        if o["status"] == "new":
+            self._try_fill(o)
+        return {k: v for k, v in o.items() if k != "body"}
+
+    async def cancel(self, oid: str) -> None:
+        o = self.orders[oid]
+        if o["status"] == "new":
+            o["status"] = "canceled"
+
+    async def positions(self, *, include_expired: bool = False) -> dict[str, int]:
+        net: dict[str, int] = {}
+        for o in self.orders.values():
+            b = o["body"]
+            if b.get("order_class") == "mleg":
+                for x in o["legs"]:
+                    q = int(x["filled_qty"]) * (1 if x["side"] == "buy" else -1)
+                    net[x["symbol"]] = net.get(x["symbol"], 0) + q
+            elif int(o["filled_qty"]):
+                q = int(o["filled_qty"]) * (1 if b["side"] == "buy" else -1)
+                net[b["symbol"]] = net.get(b["symbol"], 0) + q
+        return {k: v for k, v in net.items() if v}
+
+    async def open_orders(self) -> list[dict]:
+        return [{"id": o["id"], "symbol": o["body"].get("symbol"),
+                 "legs": o["body"].get("legs") or []}
+                for o in self.orders.values() if o["status"] == "new"]
+
+
 async def replay(days: list[dict], spot: BarSeries, params, *, minutes: int,
                  width: float, key: str = "xsp_iron_fly",
                  capital: float = 5000.0) -> list[dict]:
-    """Run the live runner over each session file (``days``: fetched leg data). The
-    persisted daily-loss halt is cleared before every day (each day judged on its own);
-    breaches are reported."""
+    """Run the live runner over each session file (``days``: fetched leg data) with the
+    production Alpaca executor on a ``BacktestPort``. The persisted daily-loss halt is
+    cleared before every day (each day judged on its own); breaches are reported."""
+    from dataclasses import replace as _replace
+
     from app.strategies.iron_fly import store
-    from app.strategies.iron_fly.executor import SimExecutor
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
     from app.strategies.iron_fly.runner import IronFlyRunner
 
-    async def cap():
+    params = _replace(params, mode="alpaca_paper")
+
+    async def eq():
         return capital
 
     async def no_safe_mode():
@@ -250,12 +344,15 @@ async def replay(days: list[dict], spot: BarSeries, params, *, minutes: int,
         await store.clear_halt()
         clock = SimClock(datetime.combine(d, time(9, 0), tzinfo=ET))
         feed = TradePrintFeed(clock, spot, day, minutes, width)
-        runner = IronFlyRunner(key, params, feed, SimExecutor(feed, clock), clock,
-                               capital_fn=cap, safe_mode_fn=no_safe_mode)
+        ex = AlpacaFlyExecutor(BacktestPort(feed), feed, clock, window=2.0, step=0.5,
+                               cancel_wait=2.0, lookup_wait=1.0)
+        runner = IronFlyRunner(key, params, feed, ex, clock, equity_fn=eq,
+                               safe_mode_fn=no_safe_mode)
         s = await runner.run_session(d)
         if s is not None:
             row = summarize(s)
-            row["data_gap"] = row["status"] == "skipped" and "no valid quote" in row["reason"]
+            row["data_gap"] = row["status"] == "skipped" and (
+                "no valid quote" in row["reason"] or "no quote" in row["reason"])
             out.append(row)
     await store.clear_halt()
     return out

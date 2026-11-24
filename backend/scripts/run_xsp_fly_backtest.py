@@ -103,11 +103,18 @@ def feed_tz():
     return ZoneInfo("America/New_York")
 
 
-def _days(data: Path, bars: int, since=None) -> list[dict]:
+def _spot_file(data: Path, bars: int) -> str:
+    return "spot_5m.json" if (data / "spot_5m.json").exists() else f"XSP_{bars}m.json"
+
+
+def _days(data: Path, bars: int, since=None, until=None) -> list[dict]:
     out = []
-    for f in sorted((data / "legs").glob("*.json")):
+    sub = "days" if (data / "days").is_dir() else "legs"
+    for f in sorted((data / sub).glob("*.json")):
         day = json.loads(f.read_text())
         if since and day["date"] < since:
+            continue
+        if until and day["date"] > until:
             continue
         if bars == 1 and not any(c["1m"] for c in day["contracts"].values()):
             continue
@@ -121,14 +128,14 @@ def validate(data: Path) -> dict:
 
     from app.strategies.iron_fly import calendar as cal
     from app.strategies.iron_fly.backtest import BarSeries
-    spot = BarSeries(_load(data, "XSP_5m.json"), 5)
+    spot = BarSeries(_load(data, _spot_file(data, 5)), 5)
     rows = []
     for day in _days(data, 5):
         d = datetime.fromisoformat(day["date"]).date()
-        K = day["body"]
+        K = day.get("body") or day.get("body_guess")
         close = cal.close_time(d)
         settle_hit = spot.bar_at(close - timedelta(milliseconds=1))
-        settle = settle_hit[0]["close"] if settle_hit else None
+        settle = day.get("settle") or (settle_hit[0]["close"] if settle_hit else None)
         cov, conv = {}, {}
         series = {}
         for sym, c in day["contracts"].items():
@@ -153,7 +160,18 @@ def validate(data: Path) -> dict:
                     resid.append(cs.by_start[t]["close"] - ps.by_start[t]["close"]
                                  - (hit[0]["close"] - K))
         resid.sort()
-        rows.append({"date": day["date"], "body": K, "settle": settle, "coverage": cov,
+        # Spot implied by the body's call-put parity in the first bar from 09:45 (vs the
+        # SPY-scaled estimate used to pick strikes).
+        implied = None
+        if cs and ps:
+            t945 = int(datetime.combine(d, time(9, 45), tzinfo=feed_tz()).timestamp() * 1000)
+            for t in sorted(set(cs.starts) & set(ps.starts)):
+                if t >= t945:
+                    implied = cs.by_start[t]["open"] - ps.by_start[t]["open"] + K
+                    break
+        rows.append({"date": day["date"], "body": K, "settle": settle,
+                     "spot_945_est": day.get("spot_945"), "parity_spot_945": implied,
+                     "coverage": cov,
                      "close_minus_intrinsic": conv,
                      "parity_n": len(resid),
                      "parity_median_resid": round(resid[len(resid) // 2], 3) if resid else None,
@@ -163,8 +181,41 @@ def validate(data: Path) -> dict:
     return {"sessions": rows}
 
 
+def _parity_corrected(spot_bars: list[dict], days: list[dict], bars: int) -> list[dict]:
+    """The spot path is SPY scaled to XSP (Alpaca has no index data). Shift each day's
+    path so 09:45 equals the spot implied by the body's call-put parity (C - P + K) in
+    the first bar from 09:45, when both legs printed; otherwise keep the estimate."""
+    from datetime import datetime, time
+    tz = feed_tz()
+    offset: dict[str, float] = {}
+    for day in days:
+        d = datetime.fromisoformat(day["date"]).date()
+        K = day.get("body_guess")
+        c = next((v for v in day["contracts"].values()
+                  if v["right"] == "C" and v["strike"] == K), None)
+        p = next((v for v in day["contracts"].values()
+                  if v["right"] == "P" and v["strike"] == K), None)
+        if not (c and p and day.get("spot_945")):
+            continue
+        t945 = int(datetime.combine(d, time(9, 45), tzinfo=tz).timestamp() * 1000)
+        cb = {b["time"]: b for b in c[f"{bars}m"]}
+        pb = {b["time"]: b for b in p[f"{bars}m"]}
+        both = sorted(t for t in set(cb) & set(pb) if t945 <= t < t945 + 15 * 60_000)
+        if both:
+            implied = cb[both[0]]["open"] - pb[both[0]]["open"] + K
+            if abs(implied - day["spot_945"]) < 3:          # ignore a garbage print
+                offset[day["date"]] = implied - day["spot_945"]
+    out = []
+    for b in spot_bars:
+        dk = datetime.fromtimestamp(b["time"] / 1000, tz).date().isoformat()
+        o = offset.get(dk, 0.0)
+        out.append({**b, "open": b["open"] + o, "high": b["high"] + o,
+                    "low": b["low"] + o, "close": b["close"] + o})
+    return out
+
+
 async def run(data: Path, bars: int, widths: list[float], params_kw: dict,
-              since: str | None) -> dict:
+              since: str | None, until: str | None = None) -> dict:
     from sqlalchemy import delete
 
     from app.db.base import init_db, session_scope
@@ -174,8 +225,11 @@ async def run(data: Path, bars: int, widths: list[float], params_kw: dict,
     from app.strategies.iron_fly.runner import _params_dict
 
     await init_db()
-    spot = BarSeries(_load(data, f"XSP_{bars}m.json"), bars)
-    days = _days(data, bars, since)
+    raw_spot = _load(data, _spot_file(data, bars))
+    days = _days(data, bars, since, until)
+    if (data / "days").is_dir():
+        raw_spot = _parity_corrected(raw_spot, days, bars)
+    spot = BarSeries(raw_spot, bars)
     params = IronFlyParams(**params_kw)
     results = {}
     for w in widths:
@@ -198,6 +252,7 @@ def main() -> None:
                     help="flat bid/ask width around each print (index points)")
     ap.add_argument("--skew", type=float, action="append", help="calibrate only")
     ap.add_argument("--since", help="first session date (YYYY-MM-DD)")
+    ap.add_argument("--until", help="last session date (YYYY-MM-DD)")
     ap.add_argument("--monitor-interval", type=float, default=1.0)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args()
@@ -208,7 +263,7 @@ def main() -> None:
         res = validate(a.data)
     else:
         res = asyncio.run(run(a.data, a.bars, a.width or [0.05, 0.10],
-                              {"monitor_interval": a.monitor_interval}, a.since))
+                              {"monitor_interval": a.monitor_interval}, a.since, a.until))
         res["note"] = ("Real XSP option TRADE prints treated as the mid with a flat modeled "
                        "spread; trades are not quotes. ~3 months of sessions.")
     text = json.dumps(res, indent=2, default=str)
