@@ -206,10 +206,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   `backend/app/config.py` (grace, re-price cadence, close times, sizing).
 - Open **Strategies → QQQ First-Hour Credit Spread → Backtest results** for the daily
   replay from February 1, 2024. It prices one spread with historical Alpaca minute bars,
-  a $0.01 full bid–ask spread per leg and zero commission. The equity curve starts at
+  zero modeled bid–ask spread cost and estimated Alpaca option fees. The equity curve starts at
   $1,000 and adds each trade's net P&L. The CSV identifies modeled
   intrinsic exits, rule skips, missing entry data and unresolved exits.
-- The trading system writes `backend/data_cache/qqq_credit_spread/daily_backtest.csv`
+- The trading system writes `backend/data_cache/qqq_credit_spread/daily_alpaca_zero_spread.csv`
   through the previous New York trading day. From `backend/`, run
   `../.venv/bin/python -m scripts.refresh_qqq_backtest` to update it. On the installed
   Mac, `python3 scripts/install_spy_backtest_refresh.py --strategy qqq` schedules a
@@ -230,19 +230,21 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
 - Pausing SPY stops new entries and keeps the existing session under management.
   `GET /api/strategies/spy_iron_fly/sessions` returns its sessions and halt state.
   The authenticated `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
-- The default SPY backtest uses a $0.01 full spread and values remaining legs at expiration.
+- The default SPY backtest uses zero modeled spread cost and values remaining legs at expiration.
   The daily report tracks one iron fly per trade against $5,000 in starting equity.
-  Both daily reports calculate total return against starting equity and percentage
-  drawdown from the highest account equity reached before each decline.
+  Both daily reports show gross P&L, broker commissions, estimated regulatory and clearing fees,
+  and net P&L. YTD P&L, returns, drawdowns and the equity curve use net results.
+  The full histories use Alpaca's November 17, 2026 standard retail ETF option schedule, with
+  fee types rounded separately per strategy per session. [Alpaca brokerage fee schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf)
   The trading system fetches historical Alpaca bars through the previous New York trading day
-  and publishes `backend/data_cache/spy_iron_fly/daily_backtest.csv`. To refresh manually,
+  and publishes `backend/data_cache/spy_iron_fly/daily_alpaca_zero_spread.csv`. To refresh manually,
   run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.
   For the installed macOS service, `python3 scripts/install_spy_backtest_refresh.py` schedules
   the refresh at 06:15 local time every day and catches up at login or after sleep.
 - From `backend/`, run
   `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
   to download historical SPY market data, then use `run` with the same dates to replay it.
-  The replay uses an isolated database, independent $5,000 sessions, actual SPY prints,
+  This separate archived comparison uses an isolated database, independent $5,000 sessions, actual SPY prints,
   a modeled $0.01 bid/ask spread per option leg, and the paper strategy's pre-expiry closing rules.
   Open **Strategies → SPY 0DTE Iron Fly → Backtest results** to review the saved report.
   A session with an unconfirmed exit has unknown final P&L.

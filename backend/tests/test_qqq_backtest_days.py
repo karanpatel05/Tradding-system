@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
 
+from app.services.alpaca_option_costs import option_costs
 from scripts.qqq_backtest_days import ET, FIELDS, price_bars, price_session
 
 
@@ -38,12 +40,15 @@ def options(session=DAY, *, call=False):
 
 
 @pytest.mark.parametrize("session", [DAY, EARLY])
-def test_entry_after_signal_and_scheduled_exit_with_two_sided_cost(session):
+def test_zero_spread_fills_and_alpaca_costs_are_separate(session):
     row = price_bars(session, stocks(session), options(session))
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("343.00"))
     assert tuple(row) == FIELDS
     assert row == {"date": session["date"], "status": "traded", "side": "put",
-                   "short_strike": "500", "long_strike": "499", "entry_credit": "0.41",
-                   "exit_debit": "0.26", "exit_method": "bar", "net_pnl_usd": "15.00", "reason": ""}
+                   "short_strike": "500", "long_strike": "499", "entry_credit": "0.42",
+                   "exit_debit": "0.25", "exit_method": "bar", "gross_pnl_usd": "17.00",
+                   "commissions_usd": f"{commission:.2f}", "fees_usd": f"{fees:.2f}",
+                   "net_pnl_usd": f"{17 - commission - fees:.2f}", "reason": ""}
 
 
 def test_rule_skips_and_missing_first_hour_are_distinct():
@@ -53,15 +58,15 @@ def test_rule_skips_and_missing_first_hour_are_distinct():
     assert (row["status"], row["net_pnl_usd"]) == ("missing", "")
 
 
-def test_requires_synchronous_entry_and_applies_minimum_after_spread():
+def test_requires_synchronous_entry_and_accepts_two_cent_credit():
     legs = options()
     short, long = legs.values()
     long[1] = bar(DAY, "10:31", 1.01)
     assert price_bars(DAY, stocks(), legs)["status"] == "missing"
-    short.append(bar(DAY, "10:31", 1.03))
+    short.append(bar(DAY, "10:31", 1.02))
     row = price_bars(DAY, stocks(), legs)
     assert (row["status"], row["reason"]) == ("skipped", "below_min_credit")
-    short[-1] = bar(DAY, "10:31", 1.04)
+    short[-1] = bar(DAY, "10:31", 1.03)
     assert price_bars(DAY, stocks(), legs)["entry_credit"] == "0.02"
     short[-1] = bar(DAY, "10:31", 2.01)
     assert price_bars(DAY, stocks(), legs)["reason"] == "incoherent_entry_mark"
@@ -73,13 +78,17 @@ def test_intrinsic_exit_or_unresolved_after_a_known_entry():
     _, long = legs.values()
     long[2] = bar(DAY, "15:48", 2)  # unpaired exit minutes
     row = price_bars(DAY, equity, legs)
-    assert (row["status"], row["entry_credit"], row["net_pnl_usd"]) == ("unresolved", "0.41", "")
+    assert (row["status"], row["entry_credit"], row["net_pnl_usd"]) == ("unresolved", "0.42", "")
     equity.extend([bar(DAY, "15:34", 500.55), bar(DAY, "15:50", 504)])
     row = price_bars(DAY, equity, legs)
-    assert (row["side"], row["exit_method"], row["exit_debit"], row["net_pnl_usd"]) == (
-        "call", "intrinsic", "0.56", "-15.00")
+    assert (row["side"], row["exit_method"], row["exit_debit"], row["gross_pnl_usd"]) == (
+        "call", "intrinsic", "0.55", "-13.00")
     equity[60] = bar(DAY, "15:34", 504)
-    assert price_bars(DAY, equity, legs)["exit_debit"] == "1.01"
+    row = price_bars(DAY, equity, legs)
+    # The long 501 call is sold for $3 intrinsic, in addition to the $1.43 opening short.
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("443.00"))
+    assert row["exit_debit"] == "1.00"
+    assert row["net_pnl_usd"] == f"{-58 - commission - fees:.2f}"
     equity[60] = bar(DAY, "15:33", 504)
     assert price_bars(DAY, equity, legs)["status"] == "unresolved"
 

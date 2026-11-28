@@ -54,8 +54,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "No model and no earlier exit."
     )
     selection_criteria = "Fixed underlying: QQQ."
-    backtest_note = ("Backtest results shows the daily QQQ first-hour spread replay with "
-                     "historical option prices and a modeled $0.01 full spread per leg.")
+    backtest_note = ("The daily QQQ backtest uses historical option prices with zero modeled spread "
+                     "cost and shows Alpaca broker commissions and estimated fees separately.")
 
     daemon_label = "com.karan.spreadlive"
 

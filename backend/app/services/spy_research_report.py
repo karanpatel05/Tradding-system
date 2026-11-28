@@ -10,19 +10,22 @@ from pathlib import Path
 import re
 
 from app.config import get_settings
-from app.services.backtest_equity import BacktestEquity
+from app.services.alpaca_option_costs import COST_MODEL
+from app.services.backtest_equity import COST_FIELDS, BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
 
 KEY = "spy_iron_fly"
 REPORT_ID = "research-iron-fly"
-LABEL = "Research · SPY 0DTE iron fly"
-PERIOD_ID = "research-february-one-cent"
+LABEL = "Archive · SPY 0DTE iron fly research scenarios"
+PERIOD_ID = "iron-fly-alpaca-zero-spread"
 PERIOD_START = date(2024, 2, 1)
 INITIAL_EQUITY = 5_000
-PERIOD_CSV = "W10_stop150_full_spread_0.01_from_2024-02-01.csv"
-DAILY_FIELDS = ("date", "contracts", "wing_width", "stop_multiple", "full_bid_ask_spread",
-                "half_spread_per_fill", "fee_per_contract", "net_pnl_usd")
-DAILY_SETTINGS = ("10", "1.5", "0.01", "0.005", "0.035")
+PERIOD_CSV = "SPY_iron_fly_zero_spread.csv"
+DAILY_FIELDS = ("date", "contracts", "wing_width", "stop_multiple", "full_bid_ask_spread", *COST_FIELDS)
+DAILY_SETTINGS = ("10", "1.5", "0")
+METHOD = ("One SPY 0DTE iron fly per trade, with $10 wings and a stop at 1.5× the entry price of each "
+          "short leg. Entries use historical minute VWAP around 09:45 ET, with modeled prices for missing "
+          "wings and zero modeled bid–ask spread. Open legs are valued at intrinsic value at expiration.")
 _METRICS = ("total_pnl", "avg_day", "median_day", "win_rate_pct", "std_day", "sharpe",
             "max_drawdown", "best_day", "worst_day")
 _FILES = {
@@ -106,12 +109,12 @@ def downloads() -> list[dict]:
 
 
 def daily_csv_path() -> Path:
-    return Path(get_settings().history_cache_dir) / "spy_iron_fly" / "daily_backtest.csv"
+    return Path(get_settings().history_cache_dir) / KEY / "daily_alpaca_zero_spread.csv"
 
 
 def period_csv() -> Path | None:
     active = daily_csv_path()
-    return active if active.is_file() else _copied_file(f"derived/{PERIOD_CSV}")
+    return active if active.is_file() else None
 
 
 @lru_cache(maxsize=4)
@@ -124,25 +127,28 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
     equity = BacktestEquity(INITIAL_EQUITY)
     expected = tuple(map(Decimal, DAILY_SETTINGS))
     with path.open(newline="", encoding="utf-8") as data:
-        for row in csv.DictReader(data):
+        reader = csv.DictReader(data)
+        if tuple(reader.fieldnames or ()) != DAILY_FIELDS:
+            raise ValueError("Unexpected SPY daily CSV columns")
+        for row in reader:
             day = date.fromisoformat(row["date"])
             # New dates come from the broker's exchange calendar, which can extend
             # beyond the years configured for the paper strategy.
-            if (day <= last_day or day.weekday() >= 5
+            if (None in row or any(value is None for value in row.values())
+                    or day <= last_day or day.weekday() >= 5
                     or (calendar.calendar_configured(day) and not calendar.is_trading_day(day))
-                    or tuple(Decimal(row[k]) for k in DAILY_FIELDS[2:-1]) != expected):
+                    or tuple(Decimal(row[k]) for k in ("wing_width", "stop_multiple", "full_bid_ask_spread")) != expected):
                 raise ValueError("Unexpected session or scenario in the SPY research export")
             observed.add(day)
             last_day = day
-            if row["contracts"] == "0" and row["net_pnl_usd"] == "":
+            if row["contracts"] == "0" and not any(row[k] for k in COST_FIELDS):
                 gaps.add(day)
                 continue
-            pnl = Decimal(row["net_pnl_usd"])
-            if Decimal(row["contracts"]) != 1 or not pnl.is_finite():
+            if row["contracts"] != "1":
                 raise ValueError("Invalid trade in the SPY daily export")
+            pnl = equity.add_trade(day, row)
             sessions.append({"date": day.isoformat(), "pnl": float(pnl)})
             wins += int(pnl > 0)
-            equity.add(day, pnl)
     if not observed:
         raise ValueError("Empty research export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last_day - PERIOD_START).days + 1))
@@ -156,9 +162,10 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
         "url": f"/api/strategies/{KEY}/backtest/reports/{PERIOD_ID}/files/{PERIOD_CSV}",
     }
     return {
-        "id": PERIOD_ID, "kind": "research-period", "label": "SPY · Daily backtest ($0.01 full spread)",
+        "id": PERIOD_ID, "kind": "research-period", "label": "SPY · Daily backtest (zero spread)", "method": METHOD,
         "start": PERIOD_START.isoformat(), "end": last_day.isoformat(), "missing_dates": sorted(d.isoformat() for d in gaps),
-        "summary": summary, "performance": equity.performance(last_day), "sessions": sessions, "downloads": [download],
+        "summary": summary, "performance": equity.performance(last_day), "costs": equity.costs(), "cost_model": COST_MODEL,
+        "sessions": sessions, "downloads": [download],
     }
 
 

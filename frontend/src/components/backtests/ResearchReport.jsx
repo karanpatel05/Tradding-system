@@ -49,7 +49,7 @@ function SessionDates({ dates, description }) {
 }
 
 export function DailyBacktestReport({ report }) {
-  const { summary, performance, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
+  const { summary, performance, costs, cost_model: costModel, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
     unresolved_dates: unresolvedDates = [], intrinsic_exits: intrinsicExits = 0 } = report;
   const partial = unresolvedDates.length > 0;
   const curve = useMemo(() => {
@@ -67,16 +67,17 @@ export function DailyBacktestReport({ report }) {
         <time dateTime={report.end}>{displayDate(report.end)}</time>.
         {" "}Updates daily through the previous trading day.
       </p>
-      {report.kind === "research-period" ? <p className="research-method">
-        The strategy opens one SPY iron fly with $10 wings and a 1.5× stop per short leg.
-        Fills use a $0.01 full bid–ask spread ($0.005 per side) and a $0.035 fee per contract.
-        Open legs are valued at intrinsic value at expiration.
-      </p> : <p className="research-method">{report.method}</p>}
+      {report.method && <p className="research-method">{report.method}</p>}
       <dl className={performance ? "replay-metrics account-metrics" : "replay-metrics"}>
         {performance && <>
           <div><dt>Initial equity</dt><dd>{usd(performance.initial_equity)}</dd></div>
           <div><dt>Ending equity</dt><dd>{usd(performance.ending_equity)}</dd></div>
           <div><dt>Total return</dt><dd className={tone(performance.total_return_pct)}>{signedPercent(performance.total_return_pct)}</dd></div>
+        </>}
+        {costs && <>
+          <div><dt>{partial ? "Gross P&L on closed trades" : "Gross P&L"}</dt><dd className={tone(costs.gross_pnl)}>{signedUsd(costs.gross_pnl)}</dd></div>
+          <div><dt>{partial ? "Broker commissions on closed trades" : "Broker commissions"}</dt><dd>{usd(costs.commissions)}</dd></div>
+          <div><dt>{partial ? "Estimated fees on closed trades" : "Estimated regulatory & clearing fees"}</dt><dd>{usd(costs.fees)}</dd></div>
         </>}
         <div><dt>{partial ? "Net P&L on closed trades" : "Net P&L"}</dt><dd className={tone(summary.total_pnl)}>{signedUsd(summary.total_pnl)}</dd></div>
         {performance?.ytd_year != null && (
@@ -93,6 +94,10 @@ export function DailyBacktestReport({ report }) {
       {performance && <p className="research-method">
         Equity tracks one spread per trade at a fixed size. Percentage drawdown uses the prior equity peak.
       </p>}
+      {costModel && <details className="research-method">
+        <summary>Alpaca fee assumptions</summary>
+        <p>{costModel.description} <a href={costModel.source_url} target="_blank" rel="noreferrer">Alpaca brokerage fee schedule</a></p>
+      </details>}
       {report.kind === "research-period" && missingDates.length > 0 && (
         <p className="research-method">
           {missingDates.length} {missingDates.length === 1 ? "session lacked" : "sessions lacked"} entry data

@@ -213,7 +213,8 @@ class SpyIronFlyStrategy(XspIronFlyStrategy):
     exit_logic = ("15:30 ET on regular sessions: close all remaining legs. Intraday, each short "
                   "has its own 1.5× stop. The close moves earlier on a shortened session.")
     selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
-    backtest_note = "SPY option replays use historical SPY prices and pre-expiry closing fills."
+    backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
+                     "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")
 
     @property
     def params(self) -> IronFlyParams:

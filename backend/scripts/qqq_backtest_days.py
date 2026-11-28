@@ -1,9 +1,11 @@
 """Reprice the registered QQQ first-hour spread with historical one-minute bars."""
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from math import isfinite
 
 import httpx
 
+from app.services.alpaca_option_costs import option_costs
 from app.services.qqq_backtest_report import DAILY_FIELDS as FIELDS
 from app.strategies.qqq_credit_spread.logic import ET, WIDTH, SessionPlan, first_hour_signal
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
@@ -12,8 +14,7 @@ from scripts.daily_backtest import historical_bars
 
 PARAMS = QqqSpreadParams()
 MINUTE = timedelta(minutes=1)
-# A one-cent bid/ask width on each leg costs half a cent per fill on two legs.
-SPREAD_COST = 0.01
+CENT = Decimal("0.01")
 PAIR_WINDOW = timedelta(minutes=2)
 INTRINSIC_WINDOW = timedelta(minutes=15)
 
@@ -53,17 +54,22 @@ def _closes(bars, earliest, latest):
         if earliest <= completed <= latest:
             value = bar.get("c")
             if isinstance(value, (float, int)) and isfinite(value) and value > 0:
-                values[completed] = value
+                values[completed] = Decimal(str(value))
     return values
 
 
-def _paired_value(short_bars, long_bars, earliest, latest, pick):
+def _paired_marks(short_bars, long_bars, earliest, latest, pick):
     short = _closes(short_bars, earliest, latest)
     long = _closes(long_bars, earliest, latest)
     chosen = pick(short.keys() & long.keys(), default=None)
     if chosen is None:
         return None
-    return round(short[chosen] - long[chosen], 4)
+    return short[chosen], long[chosen]
+
+
+def _intrinsic(right, strike, spot):
+    strike = Decimal(str(strike))
+    return max(Decimal(0), strike - spot if right == "P" else spot - strike)
 
 
 def _price(plan, stocks, load_options):
@@ -81,33 +87,39 @@ def _price(plan, stocks, load_options):
     long = options.get(signal.long_symbol, [])
 
     # The signal is fixed at 10:30. Use the first simultaneous pair of fresh marks.
-    mid = _paired_value(short, long, plan.entry + MINUTE,
-                        plan.entry + timedelta(minutes=PARAMS.grace_minutes), min)
-    if mid is None:
+    entry = _paired_marks(short, long, plan.entry + MINUTE,
+                          plan.entry + timedelta(minutes=PARAMS.grace_minutes), min)
+    if entry is None:
         return dict(row, status="missing", reason="missing_paired_entry")
-    if not 0 <= mid < WIDTH:
+    short_open, long_open = entry
+    spread = short_open - long_open
+    credit = spread.quantize(CENT)
+    if spread < 0 or credit >= WIDTH:
         return dict(row, status="missing", reason="incoherent_entry_mark")
-    credit = round(mid - SPREAD_COST, 2)
-    if credit < PARAMS.min_credit:
+    if credit < Decimal(str(PARAMS.min_credit)):
         return dict(row, status="skipped", reason="below_min_credit")
     row["entry_credit"] = f"{credit:.2f}"
 
-    mid = _paired_value(short, long, plan.final_close - PAIR_WINDOW, plan.final_close, max)
-    if mid is not None and 0 <= mid <= WIDTH:
-        marked_debit = mid
+    closing = _paired_marks(short, long, plan.final_close - PAIR_WINDOW, plan.final_close, max)
+    if closing is not None and 0 <= closing[0] - closing[1] <= WIDTH:
+        short_close, long_close = closing
         method = "bar"
     else:
         closes = _closes(stocks, plan.final_close - INTRINSIC_WINDOW, plan.final_close)
         if not closes:
             return dict(row, status="unresolved", reason="missing_exit_valuation")
         spot = closes[max(closes)]
-        intrinsic = signal.short_strike - spot if signal.right == "P" else spot - signal.short_strike
-        marked_debit = min(WIDTH, max(0.0, intrinsic))
+        short_close = _intrinsic(signal.right, signal.short_strike, spot)
+        long_close = _intrinsic(signal.right, signal.long_strike, spot)
         method = "intrinsic"
 
-    debit = round(marked_debit + SPREAD_COST, 2)
+    debit = (short_close - long_close).quantize(CENT)
+    gross = (credit - debit) * 100
+    # The opening short and closing long each produce option sale proceeds.
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=(short_open + long_close) * 100)
     return dict(row, status="traded", exit_debit=f"{debit:.2f}", exit_method=method,
-                net_pnl_usd=f"{(credit - debit) * 100:.2f}")
+                gross_pnl_usd=f"{gross:.2f}", commissions_usd=f"{commission:.2f}", fees_usd=f"{fees:.2f}",
+                net_pnl_usd=f"{gross - commission - fees:.2f}")
 
 
 def price_bars(session: dict, stocks: list, options: dict) -> dict:

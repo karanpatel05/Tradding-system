@@ -12,6 +12,15 @@ from scripts.daily_backtest import exchange_sessions, load_rows, previous_date, 
 from scripts.spy_research_days import price_session
 
 
+def daily_row(day: date, amounts: dict[str, str] | None) -> dict[str, str]:
+    row = dict.fromkeys(report.DAILY_FIELDS, "")
+    row.update(date=day.isoformat(), contracts="1" if amounts else "0")
+    row.update(zip(("wing_width", "stop_multiple", "full_bid_ask_spread"), report.DAILY_SETTINGS, strict=True))
+    if amounts:
+        row.update(amounts)
+    return row
+
+
 def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Client) -> None:
     path = report.daily_csv_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -21,13 +30,7 @@ def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Cli
         except BlockingIOError:
             print("A SPY daily refresh is already running.")
             return
-        # On upgrade, seed once from the previously published trading-system CSV.
-        # A new installation without that baseline can backfill directly from Alpaca.
-        existing = report.period_csv()
-        rows = load_rows(existing, report) if existing is not None else {}
-        if rows and not path.exists():
-            publish_rows(path, rows, report)
-
+        rows = load_rows(path, report) if path.exists() else {}
         last = max(rows, default=report.PERIOD_START - timedelta(days=1))
         # Revisit recent entry gaps in case the provider backfills delayed bars.
         gaps = {day for day, row in rows.items()
@@ -37,15 +40,14 @@ def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Cli
             day = date.fromisoformat(session["date"])
             if day in rows and day not in gaps:
                 continue
-            pnl, reason = price_session(data_client, session)
-            if pnl is None and not reason:
+            amounts, reason = price_session(data_client, session)
+            if amounts is None and not reason:
                 raise ValueError(f"Missing both a result and an entry-gap reason for {day}")
-            row = dict(zip(report.DAILY_FIELDS, (day.isoformat(), "0" if pnl is None else "1",
-                                                 *report.DAILY_SETTINGS, "" if pnl is None else pnl), strict=True))
+            row = daily_row(day, amounts)
             if rows.get(day) != row:
                 rows[day] = row
                 publish_rows(path, rows, report)
-            print(f"{day}: {reason if pnl is None else f'net P&L {pnl} USD'}", flush=True)
+            print(f"{day} {reason or row['net_pnl_usd']}", flush=True)
 
         if rows:
             print(f"SPY daily backtest through {max(rows)}; checked calendar through {through}.")

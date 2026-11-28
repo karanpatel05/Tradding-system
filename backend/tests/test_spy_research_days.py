@@ -4,7 +4,7 @@ from datetime import datetime, time
 import httpx
 import pytest
 
-from scripts.spy_research_days import ET, price_session
+from scripts.spy_research_days import ET, price_fly, price_session
 
 
 SESSION = {"date": "2026-11-27", "open": "09:30", "close": "13:00"}
@@ -17,7 +17,7 @@ def bar(hhmm, vwap):
     return {"t": timestamp.isoformat(), "vw": vwap, "o": vwap, "h": vwap, "c": vwap}
 
 
-def query(*, stock_close=True, missing_entry=False, partial_options=False):
+def query(*, stock_close=True, missing_entry=False, partial_options=False, empty_options=False):
     def respond(request):
         assert request.method == "GET" and request.url.host == "data.alpaca.markets"
         params = request.url.params
@@ -30,6 +30,8 @@ def query(*, stock_close=True, missing_entry=False, partial_options=False):
                 stock = [bar("00:00", 505)]
             return httpx.Response(200, json={"bars": {"SPY": stock}})
         assert request.url.path == "/v1beta1/options/bars"
+        if empty_options:
+            return httpx.Response(200, json={"bars": {}})
         if params["start"].endswith("12:55:00-05:00"):
             return httpx.Response(200, json={"bars": {}})
         assert set(params["symbols"].split(",")) == {CALL, PUT, CALL_WING, PUT_WING}
@@ -46,9 +48,10 @@ def query(*, stock_close=True, missing_entry=False, partial_options=False):
     return httpx.Client(base_url="https://data.alpaca.markets", transport=httpx.MockTransport(respond))
 
 
-def test_half_day_stop_on_gap_through_and_expiry_fees():
+def test_half_day_stop_on_gap_through_and_execution_fees():
     with query() as client:
-        assert price_session(client, SESSION) == ("47.325000", None)
+        assert price_session(client, SESSION) == ({"gross_pnl_usd": "50.000000", "commissions_usd": "0.00",
+                                                  "fees_usd": "0.23", "net_pnl_usd": "49.770000"}, None)
 
 
 def test_entry_unavailable_after_a_complete_options_day():
@@ -60,3 +63,15 @@ def test_entry_unavailable_after_a_complete_options_day():
 def test_incomplete_closing_history_is_retryable(kwargs):
     with query(**kwargs) as client, pytest.raises(ValueError, match="Incomplete SPY"):
         price_session(client, SESSION)
+
+
+def test_intrinsic_settlement_does_not_incur_option_execution_fees():
+    # Both the call and call wing settle ITM. Only four contracts traded.
+    amounts = price_fly(500, 520, {"P": 1.5, "C": 1.0}, {"P": .1, "C": .2}, {"C": None, "P": None})
+    assert amounts == {"gross_pnl_usd": "-780.000000", "commissions_usd": "0.00",
+                       "fees_usd": "0.18", "net_pnl_usd": "-780.180000"}
+
+
+def test_archived_session_with_no_option_bars_is_an_entry_gap():
+    with query(empty_options=True) as client:
+        assert price_session(client, SESSION) == (None, "missing_option_bars")

@@ -16,7 +16,8 @@ def row(day, status="traded", **kwargs):
     if status in ("traded", "unresolved"):
         result.update(side="put", short_strike="400", long_strike="399", entry_credit="0.50")
     if status == "traded":
-        result.update(exit_method="bar", exit_debit="0.60", net_pnl_usd="-10.00")
+        result.update(exit_method="bar", exit_debit="0.60", gross_pnl_usd="-10.00",
+                      commissions_usd="0", fees_usd="0.10", net_pnl_usd="-10.10")
     else:
         result["reason"] = status
     return dict(result, date=day, status=status) | kwargs
@@ -27,7 +28,7 @@ def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
     api = TestClient(app)
     reports = f"/api/strategies/{report.KEY}/backtest/reports"
     assert api.get(reports).json() == {"reports": [], "can_run": False}
-    rows = [row("2024-02-01"), row("2024-02-02", exit_debit="0.12", net_pnl_usd="38.00", exit_method="intrinsic"),
+    rows = [row("2024-02-01"), row("2024-02-02", exit_debit="0", gross_pnl_usd="50", net_pnl_usd="49.90", exit_method="intrinsic"),
             row("2024-02-05", "unresolved"), row("2024-02-06", "skipped"), row("2024-02-07", "missing")]
     path = report.daily_csv_path()
     path.parent.mkdir()
@@ -35,10 +36,12 @@ def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
     assert api.get(reports).json()["reports"][0]["id"] == report.REPORT_ID
     detail = api.get(f"{reports}/{report.REPORT_ID}").json()
     assert detail["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50,
-                                 "total_pnl": 28, "max_drawdown": -10}
+                                 "total_pnl": 39.8, "max_drawdown": -10.1}
+    assert detail["costs"] == {"gross_pnl": 40, "commissions": 0, "fees": 0.2, "net_pnl": 39.8}
+    assert detail["cost_model"]
     assert detail["performance"] == {"initial_equity": 1000, "ending_equity": None,
                                      "total_return_pct": None, "max_drawdown_pct": None, "ytd_year": 2024, "ytd_pnl": None}
-    assert [r["pnl"] for r in detail["sessions"]] == [-10, 38]
+    assert [r["pnl"] for r in detail["sessions"]] == [-10.1, 49.9]
     assert detail["intrinsic_exits"] == 1
     for field, day in [("unresolved_dates", "05"), ("skipped_dates", "06"), ("missing_dates", "07")]:
         assert detail[field] == [f"2024-02-{day}"]
@@ -88,8 +91,8 @@ def test_catchup_retries_and_preserves_entered_trades(tmp_path, monkeypatch):
         job.refresh(date(2026, 11, 30), client, None)
         assert calls == [friday, friday, friday, monday, monday]
         assert report.read()["skipped_dates"] == [monday["date"]]
-        assert report.read()["performance"] == {"initial_equity": 1000, "ending_equity": 990,
-                                                "total_return_pct": -1, "max_drawdown_pct": -1, "ytd_year": 2026, "ytd_pnl": -10}
+        assert report.read()["performance"] == {"initial_equity": 1000, "ending_equity": 989.9,
+                                                "total_return_pct": -1.01, "max_drawdown_pct": -1.01, "ytd_year": 2026, "ytd_pnl": -10.1}
 
 
 def test_prior_year_unresolved_exit_still_allows_ytd(tmp_path):
@@ -97,4 +100,17 @@ def test_prior_year_unresolved_exit_still_allows_ytd(tmp_path):
     rows = [row("2024-12-30"), row("2024-12-31", "unresolved"), row("2025-01-02")]
     publish_rows(path, {r["date"]: r for r in rows}, report)
     perf = report.load_daily_csv(path)["performance"]
-    assert (perf["ytd_year"], perf["ytd_pnl"], perf["ending_equity"]) == (2025, -10, None)
+    assert (perf["ytd_year"], perf["ytd_pnl"], perf["ending_equity"]) == (2025, -10.1, None)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"fees_usd": "-0.10", "net_pnl_usd": "-9.90"},
+    {"commissions_usd": "NaN"},
+    {"gross_pnl_usd": "-10.01", "net_pnl_usd": "-10.11"},
+    {"status": "missing", "reason": "missing_paired_entry"},
+])
+def test_invalid_costs_rejected_before_publication(tmp_path, invalid):
+    path = tmp_path / "daily.csv"
+    with pytest.raises(ValueError):
+        publish_rows(path, {"one": row("2024-02-01") | invalid}, report)
+    assert not path.exists()

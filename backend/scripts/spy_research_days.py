@@ -1,10 +1,12 @@
-"""Price one completed SPY session under the published one-cent Research assumptions."""
+"""Price one SPY iron fly at historical marks with Alpaca option execution costs."""
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from math import isfinite
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.services.alpaca_option_costs import option_costs
 from app.options.blackscholes import bs_price, implied_vol
 from app.strategies.qqq_credit_spread.logic import occ_symbol
 from scripts.daily_backtest import historical_bars
@@ -13,8 +15,6 @@ from scripts.daily_backtest import historical_bars
 ET = ZoneInfo("America/New_York")
 ENTRY = time(9, 45)
 ENTRY_WINDOW = timedelta(minutes=10)
-HALF_SPREAD = 0.005
-FEE = 0.035
 
 
 def _stock_bars(client, timeframe, span):
@@ -47,19 +47,45 @@ def _intrinsic(kind, spot, strike):
     return max(0.0, spot - strike if kind == "C" else strike - spot)
 
 
-def _short_exit(kind, bars, entry, close, entry_price, strike, spot_close):
+def _stop_fill(bars, entry, close, entry_price):
     stop = 1.5 * entry_price
     # Match the saved study's minute-high trigger and gap-through open, including
     # the minute after the equity close. A held leg expires at intrinsic value.
     for bar in sorted(bars, key=_timestamp):
         if entry < _timestamp(bar) <= close + timedelta(minutes=1) and bar["h"] >= stop:
-            return round(max(stop, bar["o"]), 4) + HALF_SPREAD, 1
-    value = _intrinsic(kind, spot_close, strike)
-    return value, int(value > 0)
+            return round(max(stop, bar["o"]), 4)
+    return None
 
 
-def price_session(client: httpx.Client, session: dict) -> tuple[str | None, str | None]:
-    """Return (net USD, None) or (None, entry-gap reason); incomplete retrieval raises."""
+def price_fly(body, spot_close, short_entries, wing_entries, stop_fills) -> dict[str, str]:
+    """Value one $10-wing fly. A missing stop fill means that short expires at intrinsic."""
+    gross_points = Decimal(0)
+    short_premiums = Decimal(0)
+    buybacks = 0
+    for kind, wing in (("C", body + 10), ("P", body - 10)):
+        entry = Decimal(str(round(short_entries[kind], 4)))
+        short_premiums += entry
+        buyback = stop_fills[kind]
+        if buyback is None:
+            short_exit = _intrinsic(kind, spot_close, body)
+        else:
+            short_exit = buyback
+            buybacks += 1
+        gross_points += (entry - Decimal(str(round(short_exit, 4)))
+                         - Decimal(str(round(wing_entries[kind], 4)))
+                         + Decimal(str(round(_intrinsic(kind, spot_close, wing), 4))))
+    gross = gross_points * 100
+    if not gross.is_finite():
+        raise ValueError("Invalid SPY option prices")
+    # Two sold body legs, two purchased wings, and a purchase for each stopped short.
+    # Expiry is valued at intrinsic and generates no further option execution.
+    commissions, fees = option_costs(buys=2 + buybacks, sells=2, sell_premium_usd=short_premiums * 100)
+    return {"gross_pnl_usd": f"{gross:.6f}", "commissions_usd": f"{commissions:.2f}",
+            "fees_usd": f"{fees:.2f}", "net_pnl_usd": f"{gross - commissions - fees:.6f}"}
+
+
+def price_session(client: httpx.Client, session: dict) -> tuple[dict[str, str] | None, str | None]:
+    """Return daily P&L components or an entry-gap reason. Incomplete retrieval raises."""
     day = date.fromisoformat(session["date"])
     entry = datetime.combine(day, ENTRY, ET)
     close = datetime.combine(day, time.fromisoformat(session["close"]), ET)
@@ -86,21 +112,23 @@ def price_session(client: httpx.Client, session: dict) -> tuple[str | None, str 
     wing_symbols = {k: occ_symbol(day, k, strike, "SPY") for k, strike in strikes.items()}
     symbols = sorted([*short_symbols.values(), *wing_symbols.values()])
     options = historical_bars(client, "/v1beta1/options/bars", timeframe="1Min", symbols=",".join(symbols), **span)
-    if not any(_has_closing_bars(bars, close) for bars in options.values()):
-        # An opening ATM fly can be far from the money by the close. Check the
-        # closing ATM contracts before accepting a quiet wing or a missing entry
-        # as genuine, in case the provider has only published part of the day.
-        closing_atm = sorted(occ_symbol(day, k, round(spot_close), "SPY") for k in strikes)
-        check = historical_bars(client, "/v1beta1/options/bars", timeframe="1Min",
-                      symbols=",".join(closing_atm), **dict(span, start=(close - timedelta(minutes=5)).isoformat()))
-        if not any(_has_closing_bars(bars, close) for bars in check.values()):
-            raise ValueError(f"Incomplete SPY option closing data for {day}")
+    # An unsuccessful entry is an explicit data gap and gets retried by the
+    # daily refresher. Closing coverage is required before valuing an entered fly.
     body_bars = {k: options.get(sym, []) for k, sym in short_symbols.items()}
     if not all(body_bars.values()):
         return None, "missing_option_bars"
     bars = {k: _entry_bar(v, entry) for k, v in body_bars.items()}
     if not all(bars.values()):
         return None, "no_option_entry"
+    if not any(_has_closing_bars(bars, close) for bars in options.values()):
+        # An opening ATM fly can be far from the money by the close. Check the
+        # closing ATM contracts to distinguish a quiet fly from an incompletely
+        # published option day.
+        closing_atm = sorted(occ_symbol(day, k, round(spot_close), "SPY") for k in strikes)
+        check = historical_bars(client, "/v1beta1/options/bars", timeframe="1Min",
+                      symbols=",".join(closing_atm), **dict(span, start=(close - timedelta(minutes=5)).isoformat()))
+        if not any(_has_closing_bars(bars, close) for bars in check.values()):
+            raise ValueError(f"Incomplete SPY option closing data for {day}")
     premiums = {k: bar["vw"] for k, bar in bars.items()}
     if any(not isfinite(p) or p <= 0 for p in premiums.values()):
         return None, "bad_entry_price"
@@ -110,18 +138,11 @@ def price_session(client: httpx.Client, session: dict) -> tuple[str | None, str 
             for k, p in premiums.items() if p > _intrinsic(k, spot, body) + 1e-6]
     available = [vol for vol in vols if vol is not None]
     iv = sum(available) / len(available) if available else 0
-    points = 0.0
-    charges = 4  # four opening fills, plus stop fills and ITM exercises/assignments
+    wing_entries = {}
+    stop_fills = {}
     for k, strike in strikes.items():
-        price, extra_fee = _short_exit(k, body_bars[k], entry, close, premiums[k], body, spot_close)
-        points += round(premiums[k], 4) - HALF_SPREAD - price
+        stop_fills[k] = _stop_fill(body_bars[k], entry, close, premiums[k])
         wing = _entry_bar(options.get(wing_symbols[k], []), entry)
-        wing_price = (wing["vw"] if wing and wing["vw"] > 0
-                      else bs_price(spot, strike, years, iv, 0, k))
-        wing_value = _intrinsic(k, spot_close, strike)
-        points += wing_value - (round(wing_price, 4) + HALF_SPREAD)
-        charges += extra_fee + int(wing_value > 0)
-    pnl = points * 100 - charges * FEE
-    if not isfinite(pnl):
-        raise ValueError(f"Invalid SPY option prices for {day}")
-    return f"{pnl:.6f}", None
+        wing_entries[k] = (wing["vw"] if wing and wing["vw"] > 0
+                           else bs_price(spot, strike, years, iv, 0, k))
+    return price_fly(body, spot_close, premiums, wing_entries, stop_fills), None

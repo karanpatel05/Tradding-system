@@ -14,15 +14,15 @@ def test_cutoff_uses_previous_new_york_date():
     assert job.previous_date(datetime(2026, 11, 28, 6, tzinfo=timezone.utc)) == date(2026, 11, 27)
 
 
-def test_seed_holiday_catchup_and_retry_without_replacing_history(tmp_path, monkeypatch):
+def test_holiday_catchup_retries_and_preserves_published_history(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
-    legacy = tmp_path / "spy_iron_fly_research" / "derived" / report.PERIOD_CSV
-    legacy.parent.mkdir(parents=True)
-    with legacy.open("w", newline="") as f:
+    existing = report.daily_csv_path()
+    existing.parent.mkdir(parents=True)
+    with existing.open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(report.DAILY_FIELDS)
-        w.writerow(("2026-11-25", "1", *report.DAILY_SETTINGS, "1032.520000"))
-    original = legacy.read_bytes()
+        w.writerow(("2026-11-25", "1", *report.DAILY_SETTINGS, "1032.75", "0.00", "0.23", "1032.52"))
+    original = existing.read_bytes()
     friday = {"date": "2026-11-27", "open": "09:30", "close": "13:00"}
     monday = {"date": "2026-11-30", "open": "09:30", "close": "16:00"}
     def calendar(req):
@@ -36,13 +36,13 @@ def test_seed_holiday_catchup_and_retry_without_replacing_history(tmp_path, monk
             return None, "no_option_entry"
         if session == monday:
             raise RuntimeError("provider unavailable")
-        return "-293.250000", None
+        return {"gross_pnl_usd": "-293.02", "commissions_usd": "0.00", "fees_usd": "0.23",
+                "net_pnl_usd": "-293.250000"}, None
     monkeypatch.setattr(job, "price_session", price)
     with httpx.Client(base_url="https://calendar.test", transport=httpx.MockTransport(calendar)) as client:
         job.refresh(date(2026, 11, 26), client, None)
         active = report.daily_csv_path()
         assert active.read_bytes() == original and not priced
-        assert report.period_csv() == active
         job.refresh(date(2026, 11, 27), client, None)
         export = report.read_period()
         assert export["end"] == friday["date"] and export["summary"]["trades"] == 1
@@ -56,11 +56,13 @@ def test_seed_holiday_catchup_and_retry_without_replacing_history(tmp_path, monk
             job.refresh(date(2026, 11, 30), client, None)
         assert priced == [friday, friday, monday]
         assert active.read_bytes() == after_friday
-        assert legacy.read_bytes() == original
 
 
-def test_clean_system_works_without_imported_files(tmp_path, monkeypatch):
+def test_clean_system_backfills_independently_of_old_spread_report(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
+    legacy = tmp_path / "spy_iron_fly" / "daily_backtest.csv"
+    legacy.parent.mkdir()
+    legacy.write_text("old one-cent spread history")
     session = {"date": "2024-02-01", "open": "09:30", "close": "16:00"}
     monkeypatch.setattr(job, "price_session", lambda *_: (None, "no_option_entry"))
     with httpx.Client(base_url="https://calendar.test",
@@ -71,3 +73,4 @@ def test_clean_system_works_without_imported_files(tmp_path, monkeypatch):
     assert saved["summary"]["trades"] == 0 and saved["summary"]["win_rate_pct"] is None
     assert saved["performance"] == {"initial_equity": 5000, "ending_equity": 5000,
                                     "total_return_pct": 0, "max_drawdown_pct": 0, "ytd_year": 2024, "ytd_pnl": 0}
+    assert legacy.read_text() == "old one-cent spread history"

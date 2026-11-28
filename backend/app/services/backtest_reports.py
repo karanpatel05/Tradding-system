@@ -25,7 +25,7 @@ _XSP_REPORTS = {
 SPY_SOURCE = "Alpaca SPY SIP and eligible single-leg SPY 0DTE option trades"
 _CATALOG = {
     "xsp_iron_fly": _XSP_REPORTS,
-    "spy_iron_fly": {"alpaca-prints": ("Alpaca · SPY option prints", "spy_bt_alpaca/results_5m.json")},
+    "spy_iron_fly": {"alpaca-prints": ("Archive · SPY option prints with modeled spreads", "spy_bt_alpaca/results_5m.json")},
 }
 
 

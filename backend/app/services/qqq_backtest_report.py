@@ -8,20 +8,20 @@ import logging
 from pathlib import Path
 
 from app.config import get_settings
-from app.services.backtest_equity import BacktestEquity
+from app.services.alpaca_option_costs import COST_MODEL
+from app.services.backtest_equity import COST_FIELDS, BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
 
 KEY = "qqq_credit_spread"
-REPORT_ID = "first-hour-daily"
+REPORT_ID = "first-hour-alpaca-zero-spread"
 PERIOD_START = date(2024, 2, 1)
 INITIAL_EQUITY = 1_000
-FILENAME = "QQQ_first_hour_daily.csv"
+FILENAME = "QQQ_first_hour_zero_spread.csv"
 DAILY_FIELDS = ("date", "status", "side", "short_strike", "long_strike", "entry_credit",
-                "exit_debit", "exit_method", "net_pnl_usd", "reason")
+                "exit_debit", "exit_method", *COST_FIELDS, "reason")
 METHOD = ("One QQQ 0DTE $1 spread per trade. A green first hour sells a put spread and a red first hour "
           "sells a call spread. Entry uses the first paired option minute closes after 10:30 ET through "
-          "10:40 ET, with a $0.02 minimum credit. The model charges a $0.01 full spread per leg "
-          "($1 per spread at entry and $1 at exit) and zero commission. At 15:50 ET, or 12:50 ET on "
+          "10:40 ET, with a $0.02 minimum credit and zero modeled bid–ask spread. At 15:50 ET, or 12:50 ET on "
           "half days, it uses the latest paired closes from the preceding two minutes. If those prices "
           "are missing or inconsistent, it estimates intrinsic value using a QQQ close up to 15 minutes old.")
 
@@ -29,7 +29,7 @@ logger = logging.getLogger("trading.backtest_reports")
 
 
 def daily_csv_path() -> Path:
-    return Path(get_settings().history_cache_dir) / KEY / "daily_backtest.csv"
+    return Path(get_settings().history_cache_dir) / KEY / "daily_alpaca_zero_spread.csv"
 
 
 def _amount(row: dict, key: str) -> Decimal:
@@ -67,21 +67,19 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
                         or not Decimal("0.02") <= credit < 1):
                     raise ValueError("Invalid QQQ spread entry")
             if status in excluded:
-                if row["net_pnl_usd"] or row["exit_method"] or row["exit_debit"] or not row["reason"]:
+                if any(row[k] for k in COST_FIELDS) or row["exit_method"] or row["exit_debit"] or not row["reason"]:
                     raise ValueError("Unexpected result or missing reason for excluded session")
                 excluded[status].append(row["date"])
                 continue
             if status != "traded":
                 raise ValueError("Unknown QQQ backtest status")
             debit = _amount(row, "exit_debit")
-            pnl = _amount(row, "net_pnl_usd")
-            if (row["exit_method"] not in {"bar", "intrinsic"} or not Decimal("0.01") <= debit <= Decimal("1.01")
-                    or pnl != (credit - debit) * 100):
+            if row["exit_method"] not in {"bar", "intrinsic"} or not 0 <= debit <= 1:
                 raise ValueError("Inconsistent QQQ trade")
+            pnl = equity.add_trade(day, row, expected_gross=(credit - debit) * 100)
             intrinsic_exits += int(row["exit_method"] == "intrinsic")
             sessions.append({"date": row["date"], "pnl": float(pnl)})
             wins += int(pnl > 0)
-            equity.add(day, pnl)
     if last is None:
         raise ValueError("Empty QQQ export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last - PERIOD_START).days + 1))
@@ -89,12 +87,13 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
     excluded["missing"].sort()
     count = len(sessions)
     return {
-        "id": REPORT_ID, "kind": "daily-backtest", "label": "QQQ · Daily backtest ($0.01 full spread)",
+        "id": REPORT_ID, "kind": "daily-backtest", "label": "QQQ · Daily backtest (zero spread)",
         "start": PERIOD_START.isoformat(), "end": last.isoformat(), "method": METHOD,
         "sessions": sessions, "missing_dates": excluded["missing"], "skipped_dates": excluded["skipped"],
         "unresolved_dates": excluded["unresolved"], "intrinsic_exits": intrinsic_exits,
         "summary": {"trades": count, "wins": wins, "win_rate_pct": round(100 * wins / count, 2) if count else None,
-                    "total_pnl": float(equity.net_pnl), "max_drawdown": float(equity.max_drawdown)},
+                    "total_pnl": float(round(equity.net_pnl, 2)), "max_drawdown": float(round(equity.max_drawdown, 2))},
+        "costs": equity.costs(), "cost_model": COST_MODEL,
         "performance": equity.performance(last, unresolved_dates=excluded["unresolved"]),
         "downloads": [{"filename": FILENAME, "label": "Download daily results (CSV)",
                        "url": f"/api/strategies/{KEY}/backtest/reports/{REPORT_ID}/files/{FILENAME}"}],
