@@ -8,11 +8,13 @@ import logging
 from pathlib import Path
 
 from app.config import get_settings
+from app.services.backtest_equity import BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
 
 KEY = "qqq_credit_spread"
 REPORT_ID = "first-hour-daily"
 PERIOD_START = date(2024, 2, 1)
+INITIAL_EQUITY = 1_000
 FILENAME = "QQQ_first_hour_daily.csv"
 DAILY_FIELDS = ("date", "status", "side", "short_strike", "long_strike", "entry_credit",
                 "exit_debit", "exit_method", "net_pnl_usd", "reason")
@@ -43,7 +45,7 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
     observed = set()
     sessions = []
     excluded = {"skipped": [], "missing": [], "unresolved": []}
-    net = peak = drawdown = Decimal(0)
+    equity = BacktestEquity(INITIAL_EQUITY)
     wins = intrinsic_exits = 0
     with path.open(newline="", encoding="utf-8") as data:
         reader = csv.DictReader(data)
@@ -79,9 +81,7 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
             intrinsic_exits += int(row["exit_method"] == "intrinsic")
             sessions.append({"date": row["date"], "pnl": float(pnl)})
             wins += int(pnl > 0)
-            net += pnl
-            peak = max(peak, net)
-            drawdown = min(drawdown, net - peak)
+            equity.add(pnl)
     if last is None:
         raise ValueError("Empty QQQ export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last - PERIOD_START).days + 1))
@@ -94,7 +94,8 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
         "sessions": sessions, "missing_dates": excluded["missing"], "skipped_dates": excluded["skipped"],
         "unresolved_dates": excluded["unresolved"], "intrinsic_exits": intrinsic_exits,
         "summary": {"trades": count, "wins": wins, "win_rate_pct": round(100 * wins / count, 2) if count else None,
-                    "total_pnl": float(net), "max_drawdown": float(drawdown)},
+                    "total_pnl": float(equity.net_pnl), "max_drawdown": float(equity.max_drawdown)},
+        "performance": equity.performance(unresolved=bool(excluded["unresolved"])),
         "downloads": [{"filename": FILENAME, "label": "Download daily results (CSV)",
                        "url": f"/api/strategies/{KEY}/backtest/reports/{REPORT_ID}/files/{FILENAME}"}],
     }

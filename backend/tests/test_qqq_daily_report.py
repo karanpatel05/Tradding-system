@@ -36,6 +36,8 @@ def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
     detail = api.get(f"{reports}/{report.REPORT_ID}").json()
     assert detail["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50,
                                  "total_pnl": 28, "max_drawdown": -10}
+    assert detail["performance"] == {"initial_equity": 1000, "ending_equity": None,
+                                     "total_return_pct": None, "max_drawdown_pct": None}
     assert [r["pnl"] for r in detail["sessions"]] == [-10, 38]
     assert detail["intrinsic_exits"] == 1
     for field, day in [("unresolved_dates", "05"), ("skipped_dates", "06"), ("missing_dates", "07")]:
@@ -86,3 +88,5 @@ def test_catchup_retries_and_preserves_entered_trades(tmp_path, monkeypatch):
         job.refresh(date(2026, 11, 30), client, None)
         assert calls == [friday, friday, friday, monday, monday]
         assert report.read()["skipped_dates"] == [monday["date"]]
+        assert report.read()["performance"] == {"initial_equity": 1000, "ending_equity": 990,
+                                                "total_return_pct": -1, "max_drawdown_pct": -1}

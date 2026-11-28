@@ -206,7 +206,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   `backend/app/config.py` (grace, re-price cadence, close times, sizing).
 - Open **Strategies → QQQ First-Hour Credit Spread → Backtest results** for the daily
   replay from February 1, 2024. It prices one spread with historical Alpaca minute bars,
-  a $0.01 full bid–ask spread per leg and zero commission. The CSV identifies modeled
+  a $0.01 full bid–ask spread per leg and zero commission. The equity curve starts at
+  $1,000 and adds each trade's net P&L. The CSV identifies modeled
   intrinsic exits, rule skips, missing entry data and unresolved exits.
 - The trading system writes `backend/data_cache/qqq_credit_spread/daily_backtest.csv`
   through the previous New York trading day. From `backend/`, run
@@ -230,6 +231,9 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   `GET /api/strategies/spy_iron_fly/sessions` returns its sessions and halt state.
   The authenticated `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
 - The default SPY backtest uses a $0.01 full spread and values remaining legs at expiration.
+  The daily report tracks one iron fly per trade against $5,000 in starting equity.
+  Both daily reports calculate total return against starting equity and percentage
+  drawdown from the highest account equity reached before each decline.
   The trading system fetches historical Alpaca bars through the previous New York trading day
   and publishes `backend/data_cache/spy_iron_fly/daily_backtest.csv`. To refresh manually,
   run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.

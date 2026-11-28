@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../../api.js";
-import { signedUsd, tone } from "../strategyUi.jsx";
+import { signedUsd, tone, usd } from "../strategyUi.jsx";
 import { PerformanceCurve } from "./ReplayReport.jsx";
 import "./researchReport.css";
 
@@ -21,6 +21,8 @@ const signedMoney = new Intl.NumberFormat("en-US", {
 });
 const sessionDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const displayDate = (date) => sessionDate.format(new Date(date + "T12:00:00Z"));
+const signedPercent = (value) => value == null ? "—"
+  : `${value < 0 ? "−" : value > 0 ? "+" : ""}${Math.abs(value).toFixed(2)}%`;
 
 function ResearchFiles({ files, title }) {
   if (!files.length) return null;
@@ -47,7 +49,7 @@ function SessionDates({ dates, description }) {
 }
 
 export function DailyBacktestReport({ report }) {
-  const { summary, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
+  const { summary, performance, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
     unresolved_dates: unresolvedDates = [], intrinsic_exits: intrinsicExits = 0 } = report;
   const partial = unresolvedDates.length > 0;
   const curve = useMemo(() => {
@@ -70,12 +72,21 @@ export function DailyBacktestReport({ report }) {
         Fills use a $0.01 full bid–ask spread ($0.005 per side) and a $0.035 fee per contract.
         Open legs are valued at intrinsic value at expiration.
       </p> : <p className="research-method">{report.method}</p>}
-      <dl className="replay-metrics">
+      <dl className={performance ? "replay-metrics account-metrics" : "replay-metrics"}>
+        {performance && <>
+          <div><dt>Initial equity</dt><dd>{usd(performance.initial_equity)}</dd></div>
+          <div><dt>Ending equity</dt><dd>{usd(performance.ending_equity)}</dd></div>
+          <div><dt>Total return</dt><dd className={tone(performance.total_return_pct)}>{signedPercent(performance.total_return_pct)}</dd></div>
+          <div><dt>Max drawdown (%)</dt><dd className={tone(performance.max_drawdown_pct)}>{signedPercent(performance.max_drawdown_pct)}</dd></div>
+        </>}
         <div><dt>{partial ? "Net P&L on closed trades" : "Net P&L"}</dt><dd className={tone(summary.total_pnl)}>{signedUsd(summary.total_pnl)}</dd></div>
         <div><dt>{partial ? "Win rate on closed trades" : "Win rate"}</dt><dd>{summary.win_rate_pct == null ? "—" : `${summary.win_rate_pct.toFixed(2)}%`}</dd></div>
-        <div><dt>Max drawdown</dt><dd className={tone(partial ? null : summary.max_drawdown)}>{signedUsd(partial ? null : summary.max_drawdown)}</dd></div>
         <div><dt>Winning trades</dt><dd>{summary.wins} <small>of {summary.trades}</small></dd></div>
+        <div><dt>{performance ? "Max drawdown ($)" : "Max drawdown"}</dt><dd className={tone(partial ? null : summary.max_drawdown)}>{signedUsd(partial ? null : summary.max_drawdown)}</dd></div>
       </dl>
+      {performance && <p className="research-method">
+        Equity tracks one spread per trade at a fixed size. Percentage drawdown uses the prior equity peak.
+      </p>}
       {report.kind === "research-period" && missingDates.length > 0 && (
         <p className="research-method">
           {missingDates.length} {missingDates.length === 1 ? "session lacked" : "sessions lacked"} entry data
@@ -90,8 +101,8 @@ export function DailyBacktestReport({ report }) {
           {intrinsicExits} {intrinsicExits === 1 ? "spread used a modeled intrinsic-value exit" : "spreads used modeled intrinsic-value exits"}.
         </p>}
       </>}
-      {partial ? <p className="sd-outcome warn">Unresolved exits leave full-period P&amp;L and drawdown unknown.</p>
-        : <PerformanceCurve rows={curve} />}
+      {partial ? <p className="sd-outcome warn">Unresolved exits leave ending equity, total return and drawdown unknown.</p>
+        : <PerformanceCurve rows={curve} initialEquity={performance?.initial_equity} />}
       <ResearchFiles files={report.downloads} title="Daily results" />
     </div>
   );

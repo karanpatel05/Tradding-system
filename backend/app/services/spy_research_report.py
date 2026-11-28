@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from app.config import get_settings
+from app.services.backtest_equity import BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
 
 KEY = "spy_iron_fly"
@@ -17,6 +18,7 @@ REPORT_ID = "research-iron-fly"
 LABEL = "Research · SPY 0DTE iron fly"
 PERIOD_ID = "research-february-one-cent"
 PERIOD_START = date(2024, 2, 1)
+INITIAL_EQUITY = 5_000
 PERIOD_CSV = "W10_stop150_full_spread_0.01_from_2024-02-01.csv"
 DAILY_FIELDS = ("date", "contracts", "wing_width", "stop_multiple", "full_bid_ask_spread",
                 "half_spread_per_fill", "fee_per_contract", "net_pnl_usd")
@@ -119,7 +121,7 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
     gaps = set()
     last_day = PERIOD_START - timedelta(days=1)
     wins = 0
-    net = peak = drawdown = Decimal(0)
+    equity = BacktestEquity(INITIAL_EQUITY)
     expected = tuple(map(Decimal, DAILY_SETTINGS))
     with path.open(newline="", encoding="utf-8") as data:
         for row in csv.DictReader(data):
@@ -140,16 +142,14 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
                 raise ValueError("Invalid trade in the SPY daily export")
             sessions.append({"date": day.isoformat(), "pnl": float(pnl)})
             wins += int(pnl > 0)
-            net += pnl
-            peak = max(peak, net)
-            drawdown = min(drawdown, net - peak)
+            equity.add(pnl)
     if not observed:
         raise ValueError("Empty research export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last_day - PERIOD_START).days + 1))
     gaps.update(day for day in days if calendar.is_trading_day(day) and day not in observed)
     summary = {
         "trades": len(sessions), "wins": wins, "win_rate_pct": round(100 * wins / len(sessions), 2) if sessions else None,
-        "total_pnl": float(round(net, 2)), "max_drawdown": float(round(drawdown, 2)),
+        "total_pnl": float(round(equity.net_pnl, 2)), "max_drawdown": float(round(equity.max_drawdown, 2)),
     }
     download = {
         "filename": PERIOD_CSV, "label": "Download daily results (CSV)",
@@ -158,7 +158,7 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
     return {
         "id": PERIOD_ID, "kind": "research-period", "label": "SPY · Daily backtest ($0.01 full spread)",
         "start": PERIOD_START.isoformat(), "end": last_day.isoformat(), "missing_dates": sorted(d.isoformat() for d in gaps),
-        "summary": summary, "sessions": sessions, "downloads": [download],
+        "summary": summary, "performance": equity.performance(), "sessions": sessions, "downloads": [download],
     }
 
 
