@@ -329,6 +329,8 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
     })()}
     </div>
     <div className="cx-foot"><span>{selected.session} · ET</span><button title="Restore latest candles and fit price scale" onClick={resetView}>Reset view</button>
+      <button className="cx-touch-scroll" aria-label="Scroll back" disabled={offset>=total-length} onClick={()=>scroll(1)}>‹</button>
+      <button className="cx-touch-scroll" aria-label="Scroll forward" disabled={offset<=minOffset} onClick={()=>scroll(-1)}>›</button>
       <button aria-label="Zoom out" title="Zoom out" disabled={length>=Math.min(400,total)} onClick={()=>zoom(1.25,.5)}>−</button>
       <button aria-label="Zoom in" title="Zoom in" disabled={length<=Math.min(10,total)} onClick={()=>zoom(.8,.5)}>+</button></div></>;
 }

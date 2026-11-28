@@ -422,9 +422,13 @@
 .cx-ico {display:inline-block;vertical-align:-3px;flex-shrink:0}
 .cx-tool-btn {display:inline-flex;align-items:center;gap:5px}
 
-/* Touch screens have no hover: keep navigation and scale controls visible and tappable. */
+.cx-foot .cx-touch-scroll {display:none}
+/* Put touch navigation below the time axis so the volume bars stay unobstructed. */
 @media (hover:none) {
-  .cx-nav {opacity:1;pointer-events:auto}
+  .cx-nav {display:none}
+  .cx-foot {flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}
+  .cx-foot>* {flex:none}
+  .cx-foot .cx-touch-scroll {display:inline-block}
   .cx-scale-modes {opacity:1}
-  .cx-nav button,.cx-foot button {min-width:36px;min-height:32px!important}
+  .cx-foot button {min-width:36px;min-height:32px!important}
 }
