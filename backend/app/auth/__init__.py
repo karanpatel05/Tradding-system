@@ -1,1 +1,1 @@
-"""Authentication package: IBKR Gateway connection state and the app gate."""
+"""Broker connection status and credential management."""

@@ -1,7 +1,6 @@
 """Session history and operator halt controls for the two independent iron-fly books."""
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from app.auth.gate import require_auth
 from app.services.journal import log_event
 from app.strategies.registry import get_strategy
 from app.strategies.xsp_iron_fly import store
@@ -14,7 +13,7 @@ def fly_routes(key: str) -> APIRouter:
     async def sessions() -> dict:
         return await get_strategy(key).status_view()
 
-    @routes.post("/clear-halt", name=f"{key}_clear_halt", dependencies=[Depends(require_auth)])
+    @routes.post("/clear-halt", name=f"{key}_clear_halt")
     async def clear_halt() -> dict:
         cleared = await store.clear_halt(key=key)
         if cleared:

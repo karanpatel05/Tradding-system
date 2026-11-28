@@ -10,10 +10,10 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app.auth.gate import require_auth
 from app.auth.routes import router as auth_router
 from app.config import get_settings
 from app.db import init_db
@@ -123,6 +123,19 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def check_browser_origin(request: Request, call_next):
+    # Browsers can submit a cross-origin form without a CORS preflight. Check its
+    # origin before a bodyless POST can reach a trading control.
+    origin = request.headers.get("origin")
+    if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # Caddy terminates TLS and forwards the public Host and scheme.
+        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+        if origin != f"{scheme}://{request.url.netloc}" and origin not in settings.cors_origin_list:
+            return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
+    return await call_next(request)
+
+
 app.include_router(auth_router)
 app.include_router(builder_router)
 app.include_router(dashboard_router)
@@ -144,12 +157,6 @@ async def health() -> dict:
         "broker": "alpaca-paper",
         "live_orders_enabled": settings.enable_live_orders,
     }
-
-
-@app.get("/api/me", tags=["system"], dependencies=[Depends(require_auth)])
-async def me() -> dict:
-    """Gated probe — verifies the auth gate works end to end."""
-    return {"authenticated": True}
 
 
 # Serve the built React app same-origin in the packaged desktop build (no-op in dev).

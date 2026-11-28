@@ -1,18 +1,12 @@
-"""Dashboard routes: market status/overview, positions, and the kill switch.
-
-Market status is intentionally **ungated** (it's just a clock) so the login
-screen can show the open/closed indicator. Everything that touches the account
-or the engine requires auth.
-"""
+"""Market data, Alpaca paper account views, and the emergency stop."""
 
 from __future__ import annotations
 
 import logging
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 
-from app.auth.gate import require_auth
 from app.services.chart_data import ChartDataError, get_bars, get_quotes, preview_bars, saved_minutes
 from app.engine.execution import flatten_all
 from app.engine.manager import engine_manager
@@ -34,7 +28,7 @@ async def market_status() -> dict:
 
 @router.get("/market/overview")
 async def market_overview() -> dict:
-    """Ungated public market data (index ETF quotes). Account routes stay gated."""
+    """Return index ETF quotes."""
     return await get_market_overview()
 
 
@@ -74,7 +68,7 @@ async def market_minutes(symbol: str, day: date | None = None) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/positions", dependencies=[Depends(require_auth)])
+@router.get("/positions")
 async def positions() -> dict:
     """Alpaca paper positions (shared account). Degrades gracefully."""
     if not alpaca_ready_cached():
@@ -96,7 +90,7 @@ async def positions() -> dict:
     return {"positions": out, "note": None}
 
 
-@router.get("/account", dependencies=[Depends(require_auth)])
+@router.get("/account")
 async def account() -> dict:
     """Alpaca paper account summary (shared account). Degrades gracefully."""
     if not alpaca_ready_cached():
@@ -108,7 +102,7 @@ async def account() -> dict:
         return {"account": {}, "note": "Account feed temporarily unavailable."}
 
 
-@router.post("/kill", dependencies=[Depends(require_auth)])
+@router.post("/kill")
 async def kill_switch() -> dict:
     """Immediately cancel all strategy workers and flatten all positions.
 

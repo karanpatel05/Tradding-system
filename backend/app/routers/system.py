@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.auth.gate import require_auth
 from app.auth.routes import _ENV_PATH, _upsert_env
 from app.broker.status import is_ready_cached, probe
 from app.config import get_settings
@@ -19,7 +18,7 @@ logger = logging.getLogger("trading.system")
 router = APIRouter(prefix="/api/system", tags=["system"])
 
 
-@router.post("/resume", dependencies=[Depends(require_auth)])
+@router.post("/resume")
 async def resume() -> dict:
     await clear_safe_mode()
     try:
@@ -45,13 +44,13 @@ class LiveOrdersBody(BaseModel):
     enabled: bool
 
 
-@router.put("/live-orders", dependencies=[Depends(require_auth)])
+@router.put("/live-orders")
 async def set_live_orders(body: LiveOrdersBody) -> dict:
     """Flip the ENABLE_LIVE_ORDERS master gate at runtime.
 
     Persist to backend/.env FIRST: if the write fails, the in-memory gate must
-    not disagree with what survives a restart. The type-LIVE confirmation is
-    frontend-only; this endpoint takes a plain boolean (auth-gated).
+    not disagree with what survives a restart. The UI asks the operator to
+    type LIVE before submitting the change.
 
     Refused (409) while any trade is open, in either direction: a trade opened simulated
     was never sent to Alpaca (flipping ON would send real closes for it), and one sent to

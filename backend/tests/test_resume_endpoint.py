@@ -67,15 +67,20 @@ async def _reason():
 async def test_resume_trips_safe_mode_when_recovery_raises(monkeypatch):
     """/resume clears safe mode then re-runs recovery; if recovery raises, the system must
     not be left armed with safe mode off."""
+    import httpx
     from app.db.base import init_db
     from app.engine.safe_mode import clear_safe_mode, is_safe_mode
+    from app.main import app
     from app.routers import system as sys_mod
 
     await init_db()
     monkeypatch.setattr(sys_mod, "run_recovery", _boom)
     monkeypatch.setattr(sys_mod, "probe", _ok_probe)
     try:
-        res = await sys_mod.resume()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/system/resume")
+        assert response.status_code == 200
+        res = response.json()
         assert await is_safe_mode() is True
         assert res["safe_mode"] is True and res["conn_state"] == "safe_mode"
         assert (await _reason()).startswith("recovery failed on resume: RuntimeError")

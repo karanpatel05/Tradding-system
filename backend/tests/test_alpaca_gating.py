@@ -13,7 +13,6 @@ from app.services import alpaca_status as svc
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     s = get_settings()
-    monkeypatch.setattr(s, "app_auth_token", "tok")
     monkeypatch.setattr(s, "apca_api_key_id", "PKTEST")
     monkeypatch.setattr(s, "apca_api_secret_key", "sec")
     # Tastytrade probe is NOT ok — must not matter any more.
@@ -33,7 +32,7 @@ def test_account_endpoint_uses_alpaca_readiness(monkeypatch):
     async def fake_balances():
         return {"net_liquidation": 123.0}
     monkeypatch.setattr(dashboard, "get_account_summary", fake_balances)
-    r = _client().get("/api/account", headers={"X-App-Token": "tok"})
+    r = _client().get("/api/account")
     assert r.status_code == 200
     assert r.json() == {"account": {"net_liquidation": 123.0}, "note": None}
 
@@ -44,13 +43,13 @@ def test_account_endpoint_when_alpaca_down(monkeypatch):
     async def boom():
         raise AssertionError("must not fetch when Alpaca is not ready")
     monkeypatch.setattr(dashboard, "get_account_summary", boom)
-    r = _client().get("/api/account", headers={"X-App-Token": "tok"})
+    r = _client().get("/api/account")
     assert r.json() == {"account": {}, "note": "Alpaca not connected."}
 
 
 def test_positions_endpoint_when_alpaca_down():
     svc._cache.update(at=1.0, value=None)
-    r = _client().get("/api/positions", headers={"X-App-Token": "tok"})
+    r = _client().get("/api/positions")
     assert r.json() == {"positions": [], "note": "Alpaca not connected."}
 
 

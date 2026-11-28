@@ -1,23 +1,24 @@
-"""Public market-data reads stay open (the gate's policy: the app token guards the
-dangerous mutating routes; reads land without a login). Gating them made every
-browser or phone without the token fall back to the Chart screen's sample candles.
-Account data stays gated."""
-from app.auth.gate import require_auth
-from app.routers.dashboard import router
+"""Chart and dashboard requests can read market data without signing in."""
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.routers import dashboard
 
 
-def _gated(path: str) -> bool:
-    route = next(r for r in router.routes if getattr(r, "path", None) == path)
-    return any(d.call is require_auth for d in route.dependant.dependencies)
-
-
-def test_market_data_reads_are_open():
-    for path in ("/api/market/status", "/api/market/overview",
-                 "/api/market/bars", "/api/market/bars/preview", "/api/market/quotes",
-                 "/api/market/minutes"):
-        assert not _gated(path), path
-
-
-def test_account_data_and_kill_stay_gated():
-    for path in ("/api/account", "/api/positions", "/api/kill"):
-        assert _gated(path), path
+@pytest.mark.parametrize(("path", "provider"), [
+    ("status", "get_market_status"),
+    ("overview", "get_market_overview"),
+    ("bars?symbol=SPY", "get_bars"),
+    ("bars/preview?symbol=SPY", "preview_bars"),
+    ("quotes?symbols=SPY", "get_quotes"),
+    ("minutes?symbol=SPY", "saved_minutes"),
+])
+def test_market_data_reads_are_open(path, provider):
+    data = {"symbol": "SPY"}
+    with patch.object(dashboard, provider, autospec=True, return_value=data):
+        response = TestClient(app).get(f"/api/market/{path}")
+    assert response.status_code == 200
+    assert response.json() == data

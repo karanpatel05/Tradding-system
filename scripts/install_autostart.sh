@@ -12,9 +12,8 @@
 #   RUN_WEB_HOST=0.0.0.0 ./scripts/install_autostart.sh   # also reachable on the LAN
 #   ./scripts/uninstall_autostart.sh                 # stop + remove it
 #
-# LAN mode has no TLS and read routes have no login: anyone on your Wi-Fi can view the
-# dashboard; order/kill/activate actions still need APP_AUTH_TOKEN. Never port-forward
-# it to the internet (use the Docker stack's Caddy TLS + Basic Auth for that).
+# LAN mode uses plain HTTP. Anyone who can reach it can view account data and operate
+# the trading controls. Use the Docker stack's Caddy TLS + Basic Auth for remote access.
 #
 # Order routing is not set here: ENABLE_LIVE_ORDERS comes only from backend/.env
 # (default true = Alpaca PAPER, and only with paper keys + the paper host). An env var in

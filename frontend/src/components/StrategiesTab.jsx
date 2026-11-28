@@ -171,7 +171,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
     } catch (e) {
       setActionMsg({
         ok: false,
-        text: e.status === 401 ? "Starting or pausing needs the app access token (Connections)" : `Could not ${s.running ? "pause" : "start"} ${s.name}: ${e.message}`,
+        text: `Could not ${s.running ? "pause" : "start"} ${s.name}: ${e.message}`,
       });
     } finally {
       setBusy(false);

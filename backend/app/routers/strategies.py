@@ -11,11 +11,10 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.auth.gate import require_auth
 from app.auth.manager import session_manager
 from app.config import get_settings
 from app.db.base import session_scope
@@ -25,9 +24,6 @@ from app.services import backtest_reports, backtest_store
 from app.services.journal import log_event
 from app.strategies.registry import get_strategy, list_strategies
 
-# Read-only views (list, detail, backtest, selection-history) are open so the
-# Strategies tab works before connecting a broker (the app lands on the Dashboard
-# without a login gate). Only deploying a strategy (activate) requires auth.
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 logger = logging.getLogger("trading.strategies")
 
@@ -397,7 +393,7 @@ class AllocationBody(BaseModel):
     amount: float = Field(..., ge=0, description="Dollar capital allocated to this strategy")
 
 
-@router.put("/{key}/allocation", dependencies=[Depends(require_auth)])
+@router.put("/{key}/allocation")
 async def set_allocation(key: str, body: AllocationBody) -> dict:
     _require_in_app(key)  # rejected for Coming-Soon strategies
     async with session_scope() as session:
@@ -412,7 +408,7 @@ class DirectionBody(BaseModel):
     direction: str = Field(..., description="Trade-direction mode: long | short | both")
 
 
-@router.put("/{key}/direction", dependencies=[Depends(require_auth)])
+@router.put("/{key}/direction")
 async def set_direction(key: str, body: DirectionBody) -> dict:
     """Set which sides may OPEN new positions (long / short / both). Live-editable:
     the worker re-reads it each cycle. Changing it only gates NEW entries — open
@@ -475,7 +471,7 @@ async def risk(key: str) -> dict:
     return snap
 
 
-@router.post("/{key}/activate", dependencies=[Depends(require_auth)])
+@router.post("/{key}/activate")
 async def activate(key: str) -> dict:
     strat = _require_ready(key)  # rejected for Coming-Soon strategies
     if (reason := strat.activation_block_reason()):
@@ -707,7 +703,7 @@ async def selection_history(
     return await strat.selection_history(universe, start=start, end=end, capital=capital)
 
 
-@router.post("/{key}/stop", dependencies=[Depends(require_auth)])
+@router.post("/{key}/stop")
 async def stop(key: str) -> dict:
     strat = get_strategy(key)
     if strat is None:

@@ -1,0 +1,32 @@
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.routers import xsp_fly
+
+
+@pytest.mark.parametrize(("headers", "expected_status"), [
+    ({"Origin": "http://127.0.0.1:8000"}, 200),
+    ({"Origin": "http://localhost:5173"}, 200),
+    ({"Host": "trading.example.test", "Origin": "https://trading.example.test",
+      "X-Forwarded-Host": "trading.example.test", "X-Forwarded-Proto": "https"}, 200),
+    ({"Origin": "https://unrelated.example.test"}, 403),
+    ({"Origin": "null"}, 403),
+])
+def test_clear_halt_checks_browser_origin_before_acting(monkeypatch, headers, expected_status):
+    clear_halt = AsyncMock(return_value=True)
+    log_event = AsyncMock()
+    monkeypatch.setattr(xsp_fly.store, "clear_halt", clear_halt)
+    monkeypatch.setattr(xsp_fly, "log_event", log_event)
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    response = client.post("/api/strategies/spy_iron_fly/clear-halt", headers=headers)
+    assert response.status_code == expected_status
+    if expected_status == 403:
+        clear_halt.assert_not_awaited()
+        log_event.assert_not_awaited()
+    else:
+        assert response.json() == {"cleared": True}
+        clear_halt.assert_awaited_once_with(key="spy_iron_fly")
+        log_event.assert_awaited_once()

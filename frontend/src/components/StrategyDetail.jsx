@@ -87,14 +87,14 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     };
   }, [ready, keyName, view]);
 
-  const act = async (fn, verb) => {
+  const act = async (fn) => {
     setMsg(null);
     setBusy(true);
     try {
       await fn();
       await load();
     } catch (err) {
-      setMsg(err.status === 401 ? `${verb} needs the app access token (Connections)` : err.message);
+      setMsg(err.message);
     } finally {
       setBusy(false);
       setConfirming(false);
@@ -148,7 +148,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 confirming={confirming}
                 onAsk={() => setConfirming(true)}
                 onCancel={() => setConfirming(false)}
-                onConfirm={() => act(() => (s.running ? api.stop(keyName) : api.activate(keyName)), s.running ? "Pausing" : "Starting")}
+                onConfirm={() => act(() => (s.running ? api.stop(keyName) : api.activate(keyName)))}
               />
             )}
           </div>
@@ -276,7 +276,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                     value={alloc}
                     onChange={(e) => setAlloc(e.target.value)}
                   />
-                  <button className="btn" disabled={busy || alloc === ""} onClick={() => act(() => api.allocate(keyName, Number(alloc)), "Setting allocation")}>
+                  <button className="btn" disabled={busy || alloc === ""} onClick={() => act(() => api.allocate(keyName, Number(alloc)))}>
                     Set allocation
                   </button>
                 </div>

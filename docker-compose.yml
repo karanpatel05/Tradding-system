@@ -10,7 +10,7 @@
 #                   SITE_ADDRESS, BASIC_AUTH_USER, BASIC_AUTH_HASH, APP_SECRET_KEY,
 #                   POSTGRES_PASSWORD (optional, defaults to 'trading')
 #   ./backend/.env  app settings (APCA_* Alpaca keys, TT_* Tastytrade creds,
-#                   APP_AUTH_TOKEN, ENABLE_LIVE_ORDERS, ...), mounted into the backend
+#                   ENABLE_LIVE_ORDERS, ...), mounted into the backend
 #                   container read-write so changes saved from the API tab persist.
 #
 # Usage:

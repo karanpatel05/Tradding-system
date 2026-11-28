@@ -13,7 +13,6 @@ import asyncio
 
 from fastapi.testclient import TestClient
 
-from app.auth.gate import require_auth
 from app.main import app
 from app.strategies.ema_crossover.signals import direction_gates
 
@@ -121,10 +120,6 @@ def _test_endpoints() -> None:
 
 
 def _run() -> None:
-    # Bypass the caller-auth gate for this module-runner's endpoint checks. Set here
-    # (not at import) so importing the module under pytest doesn't leak the override
-    # into the shared app singleton and disable auth for the whole session.
-    app.dependency_overrides[require_auth] = lambda: None
     _test_direction_gates()
     _test_migration()
     _test_endpoints()

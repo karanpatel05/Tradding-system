@@ -5,7 +5,6 @@ from datetime import date
 from fastapi.testclient import TestClient
 import pytest
 
-from app.config import get_settings
 from app.db.base import init_db, session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -15,8 +14,7 @@ from app.strategies.xsp_iron_fly import store
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(get_settings(), "app_auth_token", "test-key")
+def client():
     asyncio.run(init_db())
     asyncio.run(seed_strategy_state())
     return TestClient(app)
@@ -28,11 +26,11 @@ def test_new_spy_book_and_readable_xsp_archive(client):
     assert not rows["spy_iron_fly"]["archived"]
     assert rows["xsp_iron_fly"]["archived"]
     assert rows["xsp_iron_fly"]["universe"] == ["XSP"]
-    h = {"X-App-Token": "test-key"}
     root = "/api/strategies/xsp_iron_fly"
-    assert client.post(root + "/activate", headers=h).status_code == 409
-    assert client.put(root + "/allocation", json={"amount": 10}, headers=h).status_code == 409
-    assert client.post(root + "/stop", headers=h).status_code == 409
+    assert client.post(root + "/activate").status_code == 409
+    assert client.put(root + "/allocation", json={"amount": 10}).status_code == 409
+    assert client.put(root + "/direction", json={"direction": "long"}).status_code == 409
+    assert client.post(root + "/stop").status_code == 409
     assert client.get(root + "/sessions").status_code == 200
     assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 200
     spy = get_strategy("spy_iron_fly").build_runner()
@@ -66,6 +64,5 @@ def test_halts_are_independent(client):
     asyncio.run(store.set_halt("legacy halt", key="xsp_iron_fly"))
     asyncio.run(store.set_halt("SPY risk", key="spy_iron_fly"))
     url = "/api/strategies/spy_iron_fly/clear-halt"
-    assert client.post(url).status_code == 401
-    assert client.post(url, headers={"X-App-Token": "test-key"}).json()["cleared"]
+    assert client.post(url).json()["cleared"]
     assert asyncio.run(store.halt_reason(key="xsp_iron_fly")) == "legacy halt"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, getAppToken, setAppToken } from "../api.js";
+import { api } from "../api.js";
 
 // Broker tab: Alpaca paper is the broker (orders, account); Tastytrade is market data
 // only. Shows probe-verified connection state, read-only Tastytrade and Alpaca API status
@@ -66,15 +66,6 @@ export default function ApiTab({ onChange }) {
     }, 30000);
     return () => clearInterval(id);
   }, []);
-
-  // --- App access token (gates the dangerous mutating actions) ---
-  const [appToken, setAppTokenInput] = useState(getAppToken());
-  const [tokenMsg, setTokenMsg] = useState(null);
-  const hasToken = !!getAppToken();
-  const saveAppToken = () => {
-    setAppToken(appToken.trim());
-    setTokenMsg(appToken.trim() ? "Saved on this device." : "Cleared.");
-  };
 
   // --- Order routing (ENABLE_LIVE_ORDERS master gate) ---
   const [health, setHealth] = useState(null);
@@ -296,39 +287,6 @@ export default function ApiTab({ onChange }) {
           >
             {alpacaChecking ? "Checking…" : "Test connection"}
           </button>
-        </section>
-
-        <section className="card">
-          <div className="card-head">
-            <h2>App Access Token</h2>
-            <span className={`mode-badge ${hasToken ? "live" : "warn"}`}>
-              {hasToken ? "Set" : "Not set"}
-            </span>
-          </div>
-          <p className="muted small">
-            Gates the dangerous actions — sending orders to Alpaca paper, the
-            kill switch, activating a strategy, and resuming from SAFE MODE.
-            Must match <code>APP_AUTH_TOKEN</code> in <code>backend/.env</code>.
-            Stored only in this browser; until it's set (matching the server)
-            those actions return 401.
-          </p>
-          <div className="row gap center" style={{ marginTop: 10 }}>
-            <input
-              className="input"
-              type="password"
-              placeholder={hasToken ? "App token (saved)" : "App token"}
-              value={appToken}
-              onChange={(e) => setAppTokenInput(e.target.value)}
-            />
-            <button className="btn primary" onClick={saveAppToken}>
-              Save
-            </button>
-          </div>
-          {tokenMsg && (
-            <div className="muted small" style={{ marginTop: 8 }}>
-              {tokenMsg}
-            </div>
-          )}
         </section>
 
         <section className="card">

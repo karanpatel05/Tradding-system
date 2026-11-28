@@ -53,7 +53,7 @@ stop**. Recovery (safe mode) and connection banners appear above every screen.
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
 | **Options builder** | Analysis workspace (quote, payoff, Greeks, IV smile) and a trade setup panel with templates and stock/option legs; **Build \| Trades** toggle for paper-tracked trades and portfolio P&L |
 | **Journal** | Month calendar of sessions with per-day session detail |
-| **Connections** | Tastytrade market data, Alpaca paper, access token and order-routing settings |
+| **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
 
 ### One-minute market archive
 
@@ -77,8 +77,6 @@ Notes:
   budgets, not measured risk.
 - **The UI is not the safety layer.** Order routing, activation, resume and emergency stop
   keep their confirmation dialogs, and the backend still enforces every check.
-- **The access token** is entered in Connections and stored in the git-ignored
-  `backend/.env`. It is never bundled into the frontend.
 - **Responsive:** each main screen works at 390px width without horizontal scrolling.
 
 ### Concept preview (sample data)
@@ -95,11 +93,9 @@ npx vite build --config redesign.config.js    # builds to frontend/dist-redesign
 
 ## Key guarantees
 
-- **Auth == Tastytrade OAuth probe verifies** — "authenticated" means the token-refresh
-  probe against Tastytrade succeeds (see `app/broker/status.py`); the gated REST/WebSocket
-  routes pass while it does. There is **no per-user login**. This is fine for a local
-  browser tool, but anything network-exposed MUST sit behind the Docker stack's Caddy
-  Basic Auth + TLS (see the hosted section below).
+- **Broker readiness.** The Tastytrade OAuth probe determines whether the live data feed
+  is available. The local app opens without a login. Hosted deployments use Caddy Basic
+  Auth and TLS for access to the dashboard and API.
 - **"Coming Soon" is enforced server-side** — activation, capital allocation, and backtest are
   rejected with `409` for not-ready strategies. The UI hiding is cosmetic only.
 - **Orders go to Alpaca paper only** — `ENABLE_LIVE_ORDERS` ON (default) = tagged orders to
@@ -165,11 +161,10 @@ browse to the Mac's address (e.g. `http://<mac>.local:8765`):
 RUN_WEB_HOST=0.0.0.0 ./scripts/install_autostart.sh
 ```
 
-LAN mode is plain HTTP and the dashboard's read views have no login, so anyone on the
-network can see account and position data. Gated actions (activate, kill, order routing)
-still need `APP_AUTH_TOKEN`, which each device stores separately (paste it in Connections).
-Never port-forward this to the internet; use the Docker stack below for remote access.
-Re-running the install script without `RUN_WEB_HOST` switches back to this Mac only.
+LAN mode uses plain HTTP. Anyone who can reach the server can view account data, change
+order routing, activate strategies, and use the emergency stop. Use LAN mode only on a
+trusted network. Use the Docker stack below for remote access. To switch back to this
+Mac only, run `RUN_WEB_HOST=127.0.0.1 ./scripts/install_autostart.sh`.
 
 Logs go to `~/Library/Logs/trading-system.{out,err}.log`. The plist doesn't set
 `ENABLE_LIVE_ORDERS`; order routing follows `backend/.env` (default ON = Alpaca paper when
@@ -229,7 +224,7 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   reconciling that session. The default minimum time to close skips half-day entries.
 - Pausing SPY stops new entries and keeps the existing session under management.
   `GET /api/strategies/spy_iron_fly/sessions` returns its sessions and halt state.
-  The authenticated `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
+  `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
 - The default SPY backtest uses zero modeled spread cost and values remaining legs at expiration.
   The daily report tracks one iron fly per trade against $5,000 in starting equity.
   Both daily reports show gross P&L, broker commissions, estimated regulatory and clearing fees,
@@ -266,7 +261,7 @@ Docker uses the two (git-ignored) `.env` files directly — there are no example
   `APP_SECRET_KEY`, and optionally `POSTGRES_PASSWORD` (defaults to `trading`).
 - **`backend/.env`** — app settings: Alpaca paper keys (`APCA_API_KEY_ID`,
   `APCA_API_SECRET_KEY`), Tastytrade creds (`TT_PROVIDER_SECRET`, `TT_REFRESH_TOKEN`,
-  `TT_ACCOUNT_NUMBER`), `APP_AUTH_TOKEN`, `ENABLE_LIVE_ORDERS`. It is mounted into the
+  `TT_ACCOUNT_NUMBER`), and `ENABLE_LIVE_ORDERS`. It is mounted into the
   backend container (`/app/.env`) read-write, so settings saved from the API tab persist.
   It must exist before `docker compose up` (otherwise Docker creates a directory there).
 
@@ -278,10 +273,8 @@ docker compose up --build
 The API tab shows the Tastytrade (data) and Alpaca paper (orders) connections once the
 stack is up — no separate gateway process to run.
 
-**Security:** the app has no per-user login (auth == "does the Tastytrade OAuth probe
-verify?"), so the Caddy **Basic Auth + TLS** layer is the only thing protecting order
-routing. The backend
-port is never published to the host. Do not bypass the proxy or expose the backend directly.
+**Hosted access.** Caddy requires Basic Auth over TLS for dashboard and API requests.
+The backend port stays inside the Docker network so remote traffic goes through Caddy.
 Set a strong `BASIC_AUTH_HASH` (`caddy hash-password`) and a real `APP_SECRET_KEY`. See
 `docs/superpowers/specs/2026-06-26-web-app-migration-design.md`.
 

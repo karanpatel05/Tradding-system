@@ -26,9 +26,7 @@ function loadFeed(symbol, feed, recovery = false) {
   const entry = { at: Date.now(), recovery, pending: true };
   const fetchBars = () => api.marketBars(symbol, feed, recovery)
     .then(r => ({ bars: normalizeBars(r.bars || [], feed), note: r.note, archived: r.source === "archive" }))
-    .catch(e => ({ bars: [], note: e.status === 401
-      ? "Market data needs the app access token (Connections)."
-      : e.message || "Market data request failed." }));
+    .catch(e => ({ bars: [], note: e.message || "Market data request failed." }));
   // A snapshot already in flight at the gap may predate the missing trades.
   entry.promise = (hit?.pending ? hit.promise.then(fetchBars) : fetchBars())
     .finally(() => { entry.pending = false; });

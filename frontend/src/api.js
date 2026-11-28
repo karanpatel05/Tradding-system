@@ -1,33 +1,13 @@
-// Central API client. All requests send the session cookie (credentials:
-// "include") so the server-side auth gate sees it. The session token itself is
-// never exposed to JS — only the opaque HttpOnly cookie the browser holds.
-
 // Vite dev server (port 5173) must reach the API on :8000; a production build is
 // served by the backend itself (packaged desktop app), so it's same-origin ("").
 // `import.meta.env.DEV` is statically replaced at build time, so the dev URL is
 // dead-code-eliminated from the bundle.
 const API_BASE = import.meta.env?.DEV ? "http://localhost:8000" : "";
 
-// Shared caller token for the dangerous mutating routes (arm live orders, kill,
-// activate, resume, credential-write). Stored locally and sent as X-App-Token; the
-// backend fails closed, so these actions 401 until the token is set here to match
-// APP_AUTH_TOKEN in backend/.env. Reads work without it.
-const APP_TOKEN_KEY = "ts_app_token";
-export const getAppToken = () => localStorage.getItem(APP_TOKEN_KEY) || "";
-export const setAppToken = (t) => {
-  if (t) localStorage.setItem(APP_TOKEN_KEY, t);
-  else localStorage.removeItem(APP_TOKEN_KEY);
-};
-
-function authHeaders() {
-  const t = getAppToken();
-  return t ? { "X-App-Token": t } : {};
-}
-
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", ...authHeaders(), ...(options.headers || {}) },
+    headers: { "Content-Type": "application/json" },
     ...options,
   });
   if (!res.ok) {
@@ -151,7 +131,7 @@ export const api = {
     const qs = q.toString();
     const res = await fetch(`${API_BASE}/api/strategies/${key}/backtest/stream${qs ? `?${qs}` : ""}`, {
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
+      headers: { "Content-Type": "application/json" },
     });
     if (!res.ok || !res.body) {
       let detail;
@@ -187,7 +167,7 @@ export const api = {
     const res = await fetch(`${API_BASE}/api/strategies/${key}/optimize/stream`, {
       method: "POST",
       credentials: "include",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!res.ok || !res.body) {

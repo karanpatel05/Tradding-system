@@ -17,12 +17,10 @@ KEY = "xsp_iron_fly"
 
 
 @pytest.fixture
-def client(monkeypatch):
-    from app.config import get_settings
+def client():
     from app.db.base import init_db
     from app.main import app
     from app.strategies.registry import seed_strategy_state
-    monkeypatch.setattr(get_settings(), "app_auth_token", "tok")
 
     async def setup():
         await init_db()
@@ -32,10 +30,9 @@ def client(monkeypatch):
 
 
 def test_strategies_routes_for_xsp_never_500(client):
-    h = {"X-App-Token": "tok"}
     for path in ("", f"/{KEY}", f"/{KEY}/position", f"/{KEY}/positions", f"/{KEY}/risk",
                  f"/{KEY}/backtest/last", f"/{KEY}/selection-history"):
-        r = client.get(f"/api/strategies{path}", headers=h)
+        r = client.get(f"/api/strategies{path}")
         assert r.status_code == 200, (path, r.text)
     assert client.get(f"/api/strategies/{KEY}").json()["overview"]["ready"] is True
 
@@ -94,8 +91,7 @@ def test_sessions_view_and_clear_halt(client):
     asyncio.run(store.set_halt("test breach"))
     r = client.get(f"/api/strategies/{KEY}/sessions")
     assert r.status_code == 200 and r.json()["halt"] == "test breach"
-    assert client.post(f"/api/strategies/{KEY}/clear-halt").status_code == 401
-    r = client.post(f"/api/strategies/{KEY}/clear-halt", headers={"X-App-Token": "tok"})
+    r = client.post(f"/api/strategies/{KEY}/clear-halt")
     assert r.json() == {"cleared": True}
     assert asyncio.run(store.halt_reason()) is None
 
@@ -115,7 +111,7 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
     async def flat():
         return "flat"
     monkeypatch.setattr(dashboard, "flatten_all", flat)
-    r = client.post("/api/kill", headers={"X-App-Token": "tok"})
+    r = client.post("/api/kill")
     assert r.status_code == 200, r.text
     assert KEY in r.json()["strategies_stopped"]
 
