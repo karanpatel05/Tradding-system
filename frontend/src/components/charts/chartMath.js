@@ -135,7 +135,7 @@ export function applyTradeTicks(bars, ticks, interval, pendingVolume = new Map()
 }
 
 // A history request may return after several trades. Completed feed candles
-// are authoritative. Keep newer tick-built candles and reconcile the overlapping
+// are authoritative. Keep newer candles and reconcile the overlapping
 // candle without adding the same trades to its reported volume a second time.
 export function reconcileHistory(history, liveBars, interval, keepTradeClose = true, pendingVolume = new Map()) {
   const head = history.at(-1);
@@ -152,15 +152,14 @@ export function reconcileHistory(history, liveBars, interval, keepTradeClose = t
     pendingVolume.delete(time);
   }
   for (const bar of liveBars) {
-    if (!bar.hasTrades) continue;
     const same = interval === "1D" ? bar.session === head.session : bar.time === head.time;
-    if (same) {
+    if (same && bar.hasTrades) {
       const useLocalVolume = bar.volume >= head.volume;
       out[out.length - 1] = { ...head, high: Math.max(head.high, bar.high),
         low: Math.min(head.low, bar.low), close: keepTradeClose && bar.lastTradeTime != null ? bar.close : head.close,
         volume: Math.max(head.volume, bar.volume), value: useLocalVolume ? bar.value : head.value,
         lastTradeTime: bar.lastTradeTime, hasTrades: true };
-    } else if (bar.time > head.time) {
+    } else if (!same && bar.time > head.time) {
       out.push(bar);
     }
   }

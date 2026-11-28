@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api.js";
 import { subscribeMarketTicks } from "../../hooks/marketTicks.js";
-import { aggregate, applyTradeTicks, normalizeBars, reconcileHistory } from "./chartMath.js";
+import { aggregate, applyTradeTicks, barIndexAt, normalizeBars, reconcileHistory } from "./chartMath.js";
 import { getBars } from "./chartData.js";
 
 // Chart intervals mapped to the candle interval the feed serves and how many of
@@ -10,8 +10,8 @@ export const FEED_INTERVAL = {
   "1m": ["1m", 1], "5m": ["5m", 1], "15m": ["15m", 1],
   "30m": ["15m", 2], "1h": ["15m", 4], "1D": ["1d", 1],
 };
-// Candle history shares a one-at-a-time collector with the live strategies' bar
-// fetches, so refresh sparingly: the selected pane at these rates, others every 5 min.
+// Full candle history shares market-data capacity with the live strategies.
+// Selected panes refresh at these rates and background panes at most every 5 min.
 const REFRESH_MS = { "1m": 60000, "5m": 60000, "15m": 120000, "1d": 600000 };
 const BACKGROUND_MS = 300000;
 
@@ -36,68 +36,124 @@ function loadFeed(symbol, feed, recovery = false) {
   return entry.promise;
 }
 
-// Incoming trades can start a real candle even while historical bars are loading.
-// Sample sessions are never used as the base for a real trade.
+// The archive already returns the requested chart interval, including 30m and 1h.
+const pendingPreviews = new Map();
+function loadPreview(symbol, interval) {
+  const key = symbol + "|" + interval;
+  if (!pendingPreviews.has(key)) {
+    const request = api.marketBarsPreview(symbol, interval)
+      .then(r => ({ bars: normalizeBars(r.bars || [], interval), note: r.note }))
+      .catch(() => ({ bars: [] }))
+      .finally(() => pendingPreviews.delete(key));
+    pendingPreviews.set(key, request);
+  }
+  return pendingPreviews.get(key);
+}
+
 const emptyBars = { bars: null, live: false, streaming: false, stale: false, note: null };
+
+export function subscribeBars(symbol, interval, publish, isBackground) {
+  const [feed, factor] = FEED_INTERVAL[interval] || FEED_INTERVAL["5m"];
+  const pendingVolume = new Map();
+  let real = [], alive = true, received = false, version = 0, timer;
+  let archiveBase = false, hasFeedHistory = false, feedAvailable = false;
+  let previewPending = interval !== "1D", feedDone = false, note = null;
+  let wasOnline = false, gap = false, requestId = 0, appliedId = 0;
+
+  function show() {
+    if (real.length) {
+      publish({ bars: real, live: true, archived: archiveBase, streaming: received,
+        stale: archiveBase || (!received && (!feedAvailable || gap)), note });
+    } else if (feedDone && !previewPending) {
+      publish({ bars: getBars(symbol, interval), live: false, streaming: false, stale: false, note });
+    }
+  }
+
+  function acceptHistory(bars, archived, keepTradeClose, keepEarlier) {
+    const previous = real.at(-1);
+    // A reconnect or a second archive snapshot may cover only part of the
+    // visible history. Keep the candles outside that response's coverage.
+    const prefix = keepEarlier ? barIndexAt(real, bars[0].time - 1) + 1 : 0;
+    const merged = reconcileHistory(bars, real, interval, keepTradeClose, pendingVolume);
+    real = prefix ? real.slice(0, prefix).concat(merged) : merged;
+    if (!previous || bars.at(-1).time >= previous.time) {
+      archiveBase = archived && real.at(-1).lastTradeTime == null;
+    }
+    if (real.at(-1).lastTradeTime == null) received = false;
+  }
+
+  const unsubscribe = subscribeMarketTicks([symbol], ticks => {
+    const previousTrade = real.at(-1)?.lastTradeTime;
+    const next = applyTradeTicks(real, ticks, interval, pendingVolume);
+    if (next === real) return;
+    real = next;
+    const latestTrade = real.at(-1).lastTradeTime;
+    if (latestTrade != null && latestTrade !== previousTrade) {
+      archiveBase = false;
+      received = true;
+      note = null;
+    }
+    version++;
+    show();
+  }, online => {
+    if (online && gap) {
+      gap = false;
+      clearTimeout(timer);
+      refresh(true);
+    } else if (!online && wasOnline) {
+      gap = true;
+      received = false;
+      note = "Trade stream disconnected.";
+      show();
+    }
+    wasOnline = online;
+  });
+
+  if (previewPending) {
+    loadPreview(symbol, interval).then(({ bars, note: archiveNote }) => {
+      if (!alive) return;
+      previewPending = false;
+      // The full endpoint may itself have returned a larger archive fallback.
+      if (appliedId) return;
+      if (bars.length) {
+        acceptHistory(bars, true, true, true);
+        if (archiveBase) note = archiveNote;
+      }
+      show();
+    });
+  }
+
+  async function refresh(recovery = false) {
+    const id = ++requestId;
+    const before = version;
+    const { bars, note: feedNote, archived } = await loadFeed(symbol, feed, recovery);
+    if (!alive || id < appliedId) return;
+    // An in-flight success can still seed the chart while a gap recovery waits.
+    if (bars.length && (!archived || !hasFeedHistory)) {
+      appliedId = id;
+      acceptHistory(aggregate(bars, factor), archived, archived || received || before !== version,
+        archived || recovery);
+      if (!archived) hasFeedHistory = true;
+    }
+    if (id === requestId) {
+      feedDone = true;
+      feedAvailable = bars.length > 0 && !archived;
+      if (!archived || archiveBase) note = received ? null : feedNote;
+      const delay = isBackground() ? Math.max(BACKGROUND_MS, REFRESH_MS[feed]) : REFRESH_MS[feed];
+      timer = setTimeout(refresh, delay);
+    }
+    show();
+  }
+  refresh();
+  return () => { alive = false; clearTimeout(timer); unsubscribe(); };
+}
+
 export function useBars(symbol, interval, background = false) {
   const [result, setResult] = useState(null);
   const backgroundRef = useRef(background);
   backgroundRef.current = background;
-  useEffect(() => {
-    const [feed, factor] = FEED_INTERVAL[interval] || FEED_INTERVAL["5m"];
-    const pendingVolume = new Map();
-    let real = [], alive = true, received = false, version = 0, timer;
-    let archiveBase = false;
-    let wasOnline = false, gap = false, requestId = 0;
-    const setState = state => setResult({ symbol, interval, state });
-
-    const unsubscribe = subscribeMarketTicks([symbol], ticks => {
-      const next = applyTradeTicks(real, ticks, interval, pendingVolume);
-      if (next === real) return;
-      real = next;
-      // A late or volume-only print can adjust history without establishing a
-      // live price for the newest candle. Keep its saved label until that price arrives.
-      archiveBase = archiveBase && real.at(-1)?.lastTradeTime == null;
-      received = !archiveBase;
-      version++;
-      setState({ bars: real, live: true, streaming: received, archived: archiveBase, stale: archiveBase, note: null });
-    }, online => {
-      if (online && gap) {
-        gap = false;
-        clearTimeout(timer);
-        refresh(true);
-      } else if (!online && wasOnline) {
-        gap = true;
-        received = false;
-        if (real.length) setState({ bars: real, live: true, streaming: false, archived: archiveBase, stale: true, note: "Trade stream disconnected." });
-      }
-      wasOnline = online;
-    });
-
-    async function refresh(recovery = false) {
-      const id = ++requestId;
-      const before = version;
-      const { bars, note, archived } = await loadFeed(symbol, feed, recovery);
-      if (!alive || id !== requestId) return;
-      if (bars.length && !archived) {
-        real = reconcileHistory(aggregate(bars, factor), real, interval, received || before !== version, pendingVolume);
-        archiveBase = false;
-      } else if (archived && !received && bars.length && (!real.length || bars.at(-1).time >= real.at(-1).time)) {
-        real = bars;
-        archiveBase = true;
-      }
-      if (real.length) {
-        setState({ bars: real, live: true, streaming: received, archived: archiveBase,
-          stale: (!bars.length || archived) && !received, note });
-      } else {
-        setState({ bars: getBars(symbol, interval), live: false, streaming: false, stale: false, note });
-      }
-      const delay = backgroundRef.current ? Math.max(BACKGROUND_MS, REFRESH_MS[feed]) : REFRESH_MS[feed];
-      timer = setTimeout(refresh, delay);
-    }
-    refresh();
-    return () => { alive = false; clearTimeout(timer); unsubscribe(); };
-  }, [symbol, interval]);
+  useEffect(() => subscribeBars(symbol, interval, state => setResult({ symbol, interval, state }),
+    () => backgroundRef.current), [symbol, interval]);
   return result?.symbol === symbol && result.interval === interval ? result.state : emptyBars;
 }
 

@@ -106,7 +106,7 @@ class TTStreamer:
         self._trade_ts: dict[str, float] = {}
         # Previous session close per symbol, from Trade.change (price - change).
         self._prev_close: dict[str, float] = {}
-        self._candles: dict[str, dict[int, dict]] = {}
+        self._candle_events: asyncio.Queue | None = None
         self._subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
         self._tick_listeners: dict[str, set[TickSubscription]] = {}
         self._runner: asyncio.Task | None = None
@@ -163,6 +163,8 @@ class TTStreamer:
                 self._drop_state()
 
     def _drop_state(self) -> None:
+        if self._candle_events is not None:
+            self._candle_events.put_nowait(None)
         for t in self._pumps:
             t.cancel()
         self._pumps = []
@@ -232,12 +234,8 @@ class TTStreamer:
                             self._prev_close[ev.event_symbol] = round(p - ch, 4)
                 elif cls is TimeAndSale:
                     self._publish_sale(ev)
-                else:  # Candle: event_symbol like "QQQ{=5m}"
-                    bucket = self._candles.setdefault(ev.event_symbol, {})
-                    t = int(ev.time)
-                    bucket[t] = {"time": t, "open": _num(ev.open), "high": _num(ev.high),
-                                 "low": _num(ev.low), "close": _num(ev.close),
-                                 "volume": _num(ev.volume) or 0.0}
+                elif self._candle_events is not None:
+                    self._candle_events.put_nowait(ev)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - websocket died; drop so next call reconnects
@@ -377,52 +375,72 @@ class TTStreamer:
                       idle_seconds: float = 2.0,
                       first_event_timeout: float = 10.0,
                       max_seconds: float = 30.0) -> list[dict]:
-        """Collect Candle history: subscribe from `start`, wait for the first event (up to
-        `first_event_timeout`; right after a reconnect it can lag well past two idle
-        periods), then until no new events arrive for `idle_seconds`, unsubscribe, and
-        return bars in [start, end] oldest-first. Collection never runs longer than
-        `max_seconds` once it holds the lock, so callers need no outer timeout."""
+        """Read one regular-session candle snapshot, oldest first.
+
+        A completed DXLink snapshot can be returned immediately. For streams without
+        snapshot flags, keep collecting until the last matching candle has gone quiet.
+        """
         dx_interval = _INTERVALS.get(interval)
-        if dx_interval is None or not await self._ensure():
+        if dx_interval is None:
             return []
-        # dxfeed NORMALIZES the echoed candle symbol: subscribe "QQQ{=1d}" and events
-        # arrive as "QQQ{=d,tho=true}" (canonical interval + trading-hours flag). Match
-        # buckets by PREFIX, never by the exact subscription string.
-        prefix = f"{symbol}{{="
-
-        def _bucket_count() -> int:
-            return sum(len(b) for k, b in self._candles.items() if k.startswith(prefix))
-
-        async with self._candle_lock:            # one candle collection at a time
-            for k in [k for k in self._candles if k.startswith(prefix)]:
-                del self._candles[k]
-            async with self._sub_lock:              # same channel-setup race as above
-                await self._dx.subscribe_candle([symbol], dx_interval, start_time=start)
-            loop = asyncio.get_running_loop()
-            hard_stop = loop.time() + max_seconds
-            deadline = min(loop.time() + first_event_timeout, hard_stop)
-            while _bucket_count() == 0 and loop.time() < deadline:
-                await asyncio.sleep(min(idle_seconds, 0.25))
-            seen = -1
-            while loop.time() < hard_stop:
-                await asyncio.sleep(idle_seconds)
-                n = _bucket_count()
-                if n == seen:
-                    break
-                seen = n
-            try:
-                await self._dx.unsubscribe_candle([symbol], dx_interval)
-            except Exception:  # noqa: BLE001
-                pass
-            merged: dict[int, dict] = {}
-            for k in [k for k in self._candles if k.startswith(prefix)]:
-                merged.update(self._candles.pop(k))
-            bars = sorted(merged.values(), key=lambda b: b["time"])
         lo = int(start.timestamp() * 1000)
+        # DXLink canonicalizes "=1d" and "=1m" to "=d" and "=m".
+        aliases = {dx_interval, {"1d": "d", "1m": "m"}.get(dx_interval, dx_interval)}
+        names = {f"{symbol}{{={alias}{hours}}}" for alias in aliases for hours in ("", ",tho=true")}
+        bars = {}
+        async with self._candle_lock:
+            if not await self._ensure():
+                return []
+            dx = self._dx
+            events = asyncio.Queue()
+            self._candle_events = events
+            try:
+                async with self._sub_lock:
+                    await dx.subscribe_candle([symbol], dx_interval, start_time=start)
+                loop = asyncio.get_running_loop()
+                stop = loop.time() + max_seconds
+                deadline = min(stop, loop.time() + first_event_timeout)
+                started = ended = pending = False
+                while loop.time() < deadline:
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            event = await events.get()
+                    except TimeoutError:
+                        break
+                    if event is None:  # connection dropped during the snapshot
+                        return []
+                    if event.event_symbol not in names:
+                        continue
+                    if getattr(event, "snapshot_begin", False):
+                        bars.clear()
+                        started, ended = True, False
+                    t = int(event.time)
+                    if getattr(event, "remove", False):
+                        bars.pop(t, None)
+                    else:
+                        bars[t] = {"symbol": symbol, "time": t, "open": _num(event.open),
+                                   "high": _num(event.high), "low": _num(event.low),
+                                   "close": _num(event.close), "volume": _num(event.volume) or 0.0}
+                    pending = getattr(event, "pending", False)
+                    if started:
+                        # Time-series snapshots are newest first. Some end with a
+                        # boundary record at the requested fromTime instead of END.
+                        ended |= (getattr(event, "snapshot_end", False)
+                                  or getattr(event, "snapshot_snip", False) or t <= lo)
+                        if ended and not pending:
+                            break
+                    deadline = stop if started or pending else min(stop, loop.time() + idle_seconds)
+                if pending or (started and not ended):
+                    return []
+            finally:
+                self._candle_events = None
+                if self._dx is dx:
+                    try:
+                        await dx.unsubscribe_candle(symbol, dx_interval)
+                    except Exception:  # connection may have closed
+                        logger.debug("Candle unsubscribe failed for %s %s", symbol, interval, exc_info=True)
         hi = int((end or datetime.now(timezone.utc)).timestamp() * 1000)
-        # close must be a POSITIVE number: a still-forming candle can arrive with 0.0.
-        return [{**b, "symbol": symbol} for b in bars
-                if lo <= b["time"] <= hi and (b["close"] or 0) > 0]
+        return [bars[t] for t in sorted(bars) if lo <= t <= hi and (bars[t]["close"] or 0) > 0]
 
 
 _streamer: TTStreamer | None = None

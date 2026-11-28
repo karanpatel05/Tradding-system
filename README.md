@@ -49,7 +49,7 @@ stop**. Recovery (safe mode) and connection banners appear above every screen.
 | Screen | What it shows |
 | --- | --- |
 | **Overview** | Market board, Alpaca paper account metrics, app-owned positions, strategy activity, allocation budgets, system health |
-| **Chart** | Live trade updates and candles. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and New York session date. |
+| **Chart** | Intraday charts show available saved candles while full history loads. Live trades update the current candle. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and New York session date. |
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
 | **Options builder** | Analysis workspace (quote, payoff, Greeks, IV smile) and a trade setup panel with templates and stock/option legs; **Build \| Trades** toggle for paper-tracked trades and portfolio P&L |
 | **Journal** | Month calendar of sessions with per-day session detail |

@@ -13,7 +13,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth.gate import require_auth
-from app.services.chart_data import ChartDataError, get_bars, get_quotes, saved_minutes
+from app.services.chart_data import ChartDataError, get_bars, get_quotes, preview_bars, saved_minutes
 from app.engine.execution import flatten_all
 from app.engine.manager import engine_manager
 from app.engine.worker import close_open_trades
@@ -44,6 +44,15 @@ async def market_bars(symbol: str, interval: str = "5m", recover: bool = False) 
     the feed has nothing; the frontend then falls back to labelled sample data."""
     try:
         return await get_bars(symbol, interval, recover=recover)
+    except ChartDataError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/market/bars/preview")
+async def market_bars_preview(symbol: str, interval: str = "5m") -> dict:
+    """Recent intraday candles from the local regular-session archive."""
+    try:
+        return await preview_bars(symbol, interval)
     except ChartDataError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

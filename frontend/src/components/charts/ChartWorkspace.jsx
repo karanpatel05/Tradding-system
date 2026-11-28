@@ -107,7 +107,7 @@ function ChartPane({index, pane, selected, tool, positions, settings, onSettings
     onFocus={onActivate} onPointerDown={e=>{onActivate(); if(e.target.closest("svg.cx-plot") && !e.target.closest("[data-drawing]")) drawingProps.onSelect(null);}}>
     <div className="cx-controls"><button className="cx-sym-btn" aria-label={"Change symbol for chart "+(index+1)} onClick={onSearch}>{pane.symbol} <span>▾</span></button>
     <select aria-label={"Timeframe for chart "+(index+1)} value={pane.interval} onChange={e=>patch({interval:e.target.value})}>{Object.keys(intervals).map(t=><option key={t}>{t}</option>)}</select>
-    {bars && <span className={"cx-source "+(live&&!stale?"live":"sample")} title={note || undefined}>{archived?"Saved 1m":!live?"Sample data":stale?"Tastytrade · stale":streaming?"Tick by tick":"Candle history"}</span>}
+    {bars && <span className={"cx-source "+(live&&!stale?"live":"sample")} title={note || undefined}>{archived?`Saved ${pane.interval}`:!live?"Sample data":stale?"Tastytrade · stale":streaming?"Tick by tick":"Candle history"}</span>}
     <select aria-label={"Symbol link group for chart "+(index+1)} value={pane.group} onChange={e=>patch({group:e.target.value})}><option value="">Unlinked</option><option value="A">Link A</option><option value="B">Link B</option></select></div>
     {selectedDrawing && <DrawingToolbar key={selectedDrawing.id} drawing={selectedDrawing} onChange={onDrawingChange} onDelete={onDrawingDelete} onCopy={onDrawingCopy}
       onAlert={selectedDrawing.type==="Horizontal line" ? onDrawingAlert : null}/>}
@@ -144,7 +144,7 @@ function SidePanel({active, watchlist, onPick, onRemove, onAdd, quotes, bars, li
       })}</tbody></table>
     </section>
     <section className="cx-details" aria-label={active.symbol+" details"}>
-      <div className="cx-side-head"><h2>{active.symbol}</h2>{bars && <span className={"cx-source "+(live && !archived?"live":"sample")}>{archived?"Saved 1m":live?"Tastytrade":"Sample data"}</span>}</div>
+      <div className="cx-side-head"><h2>{active.symbol}</h2>{bars && <span className={"cx-source "+(live && !archived?"live":"sample")}>{archived?`Saved ${active.interval}`:live?"Tastytrade":"Sample data"}</span>}</div>
       {describe(active.symbol) && <p className="cx-muted cx-sub">{describe(active.symbol).name} · {describe(active.symbol).exchange}</p>}
       {stats ? <>
         <div className="cx-price"><strong>{fmt(stats.last)}</strong><span className={tone(stats.change)}>{signed(stats.change)} ({stats.changePct==null?"—":signed(stats.changePct)+"%"})</span></div>
@@ -290,7 +290,7 @@ export default function ChartWorkspace({account, accountError, onOpenBuilder}) {
       <button aria-pressed={s.side} onClick={()=>set({...s,side:!s.side})}>Watchlist</button>
       <button aria-pressed={s.bottom} onClick={()=>set({...s,bottom:!s.bottom})}>Positions</button>
       <button className="cx-icon-btn" aria-label="Chart settings" title="Chart settings" onClick={()=>setOpen("settings")}><Icon name="gear"/></button>
-      {activeData.bars && <span className={"cx-source "+(live&&!activeData.stale?"live":"sample")} title={activeData.note || undefined}>{activeData.archived?"Saved 1m history":!live?"Sample market data":activeData.stale?"Tastytrade · stale":activeData.streaming?"Tick by tick · Tastytrade":"Candle history · Tastytrade"}</span>}</div></div>
+      {activeData.bars && <span className={"cx-source "+(live&&!activeData.stale?"live":"sample")} title={activeData.note || undefined}>{activeData.archived?`Saved ${active.interval} history`:!live?"Sample market data":activeData.stale?"Tastytrade · stale":activeData.streaming?"Tick by tick · Tastytrade":"Candle history · Tastytrade"}</span>}</div></div>
     {activeData.bars && !live && <div className="cx-banner" role="status">Showing fixed sample candles, not market data{activeData.note?" · "+activeData.note:""}</div>}
     <div className="cx-body"><div className="cx-rail" role="group" aria-label="Chart tools">
       {[["Crosshair","Crosshair"],["Pan","Pan"]].map(([name,kind])=><button key={name} title={name} aria-label={name} aria-pressed={tool===name} onClick={()=>chooseTool(name)}><RailGlyph kind={kind}/></button>)}

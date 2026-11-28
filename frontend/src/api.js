@@ -69,6 +69,8 @@ export const api = {
   marketOverview: () => request("/api/market/overview"),
   marketBars: (symbol, interval, recover = false) =>
     request(`/api/market/bars?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}${recover ? "&recover=true" : ""}`),
+  marketBarsPreview: (symbol, interval) =>
+    request(`/api/market/bars/preview?${new URLSearchParams({ symbol, interval })}`),
   savedMinutes: (symbol, day) =>
     request(`/api/market/minutes?${new URLSearchParams(day ? { symbol, day } : { symbol })}`),
   marketQuotes: (symbols) =>

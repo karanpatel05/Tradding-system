@@ -14,6 +14,7 @@ class _FakeDx:
     def __init__(self):
         self.queues = {}
         self.subscribed = []
+        self.candles_removed = []
 
     def _q(self, cls):
         return self.queues.setdefault(cls.__name__, asyncio.Queue())
@@ -24,8 +25,8 @@ class _FakeDx:
     async def subscribe_candle(self, symbols, interval, start_time=None, extended_trading_hours=False):
         self.subscribed.append(("Candle", list(symbols), interval))
 
-    async def unsubscribe_candle(self, symbols, interval):
-        pass
+    async def unsubscribe_candle(self, symbol, interval):
+        self.candles_removed.append((symbol, interval))
 
     async def listen(self, cls):
         q = self._q(cls)
@@ -86,7 +87,7 @@ async def _push_later(fake, cls, ev):
 @pytest.mark.asyncio
 async def test_candles_match_dxfeed_normalized_symbol(monkeypatch):
     """dxfeed echoes "QQQ{=d,tho=true}" for a "1d" subscription (observed live 2026-07-15);
-    collection must match by prefix, and a forming candle with close=0.0 is dropped."""
+    collection must accept the canonical interval, and a candle with close=0.0 is dropped."""
     fake = _FakeDx()
     s = st_mod.TTStreamer()
     monkeypatch.setattr(s, "_connect", _fake_connect(fake, s))
@@ -102,6 +103,75 @@ async def test_candles_match_dxfeed_normalized_symbol(monkeypatch):
     bars = await s.candles("QQQ", "1d", start=t0 - timedelta(days=3), idle_seconds=0.5)
     await task; await task2; await s.teardown()
     assert [b["close"] for b in bars] == [719.65]      # normalized symbol matched, 0.0 dropped
+
+
+@pytest.mark.asyncio
+async def test_candle_snapshot_completes_as_soon_as_transaction_ends(monkeypatch):
+    from tastytrade.dxfeed import Candle
+
+    fake = _FakeDx()
+    stream = st_mod.TTStreamer()
+    monkeypatch.setattr(stream, "_connect", _fake_connect(fake, stream))
+    start = datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc)
+    ms = int(start.timestamp() * 1000)
+
+    def bar(minutes, close=10, symbol="SPY{=m,tho=true}", **flags):
+        return SimpleNamespace(event_symbol=symbol, time=ms + minutes * 60_000,
+                               open=close, high=close, low=close, close=close, volume=2, **flags)
+
+    async def publish():
+        while not fake.subscribed:
+            await asyncio.sleep(0)
+        for event in (bar(4, symbol="SPY{=5m,tho=true}", snapshot_begin=True, snapshot_end=True),
+                      bar(3, snapshot_begin=True), bar(2, snapshot_begin=True), bar(1),
+                      bar(0, snapshot_end=True, pending=True), bar(1, remove=True)):
+            await fake._q(Candle).put(event)
+
+    publisher = asyncio.create_task(publish())
+    try:
+        bars = await asyncio.wait_for(
+            stream.candles("SPY", "1m", start, end=start + timedelta(minutes=5), idle_seconds=20), 2)
+        assert [b["time"] for b in bars] == [ms, ms + 120_000]
+        assert fake.candles_removed == [("SPY", "1m")]
+    finally:
+        await publisher
+        await stream.teardown()
+
+
+@pytest.mark.asyncio
+async def test_unfinished_candle_transaction_is_not_returned(monkeypatch):
+    from tastytrade.dxfeed import Candle
+
+    fake = _FakeDx()
+    stream = st_mod.TTStreamer()
+    monkeypatch.setattr(stream, "_connect", _fake_connect(fake, stream))
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    event = SimpleNamespace(event_symbol="SPY{=m,tho=true}", time=int(start.timestamp() * 1000),
+                            open=10, high=10, low=10, close=10, volume=2,
+                            snapshot_begin=True, snapshot_end=True, pending=True)
+    await fake._q(Candle).put(event)
+    try:
+        assert await stream.candles("SPY", "1m", start, max_seconds=0.1) == []
+        assert fake.candles_removed == [("SPY", "1m")]
+    finally:
+        await stream.teardown()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_candle_request_unsubscribes(monkeypatch):
+    fake = _FakeDx()
+    stream = st_mod.TTStreamer()
+    monkeypatch.setattr(stream, "_connect", _fake_connect(fake, stream))
+    task = asyncio.create_task(stream.candles("SPY", "1m", datetime.now(timezone.utc)))
+    try:
+        while not fake.subscribed:
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert fake.candles_removed == [("SPY", "1m")]
+    finally:
+        await stream.teardown()
 
 
 # --- reconnect after the websocket dies --------------------------------------------

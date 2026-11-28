@@ -1,10 +1,7 @@
 """Chart data for the Chart screen: candle history and watchlist quotes.
 
-Candle history comes from the market-data facade (Tastytrade candles). A candle
-collection subscribes, waits for the feed to go quiet and runs one at a time, so
-results are cached briefly per (symbol, interval) to keep several chart panes and
-the polling refresh from queueing behind each other. Everything degrades to an
-empty result with a note; the frontend then shows its labelled sample data.
+Intraday previews read the local archive. Full history comes from Tastytrade's
+shared candle collector and is cached briefly per symbol and interval.
 """
 
 from __future__ import annotations
@@ -23,6 +20,9 @@ logger = logging.getLogger("trading.chart_data")
 
 # Intervals the candle feed supports, with how much history each one loads.
 BAR_LOOKBACK_DAYS = {"1m": 3, "5m": 10, "15m": 30, "1d": 400}
+PREVIEW_INTERVAL_MINUTES = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60}
+PREVIEW_MAX_BARS = 160
+PREVIEW_LOOKBACK_DAYS = 8
 # Live strategies fetch their bars through the same one-at-a-time candle collector,
 # so chart requests are cached long enough that several panes and tabs share one fetch.
 BARS_TTL_SECONDS = 45.0
@@ -86,6 +86,48 @@ async def _saved_regular_bars(symbol: str) -> list[dict]:
     rows = await minute_store.read_minutes(symbol, _ms(start), latest + 1)
     windows = [_regular_bounds(first_day + timedelta(days=i)) for i in range(8)]
     return [bar for bar in rows if any(lo is not None and lo <= bar["time"] < hi for lo, hi in windows)]
+
+
+def _session_candles(minutes: list[dict], session_open: int, width_minutes: int) -> list[dict]:
+    if width_minutes == 1:
+        return minutes
+    width_ms = width_minutes * 60_000
+    candles = []
+    for minute in minutes:
+        bucket = session_open + (minute["time"] - session_open) // width_ms * width_ms
+        if not candles or candles[-1]["time"] != bucket:
+            candles.append({**minute, "time": bucket})
+            continue
+        candle = candles[-1]
+        candle["high"] = max(candle["high"], minute["high"])
+        candle["low"] = min(candle["low"], minute["low"])
+        candle["close"] = minute["close"]
+        candle["volume"] += minute["volume"]
+    return candles
+
+
+async def preview_bars(symbol: str, interval: str) -> dict:
+    """Recent regular-session archive candles for the first chart render."""
+    symbol = normalize_symbol(symbol)
+    if interval not in PREVIEW_INTERVAL_MINUTES:
+        raise ChartDataError(f"Unsupported preview interval: {interval!r}")
+    bars = []
+    latest = await minute_store.latest_minute(symbol)
+    if latest is not None:
+        last_day = datetime.fromtimestamp(latest / 1000, ET).date()
+        for offset in range(PREVIEW_LOOKBACK_DAYS):
+            start, end = _regular_bounds(last_day - timedelta(days=offset))
+            if start is None or start > latest:
+                continue
+            minutes = await minute_store.read_minutes(symbol, start, min(end, latest + 1))
+            candles = _session_candles(minutes, start, PREVIEW_INTERVAL_MINUTES[interval])
+            remaining = PREVIEW_MAX_BARS - len(bars)
+            bars = candles[-remaining:] + bars
+            if len(bars) == PREVIEW_MAX_BARS:
+                break
+    return {"symbol": symbol, "interval": interval, "bars": bars,
+            "source": "archive" if bars else None,
+            "note": "Showing saved regular-session candles." if bars else "No saved regular-session candles."}
 
 
 def _clean_bar(bar: dict) -> dict | None:
