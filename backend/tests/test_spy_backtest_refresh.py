@@ -70,4 +70,4 @@ def test_clean_system_works_without_imported_files(tmp_path, monkeypatch):
     assert saved["end"] == session["date"] and saved["missing_dates"] == [session["date"]]
     assert saved["summary"]["trades"] == 0 and saved["summary"]["win_rate_pct"] is None
     assert saved["performance"] == {"initial_equity": 5000, "ending_equity": 5000,
-                                    "total_return_pct": 0, "max_drawdown_pct": 0}
+                                    "total_return_pct": 0, "max_drawdown_pct": 0, "ytd_year": 2024, "ytd_pnl": 0}

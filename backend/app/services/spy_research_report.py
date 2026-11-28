@@ -142,7 +142,7 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
                 raise ValueError("Invalid trade in the SPY daily export")
             sessions.append({"date": day.isoformat(), "pnl": float(pnl)})
             wins += int(pnl > 0)
-            equity.add(pnl)
+            equity.add(day, pnl)
     if not observed:
         raise ValueError("Empty research export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last_day - PERIOD_START).days + 1))
@@ -158,7 +158,7 @@ def _period(path: Path, version: tuple[int, int, int]) -> dict:
     return {
         "id": PERIOD_ID, "kind": "research-period", "label": "SPY · Daily backtest ($0.01 full spread)",
         "start": PERIOD_START.isoformat(), "end": last_day.isoformat(), "missing_dates": sorted(d.isoformat() for d in gaps),
-        "summary": summary, "performance": equity.performance(), "sessions": sessions, "downloads": [download],
+        "summary": summary, "performance": equity.performance(last_day), "sessions": sessions, "downloads": [download],
     }
 
 

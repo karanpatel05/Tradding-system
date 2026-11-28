@@ -81,7 +81,7 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
             intrinsic_exits += int(row["exit_method"] == "intrinsic")
             sessions.append({"date": row["date"], "pnl": float(pnl)})
             wins += int(pnl > 0)
-            equity.add(pnl)
+            equity.add(day, pnl)
     if last is None:
         raise ValueError("Empty QQQ export")
     days = (PERIOD_START + timedelta(days=i) for i in range((last - PERIOD_START).days + 1))
@@ -95,7 +95,7 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
         "unresolved_dates": excluded["unresolved"], "intrinsic_exits": intrinsic_exits,
         "summary": {"trades": count, "wins": wins, "win_rate_pct": round(100 * wins / count, 2) if count else None,
                     "total_pnl": float(equity.net_pnl), "max_drawdown": float(equity.max_drawdown)},
-        "performance": equity.performance(unresolved=bool(excluded["unresolved"])),
+        "performance": equity.performance(last, unresolved_dates=excluded["unresolved"]),
         "downloads": [{"filename": FILENAME, "label": "Download daily results (CSV)",
                        "url": f"/api/strategies/{KEY}/backtest/reports/{REPORT_ID}/files/{FILENAME}"}],
     }

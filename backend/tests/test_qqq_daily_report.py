@@ -37,7 +37,7 @@ def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
     assert detail["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50,
                                  "total_pnl": 28, "max_drawdown": -10}
     assert detail["performance"] == {"initial_equity": 1000, "ending_equity": None,
-                                     "total_return_pct": None, "max_drawdown_pct": None}
+                                     "total_return_pct": None, "max_drawdown_pct": None, "ytd_year": 2024, "ytd_pnl": None}
     assert [r["pnl"] for r in detail["sessions"]] == [-10, 38]
     assert detail["intrinsic_exits"] == 1
     for field, day in [("unresolved_dates", "05"), ("skipped_dates", "06"), ("missing_dates", "07")]:
@@ -89,4 +89,12 @@ def test_catchup_retries_and_preserves_entered_trades(tmp_path, monkeypatch):
         assert calls == [friday, friday, friday, monday, monday]
         assert report.read()["skipped_dates"] == [monday["date"]]
         assert report.read()["performance"] == {"initial_equity": 1000, "ending_equity": 990,
-                                                "total_return_pct": -1, "max_drawdown_pct": -1}
+                                                "total_return_pct": -1, "max_drawdown_pct": -1, "ytd_year": 2026, "ytd_pnl": -10}
+
+
+def test_prior_year_unresolved_exit_still_allows_ytd(tmp_path):
+    path = tmp_path / "daily.csv"
+    rows = [row("2024-12-30"), row("2024-12-31", "unresolved"), row("2025-01-02")]
+    publish_rows(path, {r["date"]: r for r in rows}, report)
+    perf = report.load_daily_csv(path)["performance"]
+    assert (perf["ytd_year"], perf["ytd_pnl"], perf["ending_equity"]) == (2025, -10, None)

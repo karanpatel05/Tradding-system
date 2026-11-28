@@ -77,12 +77,18 @@ export function DailyBacktestReport({ report }) {
           <div><dt>Initial equity</dt><dd>{usd(performance.initial_equity)}</dd></div>
           <div><dt>Ending equity</dt><dd>{usd(performance.ending_equity)}</dd></div>
           <div><dt>Total return</dt><dd className={tone(performance.total_return_pct)}>{signedPercent(performance.total_return_pct)}</dd></div>
-          <div><dt>Max drawdown (%)</dt><dd className={tone(performance.max_drawdown_pct)}>{signedPercent(performance.max_drawdown_pct)}</dd></div>
         </>}
         <div><dt>{partial ? "Net P&L on closed trades" : "Net P&L"}</dt><dd className={tone(summary.total_pnl)}>{signedUsd(summary.total_pnl)}</dd></div>
+        {performance?.ytd_year != null && (
+          <div>
+            <dt>YTD P&amp;L ({performance.ytd_year})</dt>
+            <dd className={tone(performance.ytd_pnl)}>{signedUsd(performance.ytd_pnl)}</dd>
+          </div>
+        )}
         <div><dt>{partial ? "Win rate on closed trades" : "Win rate"}</dt><dd>{summary.win_rate_pct == null ? "—" : `${summary.win_rate_pct.toFixed(2)}%`}</dd></div>
         <div><dt>Winning trades</dt><dd>{summary.wins} <small>of {summary.trades}</small></dd></div>
         <div><dt>{performance ? "Max drawdown ($)" : "Max drawdown"}</dt><dd className={tone(partial ? null : summary.max_drawdown)}>{signedUsd(partial ? null : summary.max_drawdown)}</dd></div>
+        {performance && <div><dt>Max drawdown (%)</dt><dd className={tone(performance.max_drawdown_pct)}>{signedPercent(performance.max_drawdown_pct)}</dd></div>}
       </dl>
       {performance && <p className="research-method">
         Equity tracks one spread per trade at a fixed size. Percentage drawdown uses the prior equity peak.

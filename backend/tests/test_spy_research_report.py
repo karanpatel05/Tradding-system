@@ -70,7 +70,7 @@ def test_period_report_uses_saved_daily_rows_and_offers_exact_csv(tmp_path, monk
     assert detail["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50.0, "total_pnl": 1.0,
                                  "max_drawdown": -4.12}
     assert detail["performance"] == {"initial_equity": 5000, "ending_equity": 5001,
-                                     "total_return_pct": 0.02, "max_drawdown_pct": -0.08}
+                                     "total_return_pct": 0.02, "max_drawdown_pct": -0.08, "ytd_year": 2024, "ytd_pnl": 1}
     download, = detail["downloads"]
     assert client.get(download["url"]).content == path.read_bytes()
     assert client.get(f"{url}/files/summary.txt").status_code == 404
@@ -88,5 +88,18 @@ def test_max_dollar_and_percent_drawdowns_can_come_from_different_peaks(tmp_path
                     "2024-02-05,1,10,1.5,0.01,0.005,0.035,-600\n")
     detail = research.load_daily_csv(path)
     assert detail["performance"] == {"initial_equity": 5000, "ending_equity": 9400,
-                                     "total_return_pct": 88, "max_drawdown_pct": -10}
+                                     "total_return_pct": 88, "max_drawdown_pct": -10, "ytd_year": 2024, "ytd_pnl": 4400}
     assert detail["summary"]["max_drawdown"] == -600
+
+
+def test_ytd_uses_report_end_even_when_the_new_year_starts_without_a_trade(tmp_path):
+    path = tmp_path / "daily.csv"
+    path.write_text(",".join(research.DAILY_FIELDS) + "\n"
+                    "2024-12-31,1,10,1.5,0.01,0.005,0.035,65.00\n"
+                    "2025-01-02,0,10,1.5,0.01,0.005,0.035,\n")
+    first = research.load_daily_csv(path)["performance"]
+    assert (first["ytd_year"], first["ytd_pnl"], first["ending_equity"]) == (2025, 0, 5065)
+    with path.open("a") as data:
+        data.write("2025-01-03,1,10,1.5,0.01,0.005,0.035,-1.004\n"
+                   "2025-01-06,1,10,1.5,0.01,0.005,0.035,-1.004\n")
+    assert research.load_daily_csv(path)["performance"]["ytd_pnl"] == -2.01
