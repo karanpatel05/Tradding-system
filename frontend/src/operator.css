@@ -173,6 +173,85 @@ code {
 .operator-workspace {
   min-width: 0;
 }
+/* The chart uses one compact navigation row and the entire remaining viewport. */
+.layout.layout-chart {
+  display: block;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+}
+.layout-chart .operator-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.layout-chart .operator-toolbar {
+  flex: none;
+  min-height: 38px;
+  padding: 3px 8px;
+  gap: 8px;
+  background: #0e131a;
+  border-color: #26313d;
+}
+.layout-chart .nav {
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+}
+.layout-chart .nav-item {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 9px;
+  gap: 6px;
+  white-space: nowrap;
+  color: #c9d3de;
+}
+.layout-chart .nav-item.active {
+  color: #76e8c9;
+  background: #17332d;
+}
+.layout-chart .operator-tools {
+  flex: 0 0 auto;
+  gap: 8px;
+  max-width: 100%;
+}
+.layout-chart .operator-toolbar:has(.kill-confirm, .banner, .operator-tools > .btn) { flex-wrap: wrap; }
+.layout-chart .operator-tools .muted { color: #a4b2c3; }
+.layout-chart .operator-toolbar .btn.big {
+  min-height: 30px;
+  padding: 4px 9px;
+}
+.chart-fullscreen {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #344250;
+  border-radius: 5px;
+  color: #d9e3ec;
+  background: transparent;
+  cursor: pointer;
+}
+.chart-fullscreen:hover { background: #23303d; }
+.layout-chart .main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+@media (max-width: 860px) {
+  .layout-chart .nav-item { width: 34px; justify-content: center; padding: 4px; }
+  .layout-chart .nav-item span { display: none; }
+  .layout-chart .operator-toolbar { gap: 4px; padding-inline: 4px; }
+  .layout-chart .operator-tools { gap: 4px; }
+  .layout-chart .operator-toolbar:has(.kill-confirm, .operator-tools > .btn) .nav { flex-basis: 100%; }
+}
 .operator-toolbar {
   min-height: 70px;
   padding: 16px 30px;

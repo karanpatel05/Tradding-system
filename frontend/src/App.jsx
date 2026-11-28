@@ -44,6 +44,46 @@ const NAV_LABELS = {
   API: "Connections",
 };
 
+function ChartFullscreen() {
+  const [active, setActive] = useState(Boolean(document.fullscreenElement));
+  const [error, setError] = useState("");
+  const enteredHere = useRef(false);
+  useEffect(() => {
+    const sync = () => {
+      setActive(Boolean(document.fullscreenElement));
+      if (!document.fullscreenElement) enteredHere.current = false;
+    };
+    document.addEventListener("fullscreenchange", sync);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      if (enteredHere.current && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    };
+  }, []);
+  if (!document.fullscreenEnabled) return null;
+  const label = active ? "Exit full screen" : "Enter full screen";
+  async function toggle() {
+    setError("");
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else {
+        // Chart menus and dialogs portal into the document body.
+        await document.documentElement.requestFullscreen();
+        enteredHere.current = true;
+      }
+    } catch {
+      setError("Full screen is unavailable in this window.");
+    }
+  }
+  return <>
+    <button className="chart-fullscreen" type="button" aria-label={label} title={label} onClick={toggle}>
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+        <path d={active ? "M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6" : "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"} />
+      </svg>
+    </button>
+    {error && <span role="status">{error}</span>}
+  </>;
+}
+
 export default function App() {
   const [auth, setAuth] = useState(null); // null = loading
   const [strategyFocus, setStrategyFocus] = useState(() => {
@@ -133,13 +173,25 @@ export default function App() {
     }
   };
 
+  const chartOpen = tab === "Chart";
+  const navigation = (
+    <nav className="nav" aria-label="Main navigation">
+      {Object.entries(NAV_LABELS).map(([key, label]) => (
+        <button key={key} title={label} aria-label={label}
+          className={key === tab ? "nav-item active" : "nav-item"}
+          aria-current={key === tab ? "page" : undefined} onClick={() => setTab(key)}>
+          <Icon name={key} /><span>{label}</span>
+        </button>
+      ))}
+    </nav>
+  );
   return (
     <>
       <a className="skip-link" href="#workspace">
         Skip to workspace
       </a>
-      <div className="layout">
-        <aside className="sidebar">
+      <div className={chartOpen ? "layout layout-chart" : "layout"}>
+        {!chartOpen && <aside className="sidebar">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
               ▥
@@ -150,21 +202,7 @@ export default function App() {
           </div>
 
           <div className="workspace-label">Trading workspace</div>
-          <nav className="nav" aria-label="Main navigation">
-            {Object.keys(NAV_LABELS).map((t) => (
-              <button
-                key={t}
-                title={NAV_LABELS[t]}
-                aria-label={NAV_LABELS[t]}
-                className={t === tab ? "nav-item active" : "nav-item"}
-                aria-current={t === tab ? "page" : undefined}
-                onClick={() => setTab(t)}
-              >
-                <Icon name={t} />
-                <span>{NAV_LABELS[t]}</span>
-              </button>
-            ))}
-          </nav>
+          {navigation}
 
           <div className="side-foot">
             <div className="avatar">
@@ -208,14 +246,15 @@ export default function App() {
               </button>
             )}
           </div>
-        </aside>
+        </aside>}
 
         <div className="operator-workspace">
           <header className="operator-toolbar">
-            <div className="operator-title">
+            {chartOpen ? navigation : <div className="operator-title">
               Operator console <span className="pill idle">Alpaca paper</span>
-            </div>
+            </div>}
             <div className="operator-tools">
+              {chartOpen && <span className="pill idle">Alpaca paper</span>}
               <span className="small muted">
                 <span
                   className={connected && auth.connected ? "dot live" : "dot"}
@@ -224,15 +263,21 @@ export default function App() {
                   ? "Feed connected"
                   : "Feed offline"}
               </span>
+              {chartOpen && !auth.connected && (
+                <button className="btn ghost" disabled={connecting} onClick={connect}>
+                  {connecting ? "Connecting…" : "Connect market data"}
+                </button>
+              )}
+              {chartOpen && <ChartFullscreen />}
               <KillSwitch />
             </div>
           </header>
           <SafeModeBanner auth={auth} onResume={refresh} />
           <ConnectionBanner auth={auth} />
           <main className="main" id="workspace" tabIndex={-1}>
-            <div className="workspace-breadcrumb">
+            {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
-            </div>
+            </div>}
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}
@@ -266,10 +311,10 @@ export default function App() {
             {tab === "Journal" && <CalendarTab />}
             {tab === "Builder" && <BuilderTab initialUnderlying={builderSymbol} />}
             {tab === "API" && <ApiTab onChange={refresh} />}
-            <footer className="operator-footer">
+            {!chartOpen && <footer className="operator-footer">
               <span>TradingSystem</span>
               <DataBrokerChips />
-            </footer>
+            </footer>}
           </main>
         </div>
       </div>

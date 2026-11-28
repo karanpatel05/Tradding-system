@@ -4,11 +4,12 @@ import {drawingTools,symbolDrawings} from "./Drawings.jsx";
 import PaneResize from "./PaneResize.jsx";
 import PriceChart from "./PriceChart.jsx";
 import SavedMinutesDialog from "./SavedMinutesDialog.jsx";
-import { applyStudy, intervals, symbols } from "./chartData.js";
+import { applyStudy, intervals } from "./chartData.js";
+import { restoreWorkspace } from "./workspaceLayout.js";
 import { sessionStats } from "./chartMath.js";
 import { useBars, usePositions, useQuotes } from "./marketData.js";
 import { conditionLabel, rearm, useAlertEngine, useAlerts } from "./alerts.js";
-import { SYMBOL_PATTERN, describe } from "./controls/catalog.js";
+import { describe } from "./controls/catalog.js";
 import SymbolSearch from "./controls/SymbolSearch.jsx";
 import { ChartTypeMenu, ContextMenu, INTERVAL_LABELS, LayoutMenu, TimeframeMenu } from "./controls/Menus.jsx";
 import { IndicatorsDialog, StudySettingsDialog } from "./controls/IndicatorDialogs.jsx";
@@ -18,14 +19,6 @@ import Icon, { TYPE_ICON } from "./controls/icons.jsx";
 import "./charts.css";
 
 const key = "trading.chart.workspace.v1";
-const counts = [1, 2, 4, 8];
-const RSI_DEFAULT = {id:"rsi", type:"RSI", period:14, color:"#b58cff", width:1.5, visible:true};
-const initialStudies = [
-  {id:"fast", type:"EMA", period:9, color:"#f5b84a", source:"close", width:1.5, markers:true},
-  {id:"slow", type:"EMA", period:15, color:"#7aa2ff", source:"close", width:1.5, markers:true},
-  {id:"vwap", type:"VWAP", color:"#9aa7b6", width:1.5},
-  {id:"volume", type:"Volume"},
-].map(s=>({...s,visible:true})).concat(RSI_DEFAULT);
 const DRAWING_NAMES = DRAWING_GROUPS.flatMap(([,n])=>n);
 const toolIcon = Object.fromEntries(drawingTools);
 
@@ -45,22 +38,10 @@ function RailGlyph({kind}) {
   return <svg {...common}>{glyphs[kind]||glyphs.Draw}</svg>;
 }
 
-// Saved layouts keep the v1 key; every newer field gets a default here.
 function load() {
-  const defaults = {count:1, active:0, side:true, bottom:true, rsiAdded:true, settings:DEFAULT_SETTINGS,
-    favIntervals:["1m","5m","15m"], watchlist:symbols, recent:[], favoriteTools:[], lastTool:"Trend line"};
-  try {
-    const s = JSON.parse(localStorage.getItem(key));
-    if (counts.includes(s?.count) && s.panes?.length===8 && s.panes[s.active] &&
-      s.panes.every(p=>SYMBOL_PATTERN.test(p.symbol) && Object.hasOwn(intervals,p.interval) && Array.isArray(p.studies))) {
-      if (!s.rsiAdded) s.panes = s.panes.map(p=>p.studies.some(x=>x.type==="RSI")?p:{...p,studies:[...p.studies,RSI_DEFAULT]});
-      const watchlist = Array.isArray(s.watchlist) ? s.watchlist.filter(x=>SYMBOL_PATTERN.test(x)) : symbols;
-      return {...defaults, side:s.watch ?? true, ...s, rsiAdded:true, watchlist, settings:{...DEFAULT_SETTINGS, ...(s.settings||{})}};
-    }
-  } catch { /* Storage may be unavailable. */ }
-  return {...defaults, panes:["QQQ","QQQ","SPY","IWM","AAPL","NVDA","TSLA","MSFT"].map((symbol,i)=>({
-    symbol, interval:["5m","15m","5m","15m"][i] || "5m", studies:initialStudies, group:""
-  }))};
+  let layout;
+  try { layout = JSON.parse(localStorage.getItem(key)); } catch { /* Storage may be unavailable. */ }
+  return restoreWorkspace(layout, DEFAULT_SETTINGS);
 }
 
 const fmt = (n, d=2) => n==null || !Number.isFinite(n) ? "—" : Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});

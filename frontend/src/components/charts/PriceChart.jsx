@@ -66,15 +66,16 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   },[]);
 
   const rsiStudy = studies.find(s => s.visible && s.type === "RSI");
+  const volume = studies.find(s => s.visible && s.type === "Volume");
   const axisW = 62;
   const axisX = Math.max(30,size.width-axisW);
   const plotBottom = size.height-25;
   const rsiH = rsiStudy ? Math.min(90, Math.max(56, size.height*0.18)) : 0;
   const rsiTop = plotBottom - rsiH;
   const volBase = rsiTop - 4;
-  const volMax = 34;
+  const volMax = volume ? 34 : 0;
   const priceTop = 14;
-  const priceHeight = Math.max(40, volBase - volMax - 8 - priceTop);
+  const priceHeight = Math.max(40, volBase - (volume ? volMax + 8 : 0) - priceTop);
 
   const drag = useRef(null);
   const [hover, setHover] = useState(null);
@@ -140,7 +141,6 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const y = sc.y;
   const step = axisX/length;   // one slot per candle at this zoom; slots past the newest stay blank
   const x = i => (i+0.5)*step;
-  const volume = studies.find(s => s.visible && s.type === "Volume");
   const maxVolume = Math.max(1,...visible.map(b=>b.volume));
   const ry = v => rsiTop + 8 + (rsiH-14) * (100-v)/100;
 
