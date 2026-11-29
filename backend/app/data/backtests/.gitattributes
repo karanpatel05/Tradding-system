@@ -1,0 +1,2 @@
+# Preserve published CSV bytes, including their CRLF record endings.
+*/daily_alpaca_zero_spread.csv -text whitespace=cr-at-eol

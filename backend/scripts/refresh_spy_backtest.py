@@ -8,7 +8,7 @@ import httpx
 from app.broker import alpaca_client
 from app.services import spy_research_report as report
 from app.strategies.xsp_iron_fly.calendar import ET
-from scripts.daily_backtest import exchange_sessions, load_rows, previous_date, publish_rows
+from scripts.daily_backtest import exchange_sessions, load_seeded_rows, previous_date, publish_rows
 from scripts.spy_research_days import price_session
 
 
@@ -30,7 +30,7 @@ def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Cli
         except BlockingIOError:
             print("A SPY daily refresh is already running.")
             return
-        rows = load_rows(path, report) if path.exists() else {}
+        rows = load_seeded_rows(path, report, through)
         last = max(rows, default=report.PERIOD_START - timedelta(days=1))
         # Revisit recent entry gaps in case the provider backfills delayed bars.
         gaps = {day for day, row in rows.items()

@@ -103,7 +103,7 @@ def test_fetch_uses_completed_spot_bar_and_eligible_single_leg_trades():
     assert feed.spot("SPY").price == 749.5
 
 
-def test_offline_replay_and_saved_report_isolation(tmp_path, monkeypatch):
+def test_offline_replay_and_saved_report_isolation(tmp_path, monkeypatch, spy_bundle):
     from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))

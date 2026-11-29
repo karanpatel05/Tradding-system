@@ -41,6 +41,19 @@ def load_rows(path: Path, report) -> dict[date, dict]:
         return {date.fromisoformat(row["date"]): row for row in reader}
 
 
+def load_seeded_rows(path: Path, report, through: date) -> dict[date, dict]:
+    """Fill unpublished dates from the bundled snapshot under the refresh lock."""
+    rows = load_rows(path, report) if path.exists() else {}
+    bundled = report.bundled_csv_path()
+    if bundled.is_file():
+        additions = {day: row for day, row in load_rows(bundled, report).items()
+                     if day <= through and day not in rows}
+        if additions:
+            rows.update(additions)
+            publish_rows(path, rows, report)
+    return rows
+
+
 def publish_rows(path: Path, rows: dict, report) -> None:
     # Replace only after the same parser that serves the frontend accepts the export.
     with tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8", dir=path.parent,

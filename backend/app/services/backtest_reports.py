@@ -156,9 +156,9 @@ def get_report(key: str, report_id: str) -> dict | None:
 
 def report_file(key: str, report_id: str, filename: str) -> Path | None:
     if key == qqq.KEY and report_id == qqq.REPORT_ID and filename == qqq.FILENAME:
-        return qqq.daily_csv_path() if qqq.read() is not None else None
+        return qqq.report_csv()
     if key == research.KEY and report_id == research.PERIOD_ID and filename == research.PERIOD_CSV:
-        return research.period_csv() if research.read_period() is not None else None
+        return research.period_csv()
     if key == research.KEY and report_id == research.REPORT_ID and research.read() is not None:
         return research.file_path(filename)
     return None

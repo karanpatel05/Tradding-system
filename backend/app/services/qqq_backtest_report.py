@@ -2,12 +2,12 @@
 
 import csv
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from functools import lru_cache
-import logging
 from pathlib import Path
 
 from app.config import get_settings
+from app.services import bundled_backtests
 from app.services.alpaca_option_costs import COST_MODEL
 from app.services.backtest_equity import COST_FIELDS, BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
@@ -25,11 +25,12 @@ METHOD = ("One QQQ 0DTE $1 spread per trade. A green first hour sells a put spre
           "half days, it uses the latest paired closes from the preceding two minutes. If those prices "
           "are missing or inconsistent, it estimates intrinsic value using a QQQ close up to 15 minutes old.")
 
-logger = logging.getLogger("trading.backtest_reports")
-
-
 def daily_csv_path() -> Path:
     return Path(get_settings().history_cache_dir) / KEY / "daily_alpaca_zero_spread.csv"
+
+
+def bundled_csv_path() -> Path:
+    return bundled_backtests.bundled_csv_path(KEY)
 
 
 def _amount(row: dict, key: str) -> Decimal:
@@ -105,12 +106,15 @@ def load_daily_csv(path: Path) -> dict:
     return _parse(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
 
 
+def _selected_daily_csv() -> tuple[Path, dict] | None:
+    return bundled_backtests.select_daily_csv(daily_csv_path(), bundled_csv_path(), load_daily_csv)
+
+
 def read() -> dict | None:
-    path = daily_csv_path()
-    try:
-        return load_daily_csv(path)
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, InvalidOperation, TypeError, csv.Error):
-        logger.warning("Unreadable QQQ daily backtest at %s", path)
-        return None
+    selected = _selected_daily_csv()
+    return selected[1] if selected else None
+
+
+def report_csv() -> Path | None:
+    selected = _selected_daily_csv()
+    return selected[0] if selected else None

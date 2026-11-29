@@ -83,7 +83,8 @@ def test_saved_option_replays_are_read_only_and_scoped_to_xsp(client, monkeypatc
     assert client.get("/api/strategies/qqq_credit_spread/backtest/reports/alpaca-5m").status_code == 404
     assert client.get("/api/strategies/strategy_2/backtest/reports").status_code == 409
     flags = {s["key"]: s["has_backtest_reports"] for s in client.get("/api/strategies").json()["strategies"]}
-    assert flags[KEY] and not any(present for k, present in flags.items() if k != KEY)
+    # SPY and QQQ have bundled histories even when the writable cache is empty.
+    assert {key for key, present in flags.items() if present} == {KEY, "spy_iron_fly", "qqq_credit_spread"}
 
 
 def test_sessions_view_and_clear_halt(client):

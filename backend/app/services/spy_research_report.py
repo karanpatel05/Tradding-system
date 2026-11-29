@@ -2,7 +2,7 @@
 
 import csv
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from functools import lru_cache
 import logging
 import math
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from app.config import get_settings
+from app.services import bundled_backtests
 from app.services.alpaca_option_costs import COST_MODEL
 from app.services.backtest_equity import COST_FIELDS, BacktestEquity
 from app.strategies.xsp_iron_fly import calendar
@@ -112,9 +113,8 @@ def daily_csv_path() -> Path:
     return Path(get_settings().history_cache_dir) / KEY / "daily_alpaca_zero_spread.csv"
 
 
-def period_csv() -> Path | None:
-    active = daily_csv_path()
-    return active if active.is_file() else None
+def bundled_csv_path() -> Path:
+    return bundled_backtests.bundled_csv_path(KEY)
 
 
 @lru_cache(maxsize=4)
@@ -174,12 +174,15 @@ def load_daily_csv(path: Path) -> dict:
     return _period(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
 
 
+def _daily_source() -> tuple[Path, dict] | None:
+    return bundled_backtests.select_daily_csv(daily_csv_path(), bundled_csv_path(), load_daily_csv)
+
+
+def period_csv() -> Path | None:
+    source = _daily_source()
+    return source[0] if source is not None else None
+
+
 def read_period() -> dict | None:
-    path = period_csv()
-    if path is None:
-        return None
-    try:
-        return load_daily_csv(path)
-    except (OSError, csv.Error, TypeError, KeyError, InvalidOperation, ValueError):
-        logger.warning("Unreadable SPY research daily export at %s", path)
-        return None
+    source = _daily_source()
+    return source[1] if source is not None else None

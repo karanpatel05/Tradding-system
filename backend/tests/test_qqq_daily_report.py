@@ -25,6 +25,7 @@ def row(day, status="traded", **kwargs):
 
 def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
+    monkeypatch.setattr(report, "bundled_csv_path", lambda: tmp_path / "no-bundled-qqq.csv")
     api = TestClient(app)
     reports = f"/api/strategies/{report.KEY}/backtest/reports"
     assert api.get(reports).json() == {"reports": [], "can_run": False}
@@ -59,6 +60,7 @@ def test_daily_api_summary_coverage_and_download(tmp_path, monkeypatch):
 
 def test_catchup_retries_and_preserves_entered_trades(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
+    monkeypatch.setattr(report, "bundled_csv_path", lambda: tmp_path / "no-bundled-qqq.csv")
     friday = {"date": "2026-11-27", "open": "09:30", "close": "13:00"}
     monday = {"date": "2026-11-30", "open": "09:30", "close": "16:00"}
 
@@ -101,6 +103,45 @@ def test_prior_year_unresolved_exit_still_allows_ytd(tmp_path):
     publish_rows(path, {r["date"]: r for r in rows}, report)
     perf = report.load_daily_csv(path)["performance"]
     assert (perf["ytd_year"], perf["ytd_pnl"], perf["ending_equity"]) == (2025, -10.1, None)
+
+
+def test_bundled_report_downloads_before_refresh_and_extends_into_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path / "writable-cache"))
+    bundle = tmp_path / "bundled.csv"
+    monkeypatch.setattr(report, "bundled_csv_path", lambda: bundle)
+    friday = "2024-02-02"
+    monday = "2024-02-05"
+    publish_rows(bundle, {day: row(day) for day in ("2024-02-01", friday)}, report)
+    snapshot = bundle.read_bytes()
+    client = TestClient(app)
+    root = f"/api/strategies/{report.KEY}/backtest/reports"
+    catalog = client.get(root).json()["reports"]
+    assert [(r["id"], r["end"]) for r in catalog] == [(report.REPORT_ID, friday)]
+    detail = client.get(f"{root}/{report.REPORT_ID}").json()
+    url = detail["downloads"][0]["url"]
+    assert client.get(url).content == snapshot
+    runtime = report.daily_csv_path()
+    assert not runtime.exists()
+
+    def calendar(request):
+        days = ["2024-02-01", friday, monday]
+        bounds = request.url.params
+        return httpx.Response(200, json=[{"date": day, "open": "09:30", "close": "16:00"}
+                                         for day in days if bounds["start"] <= day <= bounds["end"]])
+
+    priced = []
+    def price(_client, session):
+        priced.append(session["date"])
+        return row(session["date"])
+
+    monkeypatch.setattr(job, "price_session", price)
+    with httpx.Client(base_url="https://test", transport=httpx.MockTransport(calendar)) as market:
+        job.refresh(date.fromisoformat(monday), market, None)
+        job.refresh(date.fromisoformat(monday), market, None)
+    detail = client.get(f"{root}/{report.REPORT_ID}").json()
+    assert (detail["end"], detail["summary"]["trades"]) == (monday, 3)
+    assert client.get(url).content == runtime.read_bytes()
+    assert priced == [monday] and bundle.read_bytes() == snapshot
 
 
 @pytest.mark.parametrize("invalid", [

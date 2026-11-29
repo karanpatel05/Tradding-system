@@ -16,7 +16,7 @@ Wing entry source (all widths x both wings):
 """
 
 
-def test_copied_research_is_scoped_and_preserves_source_metrics(tmp_path, monkeypatch):
+def test_copied_research_is_scoped_and_preserves_source_metrics(tmp_path, monkeypatch, spy_bundle):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
     root = tmp_path / "spy_iron_fly_research" / "results"
     root.mkdir(parents=True)
@@ -49,7 +49,7 @@ def test_copied_research_is_scoped_and_preserves_source_metrics(tmp_path, monkey
     assert client.get(base).json()["reports"] == []
 
 
-def test_period_report_uses_saved_daily_rows_and_offers_exact_csv(tmp_path, monkeypatch):
+def test_period_report_uses_saved_daily_rows_and_offers_exact_csv(tmp_path, monkeypatch, spy_bundle):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
     root = tmp_path / "spy_iron_fly_research"
     (root / "results").mkdir(parents=True)
@@ -105,7 +105,7 @@ def test_ytd_uses_report_end_even_when_the_new_year_starts_without_a_trade(tmp_p
     assert research.load_daily_csv(path)["performance"]["ytd_pnl"] == -2.01
 
 
-def test_legacy_one_cent_datasets_cannot_supply_the_zero_spread_report(tmp_path, monkeypatch):
+def test_legacy_one_cent_datasets_cannot_supply_the_zero_spread_report(tmp_path, monkeypatch, spy_bundle):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
     daily = research.daily_csv_path()
     daily.parent.mkdir()
@@ -115,3 +115,28 @@ def test_legacy_one_cent_datasets_cannot_supply_the_zero_spread_report(tmp_path,
     assert research.read_period() is None
     old.rename(daily)
     assert research.read_period() is None
+
+
+def test_spy_report_and_download_match_with_an_empty_or_older_cache(tmp_path, monkeypatch, spy_bundle):
+    monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path / "cache"))
+    header = ",".join(research.DAILY_FIELDS) + "\n"
+    first = "2024-02-01,1,10,1.5,0,12.00,0.00,0.20,11.80\n"
+    second = "2024-02-02,1,10,1.5,0,3.00,0.00,0.20,2.80\n"
+    spy_bundle.write_text(header + first + second)
+    local = research.daily_csv_path()
+    client = TestClient(app)
+    base = f"/api/strategies/{research.KEY}/backtest/reports"
+    url = f"{base}/{research.PERIOD_ID}"
+    assert client.get(base).json()["reports"][0]["id"] == research.PERIOD_ID
+    for older in (False, True):
+        if older:
+            local.parent.mkdir(parents=True)
+            local.write_text(header + first)
+        result = client.get(url).json()
+        assert result["end"] == "2024-02-02" and result["costs"]["net_pnl"] == 14.6
+        assert client.get(result["downloads"][0]["url"]).content == spy_bundle.read_bytes()
+        assert local.is_file() == older
+    local.write_text(header + first + second + "2024-02-05,1,10,1.5,0,4,0,0.20,3.80\n")
+    result = client.get(url).json()
+    assert result["end"] == "2024-02-05" and result["costs"]["net_pnl"] == 18.4
+    assert client.get(result["downloads"][0]["url"]).content == local.read_bytes()

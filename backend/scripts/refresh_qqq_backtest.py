@@ -8,7 +8,7 @@ import httpx
 from app.broker import alpaca_client
 from app.services import qqq_backtest_report as report
 from app.strategies.xsp_iron_fly.calendar import ET
-from scripts.daily_backtest import exchange_sessions, load_rows, previous_date, publish_rows
+from scripts.daily_backtest import exchange_sessions, load_seeded_rows, previous_date, publish_rows
 from scripts.qqq_backtest_days import price_session
 
 
@@ -21,7 +21,7 @@ def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Cli
         except BlockingIOError:
             print("A QQQ daily refresh is already running.")
             return
-        rows = load_rows(path, report) if path.exists() else {}
+        rows = load_seeded_rows(path, report, through)
         # One calendar request detects missed sessions anywhere in the history.
         for session in exchange_sessions(calendar_client, report.PERIOD_START, through):
             day = date.fromisoformat(session["date"])
