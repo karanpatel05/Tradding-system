@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { api } from "../../api.js";
 import { signedUsd, tone, usd } from "../strategyUi.jsx";
+import BacktestPnlHistory from "./BacktestPnlHistory.jsx";
 import { PerformanceCurve } from "./ReplayReport.jsx";
 import "./researchReport.css";
 
@@ -114,6 +115,7 @@ export function DailyBacktestReport({ report }) {
       </>}
       {partial ? <p className="sd-outcome warn">Unresolved exits leave ending equity, total return and drawdown unknown.</p>
         : <PerformanceCurve rows={curve} initialEquity={performance?.initial_equity} />}
+      <BacktestPnlHistory report={report} />
       <ResearchFiles files={report.downloads} title="Daily results" />
     </div>
   );

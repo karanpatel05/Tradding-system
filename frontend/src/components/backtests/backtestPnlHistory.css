@@ -1,0 +1,44 @@
+.bt-pnl-history {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 20px 24px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+.bt-pnl-history > section { min-width: 0; }
+.bt-pnl-head,
+.bt-pnl-month {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bt-pnl-head {
+  justify-content: space-between;
+  min-height: 34px;
+  margin-bottom: 8px;
+}
+.bt-pnl-history .bt-pnl-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.bt-pnl-scroll {
+  max-height: 22rem;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+}
+.bt-pnl-scroll .table { margin: 0; }
+.bt-pnl-scroll .table th,
+.bt-pnl-scroll .table td { padding: 8px; }
+.bt-pnl-scroll .table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+}
+.bt-pnl-scroll .num { text-align: right; white-space: nowrap; }
