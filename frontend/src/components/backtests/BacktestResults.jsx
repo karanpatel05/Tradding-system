@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api.js";
+import BacktestOverview from "./BacktestOverview.jsx";
 import ReplayReport from "./ReplayReport.jsx";
 import ResearchReport, { DailyBacktestReport } from "./ResearchReport.jsx";
 import SavedBacktest from "./SavedBacktest.jsx";
@@ -18,7 +19,7 @@ function LoadError({ message, retry }) {
   );
 }
 
-function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
+function Replay({ strategyKey, id, daily, onCatalogUpdate, DailyView = DailyBacktestReport }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -32,7 +33,7 @@ function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
       try {
         const [data, catalog] = await Promise.all([
           api.backtestReport(strategyKey, id),
-          refreshCatalog ? api.backtestReports(strategyKey) : null,
+          refreshCatalog && onCatalogUpdate ? api.backtestReports(strategyKey) : null,
         ]);
         if (active) {
           setReport(data);
@@ -67,7 +68,7 @@ function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
   if (daily) return <>
     {error && <p role="status" className="bt-status">Could not refresh. Showing the last loaded report.{" "}
       <button className="btn tiny" onClick={retry}>Try again</button></p>}
-    <DailyBacktestReport report={report} />
+    <DailyView report={report} />
   </>;
   if (report.kind === "research") return <ResearchReport report={report} />;
   return <ReplayReport report={report} />;
@@ -151,28 +152,39 @@ function EquityBacktest({ catalog, strategyKey, strategyName }) {
   );
 }
 
-export default function BacktestResults({ keyName, strategyName }) {
+export default function BacktestResults({ keyName, strategyName, overview = false }) {
   const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    loadSaved(keyName)
+    const request = overview ? api.backtestReports(keyName) : loadSaved(keyName);
+    request
       .then((data) => { if (active) setCatalog(data); })
       .catch((err) => { if (active) setError(err.message); });
     return () => { active = false; };
-  }, [keyName, attempt]);
+  }, [keyName, overview, attempt]);
 
   let body;
   if (error) {
     body = <LoadError message={error} retry={() => { setError(""); setAttempt((n) => n + 1); }} />;
   } else if (!catalog) {
     body = <p className="bt-status" role="status">Loading saved backtests…</p>;
+  } else if (overview) {
+    const daily = catalog.reports.find((report) => dailyTitles[report.kind]);
+    body = daily
+      ? <Replay key={daily.id} strategyKey={keyName} id={daily.id} daily DailyView={BacktestOverview} />
+      : <p className="bt-status">No daily backtest is available for {strategyName}.</p>;
   } else if (catalog.reports.length) {
     body = <ReplayLibrary strategyKey={keyName} reports={catalog.reports} />;
   } else {
     body = <EquityBacktest catalog={catalog} strategyKey={keyName} strategyName={strategyName} />;
   }
-  return <section className="card bt-results" aria-label={`Backtest results for ${strategyName}`}>{body}</section>;
+  return (
+    <section className={overview ? "card" : "card bt-results"}
+      aria-label={overview ? "Backtest performance" : `Backtest results for ${strategyName}`}>
+      {body}
+    </section>
+  );
 }

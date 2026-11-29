@@ -1,0 +1,20 @@
+.bt-overview {
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+}
+.bt-overview .sd-card-meta { margin: 6px 0 16px; line-height: 1.5; }
+.bt-overview .account-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (min-width: 38rem) {
+  .bt-overview .account-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.strategy-detail .bt-overview h3 {
+  margin: 18px 0 8px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.bt-overview .table td,
+.bt-overview .table th { padding: 8px; }
+.bt-overview .table .num { text-align: right; }
+.bt-overview .table strong { font-weight: 600; }
+.bt-overview .table small { display: block; margin-top: 2px; color: var(--muted); }

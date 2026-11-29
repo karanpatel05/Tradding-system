@@ -31,3 +31,22 @@ export function backtestPnlMonths(report) {
     return { month, days, trades: traded.length, netPnl: unresolved ? null : micros / 1e6 };
   });
 }
+
+export function backtestPnlYears(report) {
+  const years = new Map();
+  const firstYear = Number(report.start.slice(0, 4));
+  const lastYear = Number(report.end.slice(0, 4));
+  for (let year = lastYear; year >= firstYear; year--) {
+    years.set(year, { year, trades: 0, micros: 0 });
+  }
+  for (const { month, netPnl, trades } of backtestPnlMonths(report)) {
+    const totals = years.get(Number(month.slice(0, 4)));
+    totals.trades += trades;
+    totals.micros = netPnl === null || totals.micros === null
+      ? null
+      : totals.micros + Math.round(netPnl * 1e6);
+  }
+  return Array.from(years.values(), ({ year, trades, micros }) => ({
+    year, trades, netPnl: micros === null ? null : micros / 1e6,
+  }));
+}

@@ -201,7 +201,11 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
               )}
             </section>
 
-            <StrategyPnl keyName={keyName} />
+            {keyName === "spy_iron_fly" || keyName === "qqq_credit_spread" ? (
+              <BacktestResults keyName={keyName} strategyName={ov.name} overview />
+            ) : (
+              <StrategyPnl keyName={keyName} />
+            )}
 
             <section className="card sd-rules" aria-label="How it trades">
               <h2>How it trades</h2>
