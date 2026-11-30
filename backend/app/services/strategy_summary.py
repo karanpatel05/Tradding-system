@@ -106,7 +106,7 @@ def session_record(sessions: list[dict]) -> dict | None:
         "max_drawdown": round(max_dd, 2),
         "skipped": sum(1 for s in sessions if s.get("status") in ("skipped", "missed", "failed") and not _counts_as_session(s)),
         "killed": count("killed", "error"),
-        "open": count("open", "entering"),
+        "open": count("open", "entering", "expiry_pending", "shares_open"),
         "first_date": dates[0] if dates else None,
         "last_date": dates[-1] if dates else None,
     }

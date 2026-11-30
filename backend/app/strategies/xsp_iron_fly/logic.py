@@ -257,6 +257,11 @@ def intrinsic(right: str, strike: float, settle: float) -> float:
     return max(0.0, settle - strike) if right == "C" else max(0.0, strike - settle)
 
 
+def option_premium_cash(fills) -> float:
+    """Net dollars received from actual fills in standard 100-share SPY contracts."""
+    return sum(f["qty"] * f["price"] * 100 * (1 if f["side"] == "SELL" else -1) for f in fills)
+
+
 def leg_gross_pnl(action: str, entry: float, exit_: float, qty: int,
                   multiplier: int = 100) -> float:
     """$ P&L of one leg before fees. A SELL profits when it is bought back cheaper."""

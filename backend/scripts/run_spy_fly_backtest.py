@@ -109,7 +109,7 @@ def main():
     from app.config import get_settings
     from app.strategies.xsp_iron_fly import calendar
     from app.strategies.xsp_iron_fly.params import IronFlyParams
-    params = IronFlyParams.for_spy()
+    params = IronFlyParams.for_spy(pre_expiry_close=True)
     if (params.entry_time, params.wing_width) != (ENTRY, 10):
         raise ValueError("SPY replay history requires a 09:45 entry and $10 wings")
     root = Path(get_settings().history_cache_dir) / "spy_bt_alpaca"

@@ -120,6 +120,7 @@ def test_offline_replay_and_saved_report_isolation(tmp_path, monkeypatch, spy_bu
     assert backtest_reports.list_reports(KEY)[0]["start"] == str(DAY)
     report = backtest_reports.get_report(KEY, "alpaca-prints")
     assert report["params"]["ticker"] == "SPY" and report["params"]["flatten_minutes_before_close"] == 30
+    assert report["params"]["close_before_settlement"] is True
     assert set(report["by_width"]) == {"0.01"}
     scenario = report["by_width"]["0.01"]
     row = scenario["sessions"][0]

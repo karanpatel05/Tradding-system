@@ -66,9 +66,9 @@ class IronFlyParams:
         errs = []
         if self.ticker not in ("SPY", "XSP"):
             errs.append("unsupported iron fly underlying")
-        if self.ticker == "SPY" and (not self.close_before_settlement
-                                      or not 30 <= self.flatten_minutes_before_close < self.min_minutes_to_close):
-            errs.append("SPY must start closing at least 30 minutes before the session close and after entry")
+        if (self.ticker == "SPY" and self.close_before_settlement
+                and not 30 <= self.flatten_minutes_before_close < self.min_minutes_to_close):
+            errs.append("SPY pre-close mode requires at least 30 minutes to exit")
         if self.wing_width <= 0:
             errs.append("wing_width must be > 0")
         if self.stop_mult <= 1:
@@ -86,10 +86,13 @@ class IronFlyParams:
         return errs
 
     @classmethod
-    def for_spy(cls, settings=None):
-        """Use the operator's existing fly risk settings with a physical-delivery exit."""
-        return replace(cls.from_settings(settings), ticker="SPY", close_before_settlement=True,
-                       flatten_minutes_before_close=30.0)
+    def for_spy(cls, settings=None, *, pre_expiry_close: bool = False):
+        """Hold live SPY to broker expiry. Archived option-print replays use pre-close orders."""
+        legacy = cls.from_settings(settings)
+        return replace(legacy, ticker="SPY", close_before_settlement=pre_expiry_close,
+                       flatten_minutes_before_close=30.0,
+                       stop_mult=legacy.stop_mult if pre_expiry_close else 1.5,
+                       stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask")
 
     @classmethod
     def from_settings(cls, s=None) -> "IronFlyParams":

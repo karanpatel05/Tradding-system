@@ -144,7 +144,7 @@ export default function ReplayReport({ report }) {
         <p>
           The replay uses historical option trades as midpoints and applies the selected spread to each leg.
           Each session starts with the same sizing capital and a cleared daily-loss halt.
-          {spy && " SPY closing orders start 30 minutes before the equity session ends."}
+          {spy && " This archived SPY replay starts closing orders 30 minutes before the equity close."}
         </p>
       </div>
       {incomplete && (

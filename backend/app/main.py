@@ -58,11 +58,14 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(alpaca_refresher())
     from app.services.minute_archive import run_minute_archive
     archive_task = asyncio.create_task(run_minute_archive(), name="market-minute-archive")
+    from app.strategies.xsp_iron_fly.spy_settlement import monitor_stopped_spy_expiries
+    expiry_task = asyncio.create_task(monitor_stopped_spy_expiries(), name="spy-expiry-reconciliation")
     try:
         yield
     finally:
         archive_task.cancel()
-        await asyncio.gather(archive_task, return_exceptions=True)
+        expiry_task.cancel()
+        await asyncio.gather(archive_task, expiry_task, return_exceptions=True)
         logger.info("Shutting down")
 
 

@@ -199,19 +199,19 @@ class SpyIronFlyStrategy(XspIronFlyStrategy):
     name = "SPY 0DTE Iron Fly"
     universe = ("SPY",)
     description = ("Sells a same-day iron fly on SPY at 09:45 ET with a separate stop on each "
-                   "short option. Closes remaining contracts before expiry on Alpaca paper.")
+                   "short option. Holds surviving contracts to expiration on Alpaca paper.")
     rules = [
         "Once per trading day, select the standard 100-share SPY options expiring that day.",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
         "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
         "Buy back a short leg when its ask triggers the 1.5× entry-fill stop and passes the quote checks.",
-        "Begin closing 30 minutes before the regular equity session ends. Cover shorts before "
-        "selling protective wings. An unresolved close requires broker reconciliation.",
+        "Hold remaining contracts through the session close. Confirm expiration, exercise and "
+        "assignment against Alpaca's records and track resulting SPY shares separately.",
         "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",
     ]
     entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
-    exit_logic = ("15:30 ET on regular sessions: close all remaining legs. Intraday, each short "
-                  "has its own 1.5× stop. The close moves earlier on a shortened session.")
+    exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
+                  "Hold remaining legs to expiration and reconcile any share delivery with Alpaca.")
     selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
     backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
                      "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")

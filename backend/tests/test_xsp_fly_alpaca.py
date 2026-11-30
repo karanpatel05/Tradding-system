@@ -519,6 +519,37 @@ def routing_on(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("combo", [False, True])
+@pytest.mark.parametrize("policy", [None, {"exit_policy": "broker_expiry"}], ids=["legacy", "expiry"])
+async def test_spy_order_cannot_transmit_after_preflight_crosses_cutoff(routing_on, monkeypatch, combo, policy):
+    from types import SimpleNamespace
+    from app.broker import orders
+    from app.engine import order_store
+    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+
+    clock = SimClock(at(D, 15, 59, 59))
+    cutoff = at(D, 16, 0)
+    await store.create_session("spy_iron_fly", D, mode="alpaca_paper", ticker="SPY",
+                               close_time=cutoff, reconciliation=policy)
+    monkeypatch.setattr(orders, "time", SimpleNamespace(time=lambda: clock.now().timestamp()))
+    original_intent = order_store.record_intent
+    async def delayed_intent(*args):
+        ref = await original_intent(*args)
+        clock.t = cutoff
+        return ref
+    monkeypatch.setattr(order_store, "record_intent", delayed_intent)
+    symbol = f"SPY{D:%y%m%d}C00600000"
+    body = {"symbol": symbol, "side": "buy", "position_intent": "buy_to_close", "limit_price": "1.05"}
+    if combo:
+        body = {"order_class": "mleg", "limit_price": "-1.05",
+                "legs": [{"symbol": symbol, "side": "sell"},
+                         {"symbol": f"SPY{D:%y%m%d}C00610000", "side": "buy"}]}
+    result = await AlpacaPort("spy_iron_fly").submit(body, "test", 1)
+    assert not result["transmitted"] and "cutoff" in result["detail"]
+    assert not routing_on and result["ref"] not in await order_store.open_refs()
+
+
+@pytest.mark.asyncio
 async def test_port_sends_the_fly_through_submit_combo_order_with_a_negative_credit(routing_on):
     """Pins the credit sign confirmed on this paper account by the 2026-11-24 test order
     (ef205d21...): Alpaca stored limit_price "-9.5" for a SELL fly and it rested

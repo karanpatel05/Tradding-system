@@ -3,7 +3,7 @@
     09:45 ET  guards -> size -> persist "entering" -> 4-leg combo (or wings-first leg-in)
     intraday  per-short-leg 1.5x stop on the buy-to-close price, legs independent,
               wings never stopped, no profit target, no adjustment
-    close     SPY exits by confirmed broker fills ahead of the closing bell; legacy
+    close     SPY holds surviving legs to broker-confirmed expiration; legacy
               XSP can settle at intrinsic against the index close.
 
 State lives in the ``xsp_fly_sessions`` row (one per day, unique) and in one
@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from app.strategies.xsp_iron_fly import calendar as cal
 from app.strategies.xsp_iron_fly import logic as L
 from app.strategies.xsp_iron_fly import store
+from app.strategies.xsp_iron_fly import spy_settlement
 from app.strategies.xsp_iron_fly.params import IronFlyParams
 
 logger = logging.getLogger("trading.xsp_fly")
@@ -149,11 +150,20 @@ class IronFlyRunner:
                 d = self.clock.now().date()
                 try:
                     await self.recover_stale(d)
-                    await self.run_session(d, manage_only=manage_only)
+                    awaiting = self.physical_delivery and await store.unfinished_before(self.key, d)
+                    if awaiting and self.clock.now() < datetime.combine(d, self.p.entry_time, ET):
+                        # Paper expiration records can post overnight or shortly before entry.
+                        entry = datetime.combine(d, self.p.entry_time, ET)
+                        await self.clock.sleep(min(300, (entry - self.clock.now()).total_seconds()))
+                        continue
+                    today = await self.run_session(d, manage_only=manage_only)
                     if manage_only or await self._entries_paused():
                         manage_only = True
                         if not await store.has_unfinished(self.key):
                             return
+                        await self.clock.sleep(300)
+                        continue
+                    if awaiting or (today and today["status"] in ("expiry_pending", "shares_open")):
                         await self.clock.sleep(300)
                         continue
                 except asyncio.CancelledError:
@@ -237,6 +247,10 @@ class IronFlyRunner:
         return True
 
     async def _recover_today(self, s: dict) -> dict:
+        if self.physical_delivery and s["status"] == "shares_open":
+            return await spy_settlement.reconcile_delivered_shares(s)
+        if self.physical_delivery and (s["status"] == "expiry_pending" or spy_settlement.legacy_unconfirmed(s)):
+            return await spy_settlement.reconcile_session_expiry(s)
         if s["status"] in ("entering", "open") and (s.get("mode") or "sim") != self.p.mode:
             # Never manage a fly with a different executor than the one that opened it
             # (a sim fly must not send closes to Alpaca, an Alpaca fly must not be
@@ -351,7 +365,11 @@ class IronFlyRunner:
     async def recover_stale(self, today: date) -> None:
         for s in await store.unfinished_before(self.key, today):
             if self.physical_delivery:
-                if s["status"] != "error":
+                if s["status"] == "shares_open":
+                    await spy_settlement.reconcile_delivered_shares(s)
+                elif s["status"] == "expiry_pending" or spy_settlement.legacy_unconfirmed(s):
+                    await spy_settlement.reconcile_session_expiry(s)
+                elif s["status"] != "error":
                     await self._expired_spy_session(s)
                 continue
             if s["status"] == "error":
@@ -395,12 +413,18 @@ class IronFlyRunner:
     async def _expired_spy_session(self, s: dict) -> None:
         """After expiry, a remaining ETF option can turn into shares. Its final
         accounting requires broker exercise/assignment records, not intrinsic value."""
+        if s["status"] == "entering" and spy_settlement.uses_broker_expiry(s):
+            s.update(await spy_settlement.reconcile_session_expiry(s))
+            return
         if s["status"] == "open":
             await self._detect_killed(s)
             if s["status"] == "killed":
                 return
             if not self._legs_open(s):
                 await self._complete(s, None)
+                return
+            if spy_settlement.uses_broker_expiry(s):
+                s.update(await spy_settlement.reconcile_session_expiry(s))
                 return
         await self._fatal(s, f"{s['session_date']}: SPY close unconfirmed at expiry; "
                              "reconcile broker fills, exercise/assignment and SPY shares")
@@ -506,7 +530,9 @@ class IronFlyRunner:
             self.key, d, status="entering", mode=self.p.mode, ticker=self.p.ticker,
             expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
             body_strike=plan["body"], contracts=plan["qty"], mid_credit=plan["mid_credit"],
-            legs=legs, fills=[], extra_pnl=0.0, fees=0.0)
+            legs=legs, fills=[], extra_pnl=0.0, fees=0.0,
+            reconciliation={"exit_policy": "broker_expiry"}
+            if self.physical_delivery and not self.p.close_before_settlement else None)
         if s is None:   # another writer created today's row: never double-enter
             return await store.get_session(self.key, d)
         # Re-read the intent after claiming the day's row. A pause that raced the
@@ -601,6 +627,8 @@ class IronFlyRunner:
         p = self.p
         target, filled, k = plan["qty"], 0, 0
         while filled < target and k * p.entry_reprice_step <= p.max_entry_concession + L.EPS:
+            if await self._entries_paused() or (self.physical_delivery and self.clock.now() >= s["close_time"]):
+                break
             quotes = self._quotes_for(s["legs"])
             if quotes is not None:
                 mid_c, _ = L.combo_credits(quotes)
@@ -642,6 +670,8 @@ class IronFlyRunner:
             return 0
         got = 0
         for _ in range(max(1, attempts)):
+            if await self._entries_paused() or (self.physical_delivery and self.clock.now() >= s["close_time"]):
+                break
             q = self.feed.quote(leg["symbol"])
             if q is not None and L.quote_valid(q.bid, q.ask):
                 lim = L.marketable_limit(side, q.bid, q.ask, self.p.limit_through, self.p.tick)
@@ -932,8 +962,10 @@ class IronFlyRunner:
     async def _manage(self, s: dict) -> None:
         p = self.p
         close = s["close_time"]
-        flatten_at = (close - timedelta(minutes=p.flatten_minutes_before_close)
-                      if p.close_before_settlement else None)
+        # Existing SPY positions and archived replays retain the exit policy used at entry.
+        pre_close = (not spy_settlement.uses_broker_expiry(s)
+                     if self.physical_delivery else p.close_before_settlement)
+        flatten_at = close - timedelta(minutes=p.flatten_minutes_before_close) if pre_close else None
         for leg in [l for l in self._legs_open(s) if l["status"] == "stopping"]:
             await self._stop_leg(s, leg)       # resume a stop interrupted by a restart
         last_sub = None

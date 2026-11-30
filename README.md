@@ -214,14 +214,18 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
 options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and option quotes.
 The strategy sells the nearest at-the-money call and put at 09:45 ET and buys the wings
 nearest $10 away, all in one net-credit limit order. Each short has a 1.5× entry-fill stop.
-The existing fly size, risk, fee, and stop settings retain their `XSP_FLY_*` environment
+The size, risk, fee and quote settings retain their `XSP_FLY_*` environment
 names. SPY sizing uses its own starting equity and realized SPY paper P&L.
 
-- Closing orders begin 30 minutes before the regular equity session closes (15:30 ET on a
-  full day). The runner covers short options before selling protective wings, uses
-  broker-confirmed fills, and records an unresolved exit if contracts remain at expiration.
-  Check the broker's positions, fills and any exercise or assignment activity before
-  reconciling that session. The default minimum time to close skips half-day entries.
+- Each short closes when its own stop triggers. The other legs remain open through
+  expiration unless an operator or a separate risk control closes them. The default
+  minimum time to close skips half-day entries.
+- Paper stops use executable quotes through the equity close. The daily backtest models
+  stops from minute bars, including the minute after the close, and values survivors at intrinsic value.
+- At expiry, the runner waits for Alpaca to confirm which contracts expired, were
+  exercised, or were assigned. Paper-account activity can arrive the following day.
+  Any delivered SPY shares are reported separately. An unresolved delivery keeps the
+  session's final P&L pending and blocks the next SPY entry. [Alpaca option events](https://docs.alpaca.markets/us/docs/non-trade-activities-for-option-events)
 - Pausing SPY stops new entries and keeps the existing session under management.
   `GET /api/strategies/spy_iron_fly/sessions` returns its sessions and halt state.
   `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
@@ -240,7 +244,7 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
   to download historical SPY market data, then use `run` with the same dates to replay it.
   This separate archived comparison uses an isolated database, independent $5,000 sessions, actual SPY prints,
-  a modeled $0.01 bid/ask spread per option leg, and the paper strategy's pre-expiry closing rules.
+  a modeled $0.01 bid/ask spread per option leg, and the historical exit 30 minutes before the close.
   Open **Strategies → SPY 0DTE Iron Fly → Backtest results** to review the saved report.
   A session with an unconfirmed exit has unknown final P&L.
 

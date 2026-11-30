@@ -81,6 +81,15 @@ class AlpacaPort:
         if (why := self.routing_block()) is not None:
             return {"transmitted": False, "detail": f"blocked: {why}"}
         expected_root = self.key.split("_", 1)[0].upper()
+        deadline = None
+        if self.key == "spy_iron_fly":
+            from app.strategies.xsp_iron_fly import store
+            first = (body.get("legs") or [body])[0]
+            contract = orders.parse_occ(first.get("symbol") or "")
+            session = await store.get_session(self.key, contract[1]) if contract else None
+            deadline = session.get("close_time") if session else None
+            if deadline is None:
+                return {"transmitted": False, "detail": "SPY session cutoff unavailable"}
         if body.get("order_class") == "mleg":
             legs, root = [], None
             for x in body["legs"]:
@@ -95,7 +104,8 @@ class AlpacaPort:
             limit = float(body["limit_price"])
             out = await orders.submit_combo_order(
                 root, legs, net_price=abs(limit), action="SELL" if limit < 0 else "BUY",
-                reason=f"{self.key} {intent}", quantity=int(qty), strategy_key=self.key)
+                reason=f"{self.key} {intent}", quantity=int(qty), strategy_key=self.key,
+                submit_before=deadline)
         else:
             parsed = orders.parse_occ(body["symbol"])
             if parsed is None or parsed[0] != expected_root:
@@ -103,7 +113,7 @@ class AlpacaPort:
             out = await orders.submit_option_order(
                 body["symbol"], body["side"], int(qty), limit_price=float(body["limit_price"]),
                 position_intent=body["position_intent"], strategy_key=self.key,
-                reason=intent)
+                reason=intent, submit_before=deadline)
         if out.get("paper"):        # the gate turned off between checks: nothing was sent
             out = {**out, "transmitted": False}
         return out

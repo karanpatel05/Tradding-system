@@ -154,6 +154,7 @@
   overflow-wrap: anywhere;
 }
 .strat-live-metrics > div:first-child dd { font-size: 20px; }
+.strat-expiry-note { margin: 0 0 12px; font-size: 12px; color: var(--muted); }
 .strat-leg-group h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
 .strat-leg-group + .strat-leg-group,
 .strat-leg-group + .strat-live-empty,

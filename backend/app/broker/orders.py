@@ -329,9 +329,18 @@ def parse_occ(symbol: str) -> tuple[str, "date", str, float] | None:
     return root, _date(2000 + int(yy), int(mm), int(dd)), right, int(k) / 1000.0
 
 
+async def _submit_before_cutoff(body: dict, ref: str, what: str, cutoff: datetime | None) -> dict:
+    # Check after the asynchronous preflight and durable intent write, immediately before submission.
+    if cutoff is not None and time.time() >= cutoff.timestamp():
+        from app.engine.order_store import set_status
+        await set_status(ref, "rejected")
+        return {"transmitted": False, "detail": "Session cutoff reached", "ref": ref}
+    return await _transmit(body, ref, what)
+
+
 async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_price: float,
                               position_intent: str, strategy_key: str = "",
-                              reason: str = "") -> dict:
+                              reason: str = "", submit_before: datetime | None = None) -> dict:
     """Single-leg options LIMIT DAY order (e.g. a stop's buy_to_close), on the same path as
     every other order: ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row ->
     tagged POST. SAFE_MODE blocks OPENING orders only: a closing order reduces risk (the
@@ -376,7 +385,7 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
             "limit_price": _px(limit_price), "time_in_force": "day",
             "position_intent": position_intent}
     ref = await record_intent(strategy_key, sym[:16], position_intent, q)
-    out = await _transmit(body, ref, f"OPTION {position_intent} {sym}")
+    out = await _submit_before_cutoff(body, ref, f"OPTION {position_intent} {sym}", submit_before)
     logger.warning("[ALPACA PAPER] %s %s x%d @ %s (%s) -> %s", position_intent, sym, q,
                    body["limit_price"], reason, out.get("detail") or out.get("order_id"))
     return out
@@ -384,7 +393,7 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
 
 async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: float | None = None,
                              action: str = "BUY", reason: str = "", quantity: int = 1,
-                             strategy_key: str = "") -> dict:
+                             strategy_key: str = "", submit_before: datetime | None = None) -> dict:
     """Multi-leg options order (Alpaca `mleg`). Each leg = {expiry(date), strike, right,
     action}. Per-leg position_intent: (buy|sell) + (_to_close if the APP'S OWN net
     position in that OCC symbol is on the opposite side, else _to_open) — never the shared
@@ -433,7 +442,7 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
         body["limit_price"] = str(net if action.upper() == "BUY" else -net)
     body.update({"time_in_force": "day", "legs": alp_legs})
     ref = await record_intent(strategy_key, underlying, f"combo_{action.lower()}", q)
-    out = await _transmit(body, ref, f"COMBO {action} {underlying}")
+    out = await _submit_before_cutoff(body, ref, f"COMBO {action} {underlying}", submit_before)
     out["legs"] = len(legs)
     out.setdefault("detail", f"LIVE combo {action} {underlying} {len(legs)} legs")
     logger.warning("[LIVE COMBO] %s %s %d legs net %s (%s) -> %s",
@@ -748,7 +757,8 @@ async def flatten_all() -> str:
     the app sent orders, the broker may still hold them, and it raises (not flat).
     Raises RuntimeError("Flatten incomplete: ...") when anything app-owned remains or the
     configured broker cannot be read, so the kill switch never reports flat on a guess."""
-    from app.broker.ledger import account_positions, app_net_positions, app_open_orders
+    from app.broker.ledger import (account_positions, app_net_positions, app_open_orders,
+                                   reconcile_spy_share_close)
     if not ac.configured():
         sent = await transmitted_open_trades()
         if sent:
@@ -766,6 +776,9 @@ async def flatten_all() -> str:
         try:
             app_net = await app_net_positions()
             if not app_net:
+                delivery = await reconcile_spy_share_close(app_net=app_net)
+                if delivery.issue or delivery.working:
+                    raise RuntimeError(f"Flatten incomplete: {delivery.issue or 'SPY share order still working'}")
                 pending, _ = await app_open_orders()
                 if any(_spy_option_legs(pending)):
                     raise RuntimeError("Flatten incomplete: SPY option orders still pending "
@@ -795,6 +808,9 @@ async def flatten_all() -> str:
         raise RuntimeError(f"Flatten incomplete: {note}{_UNREADABLE} ({exc}); "
                            f"{', '.join(failures) or 'no other failures'}") from exc
 
+    delivery = await reconcile_spy_share_close(app_net=app_net, account=acct)
+    if delivery.issue or delivery.working:
+        failures.append(delivery.issue or "SPY share order still working")
     from app.engine.order_store import record_intent
     closed: list[str] = []
     settle_left: dict[str, int] = {}          # index longs with no bid: left to settle
@@ -819,6 +835,8 @@ async def flatten_all() -> str:
         if any(_matches(o, sym) for o in lingering):
             failures.append(f"{sym} x{abs(app_qty)} (held: resting app order not cleared)")
             continue
+        if sym == "SPY" and (delivery.issue or delivery.working):
+            continue
         ap = acct.get(sym) or {}
         acct_qty = int(ap.get("qty") or 0)
         if acct_qty == 0 or (acct_qty > 0) != (app_qty > 0):
@@ -834,7 +852,8 @@ async def flatten_all() -> str:
             guarded_jobs.append((sym, qty, side))
             continue
         try:
-            ref = await record_intent("", sym[:16], "exit_long" if app_qty > 0 else "exit_short",
+            strategy_key = "spy_iron_fly" if sym == "SPY" and delivery.owned else ""
+            ref = await record_intent(strategy_key, sym[:16], "exit_long" if app_qty > 0 else "exit_short",
                                       qty)
             out = await _transmit(
                 _market_body(sym, qty, side, f"{side}_to_close" if option else None),
@@ -904,6 +923,10 @@ async def flatten_all() -> str:
             remaining = {k: v for k, v in remaining.items() if k != sym}
     settle_note = (f"left to settle (no bid): {_fmt(settle_left)}; " if settle_left else "")
     note = note + settle_note
+    if delivery.owned:
+        final_delivery = await reconcile_spy_share_close()
+        if final_delivery.issue or final_delivery.working or final_delivery.owned:
+            failures.append(final_delivery.issue or "delivered SPY shares still held")
     if remaining or failures:
         parts = []
         if remaining:

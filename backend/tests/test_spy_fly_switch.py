@@ -4,7 +4,10 @@ from datetime import date
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
+from app.db import base
 from app.db.base import init_db, session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -14,10 +17,18 @@ from app.strategies.xsp_iron_fly import store
 
 
 @pytest.fixture
-def client():
+def client(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/switch.db", poolclass=NullPool)
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     asyncio.run(init_db())
     asyncio.run(seed_strategy_state())
-    return TestClient(app)
+    client = TestClient(app)
+    try:
+        yield client
+    finally:
+        client.close()
+        asyncio.run(engine.dispose())
 
 
 def test_new_spy_book_and_readable_xsp_archive(client):
@@ -35,7 +46,7 @@ def test_new_spy_book_and_readable_xsp_archive(client):
     assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 200
     spy = get_strategy("spy_iron_fly").build_runner()
     assert spy.p.ticker == "SPY" and spy.physical_delivery
-    assert spy.p.close_before_settlement and spy.p.flatten_minutes_before_close == 30
+    assert not spy.p.close_before_settlement
 
 
 @pytest.mark.asyncio

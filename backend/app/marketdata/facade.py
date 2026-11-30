@@ -183,7 +183,12 @@ async def option_nbbo(root: str, expiry, strike: float, right: str, *,
     available (so callers can tell "feed down" from a real quote with no bid).
     Callers marking positions can require a maximum quote age in seconds."""
     e = expiry.strftime("%y%m%d") if hasattr(expiry, "strftime") else str(expiry)
-    symbol = f".{root}{e}{right.upper()}{float(strike):g}"
+    return await symbol_nbbo(f".{root}{e}{right.upper()}{float(strike):g}", max_age=max_age)
+
+
+async def symbol_nbbo(symbol: str, *, max_age: float | None = None
+                      ) -> tuple[float | None, float | None] | None:
+    """Bid/ask for a DXLink equity or option symbol, optionally restricted to fresh quotes."""
     try:
         streamer = _get_streamer()
         q = await asyncio.wait_for(

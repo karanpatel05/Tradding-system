@@ -11,10 +11,10 @@ from app.broker.alpaca_client import occ_unpadded
 from app.broker.orders import parse_occ
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord, XspFlySession
-from app.marketdata.facade import option_nbbo
+from app.marketdata.facade import option_nbbo, symbol_nbbo
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
-from app.strategies.xsp_iron_fly.logic import leg_gross_pnl, mid, quote_valid
+from app.strategies.xsp_iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
 
 
 async def _marks(symbols) -> dict[str, float]:
@@ -23,8 +23,12 @@ async def _marks(symbols) -> dict[str, float]:
         if contract:
             root, expiry, right, strike = contract
             quotes = await option_nbbo(root, expiry, strike, right, max_age=MAX_QUOTE_AGE)
-            if quotes and quote_valid(*quotes) and all(math.isfinite(v) for v in quotes):
-                return round(mid(*quotes), 4)
+        elif symbol == "SPY":  # stock delivered on exercise or assignment
+            quotes = await symbol_nbbo(symbol, max_age=MAX_QUOTE_AGE)
+        else:
+            return None
+        if quotes and quote_valid(*quotes) and all(math.isfinite(v) for v in quotes):
+            return round(mid(*quotes), 4)
         return None
 
     symbols = sorted(set(symbols))
@@ -88,16 +92,48 @@ def _spread_closes(closed: dict, trades, spread: QqqSpreadSession) -> None:
                                    price, pnl, trade.exit_time)
 
 
+def _fly_exit_pnl(leg, entries, exits, quantity, price, total_fees):
+    if leg.get("entry_price") is None or price is None:
+        return None
+    gross = leg_gross_pnl(leg["action"], leg["entry_price"], price, quantity)
+    if not total_fees:
+        return round(gross, 2)
+    entered = sum(f["qty"] for f in entries)
+    if not entered or any(f.get("fee") is None for f in entries + exits):
+        return None
+    fees = sum(f["fee"] for f in entries) * quantity / entered + sum(f["fee"] for f in exits)
+    return round(gross - fees, 2)
+
+
 def _fly_closes(closed: dict, fly: XspFlySession, today: date) -> None:
+    proof = (fly.reconciliation or {}).get("expiry") or {}
+    confirmed = proof.get("legs", {}) if proof.get("status") == "confirmed" else {}
     for leg in fly.legs:
         trade_id = leg.get("trade_id")
         key = trade_id or (fly.id, leg["role"])
-        ledger = closed.get(key)
-        if ledger and ledger["exit_price"] is None:
-            continue  # includes any fills before the unpriced external close
         entry = leg.get("entry_price")
         side = "short" if leg["action"] == "SELL" else "long"
         fills = [f for f in fly.fills if f["role"] == leg["role"]]
+        entries = [f for f in fills if f["kind"] == "entry"]
+        symbol = leg.get("occ") or leg["symbol"]
+        events = confirmed.get(leg["role"], {}).get("events", [])
+        if events:
+            # Lifecycle outcomes and actual intraday buybacks can retire different
+            # contracts on the same leg. A broker delivery has no option fill price.
+            closed.pop(key, None)
+            if (fly.expiry or fly.session_date) == today:
+                for event in events:
+                    expired = event["type"] == "OPEXP"
+                    qty = event["quantity"]
+                    price = 0.0 if expired else None
+                    pnl = _fly_exit_pnl(leg, entries, [], qty, price, fly.fees)
+                    row = _closed(symbol, side, qty, entry, price, pnl, fly.close_time)
+                    row["outcome"] = {"OPEXP": "Expired", "OPASN": "Assigned",
+                                      "OPEXC": "Exercised", "OPXRC": "Exercised"}[event["type"]]
+                    closed[(key, event["type"], event["id"])] = row
+        ledger = closed.get(key)
+        if ledger and ledger["exit_price"] is None:
+            continue  # includes any fills before an unpriced external close
         exits = [f for f in fills if f["kind"] != "entry"
                  and (et_date(_timestamp(f.get("ts"))) or fly.session_date) == today]
         if exits:
@@ -106,14 +142,7 @@ def _fly_closes(closed: dict, fly: XspFlySession, today: date) -> None:
                 continue
             price = (sum(f["price"] * f["qty"] for f in exits) / qty
                      if all(f.get("price") is not None for f in exits) else None)
-            entries = [f for f in fills if f["kind"] == "entry"]
-            entered = sum(f["qty"] for f in entries)
-            pnl = None
-            fees = 0 if not fly.fees else None
-            if entered and all(f.get("fee") is not None for f in entries + exits):
-                fees = sum(f["fee"] for f in entries) * qty / entered + sum(f["fee"] for f in exits)
-            if entry is not None and price is not None and fees is not None:
-                pnl = round(leg_gross_pnl(leg["action"], entry, price, qty) - fees, 2)
+            pnl = _fly_exit_pnl(leg, entries, exits, qty, price, fly.fees)
             if pnl is None and ledger and ledger["quantity"] == qty:
                 pnl = ledger["realized_pnl"]
             when = max((_timestamp(f["ts"]) for f in exits if f.get("ts")), default=None)
@@ -122,21 +151,27 @@ def _fly_closes(closed: dict, fly: XspFlySession, today: date) -> None:
             # completed ledger row already contains its final net P&L and time.
             qty = leg.get("exit_qty") or 0
             when = _timestamp(leg.get("exit_time"))
-            if ledger or not qty or (et_date(when) or fly.session_date) != today:
+            if events or ledger or not qty or (et_date(when) or fly.session_date) != today:
                 continue
             price, pnl = leg.get("exit_price"), leg.get("pnl")
             if pnl is None and entry is not None and price is not None and not fly.fees:
                 pnl = round(leg_gross_pnl(leg["action"], entry, price, qty), 2)
-        closed[key] = _closed(leg.get("occ") or leg["symbol"], side, qty, entry,
+        closed[key] = _closed(symbol, side, qty, entry,
                               round(price, 4) if price is not None else None, pnl, when)
 
 
-def _fly_realized(fly: XspFlySession) -> float | None:
+def _fly_realized(fly: XspFlySession, stock: TradeRecord | None = None) -> float | None:
     if fly.status == "killed" or any(l.get("exit_reason") == "kill_switch" for l in fly.legs):
         return None
     if fly.realized_pnl is not None:
         return fly.realized_pnl
-    if fly.status == "error":  # unresolved fills or assignment
+    if fly.status == "shares_open" and stock is not None and stock.entry_price is not None:
+        proof = fly.reconciliation["expiry"]
+        # Express the delivered shares at their booked strike basis. Their mark-to-market
+        # gain on the remaining quantity is reported separately in open P&L.
+        return round(option_premium_cash(fly.fills) - fly.fees + proof["cash"] +
+                     proof["shares"] * stock.entry_price + (stock.pnl or 0), 2)
+    if fly.status in ("error", "expiry_pending", "shares_open"):
         return None
     realized = fly.extra_pnl - fly.fees
     for leg in fly.legs:
@@ -152,20 +187,38 @@ def _apply_fly_fills(open_legs: dict, fly: XspFlySession) -> None:
     # Fly trade records retain the original size until the final close. The
     # session also captures fills during entry, before a trade record exists.
     for index, leg in enumerate(fly.legs):
-        remaining = (leg.get("qty") or 0) - (leg.get("exit_qty") or 0)
+        remaining = (leg.get("qty") or 0) - (leg.get("exit_qty") or 0) - (leg.get("expiry_quantity") or 0)
         trade_id = leg.get("trade_id")
         if trade_id in open_legs:
             if remaining > 0:
                 open_legs[trade_id]["quantity"] = remaining
             else:
                 del open_legs[trade_id]
-        elif not trade_id and remaining > 0 and fly.status in ("entering", "open", "error"):
+        elif not trade_id and remaining > 0 and fly.status in ("entering", "open", "error", "expiry_pending"):
             open_legs[(fly.id, index)] = _position(
                 leg.get("occ") or leg["symbol"], "short" if leg["action"] == "SELL" else "long",
                 remaining, leg.get("entry_price"))
 
 
-async def _holdings(strat, today: date) -> tuple[list[dict] | None, list[dict], float | None]:
+def _stock_closes(closed: dict, stock: TradeRecord, fills: list[dict], today: date) -> float | None:
+    # The aggregate stock record can span multiple trading days. Only show this day's exits.
+    closed.pop(stock.id, None)
+    total = 0.0
+    for fill in fills:
+        when = _timestamp(fill["time"])
+        if et_date(when) != today:
+            continue
+        side = "long" if stock.side == "buy" else "short"
+        qty, price = fill["quantity"], fill["price"]
+        pnl = (round(leg_gross_pnl(stock.side.upper(), stock.entry_price, price, qty, 1), 2)
+               if stock.entry_price is not None else None)
+        closed[(stock.id, fill["order_id"])] = _closed(stock.symbol, side, qty, stock.entry_price,
+                                                      price, pnl, when)
+        total = round(total + pnl, 2) if total is not None and pnl is not None else None
+    return total
+
+
+async def _holdings(strat, today: date) -> dict:
     start = datetime.combine(today, time.min, ET)
     tomorrow = start + timedelta(days=1)
     async with session_scope() as db:
@@ -182,47 +235,78 @@ async def _holdings(strat, today: date) -> tuple[list[dict] | None, list[dict], 
                                 t.quantity, t.entry_price, t.exit_price,
                                 t.pnl if t.exit_price is not None else None, t.exit_time)
                   for t in trades if t.status == "closed"}
-        unpriced_exit = any(p["realized_pnl"] is None for p in closed.values())
+        snapshot = {}
+        included_in_session_total = set()
         realized = session_pnl(trades, today)
         if strat.key == "qqq_credit_spread":
             spread = await db.scalar(select(QqqSpreadSession).where(
                 QqqSpreadSession.strategy_key == strat.key, QqqSpreadSession.session_date == today))
             # The runner books the two legs after the entry order settles.
             if spread and spread.status == "entering" and not open_legs:
-                return None, list(closed.values()), None if unpriced_exit else realized
+                open_legs = None
             if spread and (spread.realized_pnl is not None or spread.status in ("closed", "error")):
                 realized = spread.realized_pnl
             if spread:
                 _spread_closes(closed, trades, spread)
         elif strat.key == "spy_iron_fly":
+            stock_trades = {t.id: t for t in trades if t.symbol == "SPY"}
+            prior_stock_pnl = 0.0
+            current = None
             flies = (await db.scalars(select(XspFlySession).where(
                 XspFlySession.strategy_key == strat.key,
                 or_(XspFlySession.session_date == today,
-                    XspFlySession.status.in_(("entering", "open", "error")))))).all()
+                    (XspFlySession.closed_time >= start.astimezone(timezone.utc)) &
+                    (XspFlySession.closed_time < tomorrow.astimezone(timezone.utc)),
+                    XspFlySession.status.in_(("entering", "open", "error", "expiry_pending", "shares_open")))
+            ).order_by(XspFlySession.session_date))).all()
             for fly in flies:
                 if fly.session_date == today:
-                    realized = _fly_realized(fly)
+                    current = fly
                 _apply_fly_fills(open_legs, fly)
                 _fly_closes(closed, fly, today)
+                evidence = (fly.reconciliation or {}).get("expiry") or {}
+                stock = stock_trades.get(evidence.get("stock_trade_id"))
+                if stock and evidence.get("stock_fills"):
+                    stock_pnl = _stock_closes(closed, stock, evidence["stock_fills"], today)
+                    if fly.session_date != today:
+                        # session_pnl already includes a stock record closed today at its weighted price.
+                        realized -= session_pnl([stock], today)
+                        prior_stock_pnl = (prior_stock_pnl + stock_pnl
+                                           if prior_stock_pnl is not None and stock_pnl is not None else None)
+                if fly.status in ("expiry_pending", "shares_open"):
+                    snapshot["expiry"] = {"status": fly.status, "date": fly.session_date.isoformat(),
+                                          "shares": evidence.get("shares"),
+                                          "review_required": evidence.get("status") == "ambiguous"}
+            if current is not None:
+                proof = (current.reconciliation or {}).get("expiry") or {}
+                stock = stock_trades.get(proof.get("stock_trade_id"))
+                realized = _fly_realized(current, stock)
+                if stock and current.status == "settled" and realized is not None:
+                    included_in_session_total.update((stock.id, f["order_id"]) for f in proof.get("stock_fills", []))
+            realized = (round(realized + prior_stock_pnl, 2)
+                        if realized is not None and prior_stock_pnl is not None else None)
 
-    return list(open_legs.values()), list(closed.values()), None if unpriced_exit else realized
+    unpriced_exit = any(p["realized_pnl"] is None and not p.get("outcome") and k not in included_in_session_total
+                        for k, p in closed.items())
+    return {**snapshot, "positions": list(open_legs.values()) if open_legs is not None else None,
+            "closed_positions": list(closed.values()), "realized_pnl": None if unpriced_exit else realized}
 
 
 async def live_positions(strat, today: date) -> dict:
-    positions, closed, realized = await _holdings(strat, today)
-    closed.sort(key=lambda leg: (_timestamp(leg["exit_time"]).timestamp()
-                                 if leg["exit_time"] else float("-inf")), reverse=True)
+    snapshot = await _holdings(strat, today)
+    positions = snapshot["positions"]
+    snapshot["closed_positions"].sort(key=lambda leg: (_timestamp(leg["exit_time"]).timestamp()
+                                      if leg["exit_time"] else float("-inf")), reverse=True)
     if positions is None:
-        return {"positions": None, "closed_positions": closed, "realized_pnl": realized,
-                "unrealized_pnl": None}
+        return {**snapshot, "unrealized_pnl": None}
     marks = await _marks(p["symbol"] for p in positions)
     for position in positions:
         mark = marks.get(position["symbol"])
         entry = position["entry_price"]
         action = "SELL" if position["side"] == "short" else "BUY"
+        multiplier = 1 if position["symbol"] == "SPY" else 100
         position.update(mark=mark, unrealized_pnl=(
-            round(leg_gross_pnl(action, entry, mark, position["quantity"]), 2)
+            round(leg_gross_pnl(action, entry, mark, position["quantity"], multiplier), 2)
             if mark is not None and entry is not None else None))
     pnls = [p["unrealized_pnl"] for p in positions]
-    return {"positions": positions, "closed_positions": closed, "realized_pnl": realized,
-            "unrealized_pnl": None if None in pnls else round(sum(pnls), 2)}
+    return {**snapshot, "unrealized_pnl": None if None in pnls else round(sum(pnls), 2)}

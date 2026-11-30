@@ -29,7 +29,7 @@ async def local_open_positions() -> dict[str, int]:
         rows = (await s.execute(select(TradeRecord).where(
             TradeRecord.status == "open", TradeRecord.transmitted.is_(True)))).scalars().all()
         for r in rows:
-            if r.strategy_key in fly_keys:   # counted from its sessions below
+            if r.strategy_key in fly_keys and r.symbol != "SPY":   # option fills come from sessions
                 continue
             signed = int(r.quantity) * (1 if (r.side or "").lower() in ("buy", "long") else -1)
             sym = occ_unpadded(r.symbol)
@@ -47,15 +47,30 @@ async def local_open_positions() -> dict[str, int]:
 
 
 async def run_recovery() -> bool:
-    try:
-        snap = await fetch_snapshot()
-    except BrokerUnavailable as exc:
-        await _safe_mode("broker unavailable: Alpaca", [f"broker unavailable: {exc}"])
-        return False
-    discrepancies = (reconcile(snap["positions"], await local_open_positions()).discrepancies
-                     + snap["issues"])
-    if discrepancies:
-        await _safe_mode("; ".join(discrepancies), discrepancies)
+    # Paper broker expiration activities can arrive while the service is offline.
+    # Record only confirmed outcomes before comparing the overnight holdings.
+    from app.strategies.xsp_iron_fly.spy_settlement import reconcile_pending_spy_expiries
+    await reconcile_pending_spy_expiries()
+    from app.strategies.xsp_iron_fly.store import spy_settlement_versions
+    for _ in range(3):
+        before = await spy_settlement_versions()
+        try:
+            snap = await fetch_snapshot()
+            issues = reconcile(snap["positions"], await local_open_positions()).discrepancies + snap["issues"]
+            reason = "; ".join(issues)
+        except BrokerUnavailable as exc:
+            issues, reason = [f"broker unavailable: {exc}"], "broker unavailable: Alpaca"
+        if before != await spy_settlement_versions():
+            # A lifecycle or share fill committed during the separate broker and local reads.
+            # Retry both sides, including account quantities and any prior lookup error.
+            continue
+        if issues:
+            await _safe_mode(reason, issues)
+            return False
+        break
+    else:
+        reason = "SPY settlement changed throughout the recovery comparison"
+        await _safe_mode(reason, [reason])
         return False
     _schedule_backfill()
     await log_event("Recovery clean — READY", category="system")

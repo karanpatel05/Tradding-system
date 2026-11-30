@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date, datetime, time
+from dataclasses import dataclass
+from datetime import date, datetime, time, timezone
+from math import isfinite
 from zoneinfo import ZoneInfo
 
 from app.broker.alpaca_client import AlpacaError, is_app_owned, occ_unpadded, request
@@ -25,25 +27,29 @@ class LedgerIncomplete(AlpacaError):
         super().__init__(0, message)
 
 
-async def app_orders(status: str = "all") -> list[dict]:
-    """App-owned parent orders (children nested), newest first, paged by `until`."""
+async def _order_history(status: str, *, account_symbol: str | None = None) -> list[dict]:
+    """App-tagged parents, or all parents for an explicit shared-account symbol audit."""
     out: list[dict] = []
     seen: set[str] = set()
     until: str | None = None
     for _ in range(_MAX_PAGES):
         params = {"status": status, "nested": "true", "limit": _PAGE, "direction": "desc"}
+        if account_symbol:
+            params["symbols"] = account_symbol
         if until:
             params["until"] = until
         page = await request("GET", "/v2/orders", params=params) or []
         fresh = [o for o in page if o.get("id") not in seen]
         for o in fresh:
             seen.add(o.get("id"))
-            if is_app_owned(o.get("client_order_id")):
+            if account_symbol or is_app_owned(o.get("client_order_id")):
                 out.append(o)
-        if len(page) < _PAGE or not fresh:
+        if len(page) < _PAGE:
             break
         until = page[-1].get("submitted_at") or page[-1].get("created_at")
-        if not until:
+        if not fresh or not until:
+            if account_symbol:
+                raise LedgerIncomplete(f"{account_symbol} ownership history is incomplete")
             break
     else:
         logger.error("Alpaca order paging hit the %d-page cap; older app orders are "
@@ -51,6 +57,11 @@ async def app_orders(status: str = "all") -> list[dict]:
         raise LedgerIncomplete(f"order history exceeds the {_MAX_PAGES}-page cap; "
                                f"app ledger incomplete")
     return out
+
+
+async def app_orders(status: str = "all") -> list[dict]:
+    """App-owned parent orders (children nested), newest first, paged by `until`."""
+    return await _order_history(status)
 
 
 # Still on the book. pending_cancel included: Alpaca's DELETE is async and the order can
@@ -167,18 +178,130 @@ async def app_net_positions(*, include_expired: bool = False,
     net: dict[str, float] = {}
     for o in await app_orders("all"):
         _accumulate(o, net)
+    if not include_expired:
+        # A physical expiration has no sell/buy order. Consume only the shares and
+        # option quantities assigned to this strategy by verified broker activities.
+        from app.strategies.xsp_iron_fly.store import spy_expiry_adjustments
+        days = set()
+        today = (now or _now()).astimezone(_ET).date()
+        for symbol in net:
+            if (m := _OCC.fullmatch(symbol)) and m.group(1) == "SPY":
+                yy, mm, dd = map(int, m.groups()[1:])
+                expiry = date(2000 + yy, mm, dd)
+                if expiry <= today:
+                    days.add(expiry)
+        if days:
+            retired, shares = await spy_expiry_adjustments(days)
+            for symbol, qty in retired.items():
+                raw = net.get(symbol, 0)
+                if raw * qty <= 0 or abs(raw) < abs(qty):
+                    raise LedgerIncomplete(f"{symbol}: expiry evidence differs from tagged fills")
+                net[symbol] -= qty
+            net["SPY"] = net.get("SPY", 0) + shares
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}
+
+
+@dataclass
+class SpyShareClose:
+    owned: bool = False
+    working: bool = False
+    issue: str | None = None
+
+
+def _delivery_exits(orders: list[dict], lot: dict) -> tuple[list[dict], bool]:
+    """Accept only this fly's tagged stock exits since delivery, including partial fills."""
+    fills = []
+    observed = set()
+    working = False
+    side = "sell" if lot["qty"] > 0 else "buy"
+    for parent in orders:
+        children = parent.get("legs") or []
+        # A multileg parent may identify the underlying; only its actual legs traded.
+        orders_to_check = children if parent.get("order_class") == "mleg" else [parent, *children]
+        for order in orders_to_check:
+            if order.get("symbol") != "SPY":
+                continue
+            ref = order.get("client_order_id")
+            if ref:
+                observed.add(ref)
+            if _is_open(order):
+                if ref not in lot["refs"]:
+                    raise ValueError("an unattributed SPY stock order is still working")
+                working = True
+            qty = _qty(order.get("filled_qty"))
+            if not isfinite(qty) or qty < 0 or (not qty and order.get("status") == "filled"):
+                raise ValueError("SPY stock fill quantity is unavailable")
+            if not qty:
+                continue
+            ts = order.get("filled_at") or order.get("updated_at")
+            if not ts:
+                raise ValueError("SPY stock fill time is unknown")
+            at = datetime.fromisoformat(ts)
+            if at < lot["start"]:
+                continue
+            intent = lot["refs"].get(ref)
+            if not intent or (intent[0] and intent[0] != order.get("id")) or qty > intent[1]:
+                raise ValueError("unattributed SPY stock fills since delivery")
+            price = _qty(order.get("filled_avg_price"))
+            if (order.get("side") != side or not order.get("id") or not qty.is_integer()
+                    or qty <= 0 or not isfinite(price) or price <= 0):
+                raise ValueError("SPY stock exit fill is incomplete or differs from the delivered lot")
+            fills.append({"time": at.astimezone(timezone.utc).isoformat(), "order_id": order["id"],
+                          "quantity": int(qty), "price": price})
+    if any(ref not in observed and state not in ("rejected", "cancelled")
+           for ref, (_, _, state) in lot["refs"].items()):
+        raise ValueError("a SPY stock exit intent has no confirmed broker state")
+    return sorted(fills, key=lambda f: (f["time"], f["order_id"])), working
+
+
+async def reconcile_spy_share_close(*, app_net: dict | None = None,
+                                    account: dict | None = None) -> SpyShareClose:
+    """Read-only broker check for delivered shares. On a fully proved operator kill
+    fill, persist the real exit. Never submit an order or book an unverified sale.
+    """
+    from app.strategies.xsp_iron_fly import store
+    try:
+        lots = await store.open_spy_deliveries()
+        if not lots:
+            return SpyShareClose()
+        if len(lots) != 1:
+            return SpyShareClose(issue="multiple delivered SPY lots require reconciliation")
+        lot = lots[0]
+        orders = await _order_history("all", account_symbol="SPY")
+        fills, working = _delivery_exits(orders, lot)
+        closed = sum(f["quantity"] for f in fills)
+        if closed > abs(lot["qty"]):
+            raise ValueError("tagged SPY exits exceed the delivered lot")
+        remaining = lot["qty"] + (-closed if lot["qty"] > 0 else closed)
+        if app_net is None:
+            app_net = await app_net_positions()
+        if account is None:
+            account = await account_positions()
+        if app_net.get("SPY", 0) != remaining or account.get("SPY", {}).get("qty", 0) != remaining:
+            raise ValueError("SPY ledger or account quantity differs from the attributable delivery")
+        if abs(remaining) > lot["remaining"]:
+            raise ValueError("broker exit fills no longer cover recorded SPY reductions")
+        if abs(remaining) < lot["remaining"] or (not remaining and not working):
+            await store.record_spy_stock_fills(lot, remaining, fills, working=working)
+        return SpyShareClose(owned=bool(remaining), working=working)
+    except Exception as exc:  # A failed audit must hold just this stock, never force a sale.
+        return SpyShareClose(issue=f"SPY share disposition requires reconciliation: {exc}")
 
 
 async def account_positions() -> dict[str, dict]:
     rows = await request("GET", "/v2/positions") or []
     out: dict[str, dict] = {}
     for p in rows:
-        qty = int(_qty(p.get("qty")))
+        symbol = occ_unpadded(p.get("symbol") or "")
+        qty = _qty(p.get("qty"))
+        # A fractional SPY position is relevant when proving exclusive ownership
+        # of delivered ETF shares on the shared account.
+        if symbol != "SPY" or qty.is_integer():
+            qty = int(qty)
         if p.get("side") == "short":
             qty = -abs(qty)
-        out[occ_unpadded(p.get("symbol") or "")] = {
+        out[symbol] = {
             "qty": qty, "avg_entry_price": _qty(p.get("avg_entry_price")),
             "asset_class": p.get("asset_class") or ""}
     return out

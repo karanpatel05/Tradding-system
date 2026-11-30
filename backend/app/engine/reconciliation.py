@@ -34,13 +34,17 @@ class BrokerUnavailable(Exception):
     """The Alpaca ledger / account positions could not be read."""
 
 
-def _account_issues(net: dict[str, int], account: dict[str, dict]) -> list[str]:
+def _account_issues(net: dict[str, int], account: dict[str, dict], pending: dict[str, int]) -> list[str]:
     """App-owned net the shared account cannot cover: the account holds less of the same
     sign, nothing, or the opposite sign. A larger same-sign account position is fine (the
     excess is someone else's manual position)."""
     issues = []
     for sym, app_qty in net.items():
-        acct = int((account.get(sym) or {}).get("qty", 0))
+        acct = (account.get(sym) or {}).get("qty", 0)
+        # An expired option can leave the account before its official lifecycle
+        # activity posts. Keep it in both ledgers, and defer only this exact gap.
+        if acct == 0 and pending.get(sym) == app_qty:
+            continue
         if acct * app_qty <= 0 or abs(acct) < abs(app_qty):
             issues.append(f"{sym}: account {acct} < app-owned {app_qty}")
     return issues
@@ -62,6 +66,9 @@ async def fetch_snapshot() -> dict:
     try:
         net = await ledger.app_net_positions()
         account = await ledger.account_positions()
+        from app.strategies.xsp_iron_fly.store import spy_expiry_pending
+        pending = await spy_expiry_pending()
+        delivery = await ledger.reconcile_spy_share_close(app_net=net, account=account)
         open_orders, _ = await ledger.app_open_orders()
     except Exception as exc:  # noqa: BLE001 - any read failure must fail safe, not open
         raise BrokerUnavailable(f"{type(exc).__name__}: {exc}") from exc
@@ -71,7 +78,7 @@ async def fetch_snapshot() -> dict:
     orders = [BrokerOrder(_order_symbol(o), o.get("id"), o.get("client_order_id"),
                           str(o.get("status") or "")) for o in open_orders]
     return {"positions": positions, "fills": [], "orders": orders,
-            "issues": _account_issues(net, account)}
+            "issues": _account_issues(net, account, pending) + ([delivery.issue] if delivery.issue else [])}
 
 
 @dataclass

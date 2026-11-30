@@ -297,3 +297,145 @@ def test_skipped_fly_can_realize_an_unwind_loss(client):
             unwound["entry_price"], unwound["exit_price"], unwound["realized_pnl"]) == (
                 occ, "long", 1, .50, .45, -7)
     assert datetime.fromisoformat(unwound["exit_time"]) == sold
+
+
+@pytest.mark.parametrize("assigned,exercised", [(0, 0), (1, 1), (1, 0)])
+def test_expiry_outcomes_and_delivered_stock_on_home(client, monkeypatch, assigned, exercised):
+    from app.marketdata import facade
+    from app.strategies.xsp_iron_fly import expiry_evidence, spy_settlement
+
+    today = today_et()
+    marks = asyncio.run(open_strategies(today))
+    marks["SPY"] = 662.00
+
+    class Streamer:
+        async def quote(self, symbol, timeout):
+            return self.cached_quote(symbol)[0]
+
+        def cached_quote(self, symbol):
+            mark = marks[symbol]
+            return {"bid": mark - .01, "ask": mark + .01}, unix_time()
+
+    monkeypatch.setattr(facade, "_get_streamer", Streamer)
+
+    async def evidence(session):
+        outcomes = {}
+        for leg in session["legs"]:
+            role = leg["role"]
+            qty = leg["qty"] - leg["exit_qty"]
+            delivery = (assigned if role == "short_call" else
+                        exercised if role == "long_call" else 0)
+            shares = delivery * (-100 if role == "short_call" else 100)
+            cash = -leg["strike"] * shares
+            events = []
+            if delivery:
+                events.append({"id": "delivery-" + role, "quantity": delivery,
+                               "type": "OPASN" if role == "short_call" else "OPEXC",
+                               "shares": shares, "cash": cash})
+            if qty > delivery:
+                events.append({"id": "expiry-" + role, "type": "OPEXP", "quantity": qty - delivery})
+            outcomes[role] = {"events": events, "quantity": qty, "shares": shares, "cash": cash}
+        return {"status": "confirmed", "issues": [], "legs": outcomes,
+                "shares": sum(v["shares"] for v in outcomes.values()),
+                "cash": sum(v["cash"] for v in outcomes.values())}
+
+    async def book_expiry():
+        fly = await fly_store.get_session(SPY, today)
+        fly["close_time"] = datetime.combine(today, time(16), ET)
+        return await spy_settlement.reconcile_session_expiry(fly)
+
+    monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", evidence)
+    session = asyncio.run(book_expiry())
+    fly = client.get(URL).json()["strategies"][SPY]
+    closes = fly["closed_positions"]
+    assert sum(row["quantity"] for row in closes) == 8
+    stop, = [row for row in closes if "outcome" not in row]
+    assert (stop["quantity"], stop["exit_price"], stop["realized_pnl"]) == (1, 2.50, -52)
+    deliveries = [row for row in closes if row.get("outcome") in ("Assigned", "Exercised")]
+    assert len(deliveries) == assigned + exercised
+    assert all(row["exit_price"] is None and row["realized_pnl"] is None for row in deliveries)
+    assert all(row["exit_price"] == 0 and row["realized_pnl"] is not None
+               for row in closes if row.get("outcome") == "Expired")
+    if assigned == exercised:
+        assert fly["positions"] == [] and fly["unrealized_pnl"] == 0 and "expiry" not in fly
+        # Entry premium $720, stop buyback $250, fees $9. Opposing deliveries cost $1,000.
+        assert fly["realized_pnl"] == session["realized_pnl"] == 461 - 1000 * assigned
+    else:
+        assert fly["expiry"]["status"] == "shares_open" and fly["expiry"]["shares"] == -100
+        assert fly["realized_pnl"] == 461
+        stock, = fly["positions"]
+        assert (stock["symbol"], stock["side"], stock["quantity"], stock["entry_price"],
+                stock["mark"], stock["unrealized_pnl"]) == ("SPY", "short", 100, 660, 662, -200)
+        assert fly["unrealized_pnl"] == -200
+
+
+@pytest.mark.parametrize("proof_status", ["pending", "ambiguous"])
+def test_expiration_waiting_for_broker_proof_on_home(client, monkeypatch, proof_status):
+    from app.services import strategy_positions
+
+    async def no_quotes(symbols):
+        return {}
+    monkeypatch.setattr(strategy_positions, "_marks", no_quotes)
+    today = today_et()
+    asyncio.run(open_strategies(today))
+
+    async def pending():
+        fly = await fly_store.get_session(SPY, today)
+        fly.update(status="expiry_pending", reconciliation={"expiry": {"status": proof_status}})
+        await fly_store.save(fly)
+
+    asyncio.run(pending())
+    fly = client.get(URL).json()["strategies"][SPY]
+    assert len(fly["positions"]) == 4
+    assert fly["expiry"] == {"status": "expiry_pending", "date": str(today), "shares": None,
+                             "review_required": proof_status == "ambiguous"}
+    assert fly["realized_pnl"] is None and fly["unrealized_pnl"] is None
+    assert [row["realized_pnl"] for row in fly["closed_positions"]] == [-52]
+
+
+@pytest.mark.parametrize("done_today", [False, True], ids=["partial", "complete"])
+def test_today_shows_only_todays_disposition_of_delivered_shares(client, monkeypatch, done_today):
+    from app.db.models import TradeRecord
+    from app.services import strategy_positions
+
+    today = today_et()
+    yesterday = today - timedelta(days=1)
+    started = datetime.combine(yesterday, time(16), ET)
+    exit_at = datetime.combine(today, time(11), ET)
+    fills = [{"order_id": "exit1", "quantity": 10, "price": 651, "time": started.isoformat()},
+             {"order_id": "exit2", "quantity": 90 if done_today else 30, "price": 652,
+              "time": exit_at.isoformat()}]
+    closed_qty = sum(f["quantity"] for f in fills)
+    pnl = 10 + 2 * fills[1]["quantity"]
+
+    async def record_delivery():
+        async with base.session_scope() as db:
+            stock = TradeRecord(strategy_key=SPY, symbol="SPY", status="closed" if done_today else "open",
+                                side="buy", quantity=100 if done_today else 100 - closed_qty,
+                                entry_price=650, transmitted=True, entry_time=started, pnl=pnl,
+                                exit_time=exit_at if done_today else None,
+                                exit_price=(650 + pnl / 100) if done_today else None)
+            db.add(stock)
+            await db.flush()
+            stock_id = stock.id
+        proof = {"status": "confirmed", "shares": 100, "cash": -65000, "stock_trade_id": stock_id,
+                 "stock_fills": fills}
+        await fly_store.create_session(SPY, yesterday, status="settled" if done_today else "shares_open",
+                                       ticker="SPY", mode="alpaca_paper", expiry=yesterday,
+                                       close_time=started, closed_time=exit_at if done_today else None,
+                                       realized_pnl=190 if done_today else None,
+                                       reconciliation={"expiry": proof})
+
+    async def marks(symbols):
+        return {"SPY": 653}
+    monkeypatch.setattr(strategy_positions, "_marks", marks)
+    asyncio.run(record_delivery())
+    home = client.get(URL).json()["strategies"][SPY]
+    sold, = home["closed_positions"]
+    assert sold["symbol"] == "SPY" and sold["exit_price"] == 652
+    assert sold["quantity"] == fills[1]["quantity"]
+    assert sold["realized_pnl"] == home["realized_pnl"] == 2 * sold["quantity"]
+    if done_today:
+        assert home["positions"] == [] and home["unrealized_pnl"] == 0
+    else:
+        assert home["positions"][0]["quantity"] == 60 and home["unrealized_pnl"] == 180
