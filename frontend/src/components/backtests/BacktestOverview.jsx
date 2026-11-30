@@ -66,7 +66,7 @@ export default function BacktestOverview({ report }) {
           </tbody>
         </table>
       </div>
-      <p className="bt-monthly-note">Monthly and yearly P&amp;L % divide net P&amp;L by the strategy’s fixed initial equity{initialEquity > 0 && ` of ${usd(initialEquity)}`}. Streaks are the longest runs of consecutive closed trades in each year. A breakeven trade ends a run.</p>
+      <p className="bt-monthly-note">Daily, monthly and yearly P&amp;L % divide net P&amp;L by the strategy’s fixed initial equity{initialEquity > 0 && ` of ${usd(initialEquity)}`}. Streaks are the longest runs of consecutive closed trades in each year. A breakeven trade ends a run.</p>
       <BacktestPnlHistory months={months} />
       <ResearchFiles files={report.downloads} title="Daily results" />
       <DailyReportDetails report={report} />

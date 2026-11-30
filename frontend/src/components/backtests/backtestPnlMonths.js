@@ -1,12 +1,16 @@
 import { longestTradeStreaks } from "./backtestTradeStats.js";
 
+function pnlPercent(micros, initialEquity) {
+  return Number.isFinite(initialEquity) && initialEquity > 0 && micros !== null
+    ? 100 * micros / (initialEquity * 1e6) : null;
+}
+
 function periodPerformance(trades, wins, micros, initialEquity) {
   return {
     trades, wins,
     winRatePct: trades ? 100 * wins / trades : null,
     netPnl: micros === null ? null : micros / 1e6,
-    returnPct: Number.isFinite(initialEquity) && initialEquity > 0 && micros !== null
-      ? 100 * micros / (initialEquity * 1e6) : null,
+    returnPct: pnlPercent(micros, initialEquity),
   };
 }
 
@@ -26,16 +30,17 @@ export function backtestPnlMonths(report) {
     byDate.set(date, { date, status: "unresolved", pnl: null });
   }
 
+  const initialEquity = report.performance?.initial_equity;
   const byMonth = new Map();
   const oldestFirst = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
   for (const day of oldestFirst) {
     if (day.date < report.start || day.date > report.end) continue;
     const month = day.date.slice(0, 7);
     if (!byMonth.has(month)) byMonth.set(month, []);
-    byMonth.get(month).push(day);
+    const micros = day.pnl === null ? null : Math.round(day.pnl * 1e6);
+    byMonth.get(month).push({ ...day, returnPct: pnlPercent(micros, initialEquity) });
   }
 
-  const initialEquity = report.performance?.initial_equity;
   const months = [];
   for (const [month, days] of byMonth) {
     const traded = days.filter((day) => day.status === "traded");

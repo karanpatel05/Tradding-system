@@ -4,7 +4,7 @@ import { backtestPnlMonths, backtestPnlYears } from "./backtestPnlMonths.js";
 
 test("groups net daily results across year boundaries at source precision", () => {
   const months = backtestPnlMonths({
-    start: "2024-12-30", end: "2025-01-06",
+    start: "2024-12-30", end: "2025-01-06", performance: { initial_equity: 1000 },
     sessions: [
       { date: "2025-01-02", pnl: -0.000123 },
       { date: "2024-12-31", pnl: 2.75 },
@@ -17,15 +17,15 @@ test("groups net daily results across year boundaries at source precision", () =
     ["2025-01", 1.000333, 3], ["2024-12", 2.75, 1],
   ]);
   assert.deepEqual(months[0].days, [
-    { date: "2025-01-06", status: "traded", pnl: 0 },
-    { date: "2025-01-03", status: "traded", pnl: 1.000456 },
-    { date: "2025-01-02", status: "traded", pnl: -0.000123 },
+    { date: "2025-01-06", status: "traded", pnl: 0, returnPct: 0 },
+    { date: "2025-01-03", status: "traded", pnl: 1.000456, returnPct: 0.1000456 },
+    { date: "2025-01-02", status: "traded", pnl: -0.000123, returnPct: -0.0000123 },
   ]);
 });
 
 test("keeps skips, missing entries, and unresolved exits distinct and counts a date once", () => {
   const months = backtestPnlMonths({
-    start: "2025-01-30", end: "2025-02-04",
+    start: "2025-01-30", end: "2025-02-04", performance: { initial_equity: 5000 },
     sessions: [{ date: "2025-02-04", pnl: -3 }],
     missing_dates: ["2025-01-30", "2025-01-30", "2025-02-04"],
     skipped_dates: ["2025-01-31"],
@@ -33,12 +33,12 @@ test("keeps skips, missing entries, and unresolved exits distinct and counts a d
   });
   assert.deepEqual(months, [
     { month: "2025-02", netPnl: null, trades: 1, wins: 0, winRatePct: 0, returnPct: null, days: [
-      { date: "2025-02-04", status: "traded", pnl: -3 },
-      { date: "2025-02-03", status: "unresolved", pnl: null },
+      { date: "2025-02-04", status: "traded", pnl: -3, returnPct: -0.06 },
+      { date: "2025-02-03", status: "unresolved", pnl: null, returnPct: null },
     ] },
-    { month: "2025-01", netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: null, days: [
-      { date: "2025-01-31", status: "skipped", pnl: null },
-      { date: "2025-01-30", status: "missing", pnl: null },
+    { month: "2025-01", netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: 0, days: [
+      { date: "2025-01-31", status: "skipped", pnl: null, returnPct: null },
+      { date: "2025-01-30", status: "missing", pnl: null, returnPct: null },
     ] },
   ]);
 });
@@ -69,11 +69,13 @@ test("later months still use initial equity after a total loss or an unresolved 
     [returnPct, winRatePct]), [[1, 100], [null, 100], [50, 100], [-100, 0]]);
 });
 
-test("monthly and yearly returns require positive initial equity", () => {
+test("daily, monthly and yearly returns require positive initial equity", () => {
   for (const initial_equity of [undefined, null, 0, -100]) {
     const report = { start: "2025-01-02", end: "2025-01-02", performance: { initial_equity },
       sessions: [{ date: "2025-01-02", pnl: 50 }] };
-    assert.equal(backtestPnlMonths(report)[0].returnPct, null);
+    const [month] = backtestPnlMonths(report);
+    assert.equal(month.days[0].returnPct, null);
+    assert.equal(month.returnPct, null);
     assert.equal(backtestPnlYears(report)[0].returnPct, null);
   }
 });

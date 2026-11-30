@@ -70,14 +70,20 @@ export default function BacktestPnlHistory({ months }) {
         <div key={selected.month} className="bt-pnl-scroll" tabIndex={0} role="region" aria-label={`Daily history for ${monthLabel(selected.month)}`}>
           <table className="table" aria-label="Daily P&L">
             <thead>
-              <tr><th scope="col">Date</th><th scope="col">Session</th><th scope="col" className="num">Net P&amp;L</th></tr>
+              <tr>
+                <th scope="col">Date</th>
+                <th scope="col">Session</th>
+                <th scope="col" className="num">Net P&amp;L</th>
+                <th scope="col" className="num">P&amp;L %</th>
+              </tr>
             </thead>
             <tbody>
-              {selected.days.map(({ date, status, pnl }) => (
+              {selected.days.map(({ date, status, pnl, returnPct }) => (
                 <tr key={date}>
                   <td><time dateTime={date}>{dayLabel(date)}</time></td>
                   <td>{sessionLabels[status]}</td>
                   <td className={`num ${tone(pnl)}`}>{signedUsd(pnl)}</td>
+                  <td className={`num ${tone(returnPct)}`}>{signedPercent(returnPct)}</td>
                 </tr>
               ))}
             </tbody>
