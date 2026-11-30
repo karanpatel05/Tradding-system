@@ -59,6 +59,7 @@ export const api = {
   kill: () => request("/api/kill", { method: "POST" }),
 
   strategies: () => request("/api/strategies"),
+  liveStrategyPositions: (signal) => request("/api/strategies/live-positions", { signal, cache: "no-store" }),
   strategy: (key) => request(`/api/strategies/${key}`),
   activate: (key) => request(`/api/strategies/${key}/activate`, { method: "POST" }),
   stop: (key) => request(`/api/strategies/${key}/stop`, { method: "POST" }),

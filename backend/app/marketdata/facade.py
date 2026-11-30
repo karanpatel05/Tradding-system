@@ -176,16 +176,22 @@ async def option_mid(underlying: str, expiry, strike: float, right: str) -> floa
     return await _race(f"option_mid:{key}", tt)
 
 
-async def option_nbbo(root: str, expiry, strike: float, right: str
-                      ) -> tuple[float | None, float | None] | None:
+async def option_nbbo(root: str, expiry, strike: float, right: str, *,
+                      max_age: float | None = None) -> tuple[float | None, float | None] | None:
     """RAW (bid, ask) for one option, without the mid sanity guard: for pricing a
     marketable close, where a fast move must not be filtered out. None when no quote is
-    available (so callers can tell "feed down" from a real quote with no bid)."""
+    available (so callers can tell "feed down" from a real quote with no bid).
+    Callers marking positions can require a maximum quote age in seconds."""
     e = expiry.strftime("%y%m%d") if hasattr(expiry, "strftime") else str(expiry)
+    symbol = f".{root}{e}{right.upper()}{float(strike):g}"
     try:
+        streamer = _get_streamer()
         q = await asyncio.wait_for(
-            _get_streamer().quote(f".{root}{e}{right.upper()}{float(strike):g}", timeout=2.0),
-            _SOURCE_TIMEOUT)
+            streamer.quote(symbol, timeout=2.0), _SOURCE_TIMEOUT)
+        if q and max_age is not None:
+            q, received = streamer.cached_quote(symbol)
+            if received is None or time.time() - received > max_age:
+                return None
     except Exception:  # noqa: BLE001 - unavailable is a miss, never a crash
         return None
     if not q:

@@ -1,0 +1,125 @@
+import { useEffect, useState } from "react";
+import { api } from "../api.js";
+import { signedUsd, tone } from "./strategyUi.jsx";
+
+const refreshMs = 5000;
+const nyTime = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit",
+  timeZoneName: "short",
+});
+const optionPrice = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4,
+});
+const premium = (value) => Number.isFinite(value) ? optionPrice.format(value) : "—";
+
+export function useLiveStrategyPositions(enabled, refreshKey) {
+  const [state, setState] = useState({ snapshot: null, receivedAt: null, error: false });
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    let timer;
+    let controller;
+    async function poll() {
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      try {
+        const snapshot = await api.liveStrategyPositions(controller.signal);
+        if (active) setState({ snapshot, receivedAt: Date.now(), error: false });
+      } catch {
+        if (active) setState((last) => ({ ...last, error: true }));
+      } finally {
+        clearTimeout(timeout);
+        if (active) timer = setTimeout(poll, refreshMs);
+      }
+    }
+    poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [enabled, refreshKey]);
+  return state;
+}
+
+export function liveSessionPnl(strategy) {
+  if (!Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
+  return strategy.realized_pnl + strategy.unrealized_pnl;
+}
+
+function Contract({ symbol }) {
+  const occ = /^([A-Z]+)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(symbol);
+  if (!occ) return symbol;
+  const [, root, year, month, day, right, strike] = occ;
+  return (
+    <span title={symbol}>
+      {root} {Number(strike) / 1000} {right === "C" ? "call" : "put"}
+      <small className="strat-leg-expiry">{month}/{day}/{year}</small>
+    </span>
+  );
+}
+
+function PnlFigure({ label, value }) {
+  return <div><dt>{label}</dt><dd className={tone(value)}>{signedUsd(value)}</dd></div>;
+}
+
+function PositionCard({ strategy, data, loading }) {
+  const legs = data?.positions;
+  return (
+    <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
+      <h3>{strategy.name}</h3>
+      <dl className="strat-live-metrics">
+        <PnlFigure label="Live P&L" value={liveSessionPnl(data)} />
+        <PnlFigure label="Realized today" value={data?.realized_pnl} />
+        <PnlFigure label="Open P&L" value={data?.unrealized_pnl} />
+      </dl>
+      {legs?.length ? (
+        <>
+          <div className="table-scroll">
+            <table className="table strat-legs" aria-label={strategy.name + " open legs"}>
+              <thead><tr>
+                <th>Contract</th><th>Side</th><th className="num">Qty</th>
+                <th className="num">Entry</th><th className="num">Mark</th><th className="num">P&amp;L</th>
+              </tr></thead>
+              <tbody>
+                {legs.map((leg, i) => (
+                  <tr key={leg.symbol + ":" + i}>
+                    <td><Contract symbol={leg.symbol} /></td>
+                    <td>{leg.side === "short" ? "Short" : "Long"}</td>
+                    <td className="num">{leg.quantity}</td>
+                    <td className="num">{premium(leg.entry_price)}</td>
+                    <td className="num">{premium(leg.mark)}</td>
+                    <td className={"num " + tone(leg.unrealized_pnl)}>{signedUsd(leg.unrealized_pnl)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {legs.some((leg) => leg.mark == null) &&
+            <p className="strat-caption">Waiting for a current quote on one or more legs.</p>}
+        </>
+      ) : (
+        <p className="strat-live-empty">{loading ? "Loading positions…" : Array.isArray(legs) ? "No open positions" : "Positions unavailable"}</p>
+      )}
+    </article>
+  );
+}
+
+export default function LiveStrategyPositions({ strategies, live }) {
+  const { snapshot, receivedAt, error } = live;
+  const time = receivedAt ? nyTime.format(receivedAt) : null;
+  return (
+    <section className="strat-live" aria-label="Live strategy positions">
+      <div className="strat-live-head">
+        <h2>Live positions</h2>
+        {error ? <span className="strat-live-warning" role="status">
+          {time ? `Updates interrupted · Showing snapshot from ${time}` : "Live updates unavailable · Retrying"}
+        </span> : time && <span>Updated {time}</span>}
+      </div>
+      <div className="strat-live-grid">
+        {strategies.map((s) => <PositionCard key={s.key} strategy={s}
+          data={snapshot?.strategies?.[s.key]} loading={!snapshot && !error} />)}
+      </div>
+    </section>
+  );
+}

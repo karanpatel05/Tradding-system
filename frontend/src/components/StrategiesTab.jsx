@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import StrategyDetail from "./StrategyDetail.jsx";
+import LiveStrategyPositions, { liveSessionPnl, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import {
   usd,
   signedUsd,
@@ -87,6 +88,9 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
   const [recordError, setRecordError] = useState(null);
   const [selDetail, setSelDetail] = useState(null);
   const [reloads, setReloads] = useState(0);
+  const ready = strategies.filter((s) => s.ready && !s.archived);
+  const tracked = ready.filter((s) => !s.external_runner);
+  const live = useLiveStrategyPositions(!detail && tracked.length > 0, reloads);
 
   const load = () => {
     setLoading(true);
@@ -150,13 +154,13 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
       />
     );
 
-  const ready = strategies.filter((s) => s.ready && !s.archived);
   const archive = strategies.filter((s) => s.archived);
   const placeholders = strategies.filter((s) => !s.ready);
   const running = ready.filter((s) => s.running);
   const allocated = running.reduce((n, s) => n + (s.capital_allocation || 0), 0);
-  const pnls = ready.map((s) => s.session_pnl).filter((v) => v != null && Number.isFinite(v));
-  const sessionPnl = pnls.length ? pnls.reduce((a, b) => a + b, 0) : null;
+  const pnls = tracked.map((s) => liveSessionPnl(live.snapshot?.strategies?.[s.key]));
+  const sessionPnl = !live.error && pnls.length && pnls.every(Number.isFinite)
+    ? pnls.reduce((a, b) => a + b, 0) : null;
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
   const selected = ready.find((s) => s.key === selectedKey) || null;
   const selLive = selected && selDetail?.overview?.key === selected.key ? selDetail : null;
@@ -198,7 +202,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
           <p className="strat-lede">Rules, allocation and today's result for each strategy</p>
         </div>
         <div className="strat-session">
-          <span className="strat-date">{sessionDateLabel(sessionDate)} · New York session</span>
+          <span className="strat-date">{sessionDateLabel(live.snapshot?.session_date || sessionDate)} · New York session</span>
           <button className="btn ghost tiny" onClick={load} disabled={loading} aria-label="Refresh strategies">
             {loading ? "Refreshing…" : "Refresh"}
           </button>
@@ -226,9 +230,9 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
           <p>Across running strategies</p>
         </div>
         <div>
-          <dt>Session P&amp;L</dt>
-          <dd className={tone(sessionPnl)}>{dash ? "—" : signedUsd(sessionPnl)}</dd>
-          <p>Realized today, app-tracked</p>
+          <dt>Live session P&amp;L</dt>
+          <dd className={tone(sessionPnl)}>{signedUsd(sessionPnl)}</dd>
+          <p>Realized today + open P&amp;L</p>
         </div>
         <div>
           <dt>Execution</dt>
@@ -236,6 +240,8 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
           <p>{executions.length ? executions.join(" · ") : "See Connections for routing"}</p>
         </div>
       </dl>
+
+      {tracked.length > 0 && <LiveStrategyPositions strategies={tracked} live={live} />}
 
       <section className="card strat-list" aria-label="Strategies">
         {loading && !strategies.length ? (
@@ -250,7 +256,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                   <th>Strategy</th>
                   <th className="col-universe">Universe</th>
                   <th className="num">Allocation</th>
-                  <th className="num">Today</th>
+                  <th className="num">Realized today</th>
                   <th className="num col-month">Month</th>
                   <th className="num">Year</th>
                   <th>Status</th>
@@ -261,6 +267,8 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                 {ready.map((s) => {
                   const st = strategyStatus(s);
                   const performanceOverview = hasPerformanceOverview(s.key);
+                  const liveRow = live.snapshot?.strategies?.[s.key];
+                  const realizedToday = liveRow ? liveRow.realized_pnl : s.session_pnl;
                   return (
                     <tr key={s.key} className={s.key === selectedKey ? "selected" : ""} onClick={() => setSelectedKey(s.key)}>
                       <td className="strat-name-cell">
@@ -291,10 +299,10 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                       <td className="strat-mono col-universe">{universeOf(s)}</td>
                       <td className="num">{usd(s.capital_allocation || 0)}</td>
                       <td
-                        className={"num " + tone(s.session_pnl)}
-                        title={s.session_pnl == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Not reported by this server yet") : undefined}
+                        className={"num " + tone(realizedToday)}
+                        title={realizedToday == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L unavailable") : undefined}
                       >
-                        {signedUsd(s.session_pnl)}
+                        {signedUsd(realizedToday)}
                       </td>
                       <td className={"num col-month " + tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</td>
                       <td className={"num " + tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</td>

@@ -118,6 +118,49 @@
 .strategies-tab .neg,
 .strategy-detail .neg { color: var(--neg); }
 
+/* ---- live positions ------------------------------------------------------- */
+.strat-live { margin-bottom: 20px; }
+.strat-live-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+}
+.strat-live-head span,
+.strat-live-empty,
+.strat-leg-expiry { font-size: 12px; color: var(--muted); }
+.strat-live-head .strat-live-warning { color: var(--amber); }
+.strat-live-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 16px;
+}
+.strat-live-grid .card { margin: 0; }
+.strat-live-card h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.strat-live-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0;
+}
+.strat-live-metrics dt { color: var(--muted); font-size: 12px; }
+.strat-live-metrics dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.strat-live-metrics > div:first-child dd { font-size: 20px; }
+.strat-live-card .strat-legs { margin: 0; }
+.strat-legs .num { text-align: right; }
+.strat-live-card .strat-legs :is(th, td) { padding: 7px 6px; }
+.strat-legs td:first-child { font-weight: 500; white-space: nowrap; }
+.strat-leg-expiry { display: block; margin-top: 2px; font-size: 10px; font-weight: 400; }
+.strat-live-empty { border-top: 1px solid var(--border-soft); padding-top: 12px; margin: 0; }
+
 /* ---- table ---------------------------------------------------------------- */
 .strategies-tab .strat-list { padding: 4px 4px 0; }
 .strat-table th.num,

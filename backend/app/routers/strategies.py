@@ -184,6 +184,27 @@ async def list_all() -> dict:
     return {"strategies": out, "session_date": today.isoformat()}
 
 
+@router.get("/live-positions")
+async def live_positions() -> dict:
+    """Open option legs, unrealized P&L and today's realized P&L for each strategy."""
+    from app.services import strategy_positions
+    from app.services.strategy_summary import today_et
+
+    today = today_et()
+    strategies = [s for s in list_strategies() if s.ready and not s.archived and not s.external_runner]
+
+    async def snapshot(strat):
+        try:
+            return await strategy_positions.live_positions(strat, today)
+        except Exception:  # one strategy's unavailable holdings must not hide the other
+            logger.exception("Live positions unavailable for %s", strat.key)
+            return None
+
+    snapshots = await asyncio.gather(*(snapshot(s) for s in strategies))
+    return {"session_date": today.isoformat(),
+            "strategies": {s.key: snap for s, snap in zip(strategies, snapshots)}}
+
+
 @router.get("/{key}/record")
 async def record(key: str) -> dict:
     """Research snapshot for the Strategies screen: the stored backtest when there is
