@@ -166,6 +166,9 @@ LAN mode uses plain HTTP. Anyone who can reach the server can view account data,
 order routing, activate strategies, and use the emergency stop. Use LAN mode only on a
 trusted network. Use the Docker stack below for remote access. To switch back to this
 Mac only, run `RUN_WEB_HOST=127.0.0.1 ./scripts/install_autostart.sh`.
+The server only answers to an IP address, `localhost`, a `.local` name or a name listed
+in `ALLOWED_HOSTS` (backend/.env), so a web page cannot reach it through DNS rebinding.
+If you open it by another name (a router `.lan` name, a Tailscale name), add that name.
 
 Logs go to `~/Library/Logs/trading-system.{out,err}.log`. The plist doesn't set
 `ENABLE_LIVE_ORDERS`; order routing follows `backend/.env` (default ON = Alpaca paper when

@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     environment: str = "development"
     # Secret used to sign the app session cookie. Override in production.
     app_secret_key: str = "dev-insecure-change-me"
+    # Extra Host names the server answers to (comma-separated; "*" = any). IP addresses,
+    # localhost and *.local always pass; anything else is refused (DNS-rebinding guard,
+    # app/auth/host_guard.py). The hosted Docker stack passes its SITE_ADDRESS here.
+    allowed_hosts: str = ""
     # Comma-separated list of allowed CORS origins (the Vite dev server by default).
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

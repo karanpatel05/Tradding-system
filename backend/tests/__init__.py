@@ -27,3 +27,5 @@ for _key in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "TT_PROVIDER_SECRET",
              "TT_REFRESH_TOKEN"):
     os.environ[_key] = ""
 os.environ["ENABLE_LIVE_ORDERS"] = "false"
+# Test clients address the app as "testserver", "test" or "t"; the Host guard must accept them.
+os.environ["ALLOWED_HOSTS"] = "testserver,test,t"
