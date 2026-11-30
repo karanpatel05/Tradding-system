@@ -82,22 +82,37 @@ test("yearly P&L uses exact net amounts across months and respects partial-year 
     ],
   });
   assert.deepEqual(years, [
-    { year: 2025, netPnl: 0.005, trades: 2 },
-    { year: 2024, netPnl: -2.008, trades: 2 },
+    { year: 2025, netPnl: 0.005, trades: 2, wins: 2, winRatePct: 100, returnPct: null, winningStreak: 2, losingStreak: 0 },
+    { year: 2024, netPnl: -2.008, trades: 2, wins: 0, winRatePct: 0, returnPct: null, winningStreak: 0, losingStreak: 2 },
   ]);
 });
 
 test("an unresolved exit affects only its year and years without trades remain visible", () => {
   const years = backtestPnlYears({
-    start: "2022-02-01", end: "2025-01-03",
+    start: "2022-02-01", end: "2025-01-03", performance: { initial_equity: 100 },
     sessions: [{ date: "2024-10-01", pnl: 55 }, { date: "2025-01-03", pnl: 0 }],
     skipped_dates: ["2022-03-04"], missing_dates: ["2022-03-07"],
     unresolved_dates: ["2024-11-27"],
   });
   assert.deepEqual(years, [
-    { year: 2025, netPnl: 0, trades: 1 },
-    { year: 2024, netPnl: null, trades: 1 },
-    { year: 2023, netPnl: 0, trades: 0 },
-    { year: 2022, netPnl: 0, trades: 0 },
+    { year: 2025, netPnl: 0, trades: 1, wins: 0, winRatePct: 0, returnPct: null, winningStreak: 0, losingStreak: 0 },
+    { year: 2024, netPnl: null, trades: 1, wins: 1, winRatePct: 100, returnPct: null, winningStreak: null, losingStreak: null },
+    { year: 2023, netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: 0, winningStreak: 0, losingStreak: 0 },
+    { year: 2022, netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: 0, winningStreak: 0, losingStreak: 0 },
   ]);
+});
+
+test("yearly return uses opening equity, win rate weights trades, and streaks span months", () => {
+  const years = backtestPnlYears({
+    start: "2024-12-01", end: "2025-02-28", performance: { initial_equity: 100 },
+    sessions: [
+      { date: "2024-12-31", pnl: 20 }, { date: "2025-01-30", pnl: 5 }, { date: "2025-01-31", pnl: 6 },
+      { date: "2025-02-03", pnl: 1 }, { date: "2025-02-04", pnl: 0 }, { date: "2025-02-05", pnl: -3 },
+      { date: "2025-02-07", pnl: -3 },
+    ],
+    skipped_dates: ["2025-02-06"],
+  });
+  assert.deepEqual(years[0], { year: 2025, trades: 6, wins: 3, winRatePct: 50, netPnl: 6, returnPct: 5, winningStreak: 3, losingStreak: 2 });
+  assert.equal(years[1].winningStreak, 1);
+  assert.equal(years[1].returnPct, 20);
 });

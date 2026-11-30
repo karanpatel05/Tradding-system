@@ -7,6 +7,7 @@ import {
   pct,
   tone,
   humanize,
+  hasPerformanceOverview,
   strategyStatus,
   canToggle,
   StatusMark,
@@ -259,6 +260,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
               <tbody>
                 {ready.map((s) => {
                   const st = strategyStatus(s);
+                  const performanceOverview = hasPerformanceOverview(s.key);
                   return (
                     <tr key={s.key} className={s.key === selectedKey ? "selected" : ""} onClick={() => setSelectedKey(s.key)}>
                       <td className="strat-name-cell">
@@ -273,16 +275,16 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                           {s.name}
                         </button>
                         {s.category && <div className="strat-sub">{s.category}</div>}
-                        {s.has_backtest_reports && (
+                        {(performanceOverview || s.has_backtest_reports) && (
                           <button
                             className="strat-report-link"
-                            aria-label={`View backtest results for ${s.name}`}
+                            aria-label={`View ${performanceOverview ? "overview" : "backtest results"} for ${s.name}`}
                             onClick={(e) => {
                               e.stopPropagation();
-                              openStrategy(s.key, "backtests");
+                              openStrategy(s.key, performanceOverview ? "overview" : "backtests");
                             }}
                           >
-                            Backtest results <span aria-hidden="true">→</span>
+                            {performanceOverview ? "Overview" : "Backtest results"} <span aria-hidden="true">→</span>
                           </button>
                         )}
                       </td>
@@ -315,7 +317,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
           <div className="strat-note strat-archive" key={s.key}>
             <span>{s.name}{s.running ? " · Managing existing positions" : ""}</span>
             <button className="strat-report-link" onClick={() => openStrategy(s.key, "overview")}>Session history</button>
-            {s.has_backtest_reports && (
+            {s.has_backtest_reports && !hasPerformanceOverview(s.key) && (
               <button className="strat-report-link" onClick={() => openStrategy(s.key, "backtests")}>
                 Archived backtests
               </button>

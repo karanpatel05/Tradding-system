@@ -38,6 +38,8 @@ export default function BacktestMetrics({ report }) {
         <div><dt>Winning trades</dt><dd>{stats.wins} <small>of {summary.trades}</small></dd></div>
         <div><dt>Losing trades</dt><dd>{stats.losses}</dd></div>
         <div><dt>Breakeven trades</dt><dd>{stats.breakeven}</dd></div>
+        <div><dt>Longest winning streak</dt><dd>{partial ? "—" : stats.winningStreak}</dd></div>
+        <div><dt>Longest losing streak</dt><dd>{partial ? "—" : stats.losingStreak}</dd></div>
         <div><dt>Profit factor</dt><dd>{stats.profitFactor == null ? (stats.wins ? "No losses" : "—") : stats.profitFactor.toFixed(2)}</dd></div>
         <div><dt>Average net trade</dt><dd>{signedUsd(stats.averageTrade)}</dd></div>
         <div><dt>Average win</dt><dd>{signedUsd(stats.averageWin)}</dd></div>

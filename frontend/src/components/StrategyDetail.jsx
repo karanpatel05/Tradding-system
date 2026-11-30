@@ -7,6 +7,7 @@ import {
   signedUsd,
   tone,
   humanize,
+  hasPerformanceOverview,
   isOptions,
   canToggle,
   strategyStatus,
@@ -38,7 +39,8 @@ function BackLink({ onBack }) {
 
 export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview" }) {
   const [detail, setDetail] = useState(null);
-  const [view, setView] = useState(initialView);
+  const performanceOverview = hasPerformanceOverview(keyName);
+  const [view, setView] = useState(performanceOverview ? "overview" : initialView);
   const [sessions, setSessions] = useState(null);
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
@@ -61,18 +63,20 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   const ready = detail?.overview?.ready;
 
   useEffect(() => {
-    if (view !== "backtests") return;
     const url = new URL(window.location.href);
-    url.searchParams.set("backtest", keyName);
+    if (view === "overview" && !performanceOverview && url.searchParams.get("strategy") !== keyName) return;
+    const param = view === "backtests" ? "backtest" : "strategy";
+    url.searchParams.delete(param === "strategy" ? "backtest" : "strategy");
+    url.searchParams.set(param, keyName);
     window.history.replaceState(window.history.state, "", url);
     return () => {
       const current = new URL(window.location.href);
-      if (current.searchParams.get("backtest") === keyName) {
-        current.searchParams.delete("backtest");
+      if (current.searchParams.get(param) === keyName) {
+        current.searchParams.delete(param);
         window.history.replaceState(window.history.state, "", current);
       }
     };
-  }, [keyName, view]);
+  }, [keyName, performanceOverview, view]);
 
   useEffect(() => {
     let alive = true;
@@ -154,7 +158,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
           </div>
         )}
       </header>
-      {ready && (
+      {ready && !performanceOverview && (
         <div className="sd-view-switch" role="group" aria-label="Strategy view">
           <button aria-pressed={overview} onClick={() => setView("overview")}>Overview</button>
           <button aria-pressed={!overview} onClick={() => setView("backtests")}>Backtest results</button>
@@ -201,7 +205,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
               )}
             </section>
 
-            {keyName === "spy_iron_fly" || keyName === "qqq_credit_spread" ? (
+            {performanceOverview ? (
               <BacktestResults keyName={keyName} strategyName={ov.name} overview />
             ) : (
               <StrategyPnl keyName={keyName} />

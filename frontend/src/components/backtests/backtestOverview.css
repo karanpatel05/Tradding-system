@@ -18,3 +18,4 @@
 .bt-overview .table .num { text-align: right; }
 .bt-overview .table strong { font-weight: 600; }
 .bt-overview .table small { display: block; margin-top: 2px; color: var(--muted); }
+.bt-yearly-scroll .table th { white-space: normal; }

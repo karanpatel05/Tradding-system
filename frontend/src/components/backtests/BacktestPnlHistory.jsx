@@ -1,6 +1,5 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { signedPercent, signedUsd, tone } from "../strategyUi.jsx";
-import { backtestPnlMonths } from "./backtestPnlMonths.js";
 import "./backtestPnlHistory.css";
 
 const monthFormat = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
@@ -14,7 +13,7 @@ const sessionLabels = {
   unresolved: "Unresolved exit",
 };
 
-export function MonthlyPerformance({ months }) {
+function MonthlyPerformance({ months }) {
   return (
     <section className="bt-monthly">
       <div className="bt-pnl-head">
@@ -50,8 +49,7 @@ export function MonthlyPerformance({ months }) {
   );
 }
 
-export default function BacktestPnlHistory({ report }) {
-  const months = useMemo(() => backtestPnlMonths(report), [report]);
+export default function BacktestPnlHistory({ months }) {
   const [selectedMonth, setSelectedMonth] = useState("");
   const selected = months.find((entry) => entry.month === selectedMonth) ?? months[0];
   if (!selected) return <p className="bt-status">No daily or monthly P&amp;L is available for this backtest.</p>;

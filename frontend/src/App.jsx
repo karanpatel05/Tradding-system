@@ -87,8 +87,10 @@ function ChartFullscreen() {
 export default function App() {
   const [auth, setAuth] = useState(null); // null = loading
   const [strategyFocus, setStrategyFocus] = useState(() => {
-    const key = new URLSearchParams(window.location.search).get("backtest");
-    return key && /^[a-z0-9_]+$/.test(key) ? { key, view: "backtests" } : null;
+    const params = new URLSearchParams(window.location.search);
+    const key = params.get("strategy") || params.get("backtest");
+    return key && /^[a-z0-9_]+$/.test(key)
+      ? { key, view: params.get("strategy") ? "overview" : "backtests" } : null;
   });
   const [tab, setTab] = useState(strategyFocus ? "Strategies" : "Dashboard");
   const [builderSymbol, setBuilderSymbol] = useState(null); // set by the chart's "Open in options builder"

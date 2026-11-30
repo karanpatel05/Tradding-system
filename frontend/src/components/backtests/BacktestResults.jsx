@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api.js";
 import BacktestOverview from "./BacktestOverview.jsx";
 import ReplayReport from "./ReplayReport.jsx";
-import ResearchReport, { DailyBacktestReport } from "./ResearchReport.jsx";
+import ResearchReport from "./ResearchReport.jsx";
 import SavedBacktest from "./SavedBacktest.jsx";
 
 const dateFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -19,7 +19,7 @@ function LoadError({ message, retry }) {
   );
 }
 
-function Replay({ strategyKey, id, daily, onCatalogUpdate, DailyView = DailyBacktestReport }) {
+function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -68,7 +68,7 @@ function Replay({ strategyKey, id, daily, onCatalogUpdate, DailyView = DailyBack
   if (daily) return <>
     {error && <p role="status" className="bt-status">Could not refresh. Showing the last loaded report.{" "}
       <button className="btn tiny" onClick={retry}>Try again</button></p>}
-    <DailyView report={report} />
+    <BacktestOverview report={report} />
   </>;
   if (report.kind === "research") return <ResearchReport report={report} />;
   return <ReplayReport report={report} />;
@@ -174,7 +174,7 @@ export default function BacktestResults({ keyName, strategyName, overview = fals
   } else if (overview) {
     const daily = catalog.reports.find((report) => dailyTitles[report.kind]);
     body = daily
-      ? <Replay key={daily.id} strategyKey={keyName} id={daily.id} daily DailyView={BacktestOverview} />
+      ? <Replay key={daily.id} strategyKey={keyName} id={daily.id} daily />
       : <p className="bt-status">No daily backtest is available for {strategyName}.</p>;
   } else if (catalog.reports.length) {
     body = <ReplayLibrary strategyKey={keyName} reports={catalog.reports} />;

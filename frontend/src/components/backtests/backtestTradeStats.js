@@ -1,3 +1,18 @@
+// The maximum run length is the same in oldest-first and newest-first trade order.
+export function longestTradeStreaks(sessions) {
+  let winningRun = 0;
+  let losingRun = 0;
+  let winningStreak = 0;
+  let losingStreak = 0;
+  for (const { pnl } of sessions) {
+    winningRun = pnl > 0 ? winningRun + 1 : 0;
+    losingRun = pnl < 0 ? losingRun + 1 : 0;
+    winningStreak = Math.max(winningStreak, winningRun);
+    losingStreak = Math.max(losingStreak, losingRun);
+  }
+  return { winningStreak, losingStreak };
+}
+
 export function backtestTradeStats(sessions) {
   let wins = 0;
   let losses = 0;
@@ -18,6 +33,7 @@ export function backtestTradeStats(sessions) {
     if (worst === null || pnl < worst) worst = pnl;
   }
   return {
+    ...longestTradeStreaks(sessions),
     wins, losses, breakeven: sessions.length - wins - losses, best, worst,
     profitFactor: losses ? gainsMicros / lossMicros : null,
     averageTrade: sessions.length ? (gainsMicros - lossMicros) / (1e6 * sessions.length) : null,

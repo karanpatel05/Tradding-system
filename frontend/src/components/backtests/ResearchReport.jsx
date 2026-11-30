@@ -1,8 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../../api.js";
 import { tone } from "../strategyUi.jsx";
-import BacktestMetrics from "./BacktestMetrics.jsx";
-import BacktestPnlHistory from "./BacktestPnlHistory.jsx";
 import { PerformanceCurve } from "./ReplayReport.jsx";
 import "./researchReport.css";
 
@@ -24,7 +22,7 @@ const signedMoney = new Intl.NumberFormat("en-US", {
 const sessionDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const displayDate = (date) => sessionDate.format(new Date(date + "T12:00:00Z"));
 
-function ResearchFiles({ files, title }) {
+export function ResearchFiles({ files = [], title }) {
   if (!files.length) return null;
   return (
     <section aria-label={title} className="research-files">
@@ -48,7 +46,7 @@ function SessionDates({ dates, description }) {
   );
 }
 
-export function DailyBacktestReport({ report }) {
+export function DailyReportDetails({ report }) {
   const { performance, cost_model: costModel, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
     unresolved_dates: unresolvedDates = [], intrinsic_exits: intrinsicExits = 0 } = report;
   const partial = unresolvedDates.length > 0;
@@ -62,13 +60,7 @@ export function DailyBacktestReport({ report }) {
   }, [sessions]);
   return (
     <div className="replay-report research-report">
-      <p className="sd-card-meta">
-        From <time dateTime={report.start}>{displayDate(report.start)}</time> through{" "}
-        <time dateTime={report.end}>{displayDate(report.end)}</time>.
-        {" "}Updates daily through the previous trading day.
-      </p>
       {report.method && <p className="research-method">{report.method}</p>}
-      <BacktestMetrics report={report} />
       {performance && <p className="research-method">
         Equity tracks one spread per trade at a fixed size. Percentage drawdown uses the prior equity peak.
       </p>}
@@ -92,8 +84,6 @@ export function DailyBacktestReport({ report }) {
       </>}
       {partial ? <p className="sd-outcome warn">Unresolved exits leave ending equity, total return and drawdown unknown.</p>
         : <PerformanceCurve rows={curve} initialEquity={performance?.initial_equity} />}
-      <BacktestPnlHistory report={report} />
-      <ResearchFiles files={report.downloads} title="Daily results" />
     </div>
   );
 }

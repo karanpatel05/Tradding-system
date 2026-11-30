@@ -15,6 +15,7 @@ export const signedPercent = (value) => value == null ? "—"
 export const tone = (n) => (n == null ? "" : n > 0 ? "pos" : n < 0 ? "neg" : "");
 export const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 export const isOptions = (s) => /^options/i.test(s?.category || "");
+export const hasPerformanceOverview = (key) => key === "spy_iron_fly" || key === "qqq_credit_spread";
 
 // One status vocabulary for the list, the selected panel and the detail page.
 export function strategyStatus(s) {
