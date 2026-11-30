@@ -265,7 +265,7 @@ class QqqSpreadRunner:
         long_px = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
         ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px,
                                                self.clock.now())
-        data.update(trade_ids=ids, open_qty=qty, filled_credit=round(net, 4),
+        data.update(trade_ids=ids, entry_quantity=qty, open_qty=qty, filled_credit=round(net, 4),
                     entry_time=self.clock.now().isoformat())
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
         await self.store.save(sess)

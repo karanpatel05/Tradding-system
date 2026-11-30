@@ -59,48 +59,72 @@ function Contract({ symbol }) {
   );
 }
 
-function PnlFigure({ label, value }) {
-  return <div><dt>{label}</dt><dd className={tone(value)}>{signedUsd(value)}</dd></div>;
+function PnlFigure({ label, value, title }) {
+  return <div><dt title={title}>{label}</dt><dd className={tone(value)}>{signedUsd(value)}</dd></div>;
+}
+
+function PositionLegs({ name, legs, closed = false }) {
+  if (!Array.isArray(legs)) {
+    return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : "Open positions unavailable"}</p>;
+  }
+  if (!legs.length) {
+    return <p className="strat-live-empty">{closed ? "No positions closed today" : "No open positions"}</p>;
+  }
+  return (
+    <div className="strat-leg-group">
+      <h4>{closed ? "Closed today" : "Open positions"}</h4>
+      <div className="table-scroll">
+        <table className="table strat-legs" aria-label={name + (closed ? " legs closed today" : " open legs")}>
+          <thead><tr>
+            <th>Contract</th><th>Side</th><th className="num">Qty</th><th className="num">Entry</th>
+            <th className="num" title={closed ? "Average exit price and latest recorded exit time" : undefined}>{closed ? "Exit" : "Mark"}</th>
+            <th className="num">{closed ? "Realized" : "P&L"}</th>
+          </tr></thead>
+          <tbody>
+            {legs.map((leg, i) => {
+              const pnl = closed ? leg.realized_pnl : leg.unrealized_pnl;
+              const exitTime = closed && leg.exit_time ? Date.parse(leg.exit_time) : null;
+              return (
+                <tr key={leg.symbol + ":" + i}>
+                  <td><Contract symbol={leg.symbol} /></td>
+                  <td>{leg.side === "short" ? "Short" : "Long"}</td>
+                  <td className="num">{leg.quantity ?? "—"}</td>
+                  <td className="num">{premium(leg.entry_price)}</td>
+                  <td className="num">
+                    {premium(closed ? leg.exit_price : leg.mark)}
+                    {Number.isFinite(exitTime) && <time dateTime={leg.exit_time} className="strat-leg-time">
+                      {nyTime.format(exitTime)}
+                    </time>}
+                  </td>
+                  <td className={"num " + tone(pnl)}>{signedUsd(pnl)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {!closed && legs.some((leg) => leg.mark == null) &&
+        <p className="strat-caption">Waiting for a current quote on one or more legs.</p>}
+    </div>
+  );
 }
 
 function PositionCard({ strategy, data, loading }) {
-  const legs = data?.positions;
   return (
     <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
       <h3>{strategy.name}</h3>
       <dl className="strat-live-metrics">
         <PnlFigure label="Live P&L" value={liveSessionPnl(data)} />
-        <PnlFigure label="Realized today" value={data?.realized_pnl} />
+        <PnlFigure label="Realized today" value={data?.realized_pnl}
+          title="Includes fees already booked for this strategy, including on open legs." />
         <PnlFigure label="Open P&L" value={data?.unrealized_pnl} />
       </dl>
-      {legs?.length ? (
-        <>
-          <div className="table-scroll">
-            <table className="table strat-legs" aria-label={strategy.name + " open legs"}>
-              <thead><tr>
-                <th>Contract</th><th>Side</th><th className="num">Qty</th>
-                <th className="num">Entry</th><th className="num">Mark</th><th className="num">P&amp;L</th>
-              </tr></thead>
-              <tbody>
-                {legs.map((leg, i) => (
-                  <tr key={leg.symbol + ":" + i}>
-                    <td><Contract symbol={leg.symbol} /></td>
-                    <td>{leg.side === "short" ? "Short" : "Long"}</td>
-                    <td className="num">{leg.quantity}</td>
-                    <td className="num">{premium(leg.entry_price)}</td>
-                    <td className="num">{premium(leg.mark)}</td>
-                    <td className={"num " + tone(leg.unrealized_pnl)}>{signedUsd(leg.unrealized_pnl)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {legs.some((leg) => leg.mark == null) &&
-            <p className="strat-caption">Waiting for a current quote on one or more legs.</p>}
-        </>
-      ) : (
-        <p className="strat-live-empty">{loading ? "Loading positions…" : Array.isArray(legs) ? "No open positions" : "Positions unavailable"}</p>
-      )}
+      {loading || !data ? (
+        <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>
+      ) : <>
+        <PositionLegs name={strategy.name} legs={data?.positions} />
+        <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
+      </>}
     </article>
   );
 }
@@ -111,7 +135,7 @@ export default function LiveStrategyPositions({ strategies, live }) {
   return (
     <section className="strat-live" aria-label="Live strategy positions">
       <div className="strat-live-head">
-        <h2>Live positions</h2>
+        <h2>Strategy positions</h2>
         {error ? <span className="strat-live-warning" role="status">
           {time ? `Updates interrupted · Showing snapshot from ${time}` : "Live updates unavailable · Retrying"}
         </span> : time && <span>Updated {time}</span>}

@@ -1,6 +1,6 @@
 """Live Strategies page snapshots, using real session stores and stubbed market data."""
 import asyncio
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from time import time as unix_time
 
 import pytest
@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.db import base
-from app.services.strategy_summary import today_et
+from app.services.strategy_summary import ET, today_et
 from app.strategies.qqq_credit_spread import store as spread_store
 from app.strategies.xsp_iron_fly import store as fly_store
 
@@ -35,21 +35,27 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-async def open_strategies(today):
-    opened = datetime.combine(today, time(15), timezone.utc)
+async def partially_closed_spread(today, opened):
     expiry = today.strftime("%y%m%d")
     short = f"QQQ{expiry}P00640000"
     long = f"QQQ{expiry}P00639000"
     ids = await spread_store.open_leg_trades(QQQ, short, long, 3, 1.30, .90, opened)
     spread = await spread_store.create_session(QQQ, today, status="open", data={
-        "trade_ids": ids, "quantity": 3, "open_qty": 2, "filled_credit": .40,
+        "trade_ids": ids, "quantity": 4, "open_qty": 2, "filled_credit": .40,
+        "entry_order": {"filled": 3},  # one of the requested four never filled
         "signal": {"right": "P", "short_symbol": short, "long_symbol": long,
                    "short_strike": 640, "long_strike": 639},
     })
     spread["realized_pnl"] = await spread_store.close_leg_trades(
         ids, {"sell": 1, "buy": .80}, opened, remaining={"sell": 2, "buy": 2})
     await spread_store.save(spread)
+    return spread
 
+
+async def open_strategies(today):
+    opened = datetime.combine(today, time(15), timezone.utc)
+    expiry = today.strftime("%y%m%d")
+    await partially_closed_spread(today, opened)
     legs = []
     marks = {f".QQQ{expiry}P640": .90, f".QQQ{expiry}P639": .40}
     for role, right, strike, entry, mark in [
@@ -68,8 +74,15 @@ async def open_strategies(today):
                                          mode="alpaca_paper", contracts=2, expiry=today, legs=legs)
     await fly_store.finalize_entry(fly, SPY, opened)
     # The ledger still has both short calls while the runner works the second stop.
-    fly["legs"][0].update(status="stopping", exit_qty=1, exit_price=2.50)
-    fly.update(fees=2.50, extra_pnl=-1.0)
+    fly["fills"] = [{"role": leg["role"], "symbol": leg["symbol"], "kind": "entry",
+                     "qty": 2, "side": leg["action"], "price": leg["entry_price"],
+                     "fee": 2.0, "ts": opened.isoformat()} for leg in legs]
+    call = fly["legs"][0]
+    call.update(status="stopping", exit_qty=1, exit_price=2.50, order_exit_qty=1)
+    fly["fills"].append({"role": call["role"], "symbol": call["symbol"], "kind": "stop",
+                         "qty": 1, "price": 2.50, "side": "BUY", "fee": 1.0,
+                         "ts": (opened + timedelta(minutes=5)).isoformat()})
+    fly["fees"] = 9.0
     await fly_store.save(fly)
     return marks
 
@@ -101,22 +114,61 @@ def test_live_legs_and_pnl_follow_partial_fills_and_new_quotes(client, monkeypat
     assert {(p["side"], p["quantity"], p["entry_price"], p["mark"], p["unrealized_pnl"])
             for p in spread["positions"]} == {
                 ("short", 2, 1.30, .90, 80), ("long", 2, .90, .40, -100)}
-    assert fly["realized_pnl"] == -53.50
+    assert fly["realized_pnl"] == -59
     assert fly["unrealized_pnl"] == 30
     by_symbol = {p["symbol"]: p for p in fly["positions"]}
     assert len(by_symbol) == 4
     call = f"SPY{today:%y%m%d}C00660000"
     assert (by_symbol[call]["quantity"], by_symbol[call]["unrealized_pnl"]) == (1, -80)
+    assert {(p["side"], p["quantity"], p["entry_price"], p["exit_price"], p["realized_pnl"])
+            for p in spread["closed_positions"]} == {
+                ("short", 1, 1.30, 1.00, 30), ("long", 1, .90, .80, -10)}
+    closed_call, = fly["closed_positions"]
+    assert closed_call["symbol"] == call and closed_call["side"] == "short"
+    assert (closed_call["quantity"], closed_call["entry_price"],
+            closed_call["exit_price"], closed_call["realized_pnl"]) == (1, 2, 2.50, -52)
+    assert datetime.fromisoformat(closed_call["exit_time"]) == datetime.combine(
+        today, time(15, 5), timezone.utc)
 
     # A cached quote can still have a bid and ask after the stream has gone stale.
     received[f".SPY{today:%y%m%d}C660"] -= 3600
     updated = client.get(URL).json()["strategies"]
     assert updated[QQQ] == spread
     assert updated[SPY]["unrealized_pnl"] is None
-    assert updated[SPY]["realized_pnl"] == -53.50
+    assert updated[SPY]["realized_pnl"] == -59
     missing = next(p for p in updated[SPY]["positions"] if p["symbol"] == call)
     assert missing["mark"] is None and missing["unrealized_pnl"] is None
     assert len(updated[SPY]["positions"]) == 4
+
+    # All four fly legs remain visible after the final fills, each counted once.
+    finished = datetime.combine(today, time(20), timezone.utc)
+    async def finish_fly():
+        session = await fly_store.get_session(SPY, today)
+        for leg in session["legs"]:
+            remaining = leg["qty"] - leg["exit_qty"]
+            price = marks[leg["symbol"]]
+            weighted = (leg.get("exit_price", 0) * leg["exit_qty"] + price * remaining) / leg["qty"]
+            side = "BUY" if leg["action"] == "SELL" else "SELL"
+            gross = (leg["entry_price"] - weighted) * leg["qty"] * 100 * (1 if side == "BUY" else -1)
+            pnl = round(gross - 2 * leg["qty"], 2)  # $1 per contract on each side
+            leg.update(status="closed", exit_qty=leg["qty"], exit_time=finished.isoformat(),
+                       exit_price=weighted, pnl=pnl)
+            session["fills"].append({"role": leg["role"], "symbol": leg["symbol"], "kind": "flatten",
+                                     "qty": remaining, "price": price, "side": side, "fee": remaining,
+                                     "ts": finished.isoformat()})
+            session["fees"] += remaining
+            await fly_store.close_leg_trade(leg["trade_id"], weighted, pnl, finished)
+        session.update(status="closed", realized_pnl=sum(leg["pnl"] for leg in session["legs"]))
+        await fly_store.save(session)
+
+    asyncio.run(finish_fly())
+    flat = client.get(URL).json()["strategies"][SPY]
+    assert flat["positions"] == [] and flat["unrealized_pnl"] == 0
+    assert len(flat["closed_positions"]) == 4
+    assert all(p["quantity"] == 2 for p in flat["closed_positions"])
+    assert sum(p["realized_pnl"] for p in flat["closed_positions"]) == flat["realized_pnl"] == -36
+    last_call = next(p for p in flat["closed_positions"] if p["symbol"] == call)
+    assert last_call["exit_price"] == 2.65 and last_call["realized_pnl"] == -134
 
 
 def test_flat_strategies_show_zero_open_pnl(client):
@@ -126,6 +178,7 @@ def test_flat_strategies_show_zero_open_pnl(client):
     assert set(by_key) == {QQQ, SPY}
     for snapshot in by_key.values():
         assert snapshot["positions"] == []
+        assert snapshot["closed_positions"] == []
         assert snapshot["unrealized_pnl"] == 0
         assert snapshot["realized_pnl"] == 0
 
@@ -135,8 +188,10 @@ def test_working_entry_and_skipped_session(client):
     asyncio.run(spread_store.create_session(QQQ, today, status="entering"))
     asyncio.run(fly_store.create_session(SPY, today, status="skipped"))
     snapshots = client.get(URL).json()["strategies"]
-    assert snapshots[QQQ] == {"positions": None, "unrealized_pnl": None, "realized_pnl": 0}
-    assert snapshots[SPY] == {"positions": [], "unrealized_pnl": 0, "realized_pnl": 0}
+    assert snapshots[QQQ] == {"positions": None, "closed_positions": [],
+                              "unrealized_pnl": None, "realized_pnl": 0}
+    assert snapshots[SPY] == {"positions": [], "closed_positions": [],
+                              "unrealized_pnl": 0, "realized_pnl": 0}
 
 
 def test_position_source_failure_keeps_the_other_strategy_visible(client, monkeypatch):
@@ -155,3 +210,90 @@ def test_position_source_failure_keeps_the_other_strategy_visible(client, monkey
     by_key = response.json()["strategies"]
     assert by_key[SPY] is None
     assert by_key[QQQ]["positions"] == [] and by_key[QQQ]["unrealized_pnl"] == 0
+
+
+@pytest.mark.parametrize("priced", [True, False], ids=["filled", "unpriced"])
+def test_completed_spread_after_partial_close(client, priced):
+    today = today_et()
+    closed = datetime.combine(today, time(20), timezone.utc)
+
+    async def close_spread():
+        spread = await partially_closed_spread(today, closed - timedelta(hours=1))
+        ids = spread["data"]["trade_ids"]
+        if priced:
+            spread["realized_pnl"] += await spread_store.close_leg_trades(
+                ids, {"sell": .70, "buy": .60}, closed)
+        else:
+            await spread_store.close_leg_trades_unpriced(ids, closed)
+        spread["data"]["open_qty"] = 0
+        spread["status"] = "closed"
+        await spread_store.save(spread)
+
+    asyncio.run(close_spread())
+    spread = client.get(URL).json()["strategies"][QQQ]
+    assert spread["positions"] == [] and spread["unrealized_pnl"] == 0
+    closed_legs = {p["side"]: p for p in spread["closed_positions"]}
+    assert set(closed_legs) == {"short", "long"}
+    for leg in closed_legs.values():
+        assert leg["quantity"] == 3
+        assert datetime.fromisoformat(leg["exit_time"]) == closed
+    if priced:
+        short, long = closed_legs["short"], closed_legs["long"]
+        assert short["exit_price"] == pytest.approx(.80)
+        assert long["exit_price"] == pytest.approx(2 / 3, abs=.0001)
+        assert short["realized_pnl"] == 150 and long["realized_pnl"] == -70
+        assert spread["realized_pnl"] == short["realized_pnl"] + long["realized_pnl"]
+    else:
+        # The earlier partial's P&L remains on the records after an unpriced exit.
+        assert spread["realized_pnl"] is None
+        assert all(p["exit_price"] is None and p["realized_pnl"] is None
+                   for p in closed_legs.values())
+
+
+def test_only_closes_in_new_york_session_are_visible(client):
+    from app.db.models import TradeRecord
+
+    today = today_et()
+    midnight = datetime.combine(today, time.min, ET)
+    tomorrow = midnight + timedelta(days=1)
+
+    async def add_ledger_exits():
+        async with base.session_scope() as session:
+            for index, closed in enumerate([midnight - timedelta(seconds=1), midnight,
+                                             tomorrow - timedelta(seconds=1), tomorrow]):
+                session.add(TradeRecord(
+                    strategy_key=SPY, symbol=f"SPY{today:%y%m%d}C0066{index}000",
+                    status="closed", side="buy", quantity=1, entry_price=1,
+                    exit_price=1.1, pnl=10, exit_time=closed.astimezone(timezone.utc)))
+
+    asyncio.run(add_ledger_exits())
+    fly = client.get(URL).json()["strategies"][SPY]
+    assert fly["positions"] == []
+    assert fly["realized_pnl"] == 20
+    assert {p["symbol"] for p in fly["closed_positions"]} == {
+        f"SPY{today:%y%m%d}C00661000", f"SPY{today:%y%m%d}C00662000"}
+
+
+def test_skipped_fly_can_realize_an_unwind_loss(client):
+    today = today_et()
+    symbol = f".SPY{today:%y%m%d}C670"
+    occ = f"SPY{today:%y%m%d}C00670000"
+    bought = datetime.combine(today, time(15), timezone.utc)
+    sold = bought + timedelta(seconds=10)
+    asyncio.run(fly_store.create_session(
+        SPY, today, status="skipped", ticker="SPY", mode="alpaca_paper",
+        legs=[{"role": "long_call", "action": "BUY", "symbol": symbol, "occ": occ,
+               "qty": 0, "exit_qty": 0, "status": "pending", "entry_price": .50}],
+        fills=[{"role": "long_call", "symbol": symbol, "kind": kind, "side": side,
+                "price": price, "qty": 1, "fee": 1.0, "ts": when.isoformat()}
+               for kind, side, price, when in [
+                   ("entry", "BUY", .50, bought), ("unwind", "SELL", .45, sold)]],
+        extra_pnl=-5, fees=2, realized_pnl=-7))
+    fly = client.get(URL).json()["strategies"][SPY]
+    assert fly["positions"] == []
+    assert fly["unrealized_pnl"] == 0 and fly["realized_pnl"] == -7
+    unwound, = fly["closed_positions"]
+    assert (unwound["symbol"], unwound["side"], unwound["quantity"],
+            unwound["entry_price"], unwound["exit_price"], unwound["realized_pnl"]) == (
+                occ, "long", 1, .50, .45, -7)
+    assert datetime.fromisoformat(unwound["exit_time"]) == sold

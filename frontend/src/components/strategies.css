@@ -154,11 +154,17 @@
   overflow-wrap: anywhere;
 }
 .strat-live-metrics > div:first-child dd { font-size: 20px; }
+.strat-leg-group h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; }
+.strat-leg-group + .strat-leg-group,
+.strat-leg-group + .strat-live-empty,
+.strat-live-empty + .strat-leg-group,
+.strat-live-empty + .strat-live-empty { margin-top: 14px; }
 .strat-live-card .strat-legs { margin: 0; }
 .strat-legs .num { text-align: right; }
 .strat-live-card .strat-legs :is(th, td) { padding: 7px 6px; }
 .strat-legs td:first-child { font-weight: 500; white-space: nowrap; }
 .strat-leg-expiry { display: block; margin-top: 2px; font-size: 10px; font-weight: 400; }
+.strat-leg-time { display: block; margin-top: 2px; font: 10px var(--num); color: var(--muted); }
 .strat-live-empty { border-top: 1px solid var(--border-soft); padding-top: 12px; margin: 0; }
 
 /* ---- table ---------------------------------------------------------------- */
