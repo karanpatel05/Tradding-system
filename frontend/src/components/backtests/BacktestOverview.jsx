@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { tone } from "../strategyUi.jsx";
 import BacktestMetrics from "./BacktestMetrics.jsx";
-import { backtestPnlYears } from "./backtestPnlMonths.js";
+import { MonthlyPerformance } from "./BacktestPnlHistory.jsx";
+import { backtestPnlMonths, backtestPnlYears } from "./backtestPnlMonths.js";
 import "./backtestOverview.css";
 
 const dateFormat = new Intl.DateTimeFormat("en-US", {
@@ -14,7 +15,8 @@ const netAmount = new Intl.NumberFormat("en-US", {
 });
 
 export default function BacktestOverview({ report }) {
-  const years = useMemo(() => backtestPnlYears(report), [report]);
+  const months = useMemo(() => backtestPnlMonths(report), [report]);
+  const years = useMemo(() => backtestPnlYears(report, months), [report, months]);
   const firstYear = Number(report.start.slice(0, 4));
   const lastYear = Number(report.end.slice(0, 4));
   return (
@@ -24,7 +26,7 @@ export default function BacktestOverview({ report }) {
         Backtest from <time dateTime={report.start}>{formatDate(report.start)}</time> through{" "}
         <time dateTime={report.end}>{formatDate(report.end)}</time>, net of commissions and estimated fees.
       </p>
-      <BacktestMetrics report={report} overview />
+      <BacktestMetrics report={report} />
       {report.unresolved_dates?.length > 0 && (
         <p className="sd-outcome warn">Unresolved exits leave ending equity, return and drawdown unknown.</p>
       )}
@@ -53,6 +55,7 @@ export default function BacktestOverview({ report }) {
           </tbody>
         </table>
       </div>
+      {months.length > 0 && <MonthlyPerformance months={months} />}
     </div>
   );
 }

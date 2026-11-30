@@ -15,31 +15,43 @@ export function backtestPnlMonths(report) {
   }
 
   const byMonth = new Map();
-  const newestFirst = [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
-  for (const day of newestFirst) {
+  const oldestFirst = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  for (const day of oldestFirst) {
     if (day.date < report.start || day.date > report.end) continue;
     const month = day.date.slice(0, 7);
     if (!byMonth.has(month)) byMonth.set(month, []);
     byMonth.get(month).push(day);
   }
 
-  return Array.from(byMonth, ([month, days]) => {
+  const initialEquity = report.performance?.initial_equity;
+  let equityMicros = Number.isFinite(initialEquity) ? Math.round(initialEquity * 1e6) : null;
+  const months = [];
+  for (const [month, days] of byMonth) {
     const traded = days.filter((day) => day.status === "traded");
+    const trades = traded.length;
+    const wins = traded.filter((day) => day.pnl > 0).length;
     const unresolved = days.some((day) => day.status === "unresolved");
-    // SPY exports six decimal places. Preserve them through the monthly sum.
-    const micros = traded.reduce((sum, day) => sum + Math.round(day.pnl * 1e6), 0);
-    return { month, days, trades: traded.length, netPnl: unresolved ? null : micros / 1e6 };
-  });
+    // Carry the opening balance forward at the daily export's six-decimal precision.
+    const micros = unresolved ? null : traded.reduce((sum, day) => sum + Math.round(day.pnl * 1e6), 0);
+    months.push({
+      month, days: days.reverse(), trades, wins,
+      winRatePct: trades ? 100 * wins / trades : null,
+      netPnl: micros === null ? null : micros / 1e6,
+      returnPct: equityMicros > 0 && micros !== null ? 100 * micros / equityMicros : null,
+    });
+    equityMicros = equityMicros === null || micros === null ? null : equityMicros + micros;
+  }
+  return months.reverse();
 }
 
-export function backtestPnlYears(report) {
+export function backtestPnlYears(report, months = backtestPnlMonths(report)) {
   const years = new Map();
   const firstYear = Number(report.start.slice(0, 4));
   const lastYear = Number(report.end.slice(0, 4));
   for (let year = lastYear; year >= firstYear; year--) {
     years.set(year, { year, trades: 0, micros: 0 });
   }
-  for (const { month, netPnl, trades } of backtestPnlMonths(report)) {
+  for (const { month, netPnl, trades } of months) {
     const totals = years.get(Number(month.slice(0, 4)));
     totals.trades += trades;
     totals.micros = netPnl === null || totals.micros === null

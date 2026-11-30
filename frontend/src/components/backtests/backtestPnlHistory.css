@@ -1,6 +1,6 @@
 .bt-pnl-history {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
   gap: 20px 24px;
   margin-top: 20px;
   padding-top: 16px;
@@ -21,7 +21,7 @@
   min-height: 34px;
   margin-bottom: 8px;
 }
-.bt-pnl-history .bt-pnl-head h3 {
+.strategy-detail .bt-pnl-head h3 {
   margin: 0;
   color: var(--text);
   font-size: 14px;
@@ -42,3 +42,7 @@
   background: var(--surface-2);
 }
 .bt-pnl-scroll .num { text-align: right; white-space: nowrap; }
+.bt-monthly { min-width: 0; }
+.bt-overview .bt-monthly { margin-top: 20px; }
+.bt-monthly-note { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+.bt-monthly th.num { white-space: normal; }

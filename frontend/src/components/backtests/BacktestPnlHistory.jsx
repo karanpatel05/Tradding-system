@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { signedUsd, tone } from "../strategyUi.jsx";
+import { signedPercent, signedUsd, tone } from "../strategyUi.jsx";
 import { backtestPnlMonths } from "./backtestPnlMonths.js";
 import "./backtestPnlHistory.css";
 
@@ -14,37 +14,51 @@ const sessionLabels = {
   unresolved: "Unresolved exit",
 };
 
+export function MonthlyPerformance({ months }) {
+  return (
+    <section className="bt-monthly">
+      <div className="bt-pnl-head">
+        <h3>Monthly P&amp;L</h3>
+        <span>{months.length} {months.length === 1 ? "month" : "months"}</span>
+      </div>
+      <div className="bt-pnl-scroll" tabIndex={0} role="region" aria-label="Monthly history">
+        <table className="table" aria-label="Monthly P&L">
+          <thead>
+            <tr>
+              <th scope="col">Month</th>
+              <th scope="col" className="num">Closed trades</th>
+              <th scope="col" className="num">Net P&amp;L</th>
+              <th scope="col" className="num">Win rate</th>
+              <th scope="col" className="num">P&amp;L %</th>
+            </tr>
+          </thead>
+          <tbody>
+            {months.map(({ month, trades, wins, netPnl, winRatePct, returnPct }) => (
+              <tr key={month}>
+                <td><time dateTime={month}>{monthLabel(month)}</time></td>
+                <td className="num">{trades}</td>
+                <td className={`num ${tone(netPnl)}`}>{netPnl == null ? "Unresolved" : signedUsd(netPnl)}</td>
+                <td className="num" title={`${wins} wins in ${trades} closed trades`}>{winRatePct == null ? "—" : `${winRatePct.toFixed(2)}%`}</td>
+                <td className={`num ${tone(returnPct)}`}>{signedPercent(returnPct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="bt-monthly-note">Win rate is the share of closed trades with a net profit. P&amp;L % is monthly net P&amp;L divided by opening backtest equity.</p>
+    </section>
+  );
+}
+
 export default function BacktestPnlHistory({ report }) {
   const months = useMemo(() => backtestPnlMonths(report), [report]);
   const [selectedMonth, setSelectedMonth] = useState("");
   const selected = months.find((entry) => entry.month === selectedMonth) ?? months[0];
-
   if (!selected) return <p className="bt-status">No daily or monthly P&amp;L is available for this backtest.</p>;
 
   return (
     <div className="bt-pnl-history">
-      <section>
-        <div className="bt-pnl-head">
-          <h3>Monthly P&amp;L</h3>
-          <span>{months.length} {months.length === 1 ? "month" : "months"}</span>
-        </div>
-        <div className="bt-pnl-scroll" tabIndex={0} role="region" aria-label="Monthly history">
-          <table className="table" aria-label="Monthly P&L">
-            <thead>
-              <tr><th scope="col">Month</th><th scope="col" className="num">Closed trades</th><th scope="col" className="num">Net P&amp;L</th></tr>
-            </thead>
-            <tbody>
-              {months.map(({ month, trades, netPnl }) => (
-                <tr key={month}>
-                  <td><time dateTime={month}>{monthLabel(month)}</time></td>
-                  <td className="num">{trades}</td>
-                  <td className={`num ${tone(netPnl)}`}>{netPnl == null ? "Unresolved" : signedUsd(netPnl)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <MonthlyPerformance months={months} />
       <section>
         <div className="bt-pnl-head">
           <h3>Daily P&amp;L</h3>

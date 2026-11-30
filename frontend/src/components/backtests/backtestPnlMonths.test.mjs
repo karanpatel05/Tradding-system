@@ -32,15 +32,41 @@ test("keeps skips, missing entries, and unresolved exits distinct and counts a d
     unresolved_dates: ["2025-02-03"],
   });
   assert.deepEqual(months, [
-    { month: "2025-02", netPnl: null, trades: 1, days: [
+    { month: "2025-02", netPnl: null, trades: 1, wins: 0, winRatePct: 0, returnPct: null, days: [
       { date: "2025-02-04", status: "traded", pnl: -3 },
       { date: "2025-02-03", status: "unresolved", pnl: null },
     ] },
-    { month: "2025-01", netPnl: 0, trades: 0, days: [
+    { month: "2025-01", netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: null, days: [
       { date: "2025-01-31", status: "skipped", pnl: null },
       { date: "2025-01-30", status: "missing", pnl: null },
     ] },
   ]);
+});
+
+test("monthly win rate includes flat trades and return uses opening equity across year boundaries", () => {
+  const report = {
+    start: "2024-12-01", end: "2025-02-10", performance: { initial_equity: 1000 },
+    sessions: [
+      { date: "2024-12-02", pnl: -100 }, { date: "2025-01-02", pnl: 99 },
+      { date: "2025-01-03", pnl: -9 }, { date: "2025-01-06", pnl: 0 },
+    ],
+    skipped_dates: ["2025-01-07", "2025-02-03"], missing_dates: ["2025-01-08"],
+  };
+  assert.deepEqual(backtestPnlMonths(report).map(({ wins, winRatePct, returnPct }) =>
+    [wins, winRatePct, returnPct]), [[0, null, 0], [1, 100 / 3, 10], [0, 0, -10]]);
+});
+
+test("unknown and nonpositive opening balances don't produce a monthly return", () => {
+  const report = {
+    start: "2025-01-01", end: "2025-04-10", performance: { initial_equity: 100 },
+    sessions: [
+      { date: "2025-01-02", pnl: -100 }, { date: "2025-02-03", pnl: 50 },
+      { date: "2025-03-03", pnl: 1 }, { date: "2025-04-01", pnl: 1 },
+    ],
+    unresolved_dates: ["2025-03-04"],
+  };
+  assert.deepEqual(backtestPnlMonths(report).map(({ returnPct, winRatePct }) =>
+    [returnPct, winRatePct]), [[null, 100], [null, 100], [null, 100], [-100, 0]]);
 });
 
 test("yearly P&L uses exact net amounts across months and respects partial-year bounds", () => {
