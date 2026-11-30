@@ -10,8 +10,11 @@ export const signedUsd = (n) =>
   n == null || !Number.isFinite(Number(n)) ? "—" : (n > 0 ? "+" : n < 0 ? "−" : "") + usd(Math.abs(n));
 export const pct = (n, digits = 0) =>
   n == null || !Number.isFinite(Number(n)) ? "—" : `${(n * 100).toFixed(digits)}%`;
+const percentMagnitude = new Intl.NumberFormat("en-US", {
+  minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false,
+});
 export const signedPercent = (value) => value == null ? "—"
-  : `${value < 0 ? "−" : value > 0 ? "+" : ""}${Math.abs(value).toFixed(2)}%`;
+  : `${value < 0 ? "−" : value > 0 ? "+" : ""}${percentMagnitude.format(Math.abs(value))}%`;
 export const tone = (n) => (n == null ? "" : n > 0 ? "pos" : n < 0 ? "neg" : "");
 export const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 export const isOptions = (s) => /^options/i.test(s?.category || "");

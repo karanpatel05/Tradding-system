@@ -44,7 +44,7 @@ function MonthlyPerformance({ months }) {
           </tbody>
         </table>
       </div>
-      <p className="bt-monthly-note">Win rate is the share of closed trades with a net profit. P&amp;L % is monthly net P&amp;L divided by opening backtest equity.</p>
+      <p className="bt-monthly-note">Win rate is the share of closed trades with a net profit. Monthly P&amp;L % uses the strategy’s fixed initial equity.</p>
     </section>
   );
 }

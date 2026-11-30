@@ -1,16 +1,12 @@
 import { longestTradeStreaks } from "./backtestTradeStats.js";
 
-function openingBalance(report) {
-  const initial = report.performance?.initial_equity;
-  return Number.isFinite(initial) ? Math.round(initial * 1e6) : null;
-}
-
-function periodPerformance(trades, wins, micros, equityMicros) {
+function periodPerformance(trades, wins, micros, initialEquity) {
   return {
     trades, wins,
     winRatePct: trades ? 100 * wins / trades : null,
     netPnl: micros === null ? null : micros / 1e6,
-    returnPct: equityMicros > 0 && micros !== null ? 100 * micros / equityMicros : null,
+    returnPct: Number.isFinite(initialEquity) && initialEquity > 0 && micros !== null
+      ? 100 * micros / (initialEquity * 1e6) : null,
   };
 }
 
@@ -39,17 +35,16 @@ export function backtestPnlMonths(report) {
     byMonth.get(month).push(day);
   }
 
-  let equityMicros = openingBalance(report);
+  const initialEquity = report.performance?.initial_equity;
   const months = [];
   for (const [month, days] of byMonth) {
     const traded = days.filter((day) => day.status === "traded");
     const trades = traded.length;
     const wins = traded.filter((day) => day.pnl > 0).length;
     const unresolved = days.some((day) => day.status === "unresolved");
-    // Carry the opening balance forward at the daily export's six-decimal precision.
+    // Sum at the daily export's six-decimal precision before calculating the return.
     const micros = unresolved ? null : traded.reduce((sum, day) => sum + Math.round(day.pnl * 1e6), 0);
-    months.push({ month, days: days.reverse(), ...periodPerformance(trades, wins, micros, equityMicros) });
-    equityMicros = equityMicros === null || micros === null ? null : equityMicros + micros;
+    months.push({ month, days: days.reverse(), ...periodPerformance(trades, wins, micros, initialEquity) });
   }
   return months.reverse();
 }
@@ -69,14 +64,13 @@ export function backtestPnlYears(report, months = backtestPnlMonths(report)) {
       ? null
       : totals.micros + Math.round(netPnl * 1e6);
   }
-  let equityMicros = openingBalance(report);
+  const initialEquity = report.performance?.initial_equity;
   const rows = [];
   for (const { year, closed, wins, micros } of years.values()) {
     const streaks = micros === null
       ? { winningStreak: null, losingStreak: null }
       : longestTradeStreaks(closed);
-    rows.push({ year, ...periodPerformance(closed.length, wins, micros, equityMicros), ...streaks });
-    equityMicros = equityMicros === null || micros === null ? null : equityMicros + micros;
+    rows.push({ year, ...periodPerformance(closed.length, wins, micros, initialEquity), ...streaks });
   }
   return rows.reverse();
 }

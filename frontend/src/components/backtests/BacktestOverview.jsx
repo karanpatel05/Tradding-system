@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { signedPercent, tone } from "../strategyUi.jsx";
+import { signedPercent, tone, usd } from "../strategyUi.jsx";
 import BacktestMetrics from "./BacktestMetrics.jsx";
 import BacktestPnlHistory from "./BacktestPnlHistory.jsx";
 import { DailyReportDetails, ResearchFiles } from "./ResearchReport.jsx";
@@ -20,6 +20,7 @@ export default function BacktestOverview({ report }) {
   const years = useMemo(() => backtestPnlYears(report, months), [report, months]);
   const firstYear = Number(report.start.slice(0, 4));
   const lastYear = Number(report.end.slice(0, 4));
+  const initialEquity = report.performance?.initial_equity;
   return (
     <div className="bt-overview">
       <h2>Performance metrics</h2>
@@ -65,7 +66,7 @@ export default function BacktestOverview({ report }) {
           </tbody>
         </table>
       </div>
-      <p className="bt-monthly-note">P&amp;L % uses the year’s opening backtest equity. Streaks are the longest runs of consecutive closed trades in each year. A breakeven trade ends a run.</p>
+      <p className="bt-monthly-note">Monthly and yearly P&amp;L % divide net P&amp;L by the strategy’s fixed initial equity{initialEquity > 0 && ` of ${usd(initialEquity)}`}. Streaks are the longest runs of consecutive closed trades in each year. A breakeven trade ends a run.</p>
       <BacktestPnlHistory months={months} />
       <ResearchFiles files={report.downloads} title="Daily results" />
       <DailyReportDetails report={report} />

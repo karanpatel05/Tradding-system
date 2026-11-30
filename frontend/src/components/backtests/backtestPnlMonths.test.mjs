@@ -43,7 +43,7 @@ test("keeps skips, missing entries, and unresolved exits distinct and counts a d
   ]);
 });
 
-test("monthly win rate includes flat trades and return uses opening equity across year boundaries", () => {
+test("monthly win rate includes flat trades and return uses fixed initial equity across years", () => {
   const report = {
     start: "2024-12-01", end: "2025-02-10", performance: { initial_equity: 1000 },
     sessions: [
@@ -53,10 +53,10 @@ test("monthly win rate includes flat trades and return uses opening equity acros
     skipped_dates: ["2025-01-07", "2025-02-03"], missing_dates: ["2025-01-08"],
   };
   assert.deepEqual(backtestPnlMonths(report).map(({ wins, winRatePct, returnPct }) =>
-    [wins, winRatePct, returnPct]), [[0, null, 0], [1, 100 / 3, 10], [0, 0, -10]]);
+    [wins, winRatePct, returnPct]), [[0, null, 0], [1, 100 / 3, 9], [0, 0, -10]]);
 });
 
-test("unknown and nonpositive opening balances don't produce a monthly return", () => {
+test("later months still use initial equity after a total loss or an unresolved exit", () => {
   const report = {
     start: "2025-01-01", end: "2025-04-10", performance: { initial_equity: 100 },
     sessions: [
@@ -66,7 +66,16 @@ test("unknown and nonpositive opening balances don't produce a monthly return", 
     unresolved_dates: ["2025-03-04"],
   };
   assert.deepEqual(backtestPnlMonths(report).map(({ returnPct, winRatePct }) =>
-    [returnPct, winRatePct]), [[null, 100], [null, 100], [null, 100], [-100, 0]]);
+    [returnPct, winRatePct]), [[1, 100], [null, 100], [50, 100], [-100, 0]]);
+});
+
+test("monthly and yearly returns require positive initial equity", () => {
+  for (const initial_equity of [undefined, null, 0, -100]) {
+    const report = { start: "2025-01-02", end: "2025-01-02", performance: { initial_equity },
+      sessions: [{ date: "2025-01-02", pnl: 50 }] };
+    assert.equal(backtestPnlMonths(report)[0].returnPct, null);
+    assert.equal(backtestPnlYears(report)[0].returnPct, null);
+  }
 });
 
 test("yearly P&L uses exact net amounts across months and respects partial-year bounds", () => {
@@ -95,14 +104,14 @@ test("an unresolved exit affects only its year and years without trades remain v
     unresolved_dates: ["2024-11-27"],
   });
   assert.deepEqual(years, [
-    { year: 2025, netPnl: 0, trades: 1, wins: 0, winRatePct: 0, returnPct: null, winningStreak: 0, losingStreak: 0 },
+    { year: 2025, netPnl: 0, trades: 1, wins: 0, winRatePct: 0, returnPct: 0, winningStreak: 0, losingStreak: 0 },
     { year: 2024, netPnl: null, trades: 1, wins: 1, winRatePct: 100, returnPct: null, winningStreak: null, losingStreak: null },
     { year: 2023, netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: 0, winningStreak: 0, losingStreak: 0 },
     { year: 2022, netPnl: 0, trades: 0, wins: 0, winRatePct: null, returnPct: 0, winningStreak: 0, losingStreak: 0 },
   ]);
 });
 
-test("yearly return uses opening equity, win rate weights trades, and streaks span months", () => {
+test("yearly return uses fixed initial equity, win rate weights trades, and streaks span months", () => {
   const years = backtestPnlYears({
     start: "2024-12-01", end: "2025-02-28", performance: { initial_equity: 100 },
     sessions: [
@@ -112,7 +121,7 @@ test("yearly return uses opening equity, win rate weights trades, and streaks sp
     ],
     skipped_dates: ["2025-02-06"],
   });
-  assert.deepEqual(years[0], { year: 2025, trades: 6, wins: 3, winRatePct: 50, netPnl: 6, returnPct: 5, winningStreak: 3, losingStreak: 2 });
+  assert.deepEqual(years[0], { year: 2025, trades: 6, wins: 3, winRatePct: 50, netPnl: 6, returnPct: 6, winningStreak: 3, losingStreak: 2 });
   assert.equal(years[1].winningStreak, 1);
   assert.equal(years[1].returnPct, 20);
 });
