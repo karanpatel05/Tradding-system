@@ -250,6 +250,8 @@ from Strategies. Its records, capital and halt are separate from SPY.
 
 ## Run the full stack (Docker, hosted)
 
+For a public deployment, follow the [step-by-step DigitalOcean guide](docs/cloud-deployment.md).
+
 Postgres + FastAPI (serves the UI same-origin) + Caddy (TLS + Basic Auth). One image
 builds the React UI and serves it with the API — no separate frontend container.
 

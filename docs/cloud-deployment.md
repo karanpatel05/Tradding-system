@@ -1,0 +1,156 @@
+# Deploy the trading system to DigitalOcean
+
+This guide brings up a fresh, single-operator installation at a hostname you own. One always-on Ubuntu server runs the repository’s three Docker Compose services. Caddy handles HTTPS and the operator password, FastAPI serves the React dashboard and runs the strategy workers, and PostgreSQL stores strategy state, journals, and archived minutes. You can verify the deployment before supplying any broker credentials.
+
+## 1. Create the server, firewall, and DNS record
+
+1. In DigitalOcean, choose **Create → Droplets → Ubuntu 24.04 LTS → Basic → Regular SSD**. Start with **2 vCPUs, 4 GiB RAM, 80 GiB disk**. The listed price is **$24/month** for the VM, before backups or domain costs. This is a starting size for one operator. [Create a Droplet](https://docs.digitalocean.com/products/droplets/how-to/create/) · [Droplet pricing](https://www.digitalocean.com/pricing/droplets)
+2. Select **SSH key** authentication and add your Mac’s public key. If you need a key, run `ssh-keygen -t ed25519` on the Mac, then copy the contents of the resulting `.pub` file. Create the Droplet and copy its public IPv4 address. [DigitalOcean SSH keys](https://docs.digitalocean.com/products/droplets/how-to/add-ssh-keys/)
+3. Under **Networking → Firewalls**, create a firewall and attach it to this Droplet. Allow inbound TCP **22** from your own public IP, and TCP **80** and **443** from the internet. Leave outbound traffic allowed for certificate issuance, market data, and package downloads. Ports **8000** and **5432** stay private. Caddy’s password protects both the dashboard and the trading API. [Cloud firewall setup](https://docs.digitalocean.com/products/networking/firewalls/how-to/create/)
+4. At your domain’s DNS provider, create an **A** record for `trade` pointing to the Droplet’s IPv4. The commands below use `trade.example.com` as a placeholder. Use a DNS-only record for setup. If that hostname already has an AAAA record, it must point to this server’s working IPv6 address. On your Mac, run `dig +short A trade.example.com` with your hostname and confirm the result matches the Droplet. [DNS records](https://docs.digitalocean.com/products/networking/dns/how-to/manage-records/) · [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https)
+
+## 2. Install Docker and get the project
+
+On your **Mac**, replace `YOUR_DROPLET_IP` and connect over SSH.
+
+```bash
+ssh root@YOUR_DROPLET_IP
+```
+
+Run the remaining setup commands **on the Droplet**. These packages come from Ubuntu 24.04’s repositories. Docker will build both the frontend and the backend. [Docker Engine package](https://packages.ubuntu.com/noble-updates/docker.io) · [Compose package](https://packages.ubuntu.com/noble-updates/docker-compose-v2) · [Buildx package](https://packages.ubuntu.com/noble-updates/docker-buildx)
+
+```bash
+apt-get update
+apt-get install -y docker.io docker-buildx docker-compose-v2 git curl openssl nano
+systemctl enable --now docker
+docker compose version
+```
+
+For a public repository, clone it over HTTPS.
+
+```bash
+git clone --branch main https://github.com/karanpatel05/Tradding-system.git /opt/trading-system
+```
+
+For a private repository, generate a key **on the fresh Droplet** with `ssh-keygen -t ed25519` and accept the default path. Add the contents of `~/.ssh/id_ed25519.pub` to the GitHub repository under **Settings → Deploy keys → Add deploy key**. Leave write access unchecked. Then clone with the SSH command below. [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
+
+```bash
+git clone --branch main git@github.com:karanpatel05/Tradding-system.git /opt/trading-system
+```
+
+## 3. Create the two settings files
+
+From the new checkout, generate a hash of the password you want to use in your browser. Enter the password at Caddy’s prompt, save the password in your password manager, and copy the resulting hash. [Caddy password hashing](https://caddyserver.com/docs/command-line#caddy-hash-password)
+
+```bash
+cd /opt/trading-system
+docker run --rm -it caddy:2-alpine caddy hash-password
+```
+
+Run this block **once on a fresh install**. Enter your actual hostname without `https://`, then paste the full hash, including its first dollar sign. The single quotes written around the hash preserve its dollar signs. The block generates independent secrets for the app and database. Keep these values when updating an existing deployment. [Compose environment file syntax](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/#env-file-syntax)
+
+```bash
+umask 077
+read -rp 'Dashboard hostname: ' trading_domain
+read -rp 'Paste the Caddy password hash: ' trading_hash
+(
+  set -C
+  cat > .env <<EOF
+SITE_ADDRESS=$trading_domain
+BASIC_AUTH_USER=operator
+BASIC_AUTH_HASH='$trading_hash'
+APP_SECRET_KEY=$(openssl rand -hex 32)
+POSTGRES_PASSWORD=$(openssl rand -hex 32)
+EOF
+)
+```
+
+Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. The explicit `false` holds order transmission off during setup. The application default is `true` when this setting is absent.
+
+```bash
+(
+  set -C
+  cat > backend/.env <<'EOF'
+ENABLE_LIVE_ORDERS=false
+APCA_API_BASE_URL=https://paper-api.alpaca.markets
+APCA_API_KEY_ID=
+APCA_API_SECRET_KEY=
+TT_PROVIDER_SECRET=
+TT_REFRESH_TOKEN=
+TT_ACCOUNT_NUMBER=
+EOF
+)
+chmod 600 .env backend/.env
+```
+
+## 4. Enable public HTTPS, persistent storage, and automatic restarts
+
+The shipped Caddyfile uses `tls internal` for localhost. Make a server-local copy that omits that directive and preserves Basic Auth and the reverse proxy. Caddy will request and renew a browser-trusted certificate for your domain. The Compose override below mounts this copy, persists file-based reports, makes the report refresh commands available, and restarts the services after a reboot. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)
+
+```bash
+cd /opt/trading-system
+sed '/^[[:space:]]*tls internal[[:space:]]*$/d' deploy/Caddyfile > deploy/Caddyfile.public
+mkdir -p backend/data_cache
+cat > docker-compose.override.yml <<'EOF'
+services:
+  postgres:
+    restart: unless-stopped
+  backend:
+    restart: unless-stopped
+    volumes:
+      - ./backend/data_cache:/app/data_cache
+      - ./backend/scripts:/app/scripts:ro
+  caddy:
+    restart: unless-stopped
+    volumes:
+      - ./deploy/Caddyfile.public:/etc/caddy/Caddyfile:ro
+EOF
+```
+
+## 5. Start the stack and verify access
+
+```bash
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+```
+
+Wait for PostgreSQL to show `healthy` and for `backend` and `caddy` to show `Up`. The backend creates its database tables on first startup. On your **Mac**, replace the example hostname in the following commands.
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://trade.example.com/health
+curl --fail --show-error --user operator https://trade.example.com/health
+```
+
+The first command should print **401**. The second prompts for your dashboard password and should return JSON with **`"status":"ok"`**, **`"broker":"alpaca-paper"`**, and **`"live_orders_enabled":false`**. Open the same hostname in your browser and sign in as `operator`. The dashboard should load with trusted HTTPS and show **Simulated** routing. Provider cards can show disconnected while keys are blank.
+
+If the certificate check fails, verify DNS, firewall ports 80/443, and the public Caddyfile mount. A `502` means Caddy is reachable but the backend is unavailable. On the Droplet, use `docker compose logs --tail=100 caddy backend postgres` to find the failing service.
+
+## 6. Connect data and the paper account
+
+On the **Droplet**, run `nano /opt/trading-system/backend/.env`. Enter the Tastytrade OAuth provider secret and refresh token for market data. The Tastytrade account number is optional. For the paper broker, enter the **Alpaca paper** key ID and secret and keep the existing paper API URL. Save the file. To reload credentials, recreate the backend so it mounts the edited file.
+
+```bash
+cd /opt/trading-system
+docker compose up -d --no-deps --force-recreate backend
+```
+
+Open **Connections → Test connection** on each provider card. A healthy `/health` response checks the application process. The two connection tests check your actual provider credentials.
+
+**Moving from an existing Mac installation?** The new PostgreSQL database starts empty. Your local SQLite journal, strategy allocations, open-session records, and broker ownership ledger require a separate migration if you need continuity. Before enabling paper routing, resolve any open orders or positions with the existing runner, then stop the Mac strategy workers and any external QQQ paper runner that shares this account. The cloud instance cannot detect a process on your Mac.
+
+Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to transmit paper orders, use the routing switch in **Connections**, then configure and activate the desired strategy in **Strategies**. This project routes orders only to Alpaca paper. Tastytrade supplies data.
+
+## After deployment
+
+- **Back up the database.** On the Droplet, run the commands below from `/opt/trading-system`. Keep an encrypted copy off the VM, together with both `.env` files, the Compose override, public Caddyfile, and any reports you need. Docker’s `pgdata` volume survives normal updates. `docker compose down -v` deletes it.
+
+  ```bash
+  umask 077
+  mkdir -p /root/trading-backups
+  docker compose exec -T postgres pg_dump -U trading -d trading -Fc \
+    > "/root/trading-backups/trading-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  ```
+
+- **Update the app.** Choose a time with no active trading session and back up first. Run `git pull --ff-only` in `/opt/trading-system`. Regenerate `deploy/Caddyfile.public` with the `sed` command from step 4. Run `docker compose up -d --build`, then `docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`. Repeat the HTTPS and Connections checks. Keep the existing `.env` files and the same project directory.
+- **Bring over historical reports if needed.** The Mac’s `backend/data_cache/` and LaunchAgent schedules are outside Git. You can copy saved report files into the corresponding directories under `/opt/trading-system/backend/data_cache/`. With Alpaca historical-data access configured, you can also run `docker compose exec -T backend python -m scripts.refresh_spy_backtest` and `docker compose exec -T backend python -m scripts.refresh_qqq_backtest`. Schedule those commands on the Linux host if you want daily refreshes. The one-minute market archive runs inside the backend automatically when data is connected.
