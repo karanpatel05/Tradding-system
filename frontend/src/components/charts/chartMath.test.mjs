@@ -1,5 +1,5 @@
 // Plain-node test (no runner configured). Run: node frontend/src/components/charts/chartMath.test.mjs
-import { defaultViewLength, priceTicks, resizeViewLength, aggregate, applyTradeTicks, axisFontSize, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues, zoomChartView } from "./chartMath.js";
+import { logPriceTicks, onTimeTick, timeTickMinutes, labelGaps, timeTickStride, defaultViewLength, priceTicks, resizeViewLength, aggregate, applyTradeTicks, axisFontSize, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues, zoomChartView } from "./chartMath.js";
 import { applyStudy, studyValues } from "./chartData.js";
 
 const eq = (a, b, msg) => {
@@ -254,3 +254,62 @@ eq(chartWindow(scrollBars, { length: 10, endTime: null, futureSlots: 3 }).offset
   eq(priceTicks(100, 100, 400, 40).length, 0, "a flat range has nothing to label");
 }
 console.log("axis density ok");
+
+// By default each axis shows as many labels as fit: spacing comes from the label's own size
+// (font height for prices, text width for times) plus a little padding, not a fixed 30/64 px.
+{
+  const g = labelGaps(12);
+  eq(g.price, 18, "price labels need about 1.5x their font height");
+  eq(g.time(5), 44, "a 5-character time label needs its width plus padding");
+  eq(labelGaps(16).price > g.price, true, "bigger labels need more room");
+  eq(timeTickStride(6, 44), 8, "6 px candles: a time label every 8 candles");
+  eq(timeTickStride(6, 44) < Math.ceil(70 / 6), true, "more time labels than the old fixed 64 px spacing");
+  eq(timeTickStride(60, 44), 1, "wide candles can label every candle");
+  eq(priceTicks(150, 153.5, 300, labelGaps(12).price).length > priceTicks(150, 153.5, 300, 33).length, true, "more price labels than the old 30 px spacing");
+}
+console.log("label fit ok");
+
+// Time labels fall on round clock times: the label step is the smallest round duration
+// (1, 2, 5, 10, 15, 30, 60, 120, 240 min) that still fits, aligned to the ET clock.
+{
+  eq(timeTickMinutes(6, 44, 1), 10, "1m candles 6 px apart: a label every 10 minutes, not every 8");
+  eq(timeTickMinutes(60, 44, 1), 1, "wide 1m candles: every minute");
+  eq(timeTickMinutes(6, 44, 5), 60, "5m candles: hourly labels (40 min needed, rounded up)");
+  eq(timeTickMinutes(6, 44, 15), 120, "15m candles: every 2 hours");
+  eq(timeTickMinutes(2, 44, 15), null, "too dense for 4-hour steps: caller falls back to a candle stride");
+  const at = (h, m) => ({ time: Date.UTC(2026, 11, 1, h + 5, m), session: "2026-12-01" });   // ET = UTC-5 in December
+  eq(onTimeTick(at(10, 0), 30), true, "10:00 ET is on a 30-minute tick");
+  eq(onTimeTick(at(10, 15), 30), false, "10:15 ET is not");
+  eq(onTimeTick(at(9, 30), 30), true, "the 09:30 open is on a 30-minute tick");
+  eq(onTimeTick(at(9, 30), 60), false, "09:30 is not on an hourly tick");
+}
+console.log("time ticks ok");
+
+// Review fixes: sub-cent ranges never repeat a label, and log scales space labels evenly on
+// screen (in log space) instead of bunching linear round prices at the top of a wide range.
+{
+  const cents = priceTicks(499.985, 500.02, 400, 18);
+  eq(cents.length > 0, true, "a 3.5-cent range still gets labels");
+  eq(new Set(cents.map(p => p.toFixed(2))).size, cents.length, "no two labels format to the same cents");
+  eq(cents.every((p, i) => i === 0 || p - cents[i - 1] >= 0.01 - 1e-9), true, "steps never go below one cent");
+
+  const lo = 10, hi = 1000, h = 400, gap = 20;
+  const lg = logPriceTicks(lo, hi, h, gap);
+  const y = p => h * (Math.log(hi) - Math.log(p)) / (Math.log(hi) - Math.log(lo));
+  const gaps = lg.slice(1).map((p, i) => y(lg[i]) - y(p));
+  eq(lg.length >= 8, true, "a wide log range gets labels across its whole height");
+  eq(lg.every((p, i) => i === 0 || p > lg[i - 1]), true, "log labels are ascending and unique");
+  eq(Math.min(...gaps) >= gap * 0.6, true, "log labels never crowd together on screen");
+  eq(lg.some(p => p < 30) && lg.some(p => p > 300), true, "labels cover the bottom and the top of the range");
+  eq(new Set(lg.map(p => p.toFixed(2))).size, lg.length, "log labels do not repeat when shown to the cent");
+  const linear = priceTicks(lo, hi, h, gap);
+  eq(linear.filter(p => p < 100).length < lg.filter(p => p < 100).length, true, "log spacing puts more labels in the low decade than linear does");
+}
+{
+  const narrow = logPriceTicks(118, 250, 500, 19);
+  const steps = new Set(narrow.slice(1).map((p, i) => +(p - narrow[i]).toFixed(4)));
+  eq(steps.size, 1, "a narrow log range (under 3x) uses one round step, like linear");
+  const yl = p => 500 * (Math.log(250) - Math.log(p)) / (Math.log(250) - Math.log(118));
+  eq(Math.min(...narrow.slice(1).map((p, i) => yl(narrow[i]) - yl(p))) >= 19 - 1e-6, true, "even at the top of a log axis the labels keep the gap");
+}
+console.log("review fixes ok");
