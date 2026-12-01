@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Drawings from "./Drawings.jsx";
-import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, labelGaps, makeScale, onTimeTick, priceTicks, resizeViewLength, rsi, timeTickMinutes, timeTickStride, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
+import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, labelGaps, logPriceTicks, makeScale, onTimeTick, priceTicks, resizeViewLength, rsi, timeTickMinutes, timeTickStride, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
@@ -156,13 +156,14 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const sc = makeScale({low, high, top:priceTop, height:priceHeight, mode:S.scale, base:visible[0]?.close});
   const y = sc.y;
   // Round-number price labels, as many as fit: a taller chart shows more of them. Percent mode
-  // puts the round numbers on the percent change instead of the price.
+  // puts the round numbers on the percent change; log mode spaces them evenly in log space.
   const priceLabels = (() => {
     const gap = labelGaps(axisFont).price, base = visible[0]?.close;   // as many labels as fit
     if (sc.mode === "percent" && base) {
       const pct = p => (p / base - 1) * 100;
       return priceTicks(pct(low), pct(high), priceHeight, gap).map(v => base * (1 + v / 100));
     }
+    if (sc.mode === "log") return logPriceTicks(low, high, priceHeight, gap);   // evenly spaced on screen
     return priceTicks(low, high, priceHeight, gap);
   })();
   const step = axisX/length;   // one slot per candle at this zoom; slots past the newest stay blank

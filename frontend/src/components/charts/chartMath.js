@@ -356,18 +356,49 @@ export function resizeViewLength(length, fromWidth, toWidth) {
   return Math.max(MIN_SLOTS, Math.min(MAX_SLOTS, Math.round(length * toWidth / fromWidth)));
 }
 
-// Round-number price labels for an axis `heightPx` tall showing [low, high]: the smallest step
-// of 1, 2, 2.5 or 5 × 10^n that keeps labels at least `minGapPx` apart, so a taller axis gets
-// more (and finer) labels. Returns the multiples of that step inside the range, ascending.
-export function priceTicks(low, high, heightPx, minGapPx) {
-  const span = high - low;
-  if (!(span > 0) || !(heightPx > 0)) return [];
-  const raw = span * minGapPx / heightPx;               // smallest price step that fits the gap
+// Smallest "nice" step (1, 2, 2.5 or 5 x 10^n) that is at least `raw`, with the decimals it needs.
+function niceStep(raw) {
   const pow = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map(m => m * pow).find(s => s >= raw - 1e-12);
-  const decimals = Math.max(0, -Math.floor(Math.log10(step)) + (step / pow % 1 ? 1 : 0));
+  return { step, decimals: Math.max(0, -Math.floor(Math.log10(step)) + (step / pow % 1 ? 1 : 0)) };
+}
+
+// Round-number price labels for an axis `heightPx` tall showing [low, high]: the smallest step
+// of 1, 2, 2.5 or 5 x 10^n that keeps labels at least `minGapPx` apart, so a taller axis gets
+// more (and finer) labels. Steps never go below `minStep` (a cent): finer ones would repeat once
+// labels are shown to two decimals. Returns the multiples of that step inside the range, ascending.
+export function priceTicks(low, high, heightPx, minGapPx, minStep = 0.01) {
+  const span = high - low;
+  if (!(span > 0) || !(heightPx > 0)) return [];
+  const { step, decimals } = niceStep(Math.max(minStep, span * minGapPx / heightPx));
   const out = [];
   for (let k = Math.ceil(low / step - 1e-9); k * step <= high + 1e-9; k++) out.push(+(k * step).toFixed(decimals + 2));
+  return out;
+}
+
+// Price labels for a log scale. Wide ranges: evenly spaced on screen (in log space), each
+// rounded to a nice price for its own magnitude, so the range is labelled top to bottom instead
+// of bunching round linear prices at the top (labels stay at least ~0.6 x `minGapPx` apart).
+// Narrow ranges (under 3x): one round linear step.
+export function logPriceTicks(low, high, heightPx, minGapPx, minStep = 0.01) {
+  if (!(low > 0) || !(high > low) || !(heightPx > 0)) return [];
+  const lnLo = Math.log(low), lnHi = Math.log(high), pxPerLn = heightPx / (lnHi - lnLo);
+  // Under a 3x range log and linear spacing barely differ: use one round linear step, sized so
+  // the most compressed part of the axis (the top) still keeps the gap.
+  if (high / low < 3) return priceTicks(low, high, heightPx * (high - low) / (high * (lnHi - lnLo)), minGapPx, minStep);
+  const n = Math.max(1, Math.floor(heightPx / minGapPx));
+  const dln = (lnHi - lnLo) / n;
+  const out = [];
+  let lastLn = -Infinity;
+  for (let i = 0; i <= n; i++) {
+    const target = Math.exp(lnLo + i * dln);
+    const { step, decimals } = niceStep(Math.max(minStep, target * (Math.exp(dln) - 1) / 2));   // consistent steps per magnitude
+    const p = +(Math.round(target / step) * step).toFixed(decimals + 2);
+    if (p < low || p > high) continue;
+    if ((Math.log(p) - lastLn) * pxPerLn < minGapPx * 0.6) continue;
+    if (out.length && p.toFixed(2) === out[out.length - 1].toFixed(2)) continue;
+    out.push(p); lastLn = Math.log(p);
+  }
   return out;
 }
 
