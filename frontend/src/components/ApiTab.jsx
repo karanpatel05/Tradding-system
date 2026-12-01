@@ -79,7 +79,7 @@ export default function ApiTab({ onChange }) {
       .catch(() => {});
   }, []);
 
-  const liveOn = !!health?.live_orders_enabled;
+  const liveOn = health?.live_orders_enabled;
   const setLive = async (enabled) => {
     setOrdersMsg(null);
     try {
@@ -113,17 +113,6 @@ export default function ApiTab({ onChange }) {
   };
 
   const connected = !!info?.connected;
-  const state = info?.conn_state || (connected ? "ready" : "disconnected");
-  const STATE_LABEL = {
-    disconnected: "Disconnected",
-    ready: "Ready",
-    safe_mode: "SAFE MODE",
-  };
-  const STATE_CLASS = {
-    ready: "live",
-    safe_mode: "danger",
-    disconnected: "disabled",
-  };
   const money = (n) =>
     n == null
       ? "—"
@@ -143,8 +132,8 @@ export default function ApiTab({ onChange }) {
         <section className="card">
           <div className="card-head">
             <h2>Market data — Tastytrade</h2>
-            <span className={`mode-badge ${STATE_CLASS[state] || "disabled"}`}>
-              {STATE_LABEL[state] || state}
+            <span className={`mode-badge ${connected ? "live" : "disabled"}`}>
+              {info == null ? "Unknown" : connected ? "Ready" : "Disconnected"}
             </span>
           </div>
           <p className="muted">
@@ -293,11 +282,11 @@ export default function ApiTab({ onChange }) {
           <div className="card-head">
             <h2>Order Routing</h2>
             <span className={`mode-badge ${liveOn ? "danger" : "disabled"}`}>
-              {liveOn ? "ALPACA PAPER" : "SIMULATED"}
+              {liveOn == null ? "UNKNOWN" : liveOn ? "ALPACA PAPER" : "SIMULATED"}
             </span>
           </div>
           <p className="muted small">
-            {liveOn ? (
+            {liveOn == null ? "Order-routing status is unavailable" : liveOn ? (
               <>
                 Orders go to your Alpaca <b>paper</b> account (live trading
                 locked)
@@ -305,8 +294,7 @@ export default function ApiTab({ onChange }) {
             ) : (
               "Simulated — orders never leave the app"
             )}
-            . The setting persists in <code>.env</code> across restarts. SAFE
-            MODE and the kill switch are unaffected.
+            . The setting persists in <code>.env</code> across restarts.
           </p>
           {!liveOn && !arming && (
             <button

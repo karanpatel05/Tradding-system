@@ -33,21 +33,9 @@ class ConnectionStatus(BaseModel):
     accounts: list[str] = []
     detail: str | None = None
     conn_state: str = "disconnected"
+    # Kept for clients using the original status response.
     safe_mode: bool = False
     safe_mode_reason: str | None = None
-
-
-async def _safe_mode_info() -> tuple[bool, str | None]:
-    from app.db.base import session_scope
-    from app.db.models import SystemFlag
-    try:
-        async with session_scope() as s:
-            row = await s.get(SystemFlag, "safe_mode")
-            if row and row.on:
-                return True, row.reason or None
-    except Exception:  # noqa: BLE001 — a status read must never 500 the badge
-        logger.exception("safe-mode status read failed")
-    return False, None
 
 
 async def _status() -> ConnectionStatus:
@@ -55,13 +43,12 @@ async def _status() -> ConnectionStatus:
     detail = result if (result and result != "ok") else None
     # No account here: this is the Tastytrade (market data) badge, polled every few
     # seconds. The masked Alpaca account is on GET /api/auth/alpaca (cached).
-    sm_on, sm_reason = await _safe_mode_info()
-    conn_state = "safe_mode" if sm_on else ("ready" if is_ready_cached() else "disconnected")
+    ready = is_ready_cached()
     return ConnectionStatus(
-        connected=is_ready_cached(),
+        connected=ready,
         host=None, port=None, client_id=None,
         account="", accounts=[], detail=detail,
-        conn_state=conn_state, safe_mode=sm_on, safe_mode_reason=sm_reason,
+        conn_state="ready" if ready else "disconnected",
     )
 
 

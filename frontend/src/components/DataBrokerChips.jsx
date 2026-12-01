@@ -8,7 +8,6 @@ const DATA_LABEL = { tastytrade: "Tastytrade" };
 
 export default function DataBrokerChips() {
   const [tt, setTt] = useState(null);
-  const [auth, setAuth] = useState(null);
   const [alp, setAlp] = useState(null);
   const [health, setHealth] = useState(null);
 
@@ -22,10 +21,6 @@ export default function DataBrokerChips() {
         .alpacaStatus()
         .then(setAlp)
         .catch(() => setAlp(null));
-      api
-        .authStatus()
-        .then(setAuth)
-        .catch(() => setAuth(null));
       api
         .health()
         .then(setHealth)
@@ -53,25 +48,23 @@ export default function DataBrokerChips() {
           ? "Tastytrade · idle"
           : "not configured";
 
-  const brokerReady = alp?.status === "ok";
+  const brokerReady = alp?.status === "ok" && alp.paper;
   // Writes are locked to the exact Alpaca paper host; any other base URL refuses orders.
   const brokerText =
     alp == null
       ? "…"
-      : auth?.conn_state === "safe_mode"
-        ? "SAFE MODE"
-        : alp.paper === false
-          ? "Alpaca · writes locked"
-          : brokerReady
-            ? "Alpaca paper · ok"
-            : "Alpaca paper · not connected";
+      : alp.paper === false
+        ? "Alpaca · writes locked"
+        : brokerReady
+          ? "Alpaca paper · ok"
+          : "Alpaca paper · not connected";
 
   const liveOrders = !!health?.live_orders_enabled;
 
   return (
     <div className="src-chips">
       <span className={`pill tiny ${dataTone}`}>Data: {dataText}</span>
-      <span className={`pill tiny ${brokerReady ? "live" : "down"}`}>
+      <span className={`pill tiny ${alp == null ? "idle" : brokerReady ? "live" : "down"}`}>
         Broker: {brokerText}
       </span>
       <span className={`pill tiny ${liveOrders ? "down" : "idle"}`}>

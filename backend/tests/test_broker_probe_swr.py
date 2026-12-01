@@ -48,12 +48,8 @@ async def test_concurrent_stale_calls_return_cached_and_refresh_once(monkeypatch
 
 @pytest.mark.asyncio
 async def test_hanging_refresh_never_blocks_status_endpoint(monkeypatch):
-    from app.auth import routes
     from app.auth.routes import _status
 
-    async def _no_safe_mode():
-        return False, None
-    monkeypatch.setattr(routes, "_safe_mode_info", _no_safe_mode)  # isolate the probe
     monkeypatch.setattr(st, "_do_probe", _hang)
     monkeypatch.setattr(st, "_cache", {"result": "ok", "at": time.monotonic() - 10_000})
 

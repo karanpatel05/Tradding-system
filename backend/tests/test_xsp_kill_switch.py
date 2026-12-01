@@ -108,8 +108,6 @@ def broker(monkeypatch):
             return q.pop(0) if len(q) > 1 else q[0]
         return q
 
-    async def not_safe():
-        return False
 
     async def fake_intent(*a, **k):
         return "ref"
@@ -119,7 +117,6 @@ def broker(monkeypatch):
     monkeypatch.setattr(orders, "_index_option_quote", quote)
     monkeypatch.setattr(orders, "submit_option_order", b.submit_option_order)
     monkeypatch.setattr(orders, "_transmit", b.transmit)
-    monkeypatch.setattr(orders, "is_safe_mode", not_safe)
     monkeypatch.setattr(ac, "request", b.request)
     import app.engine.order_store as order_store
     monkeypatch.setattr(order_store, "record_intent", fake_intent)

@@ -5,7 +5,7 @@ created: every submit carries `client_order_id = tag(ref)` (`tsys-` + order-stor
 
 OFF -> no network order call; a simulated fill at the sanity-guarded facade mid is returned
        (transmitted: False, paper: True). A missing mid means NO fill, never a made-up price.
-ON  -> check order on every transmit path: quantity -> SAFE_MODE -> gate -> paper lock
+ON  -> check order on every transmit path: quantity -> gate -> paper lock
        (`trading_base()`; a non-paper host is refused before any intent row or request) ->
        durable `record_intent` -> POST /v2/orders (tagged) -> `mark_perm_id(ref, alpaca_id)`.
        Alpaca has no dry-run; a 4xx rejection returns transmitted: False with its message.
@@ -28,7 +28,6 @@ import httpx
 from app.broker import alpaca_client as ac
 from app.broker.alpaca_client import AlpacaError, PaperLockError
 from app.config import get_settings
-from app.engine.safe_mode import is_safe_mode  # noqa: F401 — monkeypatch point
 
 logger = logging.getLogger("trading.broker.orders")
 
@@ -174,9 +173,6 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     if quantity <= 0:
         return {"transmitted": False, "detail": f"skipped: quantity {quantity}"}
     action = intent_to_action(intent)
-    if await is_safe_mode():
-        return {"transmitted": False, "safe_mode": True,
-                "detail": f"blocked: SAFE_MODE ({symbol})"}
     s = get_settings()
     if not s.enable_live_orders:
         mid = await _mid(symbol)
@@ -206,9 +202,6 @@ async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_pric
         return {"transmitted": False, "detail": f"skipped: quantity {quantity}"}
     if side not in ("long", "short"):
         raise ValueError(f"Unknown side: {side!r}")
-    if await is_safe_mode():
-        return {"transmitted": False, "safe_mode": True,
-                "detail": f"blocked: SAFE_MODE ({symbol})"}
     s = get_settings()
     if not s.enable_live_orders:
         logger.warning("[PAPER] BRACKET %s %s x%d entry~%.2f stop %.2f target %.2f (%s)",
@@ -343,10 +336,7 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
                               reason: str = "", submit_before: datetime | None = None) -> dict:
     """Single-leg options LIMIT DAY order (e.g. a stop's buy_to_close), on the same path as
     every other order: ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row ->
-    tagged POST. SAFE_MODE blocks OPENING orders only: a closing order reduces risk (the
-    kill switch's flatten closes in SAFE_MODE too), and blocking a stop would leave a
-    short unprotected. In SAFE_MODE a close is capped at the app's own opposite-side
-    quantity. Returns the _transmit dict (order_id, ref) or transmitted False."""
+    tagged POST. Returns the _transmit dict (order_id, ref) or transmitted False."""
     q = int(quantity)
     if q < 1:
         return {"transmitted": False, "detail": "quantity < 1"}
@@ -355,10 +345,6 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
             "buy_to_open", "buy_to_close", "sell_to_open", "sell_to_close") \
             or not position_intent.startswith(side):
         return {"transmitted": False, "detail": f"bad side/intent {side}/{position_intent}"}
-    safe = await is_safe_mode()
-    if position_intent.endswith("_open") and safe:
-        return {"transmitted": False, "safe_mode": True,
-                "detail": f"blocked: SAFE_MODE ({symbol} {position_intent})"}
     if not get_settings().enable_live_orders:
         return {"transmitted": False, "detail": "blocked: order routing is off "
                                                 "(ENABLE_LIVE_ORDERS)"}
@@ -366,21 +352,6 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
         return blocked
     from app.engine.order_store import record_intent
     sym = ac.occ_unpadded(symbol)
-    if safe:
-        # In SAFE_MODE a close may only reduce what the APP holds (like flatten): cap it
-        # at the app's opposite-side quantity, and refuse if that can't be read.
-        from app.broker.ledger import app_net_positions
-        try:
-            held = (await app_net_positions(include_expired=True)).get(sym, 0)
-        except _LOOKUP_ERRORS as exc:
-            return {"transmitted": False, "safe_mode": True,
-                    "detail": f"blocked: SAFE_MODE and app position unreadable ({exc})"}
-        coverable = -held if side == "buy" else held
-        if coverable <= 0:
-            return {"transmitted": False, "safe_mode": True,
-                    "detail": f"blocked: SAFE_MODE and the app holds nothing to close in "
-                              f"{sym}"}
-        q = min(q, coverable)
     body = {"symbol": sym, "qty": str(q), "side": side, "type": "limit",
             "limit_price": _px(limit_price), "time_in_force": "day",
             "position_intent": position_intent}
@@ -404,9 +375,6 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
         return {"transmitted": False,
                 "detail": f"rejected: Alpaca multi-leg orders allow at most "
                           f"{MAX_COMBO_LEGS} legs (got {len(legs)}); not split"}
-    if await is_safe_mode():
-        return {"transmitted": False, "safe_mode": True,
-                "detail": f"blocked: SAFE_MODE ({underlying})"}
     s = get_settings()
     if not s.enable_live_orders:
         logger.warning("[PAPER] COMBO %s %s x%d legs net~%s (%s)",
@@ -471,7 +439,7 @@ async def poll_bracket_fill(symbol: str, ref=None, *, since_ms: int | None = Non
       still working)
     - {price: None, ms: None, reason: "bracket"} for a dead bracket: no app bracket for
       the ref/symbol, the parent ended unfilled (canceled/rejected/expired), or the entry
-      filled but every exit child ended without a fill (the worker escalates to SAFE_MODE)
+      filled but every exit child ended without a fill
     - {..., reason: "error"} on a lookup error (transient; retried next cycle)
     Paper mode -> None (the worker simulates fills on 1m bars, unchanged)."""
     s = get_settings()
@@ -750,7 +718,7 @@ async def flatten_all() -> str:
     hold (not close) any symbol with an app order still live, or every symbol if that
     can't be checked -> for each other app net position, a tagged market DAY close for the app quantity capped at
     the account's same-direction position (options: single leg, *_to_close) -> poll the
-    app ledger up to _FLATTEN_WAIT seconds. SAFE_MODE does not block it (closing only).
+    app ledger up to _FLATTEN_WAIT seconds.
     Gate OFF: transmits nothing; raises if the app holds anything.
     Alpaca not configured (no keys): "No open positions." with no Alpaca call (gate ON or
     OFF) unless an open trade is marked transmitted — then the keys were removed after

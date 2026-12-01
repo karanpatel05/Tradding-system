@@ -632,12 +632,6 @@ select:focus {
   color: #147c66;
   border-color: #c7e4d8;
 }
-.safemode-banner {
-  background: #f9e5e9;
-  color: #922d3c;
-  border-color: #e6b6c0;
-  flex-wrap: wrap;
-}
 .reconnect-banner {
   background: #fcf4e4;
   color: #825c1b;

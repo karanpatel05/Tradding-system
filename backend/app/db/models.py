@@ -183,7 +183,7 @@ class BuilderPositionRecord(Base):
 
 
 class SystemFlag(Base):
-    """Tiny key/value flags for engine-wide state (e.g. safe_mode)."""
+    """Persisted flags for strategy halts and maintenance tasks."""
 
     __tablename__ = "system_flags"
 

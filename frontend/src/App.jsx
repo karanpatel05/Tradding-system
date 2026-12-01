@@ -7,7 +7,6 @@ import StrategiesTab from "./components/StrategiesTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import BuilderTab from "./components/BuilderTab.jsx";
-import SafeModeBanner from "./components/SafeModeBanner.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import DataBrokerChips from "./components/DataBrokerChips.jsx";
@@ -140,11 +139,7 @@ export default function App() {
   const kickedRef = useRef(false);
   useEffect(() => {
     if (kickedRef.current || auth === null) return;
-    const ready =
-      auth.conn_state === "ready" ||
-      auth.conn_state === "connected" ||
-      auth.connected;
-    if (!ready) {
+    if (!auth.connected) {
       kickedRef.current = true;
       api
         .connect()
@@ -222,7 +217,7 @@ export default function App() {
             <span
               className={`dot ${auth?.connected ? "on" : ""}`}
               title={
-                auth?.connected ? "Broker verified" : "Broker not verified"
+                auth?.connected ? "Tastytrade verified" : "Tastytrade not verified"
               }
             />
           </div>
@@ -274,7 +269,6 @@ export default function App() {
               <KillSwitch />
             </div>
           </header>
-          <SafeModeBanner auth={auth} onResume={refresh} />
           <ConnectionBanner auth={auth} />
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">

@@ -1,5 +1,5 @@
-"""Persistence for the XSP fly: the per-day session row, per-leg TradeRecords, and the
-persisted daily-loss halt flag. The runner holds the session as a plain dict and saves
+"""Persistence for each iron fly: the per-day session row, per-leg TradeRecords, and the
+strategy halt flag. The runner holds the session as a plain dict and saves
 the whole thing after every state change."""
 from __future__ import annotations
 
@@ -146,8 +146,7 @@ async def has_recorded_legs(key: str, symbols: list[str]) -> bool:
 
 
 async def unfinished_before(key: str, d: date) -> list[dict]:
-    """Earlier sessions still to resolve: entering/open, and "error" (a mid-day
-    SAFE_MODE stop) so their settlement is booked once Alpaca agrees."""
+    """Earlier sessions with unfinished entry, open exposure or unresolved settlement."""
     async with session_scope() as s:
         rows = (await s.execute(select(XspFlySession).where(
             XspFlySession.strategy_key == key, XspFlySession.session_date < d,

@@ -17,7 +17,7 @@ def fly_routes(key: str) -> APIRouter:
     async def clear_halt() -> dict:
         cleared = await store.clear_halt(key=key)
         if cleared:
-            await log_event("Iron fly daily-loss halt cleared by operator",
+            await log_event("Iron fly strategy halt cleared by operator",
                             category="action", strategy_key=key)
         return {"cleared": cleared}
 

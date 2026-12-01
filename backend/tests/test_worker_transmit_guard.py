@@ -114,10 +114,9 @@ async def test_reconcile_open_never_books_stop_on_undetermined_fill(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_reconcile_open_flat_but_unmatched_escalates_safe_mode(monkeypatch):
+async def test_reconcile_open_flat_but_unmatched_reports_missing_fill(monkeypatch):
     """Live: broker shows flat but no matching fill found (price None, reason 'bracket').
-    The exit price is genuinely unknown -> escalate to SAFE_MODE rather than fabricate a
-    fill or silently loop forever. Still must not finalize at the stop."""
+    The worker reports the unknown exit price and holds this trade."""
     await init_db()
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
 
@@ -130,8 +129,9 @@ async def test_reconcile_open_flat_but_unmatched_escalates_safe_mode(monkeypatch
         finalized.append((a, k))
     monkeypatch.setattr(W, "_finalize_exit", spy_finalize)
 
-    from app.engine import safe_mode as SM
-    assert await SM.is_safe_mode() is False
+    from unittest.mock import AsyncMock
+    log = AsyncMock()
+    monkeypatch.setattr(W, "log_event", log)
 
     eng = _engine()
     state = State()
@@ -141,5 +141,7 @@ async def test_reconcile_open_flat_but_unmatched_escalates_safe_mode(monkeypatch
 
     closed = await W._reconcile_open(_Strat(), "AAA", state, eng, {"broker_id": "1"})
 
-    assert closed is False and finalized == [], "must not fabricate a fill"
-    assert await SM.is_safe_mode() is True, "an unresolvable broker/local mismatch must trip SAFE_MODE"
+    assert closed is None and finalized == [], "must not fabricate a fill"
+    log.assert_awaited_once()
+    assert log.await_args.kwargs["symbol"] == "AAA"
+    assert log.await_args.kwargs["level"] == "error"

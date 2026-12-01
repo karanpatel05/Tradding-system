@@ -2,8 +2,7 @@
 
 This module keeps its historical import path and public API (the worker, kill switch,
 and routers all import from here); the implementation
-lives in app/broker/orders.py. ENABLE_LIVE_ORDERS gating, SAFE_MODE blocking, and
-return-dict shapes are preserved there verbatim."""
+lives in app/broker/orders.py."""
 from __future__ import annotations
 
 from app.broker.orders import (cancel_symbol_orders, flatten_all,  # noqa: F401

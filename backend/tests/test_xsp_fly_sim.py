@@ -137,20 +137,16 @@ def ramp(t0: datetime, t1: datetime, a: float, b: float):
     return f
 
 
-def make(clock, feed, params=P, *, equity=5000.0, executor=None, alerts=None,
-         safe=False):
+def make(clock, feed, params=P, *, equity=5000.0, executor=None, alerts=None):
     async def cap():
         return equity
-
-    async def sm():
-        return safe
 
     async def alert(kind, msg, data=None):
         if alerts is not None:
             alerts.append((kind, msg))
 
     return IronFlyRunner(KEY, params, feed, executor or TestExec(feed, clock), clock,
-                         equity_fn=cap, safe_mode_fn=sm, alert_fn=alert)
+                         equity_fn=cap, alert_fn=alert)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -160,8 +156,7 @@ async def _db():
     async with session_scope() as s:
         await s.execute(delete(XspFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
-        await s.execute(delete(SystemFlag).where(SystemFlag.key.in_((store.HALT_FLAG,
-                                                                     "safe_mode"))))
+        await s.execute(delete(SystemFlag).where(SystemFlag.key == store.HALT_FLAG))
     yield
 
 
@@ -347,10 +342,12 @@ async def test_late_start_records_missed():
 
 
 @pytest.mark.asyncio
-async def test_safe_mode_blocks_entry():
+async def test_strategy_halt_blocks_entry():
     clock = SimClock(at(D, 9, 0))
-    s = await make(clock, FakeFeed(clock, flat()), safe=True).run_session(D)
-    assert s["status"] == "skipped" and "SAFE_MODE" in s["reason"]
+    await store.set_halt("unverified fill", key=KEY)
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D)
+    assert s["status"] == "skipped" and "unverified fill" in s["reason"]
+    assert not entry_fills(s)
 
 
 # --- idempotency / restart / kill --------------------------------------------------
@@ -731,7 +728,7 @@ async def test_restart_mid_leg_in_unwinds_unmatched_wings():
     net: dict[str, int] = {}
     for f in s["fills"]:
         net[f["symbol"]] = net.get(f["symbol"], 0) + (-1 if f["side"] == "SELL" else 1) * f["qty"]
-    assert set(net.values()) == {0} and await trades() == []   # no _fatal / SAFE_MODE
+    assert set(net.values()) == {0} and await trades() == []
 
 
 @pytest.mark.asyncio

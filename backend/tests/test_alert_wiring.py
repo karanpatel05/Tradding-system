@@ -1,4 +1,4 @@
-"""Recovery SAFE_MODE sends a safe_mode alert.
+"""Recovery reports broker and ledger discrepancies through the alert channels.
 
    Note: the old "disconnect" alert was fired only by the IBKR Gateway's own event
    wiring (app.ibkr.gateway.Gateway._on_disconnect), deleted with the rest of that
@@ -24,8 +24,7 @@ def _run() -> None:
         async def cap(kind, msg, data): seen.append(kind)
         alerts.register_channel(cap)
 
-        # A transmitted open local trade with no app-owned Alpaca position → reconcile
-        # mismatch → SAFE_MODE.
+        # A transmitted trade without a matching app-owned position triggers an alert.
         async with session_scope() as s:
             s.add(TradeRecord(strategy_key="strategy_1", symbol="AAPL", side="buy",
                               quantity=10, status="open", transmitted=True))
@@ -37,8 +36,8 @@ def _run() -> None:
 
         ok = await recovery.run_recovery()
         assert ok is False
-        assert "safe_mode" in seen, seen
-        print("PASS: safe_mode alert fired")
+        assert "reconciliation_failed" in seen, seen
+        print("PASS: reconciliation alert fired")
     asyncio.run(_t())
     print("\nALL ALERT-WIRING TESTS PASSED")
 

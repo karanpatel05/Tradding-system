@@ -1,7 +1,7 @@
 """Alpaca PAPER execution for the QQQ vertical. Tastytrade is never sent an order.
 
 Every order goes through the app's own transmit path (``broker.orders._transmit``):
-SAFE_MODE -> ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
+ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
 ``client_order_id = tsys-<ref>``. The paper account is shared, so the strategy only
 counts what its OWN tagged orders filled (``broker.ledger.app_net_positions``).
 
@@ -110,11 +110,8 @@ class AlpacaSpreadBroker:
                             opening: bool) -> dict:
         from app.broker.orders import _transmit
         from app.engine.order_store import record_intent
-        from app.engine.safe_mode import is_safe_mode
         if qty < 1:
             return {"transmitted": False, "detail": "quantity < 1"}
-        if await is_safe_mode():
-            return {"transmitted": False, "safe_mode": True, "detail": "blocked: SAFE_MODE"}
         if (why := self.routing_block()) is not None:
             return {"transmitted": False, "detail": f"blocked: {why}"}
         body = spread_body(short_occ, long_occ, qty, price, opening)

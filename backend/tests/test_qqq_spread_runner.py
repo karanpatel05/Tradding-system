@@ -152,11 +152,8 @@ def make(clock, feed, broker, capital=1500.0):
     async def capital_fn():
         return capital
 
-    async def safe():
-        return False
-
     r = QqqSpreadRunner(KEY, params, feed, broker, clock, store=store, capital_fn=capital_fn,
-                        safe_mode_fn=safe, alert_fn=alert_fn, log_fn=log_fn)
+                        alert_fn=alert_fn, log_fn=log_fn)
     r.journal, r.alerts = journal, alerts
     return r
 
@@ -230,6 +227,23 @@ async def test_full_day_hold_then_final_close():
     debit = sess["data"]["exit_debit"]
     assert sess["realized_pnl"] == pytest.approx((0.25 - debit) * 100, abs=0.01)
     assert not r.alerts
+
+
+@pytest.mark.asyncio
+async def test_spy_halt_does_not_block_qqq_entry():
+    from app.strategies.xsp_iron_fly import store as fly_store
+
+    await fly_store.set_halt("SPY order awaiting review", key="spy_iron_fly")
+    try:
+        clock = FakeClock(PLAN.open + timedelta(minutes=5))
+        feed = FakeFeed(clock, day_bars())
+        broker = FakeBroker(feed)
+        await run_until(make(clock, feed, broker), clock, PLAN.entry + timedelta(minutes=11))
+        assert (await store.get_session(KEY, DAY))["status"] == "open"
+        assert broker.submits[0]["opening"]
+        assert await fly_store.halt_reason(key="spy_iron_fly") == "SPY order awaiting review"
+    finally:
+        await fly_store.clear_halt(key="spy_iron_fly")
 
 
 @pytest.mark.asyncio

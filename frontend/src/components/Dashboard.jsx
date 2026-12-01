@@ -307,22 +307,16 @@ export default function Dashboard({
                 </dd>
               </div>
               <div>
-                <dt>Market data</dt>
-                <dd>Tastytrade</dd>
+                <dt>Tastytrade market data</dt>
+                <dd>
+                  <span className={`pill ${auth?.connected ? "live" : "idle"}`}>
+                    {auth?.connected ? "Verified" : "Unverified"}
+                  </span>
+                </dd>
               </div>
               <div>
                 <dt>Execution broker</dt>
                 <dd>Alpaca paper</dd>
-              </div>
-              <div>
-                <dt>Recovery state</dt>
-                <dd>
-                  <span className={`pill ${auth?.safe_mode ? "down" : "idle"}`}>
-                    {auth?.safe_mode
-                      ? "Safe mode"
-                      : auth?.conn_state || "Unknown"}
-                  </span>
-                </dd>
               </div>
             </dl>
             <p className="panel-note">

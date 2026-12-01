@@ -37,11 +37,8 @@ async def _db():
     async with session_scope() as s:
         await s.execute(delete(XspFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
-        await s.execute(delete(SystemFlag).where(SystemFlag.key.in_((store.HALT_FLAG,
-                                                                     "safe_mode"))))
-    yield
-    async with session_scope() as s:
-        await s.execute(delete(SystemFlag).where(SystemFlag.key == "safe_mode"))
+        await s.execute(delete(SystemFlag).where(
+            SystemFlag.key.in_((store.HALT_FLAG, "spy_fly_halt"))))
 
 
 async def _legs(clock, feed):
@@ -232,8 +229,7 @@ async def _crash_at(coro, clock, when):
 
 
 @pytest.mark.asyncio
-async def test_restart_resumes_when_alpaca_matches_and_trips_safe_mode_when_not():
-    from app.engine.safe_mode import is_safe_mode
+async def test_restart_resumes_when_alpaca_matches():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
@@ -243,12 +239,11 @@ async def test_restart_resumes_when_alpaca_matches_and_trips_safe_mode_when_not(
     feed2 = FakeFeed(clock, flat(600.0))
     await feed2.contracts("XSP", D)
     s = await _runner(clock, feed2, alp).run_session(D)
-    assert s["status"] == "settled" and not await is_safe_mode()
+    assert s["status"] == "settled" and not await store.halt_reason(key=KEY)
 
 
 @pytest.mark.asyncio
-async def test_restart_with_an_unrecorded_alpaca_fill_trips_safe_mode():
-    from app.engine.safe_mode import is_safe_mode
+async def test_restart_with_an_unrecorded_alpaca_fill_halts_only_this_fly():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
@@ -259,7 +254,8 @@ async def test_restart_with_an_unrecorded_alpaca_fill_trips_safe_mode():
     await feed2.contracts("XSP", D)
     s = await _runner(clock, feed2, alp).run_session(D)
     assert s["status"] == "error" and "Alpaca positions differ" in s["reason"]
-    assert await is_safe_mode()
+    assert await store.halt_reason(key=KEY) == s["reason"]
+    assert await store.halt_reason(key="spy_iron_fly") is None
 
 
 @pytest.mark.asyncio
@@ -287,8 +283,7 @@ async def test_restart_cancels_orders_a_crash_left_working():
 
 
 @pytest.mark.asyncio
-async def test_unreadable_stop_close_trips_safe_mode_and_stops_managing():
-    from app.engine.safe_mode import is_safe_mode
+async def test_unreadable_stop_close_halts_the_fly_and_stops_managing():
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
@@ -296,7 +291,7 @@ async def test_unreadable_stop_close_trips_safe_mode_and_stops_managing():
     alp.unreadable_intents = {"buy_to_close"}   # the entry reads fine; the stop does not
     s = await _runner(clock, feed, alp).run_session(D)
     assert s["status"] == "error" and "stop close for short_call state unknown" in s["reason"]
-    assert await is_safe_mode()
+    assert await store.halt_reason(key=KEY)
     assert s["settlement_price"] is None     # left for a human, not settled over
 
 
@@ -486,8 +481,7 @@ async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close
         monkeypatch.setattr(ledger, "_now",
                             lambda day=day, hh=hh: _dt.combine(day, time(hh, 30), tzinfo=ET))
         assert await recovery.run_recovery() is True, (day, hh)
-    from app.engine.safe_mode import is_safe_mode
-    assert not await is_safe_mode()
+    assert not await store.halt_reason(key=KEY)
 
 
 
@@ -507,13 +501,9 @@ def routing_on(monkeypatch):
         sent.append(body)
         return {"transmitted": True, "order_id": "id1", "ref": ref}
 
-    async def not_safe():
-        return False
-
     async def flat_ledger(**kw):
         return {}
     monkeypatch.setattr(orders, "_transmit", fake_transmit)
-    monkeypatch.setattr(orders, "is_safe_mode", not_safe)
     monkeypatch.setattr(ledger, "app_net_positions", flat_ledger)
     return sent
 
@@ -573,8 +563,7 @@ async def test_port_sends_the_fly_through_submit_combo_order_with_a_negative_cre
 
 
 @pytest.mark.asyncio
-async def test_single_leg_helper_is_a_tagged_limit_and_closes_in_safe_mode(routing_on,
-                                                                          monkeypatch):
+async def test_single_leg_helper_submits_a_limit_close_only_when_routing_is_enabled(routing_on, monkeypatch):
     from app.broker import orders
     out = await orders.submit_option_order("XSP261124C00715000", "BUY", 1, limit_price=3.456,
                                            position_intent="buy_to_close",
@@ -585,20 +574,6 @@ async def test_single_leg_helper_is_a_tagged_limit_and_closes_in_safe_mode(routi
             b["position_intent"]) == ("XSP261124C00715000", "buy", "limit", "3.46", "day",
                                       "buy_to_close")
 
-    async def safe():
-        return True
-
-    async def held(**kw):
-        return {"XSP261124C00715000": -1}
-    monkeypatch.setattr(orders, "is_safe_mode", safe)
-    monkeypatch.setattr(ledger, "app_net_positions", held)
-    assert (await orders.submit_option_order(
-        "XSP261124C00715000", "BUY", 1, limit_price=3.5,
-        position_intent="buy_to_close"))["transmitted"]                 # a close passes
-    blocked = await orders.submit_option_order("XSP261124C00715000", "SELL", 1,
-                                               limit_price=3.5,
-                                               position_intent="sell_to_open")
-    assert not blocked["transmitted"] and blocked.get("safe_mode")      # an open doesn't
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "enable_live_orders", False)
     off = await orders.submit_option_order("XSP261124C00715000", "BUY", 1, limit_price=3.5,
@@ -649,15 +624,17 @@ async def test_non_terminal_or_unexpected_status_is_never_read_as_unfilled(statu
 
 
 @pytest.mark.asyncio
-async def test_unknown_entry_trips_safe_mode_and_opens_nothing():
-    from app.engine.safe_mode import is_safe_mode
+async def test_unknown_entry_halts_the_fly_and_does_not_resend():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
     alp.unknown, alp.lookup = True, "error"
-    s = await _runner(clock, feed, alp).run_session(D)
+    alerts = []
+    s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
     assert s["status"] == "error" and "state unknown" in s["reason"]
-    assert await is_safe_mode() and len(alp.bodies) == 1     # never resent
+    assert await store.halt_reason(key=KEY) == s["reason"]
+    assert any(kind == "xsp_fly_error" and s["reason"] in message for kind, message in alerts)
+    assert len(alp.bodies) == 1
 
 
 @pytest.mark.asyncio
@@ -688,7 +665,6 @@ async def test_partial_single_leg_stop_closes_over_ticks():
 
 @pytest.mark.asyncio
 async def test_restart_fails_closed_when_working_orders_cannot_be_listed():
-    from app.engine.safe_mode import is_safe_mode
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
@@ -698,7 +674,7 @@ async def test_restart_fails_closed_when_working_orders_cannot_be_listed():
     await feed2.contracts("XSP", D)
     s = await _runner(clock, feed2, alp).run_session(D)
     assert s["status"] == "error" and "could not list open Alpaca orders" in s["reason"]
-    assert await is_safe_mode()
+    assert await store.halt_reason(key=KEY)
 
 
 @pytest.mark.asyncio
@@ -710,8 +686,6 @@ async def test_error_session_settles_next_day_once_alpaca_agrees():
     alp.unreadable_intents = {"buy_to_close"}   # the stop's order can't be read -> error
     s = await _runner(clock, feed, alp).run_session(D)
     assert s["status"] == "error" and "stop close" in s["reason"]
-    async with session_scope() as db:          # a human clears SAFE_MODE
-        await db.execute(delete(SystemFlag).where(SystemFlag.key == "safe_mode"))
     (stop_oid,) = alp.unreadable_ids             # the stop did fill at Alpaca...
     alp.unreadable_ids.clear()
     alp.orders[stop_oid].update(status="filled", filled_qty="1", filled_avg_price="4.0")
@@ -728,6 +702,7 @@ async def test_error_session_settles_next_day_once_alpaca_agrees():
     await _runner(clock, feed2, alp).recover_stale(nxt)
     s = await store.get_session(KEY, D)
     assert s["status"] == "settled" and "resolved after error" in s["reason"]
+    assert await store.halt_reason(key=KEY)  # reconciliation does not resume new entries
     async with session_scope() as db:
         trs = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == KEY))).scalars().all()
@@ -781,25 +756,6 @@ def test_resume_ignores_routing_but_not_invalid_settings(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_safe_mode_close_is_capped_at_the_apps_quantity(routing_on, monkeypatch):
-    from app.broker import orders
-
-    async def safe():
-        return True
-
-    async def held(**kw):
-        return {"XSP261124C00715000": -1}
-    monkeypatch.setattr(orders, "is_safe_mode", safe)
-    monkeypatch.setattr(ledger, "app_net_positions", held)
-    out = await orders.submit_option_order("XSP261124C00715000", "BUY", 3, limit_price=3.5,
-                                           position_intent="buy_to_close")
-    assert out["transmitted"] and routing_on[-1]["qty"] == "1"        # capped 3 -> 1
-    none = await orders.submit_option_order("XSP261124P00715000", "BUY", 1, limit_price=3.5,
-                                            position_intent="buy_to_close")
-    assert not none["transmitted"] and "holds nothing" in none["detail"]
-
-
-@pytest.mark.asyncio
 async def test_real_port_lookup_tells_404_from_errors(monkeypatch):
     import httpx
 
@@ -828,13 +784,12 @@ async def test_real_port_lookup_tells_404_from_errors(monkeypatch):
 # --- BACKEND review round 3 -------------------------------------------------------
 @pytest.mark.asyncio
 async def test_error_during_pre_settlement_flatten_stops_orders_and_settlement():
-    from app.engine.safe_mode import is_safe_mode
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.4))
     alp = await _bound_fake(clock, feed)
     alp.unreadable_intents = {"buy_to_close"}
     s = await _runner(clock, feed, alp, replace(PA, close_before_settlement=True)).run_session(D)
-    assert s["status"] == "error" and await is_safe_mode()
+    assert s["status"] == "error" and await store.halt_reason(key=KEY)
     closes = [b for b in alp.bodies if b.get("position_intent") == "buy_to_close"]
     assert len(closes) == 1                      # no second close after the error
     assert s["settlement_price"] is None and s["realized_pnl"] is None
@@ -871,27 +826,6 @@ async def test_error_during_entry_is_never_auto_booked():
     await _runner(clock, feed2, alp).recover_stale(nxt)
     s = await store.get_session(KEY, D)
     assert s["status"] == "error" and s["realized_pnl"] is None
-
-
-@pytest.mark.asyncio
-async def test_error_session_waits_while_safe_mode_is_on():
-    from app.engine.safe_mode import trip_safe_mode
-    clock = SimClock(at(D, 9, 0))
-    path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
-    feed = FakeFeed(clock, path)
-    alp = await _bound_fake(clock, feed)
-    alp.unreadable_intents = {"buy_to_close"}
-    s = await _runner(clock, feed, alp).run_session(D)
-    assert s["status"] == "error"
-    (stop_oid,) = alp.unreadable_ids
-    alp.orders[stop_oid].update(status="canceled", filled_qty="0")   # Alpaca agrees
-    await trip_safe_mode("still on")
-    nxt = D + timedelta(days=1)
-    clock.t = at(nxt, 8, 0)
-    feed2 = FakeFeed(clock, path)
-    await feed2.contracts("XSP", D)
-    await _runner(clock, feed2, alp, safe=True).recover_stale(nxt)
-    assert (await store.get_session(KEY, D))["status"] == "error"     # not while on
 
 
 @pytest.mark.asyncio

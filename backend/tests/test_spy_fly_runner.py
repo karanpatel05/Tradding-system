@@ -74,7 +74,7 @@ async def clean_db():
         await db.execute(delete(XspFlySession))
         await db.execute(delete(TradeRecord).where(TradeRecord.strategy_key.in_((KEY, "xsp_iron_fly"))))
         await db.execute(delete(SystemFlag).where(SystemFlag.key.in_(
-            ("spy_fly_halt", store.HALT_FLAG, "safe_mode"))))
+            ("spy_fly_halt", store.HALT_FLAG))))
 
 
 def setup_day(d=MONDAY, *, pre_close=True, **changes):
@@ -88,10 +88,7 @@ def setup_day(d=MONDAY, *, pre_close=True, **changes):
     async def equity():
         return 5000
 
-    async def safe():
-        return False
-
-    runner = IronFlyRunner(KEY, params, feed, ex, clock, equity_fn=equity, safe_mode_fn=safe)
+    runner = IronFlyRunner(KEY, params, feed, ex, clock, equity_fn=equity)
     return runner, broker, feed, clock
 
 
@@ -146,10 +143,29 @@ async def test_failed_close_keeps_record_open_for_assignment_review(failure):
 
 
 @pytest.mark.asyncio
+async def test_unknown_spy_order_halts_spy_while_xsp_can_enter_and_settle():
+    spy, broker, _, _ = setup_day()
+    broker.unknown, broker.lookup = True, "error"
+    affected = await spy.run_session(MONDAY)
+    assert affected["status"] == "error" and await store.halt_reason(key=KEY) == affected["reason"]
+    assert len(broker.bodies) == 1
+
+    clock = SimClock(at(MONDAY, 9, 45))
+    feed = FakeFeed(clock, flat())
+    executor = TestExec(feed, clock, port=FakeAlpaca(feed))
+    xsp = IronFlyRunner("xsp_iron_fly", replace(IronFlyParams(), monitor_interval=60), feed,
+                        executor, clock, equity_fn=spy.equity_fn)
+    unaffected = await xsp.run_session(MONDAY)
+    assert unaffected["status"] == "settled"
+    assert len([fill for fill in unaffected["fills"] if fill["kind"] == "entry"]) == 4
+    assert await store.halt_reason(key=KEY) == affected["reason"]
+
+
+@pytest.mark.asyncio
 async def test_legacy_exit_only_worker_never_opens_a_new_session():
     runner, _, _, _ = setup_day()
     legacy = IronFlyRunner("xsp_iron_fly", IronFlyParams(), runner.feed, runner.ex, runner.clock,
-                           equity_fn=runner.equity_fn, safe_mode_fn=runner.safe_mode_fn)
+                           equity_fn=runner.equity_fn)
     await legacy.run_forever(manage_only=True)
     assert await store.get_session("xsp_iron_fly", MONDAY) is None
 
@@ -160,7 +176,7 @@ async def test_legacy_exit_only_worker_finishes_existing_fly_and_returns():
     feed = FakeFeed(clock, flat())
     executor = TestExec(feed, clock, port=FakeAlpaca(feed))
     legacy = IronFlyRunner("xsp_iron_fly", replace(IronFlyParams(), monitor_interval=60), feed,
-                           executor, clock, equity_fn=runner.equity_fn, safe_mode_fn=runner.safe_mode_fn)
+                           executor, clock, equity_fn=runner.equity_fn)
     assert (await legacy._enter(MONDAY, calendar.close_time(MONDAY)))["status"] == "open"
     clock.t = at(MONDAY, 15, 58)
     await legacy.run_forever(manage_only=True)
@@ -266,8 +282,6 @@ def confirmed_expiry(session, deliveries):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("d", [MONDAY, EARLY_CLOSE])
 async def test_live_expiry_keeps_stops_until_the_bell_and_waits_for_records(d, monkeypatch):
-    from app.engine.safe_mode import is_safe_mode
-
     runner, broker, feed, clock = setup_day(d, pre_close=False, min_minutes_to_close=120)
     close = calendar.close_time(d)
     original_quote = feed.quote
@@ -283,7 +297,7 @@ async def test_live_expiry_keeps_stops_until_the_bell_and_waits_for_records(d, m
 
     session = await runner.run_session(d)
     assert session["status"] == "expiry_pending" and session["realized_pnl"] is None
-    assert not await is_safe_mode() and not await store.halt_reason(key=KEY)
+    assert not await store.halt_reason(key=KEY)
     assert {f["kind"] for f in session["fills"]} == {"entry", "stop"}
     stop = next(f for f in session["fills"] if f["kind"] == "stop")
     assert stop["role"] == "short_call" and datetime.fromisoformat(stop["ts"]) < close
@@ -357,12 +371,12 @@ async def test_delayed_broker_expiry_books_once_with_effective_date(deliveries, 
 
 @pytest.mark.asyncio
 async def test_legacy_expiry_review_preserves_fills_and_operator_halts(monkeypatch):
-    from app.engine.safe_mode import is_safe_mode
-
     runner, broker, feed, clock = setup_day()
     feed.no_bid = "SPY261123C00610000"
     historical = await runner.run_session(MONDAY)
-    assert spy_settlement.legacy_unconfirmed(historical) and await is_safe_mode()
+    assert spy_settlement.legacy_unconfirmed(historical)
+    assert await store.halt_reason(key=KEY) == historical["reason"]
+    assert await store.halt_reason(key="xsp_iron_fly") is None
     actual_fills = historical["fills"]
     body_count = len(broker.bodies)
     async def confirm(s):
@@ -374,7 +388,7 @@ async def test_legacy_expiry_review_preserves_fills_and_operator_halts(monkeypat
     settled = await store.get_session(KEY, MONDAY)
     assert settled["status"] == "settled" and settled["fills"] == actual_fills
     assert settled["legs"][2]["expiry_quantity"] == 1
-    assert await is_safe_mode() and await store.halt_reason(key=KEY)
+    assert await store.halt_reason(key=KEY) == historical["reason"]
     assert len(broker.bodies) == body_count
 
     settled.update(status="error", reason="unknown opening fill", realized_pnl=None)

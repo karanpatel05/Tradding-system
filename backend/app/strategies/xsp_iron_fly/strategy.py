@@ -1,6 +1,6 @@
 """XSP 0DTE iron fly: the registry-facing strategy. The trading logic lives in
 ``runner.IronFlyRunner``; this class wires it to the live feed, the Alpaca paper executor
-the strategy's own equity (starting equity + realized P&L), safe mode and alerts."""
+the strategy's own equity (starting equity + realized P&L) and alerts."""
 from __future__ import annotations
 
 from app.strategies.base import BaseStrategy, Candidate
@@ -39,7 +39,7 @@ class XspIronFlyStrategy(BaseStrategy):
         "realized P&L), never below 1 while equity covers one fly's max loss. No "
         "contract cap; the daily-loss limit is $1,000 per fly sized that day.",
         "Skip entry on a stale XSP quote, a leg spread over max_leg_spread, too little "
-        "time to an early close, holidays, SAFE_MODE or a daily-loss halt.",
+        "time to an early close, holidays or a strategy halt.",
     ]
     entry_logic = "09:45 ET: sell the ATM iron fly with 10-point wings as one net-credit combo."
     exit_logic = ("Per short leg: buy to close at 1.5x its entry fill. Otherwise hold to the "
@@ -110,7 +110,6 @@ class XspIronFlyStrategy(BaseStrategy):
         return f"Invalid {self.params.ticker} fly settings: {'; '.join(errs)}." if errs else None
 
     def build_runner(self):
-        from app.engine.safe_mode import is_safe_mode
         from app.services.alerts import send_alert
         from app.strategies.xsp_iron_fly.feed import TastytradeFeed
         from app.strategies.xsp_iron_fly.runner import IronFlyRunner, RealClock
@@ -125,8 +124,7 @@ class XspIronFlyStrategy(BaseStrategy):
         else:
             executor = LiveExecutorUnavailable()
         return IronFlyRunner(self.key, p, feed, executor, clock,
-                             equity_fn=self._equity, safe_mode_fn=is_safe_mode,
-                             alert_fn=send_alert,
+                             equity_fn=self._equity, alert_fn=send_alert,
                              entries_paused_fn=self._entries_paused if p.ticker == "SPY" else None)
 
     async def run_live(self) -> None:

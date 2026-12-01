@@ -9,10 +9,9 @@ from sqlalchemy import create_engine, delete, inspect, text
 from app.broker import alpaca_client as ac
 from app.config import get_settings
 from app.db.base import init_db, session_scope
-from app.db.models import SystemFlag, TradeRecord
+from app.db.models import TradeRecord
 from app.engine import reconciliation as recon_mod
 from app.engine import recovery as rec_mod
-from app.engine.safe_mode import clear_safe_mode, is_safe_mode
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -22,13 +21,11 @@ async def _env(monkeypatch):
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     await init_db()
-    await clear_safe_mode()
     async with session_scope() as sess:
         await sess.execute(delete(TradeRecord))
     yield
     async with session_scope() as sess:
         await sess.execute(delete(TradeRecord))
-    await clear_safe_mode()
 
 
 @pytest.fixture
@@ -78,20 +75,14 @@ async def _trade(symbol="AAPL", side="buy", qty=10, transmitted=False, status="o
                              quantity=qty, status=status, transmitted=transmitted))
 
 
-async def _reason() -> str:
-    async with session_scope() as sess:
-        row = await sess.get(SystemFlag, "safe_mode")
-        return (row.reason or "") if row else ""
-
-
 # --- brief tests ---------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_simulated_open_trade_does_not_trip(monkeypatch, hooks):
+async def test_simulated_open_trade_reconciles_without_alert(monkeypatch, hooks):
     await _trade(transmitted=False)
     _alpaca(monkeypatch)                       # ledger {}
     assert await rec_mod.run_recovery() is True
-    assert await is_safe_mode() is False
+    assert hooks["alerts"] == []
 
 
 @pytest.mark.asyncio
@@ -100,7 +91,7 @@ async def test_transmitted_open_trade_matches_ledger(monkeypatch, hooks):
     _alpaca(monkeypatch, orders=[_order("tsys-a", "AAPL", "buy", 10, 10)],
             positions=[_pos("AAPL", 10)])
     assert await rec_mod.run_recovery() is True
-    assert await is_safe_mode() is False
+    assert hooks["alerts"] == []
     assert hooks["backfill"] == 1              # clean recovery schedules backfill once
 
 
@@ -109,26 +100,23 @@ async def test_untagged_account_positions_ignored(monkeypatch, hooks):
     _alpaca(monkeypatch, orders=[_order("manual-1", "TSLA", "buy", 100, 100)],
             positions=[_pos("TSLA", 100)])
     assert await rec_mod.run_recovery() is True
-    assert await is_safe_mode() is False
+    assert hooks["alerts"] == []
 
 
 @pytest.mark.asyncio
-async def test_account_smaller_than_app_owned_trips(monkeypatch, hooks):
+async def test_account_smaller_than_app_owned_alerts(monkeypatch, hooks):
     await _trade(transmitted=True)
     _alpaca(monkeypatch, orders=[_order("tsys-a", "AAPL", "buy", 10, 10)],
             positions=[_pos("AAPL", 5)])
     assert await rec_mod.run_recovery() is False
-    assert await is_safe_mode() is True
-    assert "account 5 < app-owned 10" in await _reason()
-    assert [k for k, _ in hooks["alerts"]] == ["safe_mode"]
+    assert hooks["alerts"] == [("reconciliation_failed", "AAPL: account 5 < app-owned 10")]
 
 
 @pytest.mark.asyncio
-async def test_recovery_trips_with_broker_unavailable_reason(monkeypatch, hooks):
+async def test_recovery_alerts_when_broker_is_unavailable(monkeypatch, hooks):
     _alpaca(monkeypatch, status=500)
     assert await rec_mod.run_recovery() is False
-    assert await is_safe_mode() is True
-    assert (await _reason()).startswith("broker unavailable")
+    assert hooks["alerts"] == [("reconciliation_failed", "broker unavailable: Alpaca")]
     assert hooks["backfill"] == 0
 
 
@@ -178,7 +166,7 @@ async def test_unconfigured_alpaca_returns_empty_snapshot(monkeypatch, hooks):
     # nothing can have been transmitted, so a transmitted local trade is a discrepancy
     await _trade(transmitted=True)
     assert await rec_mod.run_recovery() is False
-    assert "AAPL" in await _reason()
+    assert hooks["alerts"] == [("reconciliation_failed", "AAPL: local 10 vs broker flat")]
 
 
 @pytest.mark.asyncio

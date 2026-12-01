@@ -20,8 +20,8 @@ def _run() -> None:
         alerts.register_channel(good)
         alerts.register_channel(bad)
 
-        await alerts.send_alert("safe_mode", "halt: orphan AAPL", {"x": 1})
-        assert ("safe_mode", "halt: orphan AAPL") in got, got     # custom channel ran
+        await alerts.send_alert("reconciliation_failed", "orphan AAPL", {"x": 1})
+        assert ("reconciliation_failed", "orphan AAPL") in got, got     # custom channel ran
         async with session_scope() as s:                          # default channel wrote a journal event
             rows = (await s.execute(select(LogEntry).where(LogEntry.category == "system"))).scalars().all()
         assert any("orphan AAPL" in r.message for r in rows), [r.message for r in rows]

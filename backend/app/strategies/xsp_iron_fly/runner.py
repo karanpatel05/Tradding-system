@@ -45,7 +45,7 @@ def _iso(dt: datetime | None) -> str | None:
 
 class IronFlyRunner:
     def __init__(self, key: str, params: IronFlyParams, feed, executor, clock, *,
-                 equity_fn, safe_mode_fn, alert_fn=None, entries_paused_fn=None) -> None:
+                 equity_fn, alert_fn=None, entries_paused_fn=None) -> None:
         self.key = key
         self.p = params
         self.physical_delivery = params.ticker.upper() == "SPY"
@@ -57,7 +57,6 @@ class IronFlyRunner:
         self.ex = executor
         self.clock = clock
         self.equity_fn = equity_fn          # starting equity + realized P&L
-        self.safe_mode_fn = safe_mode_fn
         self.entries_paused_fn = entries_paused_fn
         self.alert_fn = alert_fn
         self._alert_prefix = f"{params.ticker.lower()}_fly"
@@ -229,7 +228,7 @@ class IronFlyRunner:
     async def _broker_check_on_restart(self, s: dict) -> bool:
         """Real-order executors only: cancel anything a crash left working on today's
         symbols, then require Alpaca's app-owned fills to match the session's. A
-        mismatch (e.g. a fill that landed after the crash) trips SAFE_MODE. True = ok."""
+        mismatch (e.g. a fill that landed after the crash) halts this strategy. True = ok."""
         if not hasattr(self.ex, "check_positions") or s.get("mode") != "alpaca_paper":
             return True
         n, problem = await self.ex.cancel_working_for(s.get("legs") or [])
@@ -327,7 +326,7 @@ class IronFlyRunner:
             for role in L.SHORT_ROLES + L.LONG_ROLES:
                 leg = self._leg(s, role)
                 await self._unwind(s, leg, int(leg.get("qty") or 0) - f)
-            if s["status"] == "error":      # an unwind failed: SAFE_MODE is already tripped
+            if s["status"] == "error":      # an unwind failed
                 return s
             if f == 0:
                 s.update(status="failed", contracts=0, closed_time=self.clock.now(),
@@ -373,12 +372,9 @@ class IronFlyRunner:
                     await self._expired_spy_session(s)
                 continue
             if s["status"] == "error":
-                # A day stopped by SAFE_MODE: book its settlement only once Alpaca's
-                # fills agree with the session (a human may have fixed it); else wait.
+                # Book an interrupted day only once Alpaca confirms its fills.
                 if not hasattr(self.ex, "check_positions") or s.get("mode") != "alpaca_paper":
                     continue
-                if await self.safe_mode_fn():
-                    continue                   # a human hasn't cleared SAFE_MODE yet
                 legs_q = [l for l in s.get("legs") or [] if int(l.get("qty") or 0) > 0]
                 if not legs_q or any(l.get("status") in ("pending", None) for l in legs_q):
                     # The error hit during entry: the fly was never activated (no stops,
@@ -440,8 +436,6 @@ class IronFlyRunner:
             return None, f"halted until cleared: {halt}", True
         if self.physical_delivery and await store.unfinished_before(self.key, d):
             return None, "an earlier SPY session requires broker reconciliation", True
-        if await self.safe_mode_fn():
-            return None, "engine SAFE_MODE is on", False
         if not self.feed.data_ready():
             return None, "market data not ready", False
         contracts = self._contracts.get(d)
@@ -556,7 +550,7 @@ class IronFlyRunner:
         else:
             await self._enter_legged(s, plan)
 
-        if s["status"] == "error":      # an unwind failed: SAFE_MODE is already tripped
+        if s["status"] == "error":      # an unwind failed
             return s
         qty = min(int(l["qty"]) for l in s["legs"])
         if qty == 0:
@@ -749,13 +743,10 @@ class IronFlyRunner:
         await store.save(s)
 
     async def _fatal(self, s: dict, msg: str) -> None:
-        from app.engine.safe_mode import trip_safe_mode
         s["status"] = "error"
         s["reason"] = msg
         await store.save(s)
-        if self.physical_delivery:
-            await store.set_halt(msg, key=self.key)
-        await trip_safe_mode(f"{self.p.ticker} fly: {msg}")
+        await store.set_halt(msg, key=self.key)
         cleanup = ""
         if hasattr(self.ex, "cancel_working_for"):
             # Best effort: an order behind an "unknown" result has no id, so cancel by
@@ -766,8 +757,8 @@ class IronFlyRunner:
                            + (f", PROBLEM: {problem}" if problem else ""))
             except Exception as exc:  # noqa: BLE001 - never mask the original error
                 cleanup = f"; cancel of working orders failed: {exc!r}"
-        await self._log(f"FATAL: {msg}; SAFE_MODE tripped{cleanup}", level="error")
-        await self._alert("safe_mode", f"{self.p.ticker} fly: {msg}{cleanup}")
+        await self._log(f"{self.p.ticker} fly halted: {msg}{cleanup}", level="error")
+        await self._alert(f"{self._alert_prefix}_error", f"{self.p.ticker} fly: {msg}{cleanup}")
 
     # ------------------------------------------------------------------ exits
     async def _close_qty(self, s: dict, leg: dict, qty: int, kind: str,
@@ -925,7 +916,7 @@ class IronFlyRunner:
                                                         self.clock.now())
                 if got:
                     self._add_exit(leg, got, px, by_order=True)
-                if s["status"] == "error":     # SAFE_MODE tripped: no more orders
+                if s["status"] == "error":
                     await store.save(s)
                     return
                 if int(leg.get("exit_qty") or 0) >= int(leg["qty"]):
@@ -972,7 +963,7 @@ class IronFlyRunner:
         stale = False
         while True:
             confirm_soon = False
-            if s["status"] == "error":         # SAFE_MODE tripped: a human takes over
+            if s["status"] == "error":
                 return
             now = self.clock.now()
             if now >= close or (flatten_at and now >= flatten_at):
@@ -1059,7 +1050,7 @@ class IronFlyRunner:
             remaining = ((flatten_at or close) - self.clock.now()).total_seconds()
             if remaining > 0:
                 await self.clock.sleep(min(delay, remaining))
-        if s["status"] == "error":             # SAFE_MODE: no flatten, no settlement
+        if s["status"] == "error":
             return
         for leg in self._legs_open(s):
             if leg["status"] == "stopping":

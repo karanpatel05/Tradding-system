@@ -110,7 +110,6 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return self._daemon_paper_copy()
 
     def build_runner(self):
-        from app.engine.safe_mode import is_safe_mode
         from app.services.alerts import send_alert
         from app.services.journal import log_event
         from app.strategies.qqq_credit_spread import store
@@ -121,7 +120,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         p = self.params
         return QqqSpreadRunner(
             self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
-            store=store, capital_fn=self._capital, safe_mode_fn=is_safe_mode, alert_fn=send_alert, log_fn=log_event,
+            store=store, capital_fn=self._capital, alert_fn=send_alert, log_fn=log_event,
             entry_guard_fn=self._entry_guard)
 
     async def run_live(self) -> None:

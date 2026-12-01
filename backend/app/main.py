@@ -70,18 +70,14 @@ async def lifespan(app: FastAPI):
 
 
 async def _startup_recovery() -> None:
-    """Reconcile at boot. A recovery that RAISES proves nothing about the broker, so it
-    trips SAFE_MODE (orders blocked until a human resumes) instead of leaving the engine
-    armed. Never raises: the app must still boot so the UI can show why."""
-    from app.engine import recovery, safe_mode
+    """Check broker records at startup and report errors in the journal."""
+    from app.engine import recovery
+    from app.services.alerts import send_alert
     try:
         await recovery.run_recovery()
-    except Exception as exc:  # noqa: BLE001 — boot must continue
-        logger.error("startup recovery failed", exc_info=True)
-        try:
-            await safe_mode.trip_safe_mode(f"startup recovery failed: {type(exc).__name__}")
-        except Exception:  # noqa: BLE001
-            logger.exception("could not trip safe mode after startup recovery failure")
+    except Exception as exc:
+        logger.exception("Startup broker reconciliation failed")
+        await send_alert("reconciliation_failed", f"Startup broker reconciliation failed ({type(exc).__name__})")
 
 
 async def _resume_active_workers() -> None:

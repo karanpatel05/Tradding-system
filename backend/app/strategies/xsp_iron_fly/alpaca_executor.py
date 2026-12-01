@@ -1,7 +1,7 @@
 """Alpaca PAPER executor for the XSP and SPY iron flies: real orders, real fills.
 
 Every order goes through the app's own Alpaca path (``broker.orders._transmit``):
-SAFE_MODE -> ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
+ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
 ``client_order_id = tsys-<ref>``. The paper account is shared, so only the app's own
 tagged orders count (``broker.ledger``). Tastytrade is never sent an order.
 
@@ -29,7 +29,7 @@ logger = logging.getLogger("trading.xsp_fly.alpaca")
 
 # Terminal order states. Anything else (including stopped, suspended, pending_cancel,
 # an unexpected value or an empty status) counts as still working: treated as open, so
-# a stuck order becomes "unknown" (SAFE_MODE) rather than "unfilled" (re-price).
+# a stuck order becomes "unknown" and the strategy holds further orders for review.
 TERMINAL = frozenset({"filled", "canceled", "expired", "rejected", "done_for_day",
                       "replaced"})
 def option_tick(price: float, underlying: str = "XSP") -> float:
@@ -75,8 +75,8 @@ class AlpacaPort:
     async def submit(self, body: dict, intent: str, qty: int) -> dict:
         """Send an order the executor described, through the app's shared order path:
         mleg -> ``orders.submit_combo_order`` (per-leg intents from the app ledger,
-        signed limit), single leg -> ``orders.submit_option_order``. Both apply SAFE_MODE,
-        the ENABLE_LIVE_ORDERS gate, the paper lock, the intent row and the tsys- tag."""
+        signed limit), single leg -> ``orders.submit_option_order``. Both apply the routing gate and paper lock,
+        record an intent, and attach the tsys- tag."""
         from app.broker import orders
         if (why := self.routing_block()) is not None:
             return {"transmitted": False, "detail": f"blocked: {why}"}

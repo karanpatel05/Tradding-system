@@ -1,5 +1,4 @@
-"""System ops endpoints: resume from SAFE_MODE (clear flag + re-run recovery),
-live-orders master switch (ENABLE_LIVE_ORDERS, persisted to backend/.env)."""
+"""System operations for broker reconciliation and the live-orders master switch."""
 from __future__ import annotations
 
 import logging
@@ -11,33 +10,25 @@ from app.auth.routes import _ENV_PATH, _upsert_env
 from app.broker.status import is_ready_cached, probe
 from app.config import get_settings
 from app.engine.recovery import run_recovery
-from app.engine.safe_mode import clear_safe_mode, is_safe_mode, trip_safe_mode
+from app.services.alerts import send_alert
 
 logger = logging.getLogger("trading.system")
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
 
-@router.post("/resume")
+@router.post("/resume", deprecated=True)
 async def resume() -> dict:
-    await clear_safe_mode()
+    """Retain the older client's on-demand broker check."""
     try:
-        await run_recovery()
-    except Exception as exc:  # noqa: BLE001 — never leave safe mode cleared on a crash
-        logger.error("recovery failed on resume", exc_info=True)
-        await trip_safe_mode(f"recovery failed on resume: {type(exc).__name__}")
+        reconciled = await run_recovery()
+    except Exception as exc:
+        reconciled = False
+        logger.exception("On-demand broker reconciliation failed")
+        await send_alert("reconciliation_failed", f"On-demand broker reconciliation failed ({type(exc).__name__})")
     await probe(force=True)
-    from app.db.base import session_scope
-    from app.db.models import SystemFlag
-    sm_on = await is_safe_mode()
-    reason = None
-    if sm_on:
-        async with session_scope() as s:
-            row = await s.get(SystemFlag, "safe_mode")
-            if row and row.on:
-                reason = row.reason or None
-    conn_state = "safe_mode" if sm_on else ("ready" if is_ready_cached() else "disconnected")
-    return {"conn_state": conn_state, "safe_mode": sm_on, "safe_mode_reason": reason}
+    return {"conn_state": "ready" if is_ready_cached() else "disconnected",
+            "reconciled": reconciled, "safe_mode": False, "safe_mode_reason": None}
 
 
 class LiveOrdersBody(BaseModel):

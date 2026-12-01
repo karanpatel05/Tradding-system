@@ -44,7 +44,8 @@ same layout, filled with live data from the API.</sub>
 
 The UI is a dark navigation rail with a light workspace. A persistent toolbar shows feed
 status, paper/simulated order mode, the data and broker sources, and the **Emergency
-stop**. Recovery (safe mode) and connection banners appear above every screen.
+stop**. Connection banners appear above every screen. Broker reconciliation issues are
+recorded in the journal, and each strategy manages its own entry checks.
 
 | Screen | What it shows |
 | --- | --- |

@@ -102,10 +102,7 @@ async def test_auth_status_does_not_fetch_alpaca_balances(monkeypatch):
         called.append(1)                    # (a raise here would be swallowed)
         return {"account": "PA12345678"}
 
-    async def no_sm():
-        return False, None
     monkeypatch.setattr(auth_routes, "probe", ok_probe)
-    monkeypatch.setattr(auth_routes, "_safe_mode_info", no_sm)
     monkeypatch.setattr("app.broker.account.balances", no_balances)
     _patch_transport(monkeypatch, lambda req: (_ for _ in ()).throw(
         AssertionError("network touched")))

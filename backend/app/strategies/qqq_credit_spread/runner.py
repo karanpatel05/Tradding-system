@@ -47,13 +47,13 @@ class RealClock:
 
 class QqqSpreadRunner:
     def __init__(self, key: str, params: QqqSpreadParams, feed, broker, clock, *,
-                 store, capital_fn, safe_mode_fn, alert_fn, log_fn,
+                 store, capital_fn, alert_fn, log_fn,
                  entry_guard_fn=None) -> None:
         self.key, self.p = key, params
         self.entry_guard_fn = entry_guard_fn      # extra NEW-entry checks (daemon copy...)
         self.feed, self.broker, self.clock, self.store = feed, broker, clock, store
         self.capital_fn = capital_fn
-        self.safe_mode_fn, self.alert_fn, self.log_fn = safe_mode_fn, alert_fn, log_fn
+        self.alert_fn, self.log_fn = alert_fn, log_fn
 
     # ------------------------------------------------------------------ helpers
     def plan(self, d: date) -> L.SessionPlan | None:
@@ -178,9 +178,6 @@ class QqqSpreadRunner:
             return
         if (why := self.entry_block()) is not None:
             await self._finish(sess, "skipped", why)
-            return
-        if await self.safe_mode_fn():
-            await self._finish(sess, "skipped", "SAFE_MODE is on")
             return
         capital = float(await self.capital_fn() or 0.0)
         ladder = L.ladder_quantity(capital, self.p.capital_per_spread, self.p.first_spread_capital)

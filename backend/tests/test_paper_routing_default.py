@@ -32,9 +32,6 @@ async def test_routing_on_without_paper_keys_is_refused_before_any_request(monke
     monkeypatch.setattr(s, "apca_api_secret_key", "")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
 
-    async def not_safe():
-        return False
-    monkeypatch.setattr(orders, "is_safe_mode", not_safe)
     blocked = orders._paper_lock_blocked()
     assert blocked and blocked["transmitted"] is False and "keys" in blocked["detail"]
     out = await orders.submit_option_order("XSP991231C00600000", "buy", 1, limit_price=1.0,

@@ -34,15 +34,11 @@ def test_fill_parsing():
 def routed(monkeypatch):
     from app.config import get_settings
     from app.engine import order_store
-    from app.engine import safe_mode
     calls = []
 
     async def fake_request(method, path, *, params=None, json=None, write=False):
         calls.append((method, path, json))
         return {"id": "alp-1"}
-
-    async def no_safe():
-        return False
 
     async def intent(key, symbol, kind, qty):
         return "ref123"
@@ -53,7 +49,6 @@ def routed(monkeypatch):
     monkeypatch.setattr(ac, "configured", lambda: True)
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(safe_mode, "is_safe_mode", no_safe)
     monkeypatch.setattr(order_store, "record_intent", intent)
     monkeypatch.setattr(order_store, "mark_perm_id", mark)
     return calls
@@ -75,17 +70,6 @@ async def test_routing_off_never_posts(routed, monkeypatch):
     out = await B.AlpacaSpreadBroker("k").submit_spread(S, L, 1, 0.25, True)
     assert not out["transmitted"] and "order routing is off" in out["detail"]
     assert routed == []
-
-
-@pytest.mark.asyncio
-async def test_safe_mode_never_posts(routed, monkeypatch):
-    from app.engine import safe_mode
-
-    async def on():
-        return True
-    monkeypatch.setattr(safe_mode, "is_safe_mode", on)
-    out = await B.AlpacaSpreadBroker("k").submit_spread(S, L, 1, 0.25, True)
-    assert out.get("safe_mode") and routed == []
 
 
 @pytest.mark.asyncio

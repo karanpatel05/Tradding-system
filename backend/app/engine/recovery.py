@@ -1,5 +1,5 @@
 """Deterministic recovery: reconcile broker truth vs local records at startup (and on
-demand). Mismatch -> SAFE_MODE until a human clears it; clean -> READY + backfill."""
+demand). Discrepancies generate an operator alert. A clean comparison triggers backfill."""
 from __future__ import annotations
 
 import logging
@@ -10,7 +10,6 @@ from app.broker.alpaca_client import occ_unpadded
 from app.db.base import session_scope
 from app.db.models import TradeRecord
 from app.engine.reconciliation import BrokerUnavailable, fetch_snapshot, reconcile
-from app.engine.safe_mode import trip_safe_mode
 from app.services.journal import log_event
 
 logger = logging.getLogger("trading.recovery")
@@ -38,7 +37,7 @@ async def local_open_positions() -> dict[str, int]:
             out[sym] = out.get(sym, 0) + signed
     # Use actual fly session fills for both underlyings. Their leg
     # TradeRecords only exist after the entry completes and keep the entry qty through
-    # a partial stop, so they would false-trip SAFE_MODE mid-entry or mid-stop.
+    # a partial stop, which would report a false mismatch mid-entry or mid-stop.
     for key in fly_keys:
         for sym, q in (await xsp_store.broker_expected_positions(key)).items():
             if not option_expired(sym):
@@ -65,24 +64,23 @@ async def run_recovery() -> bool:
             # Retry both sides, including account quantities and any prior lookup error.
             continue
         if issues:
-            await _safe_mode(reason, issues)
+            await _report_discrepancies(reason, issues)
             return False
         break
     else:
         reason = "SPY settlement changed throughout the recovery comparison"
-        await _safe_mode(reason, [reason])
+        await _report_discrepancies(reason, [reason])
         return False
     _schedule_backfill()
     await log_event("Recovery clean — READY", category="system")
     return True
 
 
-async def _safe_mode(reason: str, discrepancies: list[str]) -> None:
-    await trip_safe_mode(reason)
-    await log_event(f"SAFE MODE on recovery: {'; '.join(discrepancies)}", level="error",
+async def _report_discrepancies(reason: str, discrepancies: list[str]) -> None:
+    await log_event(f"Recovery reconciliation failed: {'; '.join(discrepancies)}", level="error",
                     category="system")
     from app.services.alerts import send_alert
-    await send_alert("safe_mode", reason, {"discrepancies": discrepancies})
+    await send_alert("reconciliation_failed", reason, {"discrepancies": discrepancies})
 
 
 def _schedule_backfill() -> None:

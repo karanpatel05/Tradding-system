@@ -26,9 +26,6 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(s, "enable_live_orders", False)
 
-    async def no_safe():
-        return False
-    monkeypatch.setattr(ord_mod, "is_safe_mode", no_safe)
     monkeypatch.setattr(ord_mod, "_CANCEL_STEP", 0.0)
     monkeypatch.setattr(ord_mod, "_CANCEL_WAIT", 0.0)
     monkeypatch.setattr(ord_mod, "_FLATTEN_STEP", 0.0)
@@ -429,22 +426,6 @@ async def test_flatten_paper_lock(monkeypatch):
     with pytest.raises(RuntimeError) as ei:
         await ord_mod.flatten_all()
     assert "paper" in str(ei.value)
-
-
-@pytest.mark.asyncio
-async def test_flatten_transmits_despite_safe_mode(monkeypatch):
-    """SAFE_MODE blocks new risk; it must never stop the kill switch closing exposure."""
-    await init_db()
-    _gate_on(monkeypatch)
-
-    async def safe():
-        return True
-    monkeypatch.setattr(ord_mod, "is_safe_mode", safe)
-    b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10)],
-               positions=[_pos("AAPL", 10)])
-    _mock(monkeypatch, b)
-    assert "AAPL x10" in await ord_mod.flatten_all()
-    assert len(b.posts) == 1
 
 
 def test_orders_module_has_no_tastytrade_import():

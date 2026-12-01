@@ -1,4 +1,4 @@
-"""Alpaca order routing (paper-locked, shared account): gate/safe-mode/paper-lock ordering,
+"""Alpaca order routing (paper-locked, shared account): routing gate and paper-host lock,
 exact Alpaca request bodies with the `tsys-` ownership tag, durable intent rows, cancel of
 app-owned orders only (incl. untagged resting bracket legs), and bracket-fill polling.
 All HTTP goes through httpx.MockTransport — never the network."""
@@ -27,9 +27,6 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(s, "enable_live_orders", False)
 
-    async def no_safe():
-        return False
-    monkeypatch.setattr(ord_mod, "is_safe_mode", no_safe)
     monkeypatch.setattr(ord_mod, "_CANCEL_STEP", 0.0)
 
 
@@ -159,15 +156,26 @@ def test_intent_mapping():
 
 
 @pytest.mark.asyncio
-async def test_equity_safe_mode_blocks_before_network(monkeypatch):
-    _gate_on(monkeypatch)
-    _mock(monkeypatch, _bomb_handler)
+async def test_legacy_flag_does_not_block_normal_order_routing(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.db import base
+    from app.db.models import SystemFlag
 
-    async def safe():
-        return True
-    monkeypatch.setattr(ord_mod, "is_safe_mode", safe)
-    out = await ord_mod.submit_equity_order("AAPL", "enter_long", 5)
-    assert out["transmitted"] is False and out.get("safe_mode") is True
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/old.db")
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    try:
+        await init_db()
+        async with session_scope() as session:
+            session.add(SystemFlag(key="safe_mode", on=True, reason="old mismatch"))
+        _gate_on(monkeypatch)
+        broker = Broker()
+        _mock(monkeypatch, broker)
+        out = await ord_mod.submit_equity_order("AAPL", "enter_long", 5)
+        assert out["transmitted"] is True
+        assert len(broker.posts) == 1
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

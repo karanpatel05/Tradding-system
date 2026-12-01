@@ -397,7 +397,10 @@ async def _manage_open(strategy, symbol, state, engine, track, action, bars, cur
     2) A held signal exit (``exit_pending``) is retried every cycle until it books.
     3) Opposite-crossover / EOD exit, once per fresh 5m bar."""
     tr = track.get(symbol, {})
-    if await _reconcile_open(strategy, symbol, state, engine, tr):
+    closed = await _reconcile_open(strategy, symbol, state, engine, tr)
+    if closed is None:  # broker exit is unresolved; avoid sending another close
+        return
+    if closed:
         track.pop(symbol, None)
         return
     if tr.get("exit_pending"):
@@ -414,16 +417,19 @@ async def _manage_open(strategy, symbol, state, engine, track, action, bars, cur
             track.pop(symbol, None)
 
 
-async def _reconcile_open(strategy, symbol, state, engine, tr) -> bool:
+async def _reconcile_open(strategy, symbol, state, engine, tr) -> bool | None:
     """Resolve a position's stop/target. Real: poll the broker bracket. Paper: walk
     the 1m bars since the last check via the shared ``resolve_intrabar_exit`` (so
-    paper fills match the backtest). Returns True if the position was closed."""
+    paper fills match the backtest). Return True when closed, False when the signal
+    exit can proceed, or None when the broker outcome requires reconciliation."""
     from app.config import get_settings
     from app.engine.execution import poll_bracket_fill
     from app.strategies.ema_crossover.signals import resolve_intrabar_exit
 
     if get_settings().enable_live_orders:
         fill = await poll_bracket_fill(symbol, tr.get("broker_id"), since_ms=tr.get("entry_ms"))
+        if tr.get("exit_fill_unpriced") and (not fill or fill.get("price") is None):
+            return None  # a later incomplete snapshot cannot undo an observed fill
         if not fill:
             return False
         if fill.get("price") is None:
@@ -431,7 +437,7 @@ async def _reconcile_open(strategy, symbol, state, engine, tr) -> bool:
             # books a fake worst-case loss and can trip the daily-loss halt on a phantom.
             if tr.get("exit_pending") and fill.get("reason") == "bracket":
                 # Our own held signal exit cancelled the bracket legs, so a DEAD bracket
-                # is expected here: let the exit retry instead of tripping SAFE_MODE.
+                # is expected here. The pending signal exit can retry.
                 # (A stop/target that filled without a price is a real exit: below.)
                 logger.warning("bracket for %s is dead while its signal exit is held — "
                                "retrying the exit", symbol)
@@ -443,14 +449,14 @@ async def _reconcile_open(strategy, symbol, state, engine, tr) -> bool:
                                 level="warning", category="trade",
                                 strategy_key=strategy.key, symbol=symbol)
                 return False
-            # Broker shows flat but no matching fill was found: an unresolvable broker/local
-            # mismatch. Escalate to SAFE_MODE for a human rather than guess a price.
-            from app.engine.safe_mode import trip_safe_mode
+            # An unpriced exit or an unmatched dead bracket needs reconciliation
+            # before this symbol can send another close.
+            if fill.get("reason") in ("stop", "target"):
+                tr["exit_fill_unpriced"] = True
             reason = f"undetermined bracket fill for {symbol} — manual reconcile required"
-            await trip_safe_mode(reason)
-            await log_event(f"SAFE MODE: {reason}", level="error", category="trade",
+            await log_event(reason, level="error", category="trade",
                             strategy_key=strategy.key, symbol=symbol)
-            return False
+            return None
         await _finalize_exit(strategy, symbol, state, engine, tr,
                              fill["price"], fill.get("ms"), fill["reason"],
                              detail="broker bracket fill")
@@ -522,7 +528,7 @@ async def _settle_after_cancel(strategy, symbol, state, engine, tr, action, side
 
     - The stop/target may have filled between the poll and the cancel (the cancel then
       finds nothing and returns clean): re-poll; a priced exit fill is booked and NO
-      close is sent; an unpriced one trips SAFE_MODE and holds (never sell twice).
+      close is sent. An unpriced fill holds the exit for reconciliation.
     - The close is capped at the app ledger's net in the trade's direction (a partially
       filled then cancelled entry holds less than the intended qty). Nothing held ->
       close the record with unknown P&L and transmit nothing.
@@ -541,11 +547,10 @@ async def _settle_after_cancel(strategy, symbol, state, engine, tr, action, side
     fill = await poll_bracket_fill(symbol, tr.get("broker_id"), since_ms=tr.get("entry_ms"))
     if fill and fill.get("reason") in ("stop", "target"):
         if fill.get("price") is None:
-            from app.engine.safe_mode import trip_safe_mode
+            tr["exit_fill_unpriced"] = True
             reason = f"bracket {fill['reason']} filled for {symbol} without a fill price — " \
                      f"manual reconcile required"
-            await trip_safe_mode(reason)
-            await log_event(f"SAFE MODE: {reason}", level="error", category="trade",
+            await log_event(reason, level="error", category="trade",
                             strategy_key=strategy.key, symbol=symbol)
             return hold("exit child filled without a price")
         await _finalize_exit(strategy, symbol, state, engine, tr, fill["price"],

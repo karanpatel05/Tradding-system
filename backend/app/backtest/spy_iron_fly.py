@@ -255,9 +255,6 @@ async def replay(records, params):
     async def starting_equity():
         return 5000.0
 
-    async def no_safe_mode():
-        return False
-
     rows = []
     days = []
     for record in records:
@@ -270,7 +267,7 @@ async def replay(records, params):
         feed = SpyPrintFeed(record, params, clock)
         executor = AlpacaFlyExecutor(BacktestPort(feed), feed, clock)
         runner = IronFlyRunner(KEY, params, feed, executor, clock,
-                               equity_fn=starting_equity, safe_mode_fn=no_safe_mode)
+                               equity_fn=starting_equity)
         session = await runner.run_session(day)
         if session is None:
             raise ValueError(f"No scheduled SPY session on {day}")

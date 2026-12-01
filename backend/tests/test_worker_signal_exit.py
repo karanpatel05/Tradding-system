@@ -193,15 +193,12 @@ async def _cycle(sym, eng, state, track, action):
 
 
 @pytest.mark.asyncio
-async def test_held_exit_is_retried_before_dead_bracket_trips_safe_mode(monkeypatch):
+async def test_held_exit_is_retried_after_cancelling_its_bracket(monkeypatch):
     """Cycle 1: signal exit, cancel OK, close POST times out (state unknown) -> held.
     Cycle 2: the bracket legs are now canceled so the poll says 'bracket' (dead). That
-    must NOT trip SAFE_MODE while the exit is pending: the exit is retried with the SAME
-    ref (no duplicate sell) and, on success, finalized."""
-    from app.engine import safe_mode as SM
+    pending exit is retried with the same ref and finalized once the close succeeds."""
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     eng, state, tr = await _setup("XRETRY")
-    await SM.clear_safe_mode()
     track = {"XRETRY": tr}
     calls = _wire(monkeypatch, {"cancelled": 2}, [UNKNOWN, OK])
     _poll(monkeypatch, None, DEAD)
@@ -211,18 +208,15 @@ async def test_held_exit_is_retried_before_dead_bracket_trips_safe_mode(monkeypa
     await _assert_still_open("XRETRY", eng, state, tr)
 
     await _cycle("XRETRY", eng, state, track, None)        # no fresh signal this cycle
-    assert await SM.is_safe_mode() is False
     assert calls["submit"] == 2 and calls["refs"] == [None, "r-exit-1"]
     assert state.position is None and "XRETRY" not in track
     assert await _status(tr["trade_id"]) == "closed"
 
 
 @pytest.mark.asyncio
-async def test_held_exit_retry_failing_again_stays_open_no_safe_mode(monkeypatch):
-    from app.engine import safe_mode as SM
+async def test_held_exit_retry_failing_again_stays_open(monkeypatch):
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     eng, state, tr = await _setup("XRETRY2")
-    await SM.clear_safe_mode()
     track = {"XRETRY2": tr}
     rejected = {"transmitted": False, "ref": "r-exit-1",
                 "detail": "rejected by Alpaca: insufficient qty"}
@@ -231,7 +225,6 @@ async def test_held_exit_retry_failing_again_stays_open_no_safe_mode(monkeypatch
 
     await _cycle("XRETRY2", eng, state, track, _exit_action())
     await _cycle("XRETRY2", eng, state, track, None)
-    assert await SM.is_safe_mode() is False
     await _assert_still_open("XRETRY2", eng, state, tr)
     assert track["XRETRY2"]["exit_pending"] is True
     # a definitive rejection drops the ref: the next retry is a fresh order, not a dupe
@@ -266,22 +259,22 @@ async def _trade(trade_id: int) -> TradeRecord:
 async def test_pending_exit_unpriced_stop_fill_is_never_resold(monkeypatch):
     """A held exit must only ignore a DEAD bracket (our own cancel). A stop/target that
     actually filled with no filled_avg_price is a real exit: never retry the close (that
-    would sell twice) — escalate to SAFE_MODE and leave the trade for a human."""
-    from app.engine import safe_mode as SM
+    would sell twice). Keep that trade open for reconciliation."""
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     eng, state, tr = await _setup("XNOPX")
-    await SM.clear_safe_mode()
     tr.update(exit_pending=True, exit_action=_exit_action())
     track = {"XNOPX": tr}
     calls = _wire(monkeypatch, {"cancelled": 0}, OK)
-    _poll(monkeypatch, {"price": None, "ms": T0 + 600_000, "reason": "stop"})
-    try:
-        await _cycle("XNOPX", eng, state, track, None)
-        assert calls["submit"] == 0, "an exit child filled: no second close"
-        assert await SM.is_safe_mode() is True
-        await _assert_still_open("XNOPX", eng, state, tr)
-    finally:
-        await SM.clear_safe_mode()
+    filled = {"price": None, "ms": T0 + 600_000, "reason": "stop"}
+    _poll(monkeypatch, filled, DEAD, None, {**filled, "price": 97.5})
+    await _cycle("XNOPX", eng, state, track, None)
+    await _cycle("XNOPX", eng, state, track, None)
+    await _cycle("XNOPX", eng, state, track, None)
+    await _assert_still_open("XNOPX", eng, state, tr)
+    await _cycle("XNOPX", eng, state, track, None)
+    row = await _trade(tr["trade_id"])
+    assert row.status == "closed" and row.exit_price == 97.5
+    assert calls["cancel"] == calls["submit"] == 0
 
 
 # ---------------------------------------------------- I4: race with the bracket
@@ -353,21 +346,15 @@ async def test_signal_exit_holds_when_ledger_unreadable(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_signal_exit_unpriced_fill_after_cancel_holds_and_trips_safe_mode(monkeypatch):
-    from app.engine import safe_mode as SM
+async def test_signal_exit_unpriced_fill_after_cancel_holds(monkeypatch):
     monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     eng, state, tr = await _setup("XUNP")
-    await SM.clear_safe_mode()
     calls = _wire(monkeypatch, {"cancelled": 0}, OK)
     _poll(monkeypatch, {"price": None, "ms": None, "reason": "target"})
-    try:
-        done = await W._exit_via_signal(_Strat(), "XUNP", state, eng, tr, _exit_action(),
-                                        _bars())
-        assert done is False and calls["submit"] == 0
-        assert await SM.is_safe_mode() is True
-        await _assert_still_open("XUNP", eng, state, tr)
-    finally:
-        await SM.clear_safe_mode()
+    done = await W._exit_via_signal(_Strat(), "XUNP", state, eng, tr, _exit_action(),
+                                    _bars())
+    assert done is False and calls["submit"] == 0
+    await _assert_still_open("XUNP", eng, state, tr)
 
 
 # ---------------------------------------------------- I5c: poll scoped to the trade
