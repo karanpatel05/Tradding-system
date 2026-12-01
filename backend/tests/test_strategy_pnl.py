@@ -92,7 +92,7 @@ def client():
 
 def test_pnl_route_reads_the_xsp_session_store(client, monkeypatch):
     from app.routers import strategies as r
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
 
     today = ss.today_et()
     last_year = date(today.year - 1, 6, 15)

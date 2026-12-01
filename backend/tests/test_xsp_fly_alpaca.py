@@ -18,9 +18,9 @@ from sqlalchemy import delete, select
 from app.broker import ledger
 from app.db.base import init_db, session_scope
 from app.db.models import SystemFlag, TradeRecord, XspFlySession
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly import store
-from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor, occ
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly import store
+from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, occ
 from tests.test_xsp_fly_sim import D, P, FakeFeed, SimClock, at, flat, make, ramp
 from tests import xsp_fakes
 from tests.xsp_fakes import FakeAlpaca
@@ -152,7 +152,7 @@ async def test_stop_close_is_single_leg_buy_to_close_on_the_tick():
 
 
 def test_option_tick_penny_under_3_nickel_above():
-    from app.strategies.xsp_iron_fly.alpaca_executor import option_tick
+    from app.strategies.iron_fly.alpaca_executor import option_tick
     assert option_tick(0.03) == 0.01 and option_tick(2.99) == 0.01
     assert option_tick(3.00) == 0.05 and option_tick(7.2) == 0.05
 
@@ -368,9 +368,9 @@ async def test_app_net_positions_drops_expired_options(monkeypatch):
 # --- activation gating ------------------------------------------------------------
 def test_alpaca_mode_activation_requires_order_routing(monkeypatch):
     from app.config import get_settings
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor as AFE
-    from app.strategies.xsp_iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor as AFE
+    from app.strategies.iron_fly.params import IronFlyParams
     s = get_settings()
     monkeypatch.setattr(s, "apca_api_key_id", "k")
     monkeypatch.setattr(s, "apca_api_secret_key", "s")
@@ -515,7 +515,7 @@ async def test_spy_order_cannot_transmit_after_preflight_crosses_cutoff(routing_
     from types import SimpleNamespace
     from app.broker import orders
     from app.engine import order_store
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
 
     clock = SimClock(at(D, 15, 59, 59))
     cutoff = at(D, 16, 0)
@@ -544,7 +544,7 @@ async def test_port_sends_the_fly_through_submit_combo_order_with_a_negative_cre
     """Pins the credit sign confirmed on this paper account by the 2026-11-24 test order
     (ef205d21...): Alpaca stored limit_price "-9.5" for a SELL fly and it rested
     unfilled, i.e. a NEGATIVE limit is the least credit accepted."""
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
     body = {"order_class": "mleg", "qty": "1", "type": "limit", "time_in_force": "day",
             "limit_price": "-9.50",
             "legs": [{"symbol": "XSP261124C00715000", "side": "sell"},
@@ -639,7 +639,7 @@ async def test_unknown_entry_halts_the_fly_and_does_not_resend():
 
 @pytest.mark.asyncio
 async def test_partial_single_leg_stop_closes_over_ticks():
-    from app.strategies.xsp_iron_fly.params import IronFlyParams  # noqa: F401
+    from app.strategies.iron_fly.params import IronFlyParams  # noqa: F401
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
@@ -747,8 +747,8 @@ async def test_engine_recovery_mid_entry_counts_session_fills_not_trade_records(
 
 def test_resume_ignores_routing_but_not_invalid_settings(monkeypatch):
     from app.config import get_settings
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy
-    from app.strategies.xsp_iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly.params import IronFlyParams
     monkeypatch.setattr(get_settings(), "enable_live_orders", False)
     s = XspIronFlyStrategy(IronFlyParams())
     assert s.activation_block_reason() and s.resume_block_reason() is None
@@ -761,7 +761,7 @@ async def test_real_port_lookup_tells_404_from_errors(monkeypatch):
 
     from app.broker import alpaca_client as ac
     from app.broker.alpaca_client import AlpacaError
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
     port = AlpacaPort(KEY)
 
     async def r404(*a, **k):
@@ -830,7 +830,7 @@ async def test_error_during_entry_is_never_auto_booked():
 
 @pytest.mark.asyncio
 async def test_real_port_open_orders_uses_the_terminal_filter(monkeypatch):
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
     rows = [{"id": i, "status": st} for i, st in enumerate(
         ["new", "filled", "pending_cancel", "canceled", "stopped", "suspended", "",
          "rejected", "partially_filled"])]

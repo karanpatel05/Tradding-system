@@ -397,7 +397,7 @@ async def test_close_open_trades_keeps_still_held_index_legs_open():
 
 
 def test_expected_broker_skips_legs_the_kill_switch_closed():
-    from app.strategies.xsp_iron_fly.store import expected_broker
+    from app.strategies.iron_fly.store import expected_broker
     legs = [{"role": "short_call", "symbol": ".a", "occ": SC, "action": "SELL",
              "trade_id": 1, "status": "open"},
             {"role": "long_call", "symbol": ".b", "occ": LC, "action": "BUY",

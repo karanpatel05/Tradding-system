@@ -748,7 +748,7 @@ async def stop(key: str) -> dict:
         async with session_scope() as session:
             st = await session.get(StrategyState, key)
             st.status = "exiting"
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         if engine_manager.is_running(key) and await store.has_unfinished(key):
             # Let the in-flight order finish and persist its fills before the worker exits.
             await log_event("SPY entries paused; managing the existing session", category="action", strategy_key=key)

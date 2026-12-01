@@ -8,11 +8,11 @@ from sqlalchemy import delete, select
 
 from app.db.base import init_db, session_scope
 from app.db.models import SystemFlag, TradeRecord, XspFlySession
-from app.strategies.xsp_iron_fly import calendar, expiry_evidence, spy_settlement, store
-from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor, option_tick
-from app.strategies.xsp_iron_fly.feed import Contract, Quote, Spot
-from app.strategies.xsp_iron_fly.params import IronFlyParams
-from app.strategies.xsp_iron_fly.runner import IronFlyRunner
+from app.strategies.iron_fly import calendar, expiry_evidence, spy_settlement, store
+from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, option_tick
+from app.strategies.iron_fly.feed import Contract, Quote, Spot
+from app.strategies.iron_fly.params import IronFlyParams
+from app.strategies.iron_fly.runner import IronFlyRunner
 from tests.test_xsp_fly_sim import FakeFeed, SimClock, at, flat
 from tests.xsp_fakes import FakeAlpaca, TestExec
 

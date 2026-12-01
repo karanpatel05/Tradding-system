@@ -18,11 +18,11 @@ import logging
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from app.strategies.xsp_iron_fly import calendar as cal
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly import store
-from app.strategies.xsp_iron_fly import spy_settlement
-from app.strategies.xsp_iron_fly.params import IronFlyParams
+from app.strategies.iron_fly import calendar as cal
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly import store
+from app.strategies.iron_fly import spy_settlement
+from app.strategies.iron_fly.params import IronFlyParams
 
 logger = logging.getLogger("trading.xsp_fly")
 ET = ZoneInfo("America/New_York")

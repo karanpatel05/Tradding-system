@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
-from app.routers import xsp_fly
+from app.routers import iron_fly
 
 
 @pytest.mark.parametrize(("headers", "expected_status"), [
@@ -21,8 +21,8 @@ from app.routers import xsp_fly
 def test_clear_halt_checks_browser_origin_before_acting(monkeypatch, headers, expected_status):
     clear_halt = AsyncMock(return_value=True)
     log_event = AsyncMock()
-    monkeypatch.setattr(xsp_fly.store, "clear_halt", clear_halt)
-    monkeypatch.setattr(xsp_fly, "log_event", log_event)
+    monkeypatch.setattr(iron_fly.store, "clear_halt", clear_halt)
+    monkeypatch.setattr(iron_fly, "log_event", log_event)
     monkeypatch.setattr(get_settings(), "allowed_hosts", "testserver,trading.example.test")
     client = TestClient(app, base_url="http://127.0.0.1:8000")
     response = client.post("/api/strategies/spy_iron_fly/clear-halt", headers=headers)

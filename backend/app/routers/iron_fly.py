@@ -3,7 +3,7 @@ from fastapi import APIRouter
 
 from app.services.journal import log_event
 from app.strategies.registry import get_strategy
-from app.strategies.xsp_iron_fly import store
+from app.strategies.iron_fly import store
 
 
 def fly_routes(key: str) -> APIRouter:

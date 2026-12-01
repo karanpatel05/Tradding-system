@@ -5,7 +5,7 @@ from __future__ import annotations
 import itertools
 
 from app.broker import alpaca_client as ac
-from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor
+from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
 
 
 class FakeAlpaca:

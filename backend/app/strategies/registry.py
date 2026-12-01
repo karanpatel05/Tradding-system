@@ -14,7 +14,7 @@ from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.strategies.base import BaseStrategy, ComingSoonStrategy
 from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
-from app.strategies.xsp_iron_fly.strategy import ArchivedXspIronFlyStrategy, SpyIronFlyStrategy
+from app.strategies.iron_fly.strategy import ArchivedXspIronFlyStrategy, SpyIronFlyStrategy
 
 settings = get_settings()
 

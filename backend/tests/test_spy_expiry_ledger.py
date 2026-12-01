@@ -12,7 +12,7 @@ from app.db.models import TradeRecord
 from app.engine import recovery
 from app.engine.reconciliation import fetch_snapshot
 from app.engine.worker import close_open_trades
-from app.strategies.xsp_iron_fly import store
+from app.strategies.iron_fly import store
 
 KEY = "spy_iron_fly"
 DAY = date(2020, 11, 30)
@@ -178,7 +178,7 @@ async def test_verified_partial_stock_close_survives_restart_and_final_kill(brok
 async def test_recovery_rechecks_both_sides_after_a_simultaneous_expiry_or_stock_fill(
         broker, monkeypatch, delivered):
     from app.engine import order_store
-    from app.strategies.xsp_iron_fly import spy_settlement
+    from app.strategies.iron_fly import spy_settlement
 
     async def no_op():
         pass

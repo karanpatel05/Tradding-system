@@ -22,15 +22,15 @@ from sqlalchemy import delete, select
 from app.db.base import init_db, session_scope
 from app.db.models import SystemFlag, TradeRecord, XspFlySession
 from app.options.blackscholes import bs_price
-from app.strategies.xsp_iron_fly import calendar as cal
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly import store
-from app.strategies.xsp_iron_fly.executor import OrderResult
+from app.strategies.iron_fly import calendar as cal
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly import store
+from app.strategies.iron_fly.executor import OrderResult
 from tests import xsp_fakes
 from tests.xsp_fakes import TestExec
-from app.strategies.xsp_iron_fly.feed import Contract, Quote, Spot
-from app.strategies.xsp_iron_fly.params import IronFlyParams
-from app.strategies.xsp_iron_fly.runner import IronFlyRunner, reconcile_session
+from app.strategies.iron_fly.feed import Contract, Quote, Spot
+from app.strategies.iron_fly.params import IronFlyParams
+from app.strategies.iron_fly.runner import IronFlyRunner, reconcile_session
 
 ET = ZoneInfo("America/New_York")
 KEY = "xsp_iron_fly"
@@ -556,7 +556,7 @@ async def test_multi_session_paper_week_over_thanksgiving():
 def test_registered_alpaca_only_and_refused_live(monkeypatch):
     from app.config import get_settings
     from app.strategies import registry
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import XspIronFlyStrategy
     st = get_settings()
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
@@ -757,7 +757,7 @@ async def test_entry_interrupted_on_a_prior_day_settles_its_fills():
 @pytest.mark.asyncio
 async def test_status_view_shows_killed_right_after_the_kill_switch():
     from app.engine.worker import close_open_trades
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import XspIronFlyStrategy
     clock = SimClock(at(D, 9, 0))
     await _run_until(make(clock, FakeFeed(clock, flat())).run_session(D), clock, at(D, 11))
     view = await XspIronFlyStrategy(IronFlyParams()).status_view()

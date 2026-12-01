@@ -22,8 +22,8 @@ import httpx
 
 from app.broker import alpaca_client as ac
 from app.broker.alpaca_client import AlpacaError
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly.executor import OrderResult
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly.executor import OrderResult
 
 logger = logging.getLogger("trading.xsp_fly.alpaca")
 
@@ -83,7 +83,7 @@ class AlpacaPort:
         expected_root = self.key.split("_", 1)[0].upper()
         deadline = None
         if self.key == "spy_iron_fly":
-            from app.strategies.xsp_iron_fly import store
+            from app.strategies.iron_fly import store
             first = (body.get("legs") or [body])[0]
             contract = orders.parse_occ(first.get("symbol") or "")
             session = await store.get_session(self.key, contract[1]) if contract else None

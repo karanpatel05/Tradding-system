@@ -12,7 +12,7 @@ from app.db import base
 from app.services import strategy_positions
 from app.services.strategy_summary import ET
 from app.strategies.qqq_credit_spread import store as spread_store
-from app.strategies.xsp_iron_fly import store as fly_store
+from app.strategies.iron_fly import store as fly_store
 
 
 QQQ = "qqq_credit_spread"
@@ -304,7 +304,7 @@ def test_skipped_fly_can_realize_an_unwind_loss(client):
 @pytest.mark.parametrize("assigned,exercised", [(0, 0), (1, 1), (1, 0)])
 def test_expiry_outcomes_and_delivered_stock_on_home(client, monkeypatch, assigned, exercised):
     from app.marketdata import facade
-    from app.strategies.xsp_iron_fly import expiry_evidence, spy_settlement
+    from app.strategies.iron_fly import expiry_evidence, spy_settlement
 
     today = SESSION_DATE
     marks = asyncio.run(open_strategies(today))

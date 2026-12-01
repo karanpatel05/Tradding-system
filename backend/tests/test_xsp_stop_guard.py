@@ -7,8 +7,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly.feed import Quote, Spot
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly.feed import Quote, Spot
 from tests.test_xsp_fly_sim import _db  # noqa: F401  (autouse: fresh tables per test)
 from tests.test_xsp_fly_sim import D, P, FakeFeed, SimClock, at, flat, leg, make
 

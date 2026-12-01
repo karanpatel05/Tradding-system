@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from app.strategies.xsp_iron_fly import logic as L
+from app.strategies.iron_fly import logic as L
 
 
 @dataclass

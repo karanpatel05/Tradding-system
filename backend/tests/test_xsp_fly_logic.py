@@ -8,9 +8,9 @@ from datetime import date
 
 import pytest
 
-from app.strategies.xsp_iron_fly import calendar as cal
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly.params import IronFlyParams
+from app.strategies.iron_fly import calendar as cal
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly.params import IronFlyParams
 
 STRIKES = [float(k) for k in range(580, 621)]
 

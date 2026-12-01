@@ -16,7 +16,7 @@ from app.marketdata.facade import option_nbbo, symbol_nbbo
 from app.services.market import regular_session_close
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
-from app.strategies.xsp_iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
+from app.strategies.iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
 
 
 def positions_as_of() -> datetime:

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from tastytrade import instruments
 
-from app.strategies.xsp_iron_fly.feed import TastytradeFeed
+from app.strategies.iron_fly.feed import TastytradeFeed
 from app.tastytrade import session
 
 EXPIRY = date(2026, 11, 20)

@@ -88,7 +88,7 @@ def test_saved_option_replays_are_read_only_and_scoped_to_xsp(client, monkeypatc
 
 
 def test_sessions_view_and_clear_halt(client):
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
     asyncio.run(store.set_halt("test breach"))
     r = client.get(f"/api/strategies/{KEY}/sessions")
     assert r.status_code == 200 and r.json()["halt"] == "test breach"
@@ -127,11 +127,11 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
 
 
 def test_build_runner_wires_alpaca_executor_and_live_feed():
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor
-    from app.strategies.xsp_iron_fly.feed import TastytradeFeed
-    from app.strategies.xsp_iron_fly.params import IronFlyParams
-    from app.strategies.xsp_iron_fly.runner import RealClock
+    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    from app.strategies.iron_fly.feed import TastytradeFeed
+    from app.strategies.iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly.runner import RealClock
     r = XspIronFlyStrategy(IronFlyParams()).build_runner()
     assert isinstance(r.ex, AlpacaFlyExecutor) and isinstance(r.feed, TastytradeFeed)
     assert isinstance(r.clock, RealClock) and r.p.mode == "alpaca_paper"
@@ -141,7 +141,7 @@ def test_tastytrade_feed_keeps_pm_xsp_contracts_only(monkeypatch):
     import tastytrade.instruments as ti
 
     import app.tastytrade.session as ts
-    from app.strategies.xsp_iron_fly.feed import TastytradeFeed
+    from app.strategies.iron_fly.feed import TastytradeFeed
 
     d = date(2026, 11, 20)
     stop = datetime(2026, 11, 20, 21, 0, tzinfo=timezone.utc)
@@ -176,8 +176,8 @@ def test_feed_lookups_time_out_instead_of_stalling(monkeypatch):
 
     import app.tastytrade.session as ts
     from app.marketdata import facade
-    from app.strategies.xsp_iron_fly import feed as feed_mod
-    from app.strategies.xsp_iron_fly.feed import TastytradeFeed
+    from app.strategies.iron_fly import feed as feed_mod
+    from app.strategies.iron_fly.feed import TastytradeFeed
 
     async def hang(*a, **k):
         await asyncio.sleep(3600)
@@ -204,8 +204,8 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
 
     from app.db.base import init_db, session_scope
     from app.db.models import XspFlySession
-    from app.strategies.xsp_iron_fly import XspIronFlyStrategy, store
-    from app.strategies.xsp_iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly import XspIronFlyStrategy, store
+    from app.strategies.iron_fly.params import IronFlyParams
     from sqlalchemy import delete
 
     async def go():

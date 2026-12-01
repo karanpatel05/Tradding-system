@@ -21,7 +21,7 @@ async def local_open_positions() -> dict[str, int]:
     exactly as the ledger drops them (a cash-settled leg has no closing order; its
     TradeRecord closes when the strategy books the settlement)."""
     from app.broker.ledger import option_expired
-    from app.strategies.xsp_iron_fly import store as xsp_store
+    from app.strategies.iron_fly import store as xsp_store
     fly_keys = ("xsp_iron_fly", "spy_iron_fly")
     out: dict[str, int] = {}
     async with session_scope() as s:
@@ -48,9 +48,9 @@ async def local_open_positions() -> dict[str, int]:
 async def run_recovery() -> bool:
     # Paper broker expiration activities can arrive while the service is offline.
     # Record only confirmed outcomes before comparing the overnight holdings.
-    from app.strategies.xsp_iron_fly.spy_settlement import reconcile_pending_spy_expiries
+    from app.strategies.iron_fly.spy_settlement import reconcile_pending_spy_expiries
     await reconcile_pending_spy_expiries()
-    from app.strategies.xsp_iron_fly.store import spy_settlement_versions
+    from app.strategies.iron_fly.store import spy_settlement_versions
     for _ in range(3):
         before = await spy_settlement_versions()
         try:

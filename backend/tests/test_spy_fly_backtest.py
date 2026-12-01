@@ -12,7 +12,7 @@ import pytest
 from app.backtest.spy_iron_fly import (ET, PrintSeries, ReplayClock, SpyPrintFeed, aggregate,
                                      body_at, option_symbols, session_row)
 from app.services import backtest_reports
-from app.strategies.xsp_iron_fly.params import IronFlyParams
+from app.strategies.iron_fly.params import IronFlyParams
 
 DAY = date(2026, 11, 17)
 ENTRY = datetime.combine(DAY, time(9, 45), ET)

@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 from math import isclose
 from zoneinfo import ZoneInfo
 
-from app.strategies.xsp_iron_fly import store
-from app.strategies.xsp_iron_fly.logic import option_premium_cash
+from app.strategies.iron_fly import store
+from app.strategies.iron_fly.logic import option_premium_cash
 
 logger = logging.getLogger("trading.spy_expiry")
 ET = ZoneInfo("America/New_York")
@@ -149,7 +149,7 @@ async def reconcile_delivered_shares(session: dict) -> dict:
 
 
 async def reconcile_session_expiry(session: dict) -> dict:
-    from app.strategies.xsp_iron_fly.expiry_evidence import reconcile_spy_expiry
+    from app.strategies.iron_fly.expiry_evidence import reconcile_spy_expiry
 
     before = session["status"]
     recovering_entry = (before == "entering" and uses_broker_expiry(session)

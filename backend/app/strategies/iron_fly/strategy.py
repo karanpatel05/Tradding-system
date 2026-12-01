@@ -4,8 +4,8 @@ the strategy's own equity (starting equity + realized P&L) and alerts."""
 from __future__ import annotations
 
 from app.strategies.base import BaseStrategy, Candidate
-from app.strategies.xsp_iron_fly.executor import LiveExecutorUnavailable
-from app.strategies.xsp_iron_fly.params import IronFlyParams
+from app.strategies.iron_fly.executor import LiveExecutorUnavailable
+from app.strategies.iron_fly.params import IronFlyParams
 
 
 class XspIronFlyStrategy(BaseStrategy):
@@ -69,18 +69,18 @@ class XspIronFlyStrategy(BaseStrategy):
     # the Strategies screen, not a count of ledger rows.
     async def research_record(self) -> dict | None:
         from app.services.strategy_summary import session_record
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         return session_record(await store.recent_sessions(self.key, 1000))
 
     async def session_rows(self) -> list[dict] | None:
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         return await store.recent_sessions(self.key, 5000)
 
     async def session_pnl_today(self, today) -> float | None:
         """Today's session realized_pnl (exact: includes unwind P&L and fees that no
         TradeRecord carries). While the fly is still open it is not set yet, and the
         router falls back to the legs already closed today."""
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         sess = await store.get_session(self.key, today)
         if sess and sess.get("realized_pnl") is not None:
             return round(sess["realized_pnl"], 2)
@@ -92,7 +92,7 @@ class XspIronFlyStrategy(BaseStrategy):
         if errs:
             return f"Invalid {p.ticker} fly settings: {'; '.join(errs)}."
         if p.mode == "alpaca_paper":
-            from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaPort
+            from app.strategies.iron_fly.alpaca_executor import AlpacaPort
             why = AlpacaPort(self.key).routing_block()
             return (f"{p.ticker} trades on Alpaca paper and can't place orders: {why}."
                     if why else None)
@@ -111,14 +111,14 @@ class XspIronFlyStrategy(BaseStrategy):
 
     def build_runner(self):
         from app.services.alerts import send_alert
-        from app.strategies.xsp_iron_fly.feed import TastytradeFeed
-        from app.strategies.xsp_iron_fly.runner import IronFlyRunner, RealClock
+        from app.strategies.iron_fly.feed import TastytradeFeed
+        from app.strategies.iron_fly.runner import IronFlyRunner, RealClock
 
         p = self.params
         feed = TastytradeFeed()
         clock = RealClock()
         if p.mode == "alpaca_paper":
-            from app.strategies.xsp_iron_fly.alpaca_executor import (AlpacaFlyExecutor,
+            from app.strategies.iron_fly.alpaca_executor import (AlpacaFlyExecutor,
                                                                      AlpacaPort)
             executor = AlpacaFlyExecutor(AlpacaPort(self.key), feed, clock)
         else:
@@ -158,11 +158,11 @@ class XspIronFlyStrategy(BaseStrategy):
     async def _equity(self) -> float:
         """Sizing equity: starting equity + every finished session's realized P&L
         (net of fees). Sessions with an unknown result (kill switch) count as 0."""
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         return self.params.starting_equity + await store.realized_total(self.key)
 
     async def status_view(self) -> dict:
-        from app.strategies.xsp_iron_fly import store
+        from app.strategies.iron_fly import store
         recent = await store.recent_sessions(self.key, 10)
 
         def live_ids(s: dict) -> list[int]:

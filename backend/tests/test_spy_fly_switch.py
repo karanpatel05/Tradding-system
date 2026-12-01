@@ -13,7 +13,7 @@ from app.db.models import StrategyState
 from app.engine.manager import engine_manager
 from app.main import app, _resume_active_workers
 from app.strategies.registry import get_strategy, seed_strategy_state
-from app.strategies.xsp_iron_fly import store
+from app.strategies.iron_fly import store
 
 
 @pytest.fixture

@@ -134,7 +134,7 @@ def test_session_record_uses_session_status_not_ledger_rows():
 
 def test_xsp_record_and_pnl_come_from_its_session_store(client, monkeypatch):
     from app.routers import strategies as r
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
 
     today = ss.today_et()
 
@@ -160,7 +160,7 @@ def test_xsp_record_and_pnl_come_from_its_session_store(client, monkeypatch):
 
 def test_xsp_unfinished_session_falls_back_to_closed_legs(client, monkeypatch):
     from app.routers import strategies as r
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
 
     async def get_session(key, d):
         return {"session_date": d, "status": "open", "realized_pnl": None}
@@ -194,7 +194,7 @@ def test_unwind_loss_day_counts_with_session_pnl():
 
 def test_xsp_session_pnl_includes_unwind_loss_with_no_trade_rows(client, monkeypatch):
     from app.routers import strategies as r
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
 
     async def get_session(key, d):
         return {"session_date": d, "status": "skipped", "realized_pnl": -12.4}
@@ -212,7 +212,7 @@ def test_one_strategy_summary_error_does_not_blank_the_list(client, monkeypatch,
     """If a strategy's own store fails, the list still loads (so activate/stop stay
     reachable) and that strategy's session_pnl is None; /record falls back too."""
     from app.routers import strategies as r
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
 
     async def boom(*a, **k):
         raise RuntimeError("session store down")
