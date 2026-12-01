@@ -155,3 +155,85 @@ async def test_helper_respects_the_paper_lock(routing, monkeypatch):
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
     out = await orders.submit_delivered_spy_exit(100)
     assert not out["transmitted"] and routing["intents"] == []
+
+
+@pytest.mark.asyncio
+async def test_refusal_is_alerted_once_not_every_pass(world, monkeypatch):
+    async def refused(shares, *, reason=""):
+        world["sent"].append(shares)
+        return {"transmitted": False, "detail": "blocked: order routing is off"}
+    monkeypatch.setattr(orders, "submit_delivered_spy_exit", refused)
+    for _ in range(3):
+        assert (await spy_settlement.dispose_delivered_shares())["action"] == "refused"
+    assert len(world["alerts"]) == 1
+
+
+# --- round trip against the real delivered-lot reconciliation ----------------------
+from tests.test_spy_expiry_ledger import broker, session  # noqa: E402,F401  (fixtures)
+
+
+@pytest.mark.asyncio
+async def test_round_trip_sells_once_then_books_the_real_fill(broker):
+    from app.db import base
+    from app.db.models import TradeRecord
+    lot_id = await session("shares_open", "confirmed", shares=100)
+    broker["shares"] = 100
+    first = await spy_settlement.dispose_delivered_shares()
+    assert first["action"] == "submitted" and len(broker["writes"]) == 1
+    sale = broker["writes"][0]
+    assert (sale["symbol"], sale["side"], sale["qty"], sale["type"]) == ("SPY", "sell", "100",
+                                                                         "market")
+    assert sale["client_order_id"].startswith("tsys-spy_iron_fly-SPY-")
+    # Re-checks (5-minute passes, restarts) find the lot closed: no second order.
+    for _ in range(2):
+        assert (await spy_settlement.dispose_delivered_shares())["action"] == "none"
+    assert len(broker["writes"]) == 1
+    async with base.session_scope() as db:
+        lot = await db.get(TradeRecord, lot_id)
+        assert (lot.status, lot.exit_price) == ("closed", 751.25)
+
+
+@pytest.mark.asyncio
+async def test_round_trip_resting_exit_is_working_and_never_doubled(broker, monkeypatch):
+    from app.broker import alpaca_client as ac
+    from app.broker import ledger as ledger_mod
+    await session("shares_open", "confirmed", shares=100)
+    broker["shares"] = 100
+    real = ac.request
+
+    async def resting(method, path, *, json=None, params=None, **kw):
+        if method == "POST" and path == "/v2/orders":
+            broker["writes"].append(json)
+            row = {**json, "id": "rest-1", "status": "accepted", "filled_qty": "0"}
+            broker["orders"].append(row)
+            return row
+        return await real(method, path, json=json, params=params, **kw)
+    monkeypatch.setattr(ac, "request", resting)
+    monkeypatch.setattr(ledger_mod, "request", resting)
+    assert (await spy_settlement.dispose_delivered_shares())["action"] == "submitted"
+    for _ in range(3):
+        assert (await spy_settlement.dispose_delivered_shares())["action"] == "working"
+    assert len(broker["writes"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_round_trip_definite_rejection_is_retried_later(broker, monkeypatch):
+    from app.broker import alpaca_client as ac
+    from app.broker import ledger as ledger_mod
+    from app.broker.alpaca_client import AlpacaError
+    await session("shares_open", "confirmed", shares=100)
+    broker["shares"] = 100
+    real = ac.request
+    attempts = {"n": 0}
+
+    async def reject_first(method, path, *, json=None, params=None, **kw):
+        if method == "POST" and path == "/v2/orders" and attempts["n"] == 0:
+            attempts["n"] += 1
+            raise AlpacaError(422, "insufficient qty")
+        return await real(method, path, json=json, params=params, **kw)
+    monkeypatch.setattr(ac, "request", reject_first)
+    monkeypatch.setattr(ledger_mod, "request", reject_first)
+    assert (await spy_settlement.dispose_delivered_shares())["action"] == "refused"
+    # The rejected intent no longer blocks the lot: the next pass sends again.
+    assert (await spy_settlement.dispose_delivered_shares())["action"] == "submitted"
+    assert len(broker["writes"]) == 1

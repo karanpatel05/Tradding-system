@@ -86,7 +86,12 @@ async def dispose_delivered_shares() -> dict:
     msg = (f"Delivered SPY shares: market {'sell' if shares > 0 else 'buy'} x{abs(shares)} "
            + ("sent" if out.get("transmitted") else f"NOT sent ({out.get('detail')})"))
     logger.warning(msg)
-    await send_alert("spy_delivery", msg, {"order_id": out.get("order_id"), "shares": shares})
+    if out.get("transmitted"):
+        _last_issue.pop("refusal", None)
+        await send_alert("spy_delivery", msg, {"order_id": out.get("order_id"), "shares": shares})
+    elif _last_issue.get("refusal") != out.get("detail"):   # alert once per new refusal
+        _last_issue["refusal"] = out.get("detail")
+        await send_alert("spy_delivery", msg, {"shares": shares})
     return {"action": "submitted" if out.get("transmitted") else "refused",
             "detail": out.get("detail"), "order_id": out.get("order_id")}
 

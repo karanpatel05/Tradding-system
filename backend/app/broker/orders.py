@@ -215,6 +215,12 @@ async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
     side = "sell" if shares > 0 else "buy"
     ref = await record_intent("spy_iron_fly", "SPY", "exit_long" if shares > 0 else "exit_short", q)
     out = await _transmit(_market_body("SPY", q, side), ref, f"DELIVERED SPY {side.upper()}")
+    if not out.get("transmitted") and not out.get("unknown_state"):
+        # A definite refusal (4xx / paper lock): mark the intent so the delivered-lot
+        # check doesn't wait forever on it, and a later pass can try again. An unknown
+        # state stays "submitting": the order may exist, so nothing is resent.
+        from app.engine.order_store import set_status
+        await set_status(ref, "rejected")
     out.setdefault("detail", f"market {side} SPY x{q}")
     logger.warning("[ALPACA PAPER] delivered SPY shares: market %s x%d (%s) -> %s",
                    side, q, reason, out.get("order_id") or out.get("detail"))
