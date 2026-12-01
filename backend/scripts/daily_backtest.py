@@ -1,19 +1,18 @@
 """Exchange dates and atomic CSV publication for trading-system backtests."""
 
+import argparse
 import csv
 from decimal import Decimal
 from datetime import date, datetime, time, timedelta
 import os
 from pathlib import Path
 import tempfile
+from time import sleep
 
 import httpx
 
+from app.broker import alpaca_client
 from app.strategies.xsp_iron_fly.calendar import ET
-
-
-def previous_date(now: datetime) -> date:
-    return now.astimezone(ET).date() - timedelta(days=1)
 
 
 def exchange_sessions(client: httpx.Client, start: date, end: date) -> list[dict]:
@@ -31,6 +30,43 @@ def exchange_sessions(client: httpx.Client, start: date, end: date) -> list[dict
             raise ValueError("Unexpected session in the Alpaca trading calendar")
         previous = day
     return sessions
+
+
+def refresh_after_close(refresh, calendar_client, data_client, *, scheduled: bool) -> None:
+    while True:
+        now = datetime.now(ET)
+        day = now.date()
+        sessions = exchange_sessions(calendar_client, day, day)
+        if not sessions:
+            refresh(day, calendar_client, data_client)  # catch up through the last session
+            return
+        close = datetime.combine(day, time.fromisoformat(sessions[0]["close"]), ET)
+        due = close + timedelta(hours=1)
+        if now >= due:
+            complete = refresh(day, calendar_client, data_client)
+            if scheduled and not complete:
+                # The installed job retries unsuccessful runs if bars are delayed.
+                raise RuntimeError(f"The {day} backtest is pending a complete session result.")
+            return
+
+        refresh(day - timedelta(days=1), calendar_client, data_client)
+        if not scheduled:
+            return
+        print(f"Waiting to publish the {day} session at {due:%H:%M %Z}.", flush=True)
+        # Recheck wall time after sleep/wake, including a wake on a later trading day.
+        while (remaining := (due - datetime.now(ET)).total_seconds()) > 0:
+            sleep(min(remaining, 60))
+
+
+def run_daily_refresh(refresh) -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--scheduled", action="store_true",
+                        help="Catch up, then wait for today's close plus one hour.")
+    args = parser.parse_args()
+    headers = alpaca_client.headers()
+    with httpx.Client(base_url=alpaca_client.base_url(), headers=headers, timeout=30) as calendar_client, \
+         httpx.Client(base_url="https://data.alpaca.markets", headers=headers, timeout=45) as data_client:
+        refresh_after_close(refresh, calendar_client, data_client, scheduled=args.scheduled)
 
 
 def load_rows(path: Path, report) -> dict[date, dict]:

@@ -209,10 +209,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   $1,000 and adds each trade's net P&L. The CSV identifies modeled
   intrinsic exits, rule skips, missing entry data and unresolved exits.
 - The trading system writes `backend/data_cache/qqq_credit_spread/daily_alpaca_zero_spread.csv`
-  through the previous New York trading day. From `backend/`, run
+  through the latest session whose exchange close was at least one hour ago. From `backend/`, run
   `../.venv/bin/python -m scripts.refresh_qqq_backtest` to update it. On the installed
   Mac, `python3 scripts/install_spy_backtest_refresh.py --strategy qqq` schedules a
-  daily 06:15 local refresh and catches up at login or wake.
+  refresh one hour after each exchange close, including early closes, with catch-up at login or wake.
 
 **SPY 0DTE Iron Fly** (`spy_iron_fly`) trades standard, physically delivered SPY ETF
 options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and option quotes.
@@ -239,11 +239,11 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   and net P&L. YTD P&L, returns, drawdowns and the equity curve use net results.
   The full histories use Alpaca's November 17, 2026 standard retail ETF option schedule, with
   fee types rounded separately per strategy per session. [Alpaca brokerage fee schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf)
-  The trading system fetches historical Alpaca bars through the previous New York trading day
+  The trading system fetches historical Alpaca bars one hour after each session closes
   and publishes `backend/data_cache/spy_iron_fly/daily_alpaca_zero_spread.csv`. To refresh manually,
   run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.
   For the installed macOS service, `python3 scripts/install_spy_backtest_refresh.py` schedules
-  the refresh at 06:15 local time every day and catches up at login or after sleep.
+  the refresh using Alpaca's exchange calendar and catches up at login or after sleep.
 - From `backend/`, run
   `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
   to download historical SPY market data, then use `run` with the same dates to replay it.

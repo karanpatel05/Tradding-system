@@ -22,11 +22,11 @@ def job_config(library, strategy="spy"):
         raise SystemExit(f"Install the release containing scripts.{module} in {backend} first.")
     return {
         "Label": label,
-        "ProgramArguments": [str(python), "-u", "-m", f"scripts.{module}"],
+        "ProgramArguments": [str(python), "-u", "-m", f"scripts.{module}", "--scheduled"],
         "WorkingDirectory": str(backend),
         "EnvironmentVariables": {"HISTORY_CACHE_DIR": str(repo / "backend/data_cache")},
         "RunAtLoad": True,
-        "StartCalendarInterval": {"Hour": 6, "Minute": 15},  # Mac's local timezone
+        "StartCalendarInterval": {"Hour": 6, "Minute": 15},  # arm the exchange-close timer each morning
         "KeepAlive": {"SuccessfulExit": False},
         "ThrottleInterval": 1800,
         "StandardOutPath": str(library / f"Logs/{label}.log"),
@@ -85,7 +85,7 @@ def main():
                 if loaded:
                     bootstrap(domain, path)
             raise
-    print(f"{label} is installed. Refresh runs daily at 06:15 local time and catches up at login or wake.")
+    print(f"{label} is installed. Results publish one hour after each exchange close, with catch-up at login or wake.")
     print(f"Refresh output goes to {config['StandardOutPath']}")
 
 
