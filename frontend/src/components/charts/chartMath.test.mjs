@@ -1,5 +1,5 @@
 // Plain-node test (no runner configured). Run: node frontend/src/components/charts/chartMath.test.mjs
-import { aggregate, applyTradeTicks, axisFontSize, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues, zoomChartView } from "./chartMath.js";
+import { defaultViewLength, priceTicks, resizeViewLength, aggregate, applyTradeTicks, axisFontSize, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues, zoomChartView } from "./chartMath.js";
 import { applyStudy, studyValues } from "./chartData.js";
 
 const eq = (a, b, msg) => {
@@ -229,3 +229,28 @@ console.log("wheelBars ok");
 console.log("viewWindow ok");
 eq(chartWindow(scrollBars, { length: 10, endTime: null, futureSlots: 3 }).offset, -3,
   "future spacing stays in place while new trades arrive");
+
+// Expanding a chart shows more of it instead of stretching the same candles: the view keeps a
+// constant candle width (about 10 px), and the price axis adds round-number labels as it grows.
+{
+  eq(defaultViewLength(798), 80, "a normal-size chart opens with the usual 80 candles");
+  eq(defaultViewLength(1560), 156, "a wide chart opens with more candles at the same width");
+  eq(defaultViewLength(40), 10, "never fewer than 10 candles");
+  eq(defaultViewLength(9000), 400, "never more than 400 candles");
+  const wide = resizeViewLength(80, 798, 1560);
+  eq(wide, 156, "expanding keeps candle width and shows more candles");
+  eq(resizeViewLength(wide, 1560, 798), 80, "collapsing restores the previous candle count");
+  eq(resizeViewLength(120, 800, 800), 120, "no width change keeps a zoomed view as it is");
+  eq(resizeViewLength(80, 0, 800), 80, "an unknown previous width changes nothing");
+
+  const small = priceTicks(605.6, 663.92, 380, 40);
+  const big = priceTicks(605.6, 663.92, 760, 40);
+  eq(big.length > small.length, true, "a taller price axis gets more labels");
+  eq(small.every(p => Math.abs(p / 5 - Math.round(p / 5)) < 1e-9 || Math.abs(p / 10 - Math.round(p / 10)) < 1e-9), true, "labels sit on round prices");
+  eq(small.every(p => p >= 605.6 && p <= 663.92), true, "labels stay inside the visible range");
+  const gap = (big[1] - big[0]) * 760 / (663.92 - 605.6);
+  eq(gap >= 40, true, "labels keep at least the minimum gap");
+  eq(JSON.stringify(priceTicks(0.95, 1.05, 400, 60)), JSON.stringify([0.96, 0.98, 1, 1.02, 1.04]), "sub-dollar ranges get fine round steps");
+  eq(priceTicks(100, 100, 400, 40).length, 0, "a flat range has nothing to label");
+}
+console.log("axis density ok");

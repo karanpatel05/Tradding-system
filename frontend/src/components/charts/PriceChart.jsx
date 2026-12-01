@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Drawings from "./Drawings.jsx";
-import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, heikinAshi, makeScale, rsi, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
+import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, makeScale, priceTicks, resizeViewLength, rsi, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
 import { PRICE_STUDIES, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
@@ -57,10 +57,18 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   }
   const plot = useRef(null);
   const [size,setSize] = useState({width:580,height:240,fullscreen:false});
+  const sizedWidth = useRef(0);   // chart width the current candle count was sized for
   useEffect(()=>{
     function measure() {
       const {width,height} = plot.current.getBoundingClientRect();
-      if(width && height) setSize({width,height,fullscreen:Boolean(document.fullscreenElement)});
+      if(!width || !height) return;
+      setSize({width,height,fullscreen:Boolean(document.fullscreenElement)});
+      // Candle width stays constant: the first measure sizes the view to the chart, and any
+      // later width change (expand, collapse, window resize) scales the candle count with it.
+      const prev = sizedWidth.current;
+      if (Math.abs(width - prev) < 1) return;
+      sizedWidth.current = width;
+      saveView(old => ({...old, length: prev ? resizeViewLength(old.length, prev, width) : defaultViewLength(width)}));
     }
     const observer = new ResizeObserver(measure);
     observer.observe(plot.current);
@@ -95,7 +103,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const [cursorY,setCursorY] = useState(0);
   const [cursorX,setCursorX] = useState(0);
   const [nearBottom,setNearBottom] = useState(false);
-  function resetView() { setView({length:Math.min(80,total),offset:0,scale:1}); setPriceShift(0); setHover(null); }
+  function resetView() { setView({length:defaultViewLength(sizedWidth.current || 800),offset:0,scale:1}); setPriceShift(0); setHover(null); }
   useEffect(() => { if (resetToken) resetView(); }, [resetToken]); // eslint-disable-line react-hooks/exhaustive-deps
   function zoom(factor, anchor, from) {
     setView(current => zoomChartView(total, from ?? current, factor, anchor));
@@ -147,6 +155,16 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const low = Math.max(1e-6, center-halfRange), high = center+halfRange;
   const sc = makeScale({low, high, top:priceTop, height:priceHeight, mode:S.scale, base:visible[0]?.close});
   const y = sc.y;
+  // Round-number price labels, as many as fit: a taller chart shows more of them. Percent mode
+  // puts the round numbers on the percent change instead of the price.
+  const priceLabels = (() => {
+    const gap = axisPx(30), base = visible[0]?.close;   // ~30 px between labels at the base font
+    if (sc.mode === "percent" && base) {
+      const pct = p => (p / base - 1) * 100;
+      return priceTicks(pct(low), pct(high), priceHeight, gap).map(v => base * (1 + v / 100));
+    }
+    return priceTicks(low, high, priceHeight, gap);
+  })();
   const step = axisX/length;   // one slot per candle at this zoom; slots past the newest stay blank
   const x = i => (i+0.5)*step;
   const maxVolume = Math.max(1,...visible.map(b=>b.volume));
@@ -294,7 +312,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
         <clipPath id={"cx-prices-"+paneId}><rect width={axisX} height={priceTop+priceHeight}/></clipPath>
       </defs>
       {S.grid && ticks.map(i=><path key={i} d={`M${x(i)} 0V${plotBottom}`} stroke={C.grid}/>)}
-      {[0,1,2,3,4,5].map(i=>{const py=priceTop+priceHeight*i/5, price=sc.invert(py);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}<text className="cx-axis-label" x={priceLabelX} y={py+labelOffset}>{sc.label(price)}</text></g>})}
+      {priceLabels.map((price,i)=>{const py=y(price);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}<text className="cx-axis-label" x={priceLabelX} y={py+labelOffset}>{sc.label(price)}</text></g>})}
       {S.sessionBreaks && interval!=="1D" && visible.map((b,i)=>i>0 && b.session!==visible[i-1].session && <path key={"sb"+b.time} d={`M${x(i)-step/2} 0V${plotBottom}`} stroke="#2a3340" strokeDasharray="2 4"/>)}
       <path d={`M${axisX} 0V${plotBottom}M0 ${plotBottom}H${size.width}`} stroke="#1c232d"/>
       {volume && visible.map((b,i)=><rect key={"v"+b.time} x={x(i)-step*.32} y={volBase-volMax*b.volume/maxVolume} width={step*.64} height={volMax*b.volume/maxVolume} fill={b.close>=b.open?up:down} opacity=".22"/>)}

@@ -341,3 +341,32 @@ export function viewWindow(total, length, offset) {
   const start = Math.max(0, total - clamped - length);
   return { start, end: Math.min(total, total - clamped), offset: clamped, minOffset };
 }
+
+// Candle count for a chart width, at a constant ~10 px per candle (80 candles at a normal 800 px
+// chart). Used for the opening view so a larger chart shows more history, not wider candles.
+const SLOT_PX = 10, MIN_SLOTS = 10, MAX_SLOTS = 400;
+export function defaultViewLength(plotWidth) {
+  return Math.max(MIN_SLOTS, Math.min(MAX_SLOTS, Math.round(plotWidth / SLOT_PX)));
+}
+
+// When the chart's width changes (expand, collapse, window resize), scale the candle count with
+// it so candle width stays the same: expanding reveals more candles, collapsing restores them.
+export function resizeViewLength(length, fromWidth, toWidth) {
+  if (!(fromWidth > 0) || !(toWidth > 0) || fromWidth === toWidth) return length;
+  return Math.max(MIN_SLOTS, Math.min(MAX_SLOTS, Math.round(length * toWidth / fromWidth)));
+}
+
+// Round-number price labels for an axis `heightPx` tall showing [low, high]: the smallest step
+// of 1, 2, 2.5 or 5 × 10^n that keeps labels at least `minGapPx` apart, so a taller axis gets
+// more (and finer) labels. Returns the multiples of that step inside the range, ascending.
+export function priceTicks(low, high, heightPx, minGapPx) {
+  const span = high - low;
+  if (!(span > 0) || !(heightPx > 0)) return [];
+  const raw = span * minGapPx / heightPx;               // smallest price step that fits the gap
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * pow).find(s => s >= raw - 1e-12);
+  const decimals = Math.max(0, -Math.floor(Math.log10(step)) + (step / pow % 1 ? 1 : 0));
+  const out = [];
+  for (let k = Math.ceil(low / step - 1e-9); k * step <= high + 1e-9; k++) out.push(+(k * step).toFixed(decimals + 2));
+  return out;
+}
