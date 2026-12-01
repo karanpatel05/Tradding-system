@@ -90,7 +90,10 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
   const [reloads, setReloads] = useState(0);
   const ready = strategies.filter((s) => s.ready && !s.archived);
   const tracked = ready.filter((s) => !s.external_runner);
-  const live = useLiveStrategyPositions(!detail && tracked.length > 0, reloads);
+  const showLive = detail ? tracked.some((s) => s.key === detail.key) : tracked.length > 0;
+  const live = useLiveStrategyPositions(showLive, reloads);
+  const holdings = live.snapshot?.strategies?.[detail?.key || selectedKey];
+  const positionSymbols = holdings?.positions?.map((leg) => leg.symbol).join(",");
 
   const load = () => {
     setLoading(true);
@@ -121,11 +124,17 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
     let alive = true;
     setRecord(null);
     setRecordError(null);
-    setSelDetail(null);
     api
       .strategyRecord(selectedKey)
       .then((r) => alive && setRecord(r))
       .catch((e) => alive && setRecordError(e.status === 404 ? "this server does not provide it yet" : e.message));
+    return () => {
+      alive = false;
+    };
+  }, [selectedKey, reloads]);
+  useEffect(() => {
+    if (!selectedKey || detail) return;
+    let alive = true;
     api
       .strategy(selectedKey)
       .then((d) => alive && setSelDetail(d))
@@ -133,7 +142,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
     return () => {
       alive = false;
     };
-  }, [selectedKey, reloads]);
+  }, [selectedKey, detail, reloads, positionSymbols]);
 
   function openStrategy(key, view) {
     setSelectedKey(key);
@@ -145,6 +154,8 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
       <StrategyDetail
         key={detail.key}
         keyName={detail.key}
+        positionSymbols={positionSymbols}
+        awaitingSettlement={holdings && Boolean(holdings.expiry_unconfirmed || holdings.expiry?.status === "expiry_pending")}
         initialView={detail.view}
         summary={strategies.find((s) => s.key === detail.key) || null}
         onBack={() => {

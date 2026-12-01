@@ -1,6 +1,6 @@
 """Live Strategies page snapshots, using real session stores and stubbed market data."""
 import asyncio
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from time import time as unix_time
 
 import pytest
@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.db import base
-from app.services.strategy_summary import ET, today_et
+from app.services import strategy_positions
+from app.services.strategy_summary import ET
 from app.strategies.qqq_credit_spread import store as spread_store
 from app.strategies.xsp_iron_fly import store as fly_store
 
@@ -17,12 +18,15 @@ from app.strategies.xsp_iron_fly import store as fly_store
 QQQ = "qqq_credit_spread"
 SPY = "spy_iron_fly"
 URL = "/api/strategies/live-positions"
+SESSION_DATE = date(2026, 11, 30)
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from app.main import app
 
+    monkeypatch.setattr(strategy_positions, "positions_as_of",
+                        lambda: datetime.combine(SESSION_DATE, time(15, 45), ET))
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/positions.db", poolclass=NullPool)
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
@@ -90,7 +94,7 @@ async def open_strategies(today):
 def test_live_legs_and_pnl_follow_partial_fills_and_new_quotes(client, monkeypatch):
     from app.marketdata import facade
 
-    today = today_et()
+    today = SESSION_DATE
     marks = asyncio.run(open_strategies(today))
     received = {symbol: unix_time() for symbol in marks}
 
@@ -184,7 +188,7 @@ def test_flat_strategies_show_zero_open_pnl(client):
 
 
 def test_working_entry_and_skipped_session(client):
-    today = today_et()
+    today = SESSION_DATE
     asyncio.run(spread_store.create_session(QQQ, today, status="entering"))
     asyncio.run(fly_store.create_session(SPY, today, status="skipped"))
     snapshots = client.get(URL).json()["strategies"]
@@ -195,14 +199,12 @@ def test_working_entry_and_skipped_session(client):
 
 
 def test_position_source_failure_keeps_the_other_strategy_visible(client, monkeypatch):
-    from app.services import strategy_positions
-
     read_positions = strategy_positions.live_positions
 
-    async def fail_one_strategy(strat, today):
+    async def fail_one_strategy(strat, as_of):
         if strat.key == SPY:
             raise RuntimeError("Fly position store unavailable")
-        return await read_positions(strat, today)
+        return await read_positions(strat, as_of)
 
     monkeypatch.setattr(strategy_positions, "live_positions", fail_one_strategy)
     response = client.get(URL)
@@ -214,7 +216,7 @@ def test_position_source_failure_keeps_the_other_strategy_visible(client, monkey
 
 @pytest.mark.parametrize("priced", [True, False], ids=["filled", "unpriced"])
 def test_completed_spread_after_partial_close(client, priced):
-    today = today_et()
+    today = SESSION_DATE
     closed = datetime.combine(today, time(20), timezone.utc)
 
     async def close_spread():
@@ -253,7 +255,7 @@ def test_completed_spread_after_partial_close(client, priced):
 def test_only_closes_in_new_york_session_are_visible(client):
     from app.db.models import TradeRecord
 
-    today = today_et()
+    today = SESSION_DATE
     midnight = datetime.combine(today, time.min, ET)
     tomorrow = midnight + timedelta(days=1)
 
@@ -275,7 +277,7 @@ def test_only_closes_in_new_york_session_are_visible(client):
 
 
 def test_skipped_fly_can_realize_an_unwind_loss(client):
-    today = today_et()
+    today = SESSION_DATE
     symbol = f".SPY{today:%y%m%d}C670"
     occ = f"SPY{today:%y%m%d}C00670000"
     bought = datetime.combine(today, time(15), timezone.utc)
@@ -304,9 +306,11 @@ def test_expiry_outcomes_and_delivered_stock_on_home(client, monkeypatch, assign
     from app.marketdata import facade
     from app.strategies.xsp_iron_fly import expiry_evidence, spy_settlement
 
-    today = today_et()
+    today = SESSION_DATE
     marks = asyncio.run(open_strategies(today))
     marks["SPY"] = 662.00
+    monkeypatch.setattr(strategy_positions, "positions_as_of",
+                        lambda: datetime.combine(today, time(18), ET))
 
     class Streamer:
         async def quote(self, symbol, timeout):
@@ -371,12 +375,11 @@ def test_expiry_outcomes_and_delivered_stock_on_home(client, monkeypatch, assign
 
 @pytest.mark.parametrize("proof_status", ["pending", "ambiguous"])
 def test_expiration_waiting_for_broker_proof_on_home(client, monkeypatch, proof_status):
-    from app.services import strategy_positions
-
     async def no_quotes(symbols):
+        assert list(symbols) == []
         return {}
     monkeypatch.setattr(strategy_positions, "_marks", no_quotes)
-    today = today_et()
+    today = SESSION_DATE
     asyncio.run(open_strategies(today))
 
     async def pending():
@@ -385,20 +388,84 @@ def test_expiration_waiting_for_broker_proof_on_home(client, monkeypatch, proof_
         await fly_store.save(fly)
 
     asyncio.run(pending())
+    before = asyncio.run(fly_store.get_session(SPY, today))
+    monkeypatch.setattr(strategy_positions, "positions_as_of",
+                        lambda: datetime.combine(today, time(18), ET))
     fly = client.get(URL).json()["strategies"][SPY]
-    assert len(fly["positions"]) == 4
+    assert fly["positions"] == []
     assert fly["expiry"] == {"status": "expiry_pending", "date": str(today), "shares": None,
                              "review_required": proof_status == "ambiguous"}
-    assert fly["realized_pnl"] is None and fly["unrealized_pnl"] is None
+    assert fly["realized_pnl"] is None and fly["unrealized_pnl"] == 0
     assert [row["realized_pnl"] for row in fly["closed_positions"]] == [-52]
+    assert asyncio.run(fly_store.get_session(SPY, today)) == before
+
+
+@pytest.mark.parametrize("today,close_hour", [(date(2026, 7, 13), 16), (date(2026, 11, 27), 13)],
+                         ids=["regular-close", "early-close"])
+def test_only_options_past_their_session_close_leave_open_positions(client, monkeypatch, today, close_hour):
+    from sqlalchemy import select
+
+    from app.db.models import TradeRecord
+
+    close = datetime.combine(today, time(close_hour), ET)
+    as_of = close - timedelta(seconds=1)
+    monkeypatch.setattr(strategy_positions, "positions_as_of", lambda: as_of)
+    quoted = set()
+
+    async def marks(symbols):
+        prices = {symbol: 2.0 for symbol in symbols}
+        quoted.update(prices)
+        return prices
+
+    monkeypatch.setattr(strategy_positions, "_marks", marks)
+    asyncio.run(open_strategies(today))
+    previous = today - timedelta(days=7)
+    following = today + timedelta(days=7)
+    old = f".SPY{previous:%y%m%d}P620"
+    future = f"QQQ{following:%y%m%d}P00640000"
+
+    async def add_holdings():
+        async with base.session_scope() as db:
+            for key, symbol in ((SPY, old), (SPY, "SPY"), (QQQ, future.replace("QQQ", "QQQ   "))):
+                db.add(TradeRecord(strategy_key=key, symbol=symbol, side="buy", quantity=1,
+                                   status="open", entry_price=1.0))
+
+    async def ledger():
+        async with base.session_scope() as db:
+            return (await db.execute(select(
+                TradeRecord.id, TradeRecord.status, TradeRecord.quantity, TradeRecord.exit_price,
+                TradeRecord.exit_time, TradeRecord.pnl).order_by(TradeRecord.id))).all()
+
+    asyncio.run(add_holdings())
+    records = asyncio.run(ledger())
+    before = client.get(URL).json()["strategies"]
+    expiring_spy = {f"SPY{today:%y%m%d}{suffix}" for suffix in (
+        "C00660000", "P00660000", "C00670000", "P00650000")}
+    expiring_qqq = {f"QQQ{today:%y%m%d}{suffix}" for suffix in ("P00640000", "P00639000")}
+    assert {p["symbol"] for p in before[SPY]["positions"]} == expiring_spy | {"SPY"}
+    assert {p["symbol"] for p in before[QQQ]["positions"]} == expiring_qqq | {future}
+    assert quoted == expiring_spy | expiring_qqq | {"SPY", future}
+    assert not before[QQQ].get("expiry_unconfirmed")
+
+    quoted.clear()
+    as_of = close
+    after = client.get(URL).json()["strategies"]
+    assert [p["symbol"] for p in after[SPY]["positions"]] == ["SPY"]
+    assert [p["symbol"] for p in after[QQQ]["positions"]] == [future]
+    assert quoted == {"SPY", future}
+    assert after[SPY]["unrealized_pnl"] == 1
+    assert after[QQQ]["unrealized_pnl"] == 100
+    for key in (SPY, QQQ):
+        assert after[key]["expiry_unconfirmed"]
+        assert after[key]["closed_positions"] == before[key]["closed_positions"]
+    assert asyncio.run(ledger()) == records
 
 
 @pytest.mark.parametrize("done_today", [False, True], ids=["partial", "complete"])
 def test_today_shows_only_todays_disposition_of_delivered_shares(client, monkeypatch, done_today):
     from app.db.models import TradeRecord
-    from app.services import strategy_positions
 
-    today = today_et()
+    today = SESSION_DATE
     yesterday = today - timedelta(days=1)
     started = datetime.combine(yesterday, time(16), ET)
     exit_at = datetime.combine(today, time(11), ET)
@@ -439,3 +506,49 @@ def test_today_shows_only_todays_disposition_of_delivered_shares(client, monkeyp
         assert home["positions"] == [] and home["unrealized_pnl"] == 0
     else:
         assert home["positions"][0]["quantity"] == 60 and home["unrealized_pnl"] == 180
+
+
+@pytest.mark.parametrize("survivor", [None, "SPY", "SPY261201C00742000"])
+def test_strategy_detail_skips_expired_options_at_close(client, monkeypatch, survivor):
+    from sqlalchemy import select
+
+    from app.db.models import TradeRecord
+    from app.engine.manager import engine_manager
+    from app.marketdata import facade
+
+    symbol = "SPY261130P00722000"
+    close = datetime.combine(SESSION_DATE, time(16), ET)
+    path = f"/api/strategies/{SPY}"
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
+
+    async def quote(symbol):
+        return {"last": 10}
+
+    async def seed():
+        async with base.session_scope() as db:
+            for i, instrument in enumerate(filter(None, (survivor, symbol))):
+                db.add(TradeRecord(strategy_key=SPY, symbol=instrument, status="open", side="buy",
+                                   quantity=1, entry_price=10, entry_time=close - timedelta(hours=2 - i)))
+
+    monkeypatch.setattr(facade, "stock_quote", quote)
+    asyncio.run(seed())
+    monkeypatch.setattr(strategy_positions, "positions_as_of", lambda: close - timedelta(seconds=1))
+    assert client.get(path).json()["position"]["symbol"] == symbol
+    monkeypatch.setattr(strategy_positions, "positions_as_of", lambda: close)
+    detail = client.get(path).json()
+    single = client.get(path + "/position").json()
+    multi = client.get(path + "/positions").json()
+    if survivor:
+        assert detail["phase"] == "in_position"
+        assert detail["position"]["symbol"] == single["symbol"] == survivor
+        assert multi["count"] == 1 and multi["positions"][0]["symbol"] == survivor
+    else:
+        assert detail["phase"] == "scanning" and detail["position"] is None
+        assert single == {"has_position": False}
+        assert multi == {"positions": [], "count": 0}
+
+    async def ledger_status():
+        async with base.session_scope() as db:
+            return await db.scalar(select(TradeRecord.status).where(TradeRecord.symbol == symbol))
+
+    assert asyncio.run(ledger_status()) == "open"

@@ -188,20 +188,19 @@ async def list_all() -> dict:
 async def live_positions() -> dict:
     """Open option legs, unrealized P&L and today's realized P&L for each strategy."""
     from app.services import strategy_positions
-    from app.services.strategy_summary import today_et
 
-    today = today_et()
+    as_of = strategy_positions.positions_as_of()
     strategies = [s for s in list_strategies() if s.ready and not s.archived and not s.external_runner]
 
     async def snapshot(strat):
         try:
-            return await strategy_positions.live_positions(strat, today)
+            return await strategy_positions.live_positions(strat, as_of)
         except Exception:  # one strategy's unavailable holdings must not hide the other
             logger.exception("Live positions unavailable for %s", strat.key)
             return None
 
     snapshots = await asyncio.gather(*(snapshot(s) for s in strategies))
-    return {"session_date": today.isoformat(),
+    return {"session_date": as_of.date().isoformat(),
             "strategies": {s.key: snap for s, snap in zip(strategies, snapshots)}}
 
 
@@ -292,19 +291,27 @@ async def detail(key: str) -> dict:
     }
 
 
-async def _open_position(key: str) -> dict | None:
-    """The strategy's currently-open trade (it holds at most one), or None."""
+async def _visible_open_trades(key: str):
     from sqlalchemy import select
 
     from app.db.models import TradeRecord
+    from app.services import strategy_positions
 
     async with session_scope() as session:
         stmt = (select(TradeRecord)
                 .where(TradeRecord.strategy_key == key, TradeRecord.status == "open")
-                .order_by(TradeRecord.entry_time.desc()).limit(1))
-        t = (await session.execute(stmt)).scalars().first()
-    if t is None:
+                .order_by(TradeRecord.entry_time.desc(), TradeRecord.id.desc()))
+        rows = (await session.scalars(stmt)).all()
+    now = strategy_positions.positions_as_of()
+    return [t for t in rows if not strategy_positions.is_expired_option(t.symbol, now)]
+
+
+async def _open_position(key: str) -> dict | None:
+    """Most recently entered position still active in the strategy view."""
+    positions = await _visible_open_trades(key)
+    if not positions:
         return None
+    t = positions[0]
     return {
         "symbol": t.symbol,
         "side": t.side,
@@ -450,17 +457,8 @@ async def set_direction(key: str, body: DirectionBody) -> dict:
 async def positions(key: str) -> dict:
     """All currently-open positions for this (multi-position) strategy, newest
     first. The crossover holds up to one position per watchlist symbol."""
-    from sqlalchemy import select
-
-    from app.db.models import TradeRecord
-
     _require_ready(key)
-    async with session_scope() as session:
-        rows = (await session.execute(
-            select(TradeRecord)
-            .where(TradeRecord.strategy_key == key, TradeRecord.status == "open")
-            .order_by(TradeRecord.entry_time.desc())
-        )).scalars().all()
+    rows = await _visible_open_trades(key)
     out = [{
         "symbol": t.symbol,
         "side": "long" if t.side == "buy" else "short",

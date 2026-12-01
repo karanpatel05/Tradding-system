@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import or_, select
@@ -12,9 +13,36 @@ from app.broker.orders import parse_occ
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord, XspFlySession
 from app.marketdata.facade import option_nbbo, symbol_nbbo
+from app.services.market import regular_session_close
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
 from app.strategies.xsp_iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
+
+
+def positions_as_of() -> datetime:
+    return datetime.now(ET)
+
+
+def is_expired_option(symbol: str, as_of: datetime) -> bool:
+    """Display cutoff only. Broker settlement and the trade ledger have their own lifecycle."""
+    try:
+        if symbol.startswith("."):  # Older fly sessions can hold a streamer symbol.
+            match = re.fullmatch(r"\.[A-Z]+(\d{6})[CP]\d+(?:\.\d+)?", symbol)
+            if not match:
+                return False
+            expiry = date.fromisoformat("20" + match[1])
+        else:
+            contract = parse_occ(symbol)
+            if contract is None:
+                return False
+            expiry = contract[1]
+    except ValueError:
+        return False
+    today = as_of.astimezone(ET).date()
+    if expiry != today:
+        return expiry < today
+    close = regular_session_close(expiry)
+    return close is not None and as_of >= close
 
 
 async def _marks(symbols) -> dict[str, float]:
@@ -292,15 +320,19 @@ async def _holdings(strat, today: date) -> dict:
             "closed_positions": list(closed.values()), "realized_pnl": None if unpriced_exit else realized}
 
 
-async def live_positions(strat, today: date) -> dict:
-    snapshot = await _holdings(strat, today)
+async def live_positions(strat, as_of: datetime) -> dict:
+    snapshot = await _holdings(strat, as_of.date())
     positions = snapshot["positions"]
     snapshot["closed_positions"].sort(key=lambda leg: (_timestamp(leg["exit_time"]).timestamp()
                                       if leg["exit_time"] else float("-inf")), reverse=True)
     if positions is None:
         return {**snapshot, "unrealized_pnl": None}
-    marks = await _marks(p["symbol"] for p in positions)
-    for position in positions:
+    active = [p for p in positions if not is_expired_option(p["symbol"], as_of)]
+    if len(active) < len(positions):
+        snapshot["expiry_unconfirmed"] = True
+    snapshot["positions"] = active
+    marks = await _marks(p["symbol"] for p in active)
+    for position in active:
         mark = marks.get(position["symbol"])
         entry = position["entry_price"]
         action = "SELL" if position["side"] == "short" else "BUY"
@@ -308,5 +340,5 @@ async def live_positions(strat, today: date) -> dict:
         position.update(mark=mark, unrealized_pnl=(
             round(leg_gross_pnl(action, entry, mark, position["quantity"], multiplier), 2)
             if mark is not None and entry is not None else None))
-    pnls = [p["unrealized_pnl"] for p in positions]
+    pnls = [p["unrealized_pnl"] for p in active]
     return {**snapshot, "unrealized_pnl": None if None in pnls else round(sum(pnls), 2)}

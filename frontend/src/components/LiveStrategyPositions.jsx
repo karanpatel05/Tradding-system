@@ -43,7 +43,7 @@ export function useLiveStrategyPositions(enabled, refreshKey) {
 }
 
 export function liveSessionPnl(strategy) {
-  if (!Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
+  if (strategy?.expiry_unconfirmed || !Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
   return strategy.realized_pnl + strategy.unrealized_pnl;
 }
 
@@ -126,6 +126,9 @@ function PositionCard({ strategy, data, loading }) {
           : data.expiry.review_required
             ? `The broker records for ${data.expiry.date} need review before final P&L can be calculated.`
             : `Awaiting Alpaca expiry records for the ${data.expiry.date} session.`}
+      </p>}
+      {data?.expiry_unconfirmed && !data.expiry && <p className="strat-expiry-note">
+        Awaiting the final outcome of expired contracts.
       </p>}
       {loading || !data ? (
         <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>

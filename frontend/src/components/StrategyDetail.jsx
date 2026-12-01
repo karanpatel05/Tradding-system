@@ -37,7 +37,7 @@ function BackLink({ onBack }) {
   );
 }
 
-export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview" }) {
+export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement }) {
   const [detail, setDetail] = useState(null);
   const performanceOverview = hasPerformanceOverview(keyName);
   const [view, setView] = useState(performanceOverview ? "overview" : initialView);
@@ -48,17 +48,20 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = () =>
+  const load = (active = () => true) =>
     api
       .strategy(keyName)
       .then((d) => {
+        if (!active()) return;
         setDetail(d);
         setLoadError(null);
       })
-      .catch((e) => setLoadError(e.message));
+      .catch((e) => { if (active()) setLoadError(e.message); });
   useEffect(() => {
-    load();
-  }, [keyName]);
+    let alive = true;
+    load(() => alive);
+    return () => { alive = false; };
+  }, [keyName, positionSymbols]);
 
   const ready = detail?.overview?.ready;
 
@@ -89,7 +92,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     return () => {
       alive = false;
     };
-  }, [ready, keyName, view]);
+  }, [ready, keyName, view, positionSymbols, awaitingSettlement]);
 
   const act = async (fn) => {
     setMsg(null);
@@ -132,6 +135,8 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   const today = nyToday();
   const todaySession = sessions?.find((x) => x.session_date === today);
   const pos = detail.position;
+  const settlementPending = awaitingSettlement ?? (todaySession?.status === "expiry_pending");
+  const emptyPosition = settlementPending ? "Awaiting settlement" : "Flat";
 
   return (
     <div className="strategy-detail">
@@ -192,7 +197,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 <div><dt>Trades today</dt><dd>{fmt(detail.trades_today)}</dd></div>
                 <div>
                   <dt>Position</dt>
-                  <dd>{pos ? `${humanize(pos.side)} ${fmt(pos.quantity)} ${fmt(pos.symbol)} @ ${fmt(pos.entry_price)}` : "Flat"}</dd>
+                  <dd>{pos ? `${humanize(pos.side)} ${fmt(pos.quantity)} ${fmt(pos.symbol)} @ ${fmt(pos.entry_price)}` : emptyPosition}</dd>
                 </div>
                 <div><dt>Last signal</dt><dd>{timeOf(detail.last_signal_time)}</dd></div>
               </dl>
