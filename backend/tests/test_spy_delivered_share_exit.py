@@ -15,7 +15,7 @@ from app.strategies.xsp_iron_fly import spy_settlement, store
 
 @pytest.fixture
 def world(monkeypatch):
-    state = {"delivery": SpyShareClose(owned=True), "lot": {"id": 7, "qty": 100, "remaining": 100},
+    state = {"delivery": SpyShareClose(owned=True), "lot": {"id": 7, "qty": 100, "remaining": 100, "refs": {}},
              "sent": [], "alerts": []}
 
     async def reconcile(**kw):
@@ -50,14 +50,14 @@ async def test_long_delivery_is_sold_at_market(world):
 
 @pytest.mark.asyncio
 async def test_short_delivery_is_bought_back(world):
-    world["lot"] = {"id": 8, "qty": -100, "remaining": 100}
+    world["lot"] = {"id": 8, "qty": -100, "remaining": 100, "refs": {}}
     await spy_settlement.dispose_delivered_shares()
     assert world["sent"] == [-100]
 
 
 @pytest.mark.asyncio
 async def test_partially_closed_lot_sells_only_the_remainder(world):
-    world["lot"] = {"id": 9, "qty": 200, "remaining": 50}
+    world["lot"] = {"id": 9, "qty": 200, "remaining": 50, "refs": {}}
     await spy_settlement.dispose_delivered_shares()
     assert world["sent"] == [50]
 
@@ -237,3 +237,42 @@ async def test_round_trip_definite_rejection_is_retried_later(broker, monkeypatc
     # The rejected intent no longer blocks the lot: the next pass sends again.
     assert (await spy_settlement.dispose_delivered_shares())["action"] == "submitted"
     assert len(broker["writes"]) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_stops_retrying_after_repeated_rejections(world):
+    world["lot"] = {"id": 7, "qty": 100, "remaining": 100,
+                    "refs": {f"tsys-r{i}": (None, 100, "rejected") for i in range(3)}}
+    for _ in range(2):
+        out = await spy_settlement.dispose_delivered_shares()
+    assert out["action"] == "held" and "close them by hand" in out["detail"]
+    assert world["sent"] == [] and len(world["alerts"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kill_first", [True, False])
+async def test_kill_switch_and_share_exit_never_both_close(broker, monkeypatch, kill_first):
+    """The 5-minute monitor (or a starting worker) racing the kill switch's flatten must
+    not send a second close for the same delivered lot."""
+    import asyncio
+
+    from app.broker import alpaca_client as ac
+    from app.broker import ledger as ledger_mod
+    from app.broker import orders as orders_mod
+    await session("shares_open", "confirmed", shares=100)
+    broker["shares"] = 100
+    real = ac.request
+
+    async def slow(method, path, *, json=None, params=None, **kw):
+        if method == "POST":
+            await asyncio.sleep(0.05)          # widen the window between check and close
+        return await real(method, path, json=json, params=params, **kw)
+    monkeypatch.setattr(ac, "request", slow)
+    monkeypatch.setattr(ledger_mod, "request", slow)
+    jobs = [orders_mod.flatten_all(), spy_settlement.dispose_delivered_shares()]
+    if not kill_first:
+        jobs.reverse()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    spy_closes = [w for w in broker["writes"] if w["symbol"] == "SPY"]
+    assert len(spy_closes) == 1 and broker["shares"] == 0

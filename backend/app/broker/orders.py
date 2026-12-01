@@ -201,8 +201,8 @@ async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
     assignment: SELL a long lot, BUY back a short one. Attributed to the fly (intent
     ``spy_iron_fly`` / ``exit_long`` | ``exit_short``) so the delivered-lot
     reconciliation books its real fill. Never simulated: refused unless order routing
-    is on. Allowed in SAFE_MODE (it only reduces exposure). Outside regular hours Alpaca
-    queues the order for the next open."""
+    is on; the paper lock applies. Outside regular hours Alpaca queues the order for the
+    next open. Callers hold ``spy_share_lock``."""
     q = abs(int(shares))
     if q < 1:
         return {"transmitted": False, "detail": "no delivered shares to close"}
@@ -742,7 +742,32 @@ async def transmitted_open_trades() -> dict[str, int]:
     return out          # any transmitted open row counts, even if it nets to zero
 
 
+_spy_share_locks: "weakref.WeakKeyDictionary" = None  # type: ignore[assignment]
+
+
+def spy_share_lock() -> asyncio.Lock:
+    """One lock per event loop, held by the kill switch's flatten and by the automatic
+    delivered-SPY-share exit: neither can run between the other's cancel and close
+    (which could send a second close and over-close into an opposite position)."""
+    import weakref
+    global _spy_share_locks
+    if _spy_share_locks is None:
+        _spy_share_locks = weakref.WeakKeyDictionary()
+    loop = asyncio.get_running_loop()
+    lock = _spy_share_locks.get(loop)
+    if lock is None:
+        lock = _spy_share_locks[loop] = asyncio.Lock()
+    return lock
+
+
 async def flatten_all() -> str:
+    """Kill-switch flatten, serialized with the delivered-SPY-share exit (see
+    ``spy_share_lock``)."""
+    async with spy_share_lock():
+        return await _flatten_all_unlocked()
+
+
+async def _flatten_all_unlocked() -> str:
     """Kill-switch flatten of what the APP opened on the shared paper account.
 
     Gate ON: paper lock (refused before any request) -> cancel app-owned open orders ->

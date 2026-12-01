@@ -57,11 +57,24 @@ def _interrupted_entry_times(session: dict) -> dict[str, datetime]:
 _last_issue: dict[str, str] = {}
 
 
+MAX_EXIT_REJECTIONS = 3
+
+
 async def dispose_delivered_shares() -> dict:
     """Sell (or buy back) SPY shares delivered by exercise/assignment with a MARKET
     order as soon as the broker shows them. Only when the read-only reconciliation has
     proved the lot is the fly's alone, and no exit for it is already working (so a
-    restart or a 5-minute re-check never sends a second order). Returns what it did."""
+    restart or a 5-minute re-check never sends a second order). Holds the shared
+    ``spy_share_lock`` so it can't interleave with the kill switch's flatten. After
+    ``MAX_EXIT_REJECTIONS`` definite rejections for the lot it stops and asks a human.
+    Returns what it did."""
+    from app.broker.orders import spy_share_lock
+
+    async with spy_share_lock():
+        return await _dispose_locked()
+
+
+async def _dispose_locked() -> dict:
     from app.broker.ledger import reconcile_spy_share_close
     from app.broker.orders import submit_delivered_spy_exit
     from app.services.alerts import send_alert
@@ -82,6 +95,15 @@ async def dispose_delivered_shares() -> dict:
         return {"action": "held", "detail": "expected exactly one delivered SPY lot"}
     lot = lots[0]
     shares = lot["remaining"] if lot["qty"] > 0 else -lot["remaining"]
+    rejected = sum(1 for _, _, state in lot["refs"].values() if state == "rejected")
+    if rejected >= MAX_EXIT_REJECTIONS:
+        detail = (f"{rejected} market exits for {abs(shares)} delivered SPY shares were "
+                  "rejected; not retrying, close them by hand")
+        if _last_issue.get("refusal") != detail:
+            _last_issue["refusal"] = detail
+            await send_alert("spy_delivery", f"Delivered SPY shares not sold: {detail}",
+                             {"shares": shares})
+        return {"action": "held", "detail": detail}
     out = await submit_delivered_spy_exit(shares, reason=f"lot {lot['id']}")
     msg = (f"Delivered SPY shares: market {'sell' if shares > 0 else 'buy'} x{abs(shares)} "
            + ("sent" if out.get("transmitted") else f"NOT sent ({out.get('detail')})"))
