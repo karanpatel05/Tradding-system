@@ -169,7 +169,12 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 "filled_credit": d.get("filled_credit"),
                 "exit_debit": d.get("exit_debit"),
             })
+        p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
+                # Fixed sizing while max_contracts pins the ladder (1 while testing).
+                "sizing": {"capital_per_spread": p.capital_per_spread,
+                           "first_spread_capital": p.first_spread_capital,
+                           "max_contracts": p.max_contracts},
                 "sessions": sessions}
 
     # --- the external daemon (read-only) --------------------------------------
