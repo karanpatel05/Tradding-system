@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Drawings from "./Drawings.jsx";
-import { barIndexAt, chartWindow, crossovers, heikinAshi, makeScale, rsi, viewWindow, wheelBars } from "./chartMath.js";
+import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, heikinAshi, makeScale, rsi, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
 import { PRICE_STUDIES, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
@@ -28,13 +28,13 @@ function segments(values, start, end, x, y) {
 }
 
 // Ticks once a second on its own so the rest of the chart does not re-render.
-function Countdown({endsAt, intervalMs, x, y, color}) {
+function Countdown({endsAt, intervalMs, x, y, color, fontSize}) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
   const left = endsAt - now;
   if (left <= 0 || left > intervalMs) return null;
   const s = Math.floor(left/1000), text = (s >= 3600 ? Math.floor(s/3600)+":" : "") + String(Math.floor(s/60)%60).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
-  return <text x={x} y={y} style={{fill:color, fontSize:10}}>{text}</text>;
+  return <text x={x} y={y} style={{fill:color, fontSize}}>{text}</text>;
 }
 
 export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRemove, onEditStudy, position, live,
@@ -43,55 +43,62 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const S = settings;
   const limit = (n, min, max) => Math.max(min, Math.min(max, n));
   const total = bars.length;
-  const [view, saveView] = useState({ length: 80, endTime: null, futureSlots: 0 });
+  const [view, saveView] = useState({ length: 80, endTime: null, futureSlots: 0, scale: 1 });
+  const { scale } = view;
   const { length, offset, end, start, minOffset } = chartWindow(bars, view);
   const clampOffset = (o, len) => viewWindow(total, len, o).offset;
   function setView(update) {
     saveView(old => {
-      const next = typeof update === "function" ? update(chartWindow(bars, old)) : update;
+      const next = typeof update === "function" ? update({ ...chartWindow(bars, old), scale: old.scale }) : update;
       const offset = clampOffset(next.offset, next.length);
       const endTime = offset > 0 ? bars[total - 1 - offset]?.time : null;
-      return { length: next.length, endTime, futureSlots: Math.max(0, -offset) };
+      return { length: next.length, endTime, futureSlots: Math.max(0, -offset), scale: next.scale ?? old.scale };
     });
   }
   const plot = useRef(null);
-  const [size,setSize] = useState({width:580,height:240});
+  const [size,setSize] = useState({width:580,height:240,fullscreen:false});
   useEffect(()=>{
-    const observer = new ResizeObserver(([entry])=>{
-      const {width,height} = entry.contentRect;
-      if(width && height) setSize({width,height});
-    });
+    function measure() {
+      const {width,height} = plot.current.getBoundingClientRect();
+      if(width && height) setSize({width,height,fullscreen:Boolean(document.fullscreenElement)});
+    }
+    const observer = new ResizeObserver(measure);
     observer.observe(plot.current);
-    return ()=>observer.disconnect();
+    document.addEventListener("fullscreenchange", measure);
+    return ()=>{
+      observer.disconnect();
+      document.removeEventListener("fullscreenchange", measure);
+    };
   },[]);
 
   const rsiStudy = studies.find(s => s.visible && s.type === "RSI");
   const volume = studies.find(s => s.visible && s.type === "Volume");
-  const axisW = 62;
+  const axisFont = axisFontSize(size.width, size.height, size.fullscreen);
+  const axisPx = px => Math.round(px * axisFont / 11);
+  const axisW = axisPx(62), axisH = axisPx(25);
   const axisX = Math.max(30,size.width-axisW);
-  const plotBottom = size.height-25;
+  const plotBottom = size.height-axisH;
+  const priceLabelX = axisX+axisPx(6), labelOffset = axisPx(4);
+  const timeLabelY = size.height-axisPx(8);
   const rsiH = rsiStudy ? Math.min(90, Math.max(56, size.height*0.18)) : 0;
   const rsiTop = plotBottom - rsiH;
   const volBase = rsiTop - 4;
   const volMax = volume ? 34 : 0;
-  const priceTop = 14;
+  const priceTop = axisPx(14);
   const priceHeight = Math.max(40, volBase - (volume ? volMax + 8 : 0) - priceTop);
 
   const drag = useRef(null);
+  const touches = useRef(new Map());
+  const pinch = useRef(null);
   const [hover, setHover] = useState(null);
   const [priceShift,setPriceShift] = useState(0);
-  const [scale,setScale]=useState(1);
   const [cursorY,setCursorY] = useState(0);
   const [cursorX,setCursorX] = useState(0);
   const [nearBottom,setNearBottom] = useState(false);
-  function resetView() { setView({length:Math.min(80,total),offset:0}); setPriceShift(0); setScale(1); setHover(null); }
+  function resetView() { setView({length:Math.min(80,total),offset:0,scale:1}); setPriceShift(0); setHover(null); }
   useEffect(() => { if (resetToken) resetView(); }, [resetToken]); // eslint-disable-line react-hooks/exhaustive-deps
-  function zoom(factor, anchor) {
-    setView(old => {
-      const next = limit(Math.round(old.length * factor), Math.min(10,total), Math.min(400,total));
-      const offset = clampOffset(old.offset + (old.length-next)*(1-anchor), next);
-      return {length:next,offset};
-    });
+  function zoom(factor, anchor, from) {
+    setView(current => zoomChartView(total, from ?? current, factor, anchor));
     setHover(null);
   }
   const wheelCarry = useRef(0);   // sub-candle trackpad distance carried between wheel events
@@ -113,7 +120,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
     }
     svg.addEventListener("wheel",wheel,{passive:false});
     return ()=>svg.removeEventListener("wheel",wheel);
-  },[total, bars[0].time, bars.at(-1).time]); // eslint-disable-line react-hooks/exhaustive-deps
+  },[total, bars[0].time, bars.at(-1).time, axisW]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Price studies -> drawn lines (nulls skipped). RSI in its own pane.
   const series = useMemo(() => studies.filter(s => s.visible && PRICE_STUDIES.has(s.type)).map(s => ({...s, lines:studyLines(bars,s)})), [bars, studies]);
@@ -135,8 +142,9 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const studyRange = series.flatMap(s => s.lines.flatMap(l => l.values.slice(start,end))).filter(Number.isFinite);
   const min = priceShift + Math.min(...lows, ...studyRange);
   const max = priceShift + Math.max(...highs, ...studyRange);
-  const center=(max+min)/2, pad=(max-min)*0.04;
-  const low=Math.max(1e-6, center-((max-min)/2+pad)*scale), high=center+((max-min)/2+pad)*scale;
+  const center = (max+min)/2;
+  const halfRange = ((max-min)*0.54 || 0.01) * scale;
+  const low = Math.max(1e-6, center-halfRange), high = center+halfRange;
   const sc = makeScale({low, high, top:priceTop, height:priceHeight, mode:S.scale, base:visible[0]?.close});
   const y = sc.y;
   const step = axisX/length;   // one slot per candle at this zoom; slots past the newest stay blank
@@ -160,20 +168,21 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const prevClose = bars[start + shown - 1]?.close;
   const change = prevClose ? selected.close - prevClose : null;
   const label = b => interval === "1D" ? b.session.slice(5) : clock.format(b.time);
-  const tickStride = Math.max(1, Math.ceil(64 / step));
+  const tickStride = Math.max(1, Math.ceil(axisPx(64) / step));
+  const tickMargin = axisPx(20);
   const ticks = visible.flatMap((bar,index) => {
     const px = x(index);
-    return (start + index) % tickStride === 0 && px >= 20 && px <= axisX - 20 ? [index] : [];
+    return (start + index) % tickStride === 0 && px >= tickMargin && px <= axisX - tickMargin ? [index] : [];
   });
   const hoverLabel = interval === "1D" ? selected.session : dayFmt.format(selected.time) + " · " + clock.format(selected.time) + " ET";
-  const badgeWidth = interval === "1D" ? 80 : 150;
+  const badgeWidth = Math.min(axisX, axisPx(interval === "1D" ? 80 : 150));
   const badgeLeft = limit(x(hover ?? 0) - badgeWidth / 2, 0, Math.max(0,axisX-badgeWidth));
   const lastBar = visible.at(-1);
   const hoverPrice = sc.invert(cursorY);
   const rsiNow = rsiValues?.[start+shown];
   const tag = (py, fill, text, textColor, extra) => py >= 6 && py <= volBase && <g>
-    <rect x={axisX} y={py-9} width={axisW} height={extra ? 30 : 18} fill={fill}/>
-    <text x={axisX+6} y={py+4} style={{fill:textColor,fontWeight:600}}>{text}</text>{extra}</g>;
+    <rect x={axisX} y={py-axisPx(9)} width={axisW} height={axisPx(extra ? 30 : 18)} fill={fill}/>
+    <text className="cx-axis-label" x={priceLabelX} y={py+labelOffset} style={{fill:textColor,fontWeight:600}}>{text}</text>{extra}</g>;
   const up = S.up, down = S.down;
   const intervalMs = INTERVAL_MS[interval];
 
@@ -185,13 +194,55 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
     onContextMenu?.({x:e.clientX, y:e.clientY, price: py < volBase ? sc.invert(py) : lastBar.close, time: visible[i].time});
   }
 
+  function startTouch(e) {
+    if (e.pointerType !== "touch") return;
+    const points = touches.current;
+    if (points.size >= 2) { e.stopPropagation(); return; }
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size < 2) return;
+
+    const [a, b] = points.values();
+    const midX = (a.x + b.x) / 2 - e.currentTarget.getBoundingClientRect().left;
+    pinch.current = {
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      anchor: limit(midX / axisX, 0, 1),
+      from: { length, offset, scale },
+    };
+    // Taking both captures also cancels an unfinished single-finger drawing.
+    for (const id of points.keys()) e.currentTarget.setPointerCapture(id);
+    drag.current = null;
+    setHover(null);
+    setNearBottom(false);
+    e.stopPropagation();
+  }
+
+  function moveTouch(e) {
+    if (e.pointerType !== "touch") return;
+    const points = touches.current;
+    if (points.has(e.pointerId)) points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const gesture = pinch.current;
+    if (!gesture) return;
+    e.stopPropagation();
+    // After either finger lifts, wait for the next pinch or a fresh one-finger drag.
+    if (points.size !== 2 || !points.has(e.pointerId)) return;
+    const [a, b] = points.values();
+    const distance = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+    zoom(gesture.distance / distance, gesture.anchor, gesture.from);
+  }
+
+  function endPointer(e) {
+    if (drag.current?.pointerId === e.pointerId) drag.current = null;
+    touches.current.delete(e.pointerId);
+    if (!touches.current.size) pinch.current = null;
+  }
+
   return <><div className="cx-readout">
       <b>{symbol} · {interval}</b>
       {["O","H","L","C"].map((k,i)=><span key={k}>{k} <em className={selected.close>=selected.open?"up":"down"}>{[selected.open,selected.high,selected.low,selected.close][i].toFixed(2)}</em></span>)}
       {change!==null && <em className={change>=0?"up":"down"}>{change>=0?"+":""}{change.toFixed(2)} ({(change/prevClose*100).toFixed(2)}%)</em>}
       <span className="cx-readout-time">{label(selected)} ET</span>
     </div>
-    <div className="cx-plot-wrap" onPointerLeave={()=>setNearBottom(false)}>
+    <div className="cx-plot-wrap" onPointerLeave={()=>setNearBottom(false)} style={{"--cx-axis-font":axisFont+"px", "--cx-axis-width":axisW+"px", "--cx-axis-height":axisH+"px"}}>
     <div className="cx-study-values">{series.map(study=><div key={study.id}><i style={{background:study.color}}/>{studyLabel(study)} <b style={{color:study.color}}>{study.lines.map(l=>l.values[start+shown]).filter(Number.isFinite).map(v=>v.toFixed(2)).join(" · ")||"—"}</b>
         <button aria-label={"Settings for "+studyLabel(study)} onClick={()=>onEditStudy(study.id)}>⚙</button><button aria-label={"Remove "+studyLabel(study)} onClick={()=>onRemove(study.id)}>×</button></div>)}
       {volume && <div><i style={{background:C.axis}}/>Vol <b title={volumeNote}>{Math.round(selected.volume).toLocaleString()}</b><button aria-label="Remove volume" onClick={()=>onRemove(volume.id)}>×</button></div>}
@@ -201,21 +252,27 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
         const direction = {ArrowLeft:1, ArrowRight:-1}[e.key];
         if (direction) { e.preventDefault(); scroll(direction); }
       }}
+      onPointerDownCapture={startTouch} onPointerMoveCapture={moveTouch}
       onPointerDown={e=>{
         if(e.button!==0 || !e.isPrimary) return;
         const axis=e.target.dataset.axis;
         e.currentTarget.setPointerCapture(e.pointerId);
-        if(axis){ drag.current={axis,x:e.clientX,y:e.clientY,length,offset,scale}; setHover(null); return; }
-        drag.current={x:e.clientX,y:e.clientY,offset,priceShift,range:high-low};
+        if(axis){ drag.current={pointerId:e.pointerId,axis,x:e.clientX,y:e.clientY,length,offset,scale}; setHover(null); return; }
+        drag.current={pointerId:e.pointerId,x:e.clientX,y:e.clientY,offset,priceShift,range:high-low};
       }}
-      onLostPointerCapture={()=>{drag.current=null;}}
+      onPointerUp={endPointer} onPointerCancel={endPointer}
+      onLostPointerCapture={e=>{ if (e.target === e.currentTarget) endPointer(e); }}
       viewBox={`0 0 ${size.width} ${size.height}`} preserveAspectRatio="none" role="img" aria-label={symbol+" "+interval+" "+S.type.toLowerCase()+" chart"}
       onPointerLeave={()=>setHover(null)} onPointerMove={e=>{
       const rect=e.currentTarget.getBoundingClientRect();
       setNearBottom(e.clientY-rect.top > plotBottom-90 && e.clientX-rect.left < axisX);
-      if(drag.current && e.isPrimary) {
+      if(drag.current?.pointerId === e.pointerId) {
         const d=drag.current;
-        if(d.axis==="price"){ setScale(limit(d.scale*Math.exp((e.clientY-d.y)/140),0.08,16)); return; }
+        if(d.axis==="price"){
+          const scale = clampPriceScale(d.scale * Math.exp((e.clientY-d.y)/140));
+          saveView(old => ({ ...old, scale }));
+          return;
+        }
         if(d.axis==="time"){
           const next=limit(Math.round(d.length*Math.exp((d.x-e.clientX)/180)),Math.min(total,10),Math.min(total,400));
           setView({length:next,offset:clampOffset(d.offset,next)});
@@ -232,12 +289,16 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       setCursorX(e.clientX-rect.left);
       setHover(Math.max(0,Math.min(visible.length-1,Math.floor((e.clientX-rect.left)/step))));
     }}>
-      <defs><linearGradient id={"cx-area-"+paneId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor={C.line} stopOpacity=".28"/><stop offset="100%" stopColor={C.line} stopOpacity="0"/></linearGradient></defs>
+      <defs>
+        <linearGradient id={"cx-area-"+paneId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor={C.line} stopOpacity=".28"/><stop offset="100%" stopColor={C.line} stopOpacity="0"/></linearGradient>
+        <clipPath id={"cx-prices-"+paneId}><rect width={axisX} height={priceTop+priceHeight}/></clipPath>
+      </defs>
       {S.grid && ticks.map(i=><path key={i} d={`M${x(i)} 0V${plotBottom}`} stroke={C.grid}/>)}
-      {[0,1,2,3,4,5].map(i=>{const py=priceTop+priceHeight*i/5, price=sc.invert(py);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}<text x={axisX+6} y={py+4}>{sc.label(price)}</text></g>})}
+      {[0,1,2,3,4,5].map(i=>{const py=priceTop+priceHeight*i/5, price=sc.invert(py);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}<text className="cx-axis-label" x={priceLabelX} y={py+labelOffset}>{sc.label(price)}</text></g>})}
       {S.sessionBreaks && interval!=="1D" && visible.map((b,i)=>i>0 && b.session!==visible[i-1].session && <path key={"sb"+b.time} d={`M${x(i)-step/2} 0V${plotBottom}`} stroke="#2a3340" strokeDasharray="2 4"/>)}
       <path d={`M${axisX} 0V${plotBottom}M0 ${plotBottom}H${size.width}`} stroke="#1c232d"/>
       {volume && visible.map((b,i)=><rect key={"v"+b.time} x={x(i)-step*.32} y={volBase-volMax*b.volume/maxVolume} width={step*.64} height={volMax*b.volume/maxVolume} fill={b.close>=b.open?up:down} opacity=".22"/>)}
+      <g clipPath={`url(#cx-prices-${paneId})`}>
       {(S.type==="Line" || S.type==="Area") ? (()=>{
         const pts = drawn.map((b,i)=>x(i).toFixed(1)+","+y(b.close).toFixed(1));
         return <g>{S.type==="Area" && <path d={`M${x(0)} ${volBase}L${pts.join("L")}L${x(drawn.length-1)} ${volBase}Z`} fill={`url(#cx-area-${paneId})`}/>}
@@ -257,6 +318,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
           <rect x={x(i)-8} y={py} width="16" height="14" rx="2" fill={isUp?up:down}/>
           <text x={x(i)} y={py+11} textAnchor="middle" style={{fill:isUp?C.ink:C.inkDown,fontWeight:700}}>{isUp?"B":"S"}</text></g>;
       })}
+      </g>
       {alerts.map(a=>{
         const py=y(a.value);
         if(py<6 || py>volBase) return null;
@@ -274,32 +336,32 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       })()}
       {(()=> {
         const pos=y(lastBar.close), isUp=lastBar.close>=lastBar.open, color=isUp?up:down;
-        const countdown = S.countdown && live && intervalMs ? <Countdown endsAt={Math.min(lastBar.time+intervalMs, sessionCloseAfter(lastBar.time))} intervalMs={intervalMs} x={axisX+6} y={pos+17} color={ink(color)}/> : null;
+        const countdown = S.countdown && live && intervalMs ? <Countdown endsAt={Math.min(lastBar.time+intervalMs, sessionCloseAfter(lastBar.time))} intervalMs={intervalMs} x={priceLabelX} y={pos+axisPx(17)} color={ink(color)} fontSize={axisPx(10)}/> : null;
         return pos>=6 && pos<=volBase && <g>{S.lastLine && <path d={`M0 ${pos}H${axisX}`} stroke={color} strokeDasharray="2 3" opacity=".6"/>}
           {tag(pos, color, sc.label(lastBar.close), ink(color), countdown)}</g>;
       })()}
       {rsiValues && <g>
         <path d={`M0 ${rsiTop}H${size.width}`} stroke="#1c232d"/>
         <rect x="0" y={ry(70)} width={axisX} height={ry(30)-ry(70)} fill={rsiStudy.color||C.rsi} opacity=".06"/>
-        {[70,30].map(v=><g key={v}><path d={`M0 ${ry(v)}H${axisX}`} stroke="#2a3340" strokeDasharray="4 4"/><text x={axisX+6} y={ry(v)+4}>{v}</text></g>)}
+        {[70,30].map(v=><g key={v}><path d={`M0 ${ry(v)}H${axisX}`} stroke="#2a3340" strokeDasharray="4 4"/><text className="cx-axis-label" x={priceLabelX} y={ry(v)+labelOffset}>{v}</text></g>)}
         {segments(rsiValues,start,end,x,ry).map((pts,k)=><polyline key={"rsi"+k} points={pts} fill="none" stroke={rsiStudy.color||C.rsi} strokeWidth={rsiStudy.width||1.4}/>)}
         <text x="10" y={rsiTop+16} style={{fill:"#9aa7b6"}}>RSI {rsiStudy.period||14}</text>
         {rsiNow!=null && <><text x={58} y={rsiTop+16} style={{fill:rsiStudy.color||C.rsi,fontWeight:600}}>{rsiNow.toFixed(1)}</text>
           {(rsiNow>=70 || rsiNow<=30) && <text x={92} y={rsiTop+16} style={{fill:"#f5b84a"}}>{rsiNow>=70?"Overbought":"Oversold"}</text>}
-          <rect x={axisX} y={ry(rsiNow)-9} width={axisW} height="18" fill={rsiStudy.color||C.rsi}/><text x={axisX+6} y={ry(rsiNow)+4} style={{fill:"#140a24",fontWeight:600}}>{rsiNow.toFixed(1)}</text></>}
+          <rect x={axisX} y={ry(rsiNow)-axisPx(9)} width={axisW} height={axisPx(18)} fill={rsiStudy.color||C.rsi}/><text className="cx-axis-label" x={priceLabelX} y={ry(rsiNow)+labelOffset} style={{fill:"#140a24",fontWeight:600}}>{rsiNow.toFixed(1)}</text></>}
       </g>}
-      {ticks.map(i=><text key={i} x={x(i)} textAnchor="middle" y={size.height-8}>{label(visible[i])}</text>)}
+      {ticks.map(i=><text className="cx-axis-label" key={i} x={x(i)} textAnchor="middle" y={timeLabelY}>{label(visible[i])}</text>)}
 
       {hover!==null && tool==="Crosshair" && cursorY<volBase && <><path d={`M0 ${cursorY}H${axisX}`} stroke={C.cross} strokeDasharray="3 3"/>{tag(cursorY, C.tag, sc.label(hoverPrice), "#e6edf3")}</>}
       {hover!==null && tool==="Crosshair" && <path d={`M${x(hover)} 0V${plotBottom}`} stroke={C.cross} strokeDasharray="3 3"/>}
       {hover===null && syncIndex!==null && syncIndex>=0 && syncIndex<visible.length && <path d={`M${x(syncIndex)} 0V${plotBottom}`} stroke={C.cross} strokeDasharray="3 3" opacity=".8"/>}
       {visible[hover] && <g pointerEvents="none">
-        <rect x={badgeLeft} y={plotBottom+2} width={badgeWidth} height="21" rx="3" fill={C.tag}/>
-        <text x={badgeLeft+badgeWidth/2} y={plotBottom+16} textAnchor="middle" style={{fill:"#e6edf3"}}>{hoverLabel}</text>
+        <rect x={badgeLeft} y={plotBottom+2} width={badgeWidth} height={axisH-4} rx="3" fill={C.tag}/>
+        <text className="cx-axis-label" x={badgeLeft+badgeWidth/2} y={timeLabelY} textAnchor="middle" style={{fill:"#e6edf3"}}>{hoverLabel}</text>
       </g>}
       <Drawings {...drawingProps} {...{pane,tool,bars,start,length,x,y,axisX}} height={volBase} invert={sc.invert}/>
       <rect data-axis="price" x={axisX} y="0" width={axisW} height={plotBottom} fill="transparent" style={{cursor:"ns-resize"}}><title>Drag up or down to scale prices</title></rect>
-      <rect data-axis="time" x="0" y={plotBottom} width={axisX} height="25" fill="transparent" style={{cursor:"ew-resize"}}><title>Drag left or right to change candle spacing</title></rect>
+      <rect data-axis="time" x="0" y={plotBottom} width={axisX} height={axisH} fill="transparent" style={{cursor:"ew-resize"}}><title>Drag left or right to change candle spacing</title></rect>
     </svg>
     <div className="cx-scale-modes" role="group" aria-label="Price scale">
       {[["auto","A","Auto scale"],["log","L","Logarithmic scale"],["percent","%","Percent scale"]].map(([m,t,title])=><button key={m} title={title} aria-label={title} aria-pressed={S.scale===m} onClick={()=>onSettings({scale:m})}>{t}</button>)}

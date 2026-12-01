@@ -1,5 +1,5 @@
 // Plain-node test (no runner configured). Run: node frontend/src/components/charts/chartMath.test.mjs
-import { aggregate, applyTradeTicks, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues } from "./chartMath.js";
+import { aggregate, applyTradeTicks, axisFontSize, bollinger, chartWindow, viewWindow, wheelBars, crossovers, donchian, ema, heikinAshi, makeScale, normalizeBars, reconcileHistory, rsi, sessionOf, sessionStats, sma, sourceValues, zoomChartView } from "./chartMath.js";
 import { applyStudy, studyValues } from "./chartData.js";
 
 const eq = (a, b, msg) => {
@@ -94,6 +94,20 @@ eq(chartWindow(scrollBars.slice(0,-1), panned).start, 13, "panned view starts at
 eq(chartWindow(scrollBars, panned).start, 13, "new candle does not move a panned view");
 eq(chartWindow([{time:-1}, ...scrollBars], panned).end, 24, "backfill preserves the visible time anchor");
 
+const initialView = { length: 80, offset: 0, scale: 1 };
+const closer = zoomChartView(200, initialView, 0.8, 0.25);
+eq(closer.length, 64, "zoom in enlarges candle spacing");
+eq(closer.scale, 0.8, "zoom in magnifies the price scale too");
+eq(closer.offset, 12, "the time under the pointer stays in place");
+const restored = zoomChartView(200, closer, 1.25, 0.25);
+eq(restored.length, 80, "zooming back out restores candle spacing");
+eq(restored.offset, 0, "zooming back out restores the original time window");
+eq(restored.scale, 1, "zooming back out restores price magnification");
+const nearest = zoomChartView(200, initialView, 0.01, 1);
+eq(nearest.scale, 10 / 80, "price zoom uses the actual change in candle spacing at the limit");
+eq(zoomChartView(200, nearest, 0.8, 1).scale, nearest.scale, "zoom at the time limit leaves the price scale steady");
+eq(zoomChartView(200, { ...initialView, scale: 0.5 }, 0.8, 1).scale, 0.4, "zoom respects a manually adjusted price scale");
+
 const e = ema([10, 20], 3);
 eq(e[0], 10, "ema seeds with first value");
 eq(e[1], 15, "ema k = 2/(n+1)");
@@ -163,6 +177,11 @@ const lg = makeScale({ low: 100, high: 400, top: 0, height: 100, mode: "log" });
 eq(lg.y(200), 50, "log scale puts the geometric midpoint at half height");
 eq(lg.invert(lg.y(321)), 321, "log invert round-trips");
 eq(makeScale({ low: 1, high: 2, top: 0, height: 1, mode: "percent", base: 100 }).label(105), "+5.00%", "percent labels from base");
+eq(axisFontSize(400, 750, false), 11, "narrow panes retain compact axis labels");
+eq(axisFontSize(1200, 240, true), 11, "shallow panes retain compact axis labels even in fullscreen");
+const windowFont = axisFontSize(1280, 800, false);
+eq(axisFontSize(1800, 1000, false) > windowFont, true, "enlarging a desktop pane grows its scale labels");
+eq(axisFontSize(1280, 800, true) > windowFont, true, "fullscreen grows the scales even at unchanged dimensions");
 
 // Apply-to-all never overwrites an unrelated EMA/SMA line.
 const pane2 = [{ id: "fast", type: "EMA", period: 9 }, { id: "r", type: "RSI", period: 14 }];

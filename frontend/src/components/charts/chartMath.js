@@ -71,6 +71,17 @@ export function chartWindow(bars, view) {
   return { length, ...viewWindow(bars.length, length, offset) };
 }
 
+export function clampPriceScale(scale) {
+  return Math.max(0.08, Math.min(16, scale));
+}
+
+// Use the change in whole candle slots for both axes, including at the zoom limits.
+export function zoomChartView(total, from, factor, anchor) {
+  const length = Math.min(total, 400, Math.max(10, Math.round(from.length * factor)));
+  const offset = from.offset + (from.length - length) * (1 - anchor);
+  return { length, offset, scale: clampPriceScale(from.scale * length / from.length) };
+}
+
 function dailyStart(session) {
   // New York midnight falls at either 04:00 or 05:00 UTC.
   const summerMidnight = Date.parse(session + "T04:00:00Z");
@@ -264,6 +275,12 @@ export function heikinAshi(bars) {
     out.push({ ...b, open, close, high: Math.max(b.high, open, close), low: Math.min(b.low, open, close) });
   });
   return out;
+}
+
+export function axisFontSize(width, height, fullscreen) {
+  const size = Math.min(16, 8 + Math.min(width / 200, height / 120));
+  // Fullscreen can leave the viewport unchanged when the browser is already maximized.
+  return Math.max(11, Math.round(fullscreen ? size * 1.125 : size));
 }
 
 // One price<->pixel mapping shared by candles, studies, drawings, crosshair,
