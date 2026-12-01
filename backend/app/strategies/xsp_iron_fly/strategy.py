@@ -189,6 +189,7 @@ class XspIronFlyStrategy(BaseStrategy):
         return {"mode": self.params.mode, "halt": await store.halt_reason(key=self.key),
                 "equity": round(await self._equity(), 2),
                 "starting_equity": self.params.starting_equity,
+                "capital_per_fly": self.params.capital_per_fly,
                 "sessions": [view(s) for s in recent]}
 
 

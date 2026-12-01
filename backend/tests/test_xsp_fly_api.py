@@ -220,7 +220,9 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
                                    mode="alpaca_paper")                       # unknown: 0
         await store.create_session(KEY, _date(2026, 11, 20), status="settled", realized_pnl=999.0,
                                    mode="sim")              # old simulator: not equity
-        strat = XspIronFlyStrategy(IronFlyParams(starting_equity=5000))
-        return await strat._equity(), (await strat.status_view())["equity"]
-    eq, shown = asyncio.run(go())
+        strat = XspIronFlyStrategy(IronFlyParams(starting_equity=5000, capital_per_fly=5000))
+        view = await strat.status_view()
+        return await strat._equity(), view["equity"], view["capital_per_fly"]
+    eq, shown, per_fly = asyncio.run(go())
     assert eq == pytest.approx(5000 + 1442 - 339.5) and shown == pytest.approx(6102.5)
+    assert per_fly == 5000           # the Strategies page shows how many flies this equity buys
