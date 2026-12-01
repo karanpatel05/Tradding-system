@@ -102,6 +102,10 @@ async def _today_pnl(strat, today, recent) -> float | None:
     its closed ledger trades that exited today (New York date)."""
     from app.services.strategy_summary import session_pnl
 
+    if strat.key == "spy_iron_fly":
+        from app.services.strategy_positions import holdings
+        return (await holdings(strat, today))["realized_pnl"]
+
     pnl = await strat.session_pnl_today(today)
     if pnl is None:
         pnl = session_pnl([t for t in recent if t.strategy_key == strat.key], today)

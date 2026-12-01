@@ -199,8 +199,12 @@ def _fly_realized(fly: XspFlySession, stock: TradeRecord | None = None) -> float
         # gain on the remaining quantity is reported separately in open P&L.
         return round(option_premium_cash(fly.fills) - fly.fees + proof["cash"] +
                      proof["shares"] * stock.entry_price + (stock.pnl or 0), 2)
-    if fly.status in ("error", "expiry_pending", "shares_open"):
+    if fly.status in ("error", "shares_open"):
         return None
+    if fly.status == "expiry_pending" and (fly.reconciliation or {}).get("interrupted_entry"):
+        return None
+    # A pending expiration has no exit price yet. Actual exits and incurred fees
+    # still contribute to today's booked P&L while the remaining legs settle.
     realized = fly.extra_pnl - fly.fees
     for leg in fly.legs:
         exited = leg.get("exit_qty") or 0
@@ -246,7 +250,8 @@ def _stock_closes(closed: dict, stock: TradeRecord, fills: list[dict], today: da
     return total
 
 
-async def _holdings(strat, today: date) -> dict:
+async def holdings(strat, today: date) -> dict:
+    """Today's recorded positions, exits and booked P&L, without fetching quotes."""
     start = datetime.combine(today, time.min, ET)
     tomorrow = start + timedelta(days=1)
     async with session_scope() as db:
@@ -321,7 +326,7 @@ async def _holdings(strat, today: date) -> dict:
 
 
 async def live_positions(strat, as_of: datetime) -> dict:
-    snapshot = await _holdings(strat, as_of.date())
+    snapshot = await holdings(strat, as_of.date())
     positions = snapshot["positions"]
     snapshot["closed_positions"].sort(key=lambda leg: (_timestamp(leg["exit_time"]).timestamp()
                                       if leg["exit_time"] else float("-inf")), reverse=True)

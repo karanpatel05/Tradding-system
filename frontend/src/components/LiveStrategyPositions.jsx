@@ -42,8 +42,12 @@ export function useLiveStrategyPositions(enabled, refreshKey) {
   return state;
 }
 
+export function pnlAwaitingExpiry(strategy) {
+  return Boolean(strategy?.expiry_unconfirmed || strategy?.expiry?.status === "expiry_pending");
+}
+
 export function liveSessionPnl(strategy) {
-  if (strategy?.expiry_unconfirmed || !Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
+  if (!Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
   return strategy.realized_pnl + strategy.unrealized_pnl;
 }
 
@@ -115,7 +119,7 @@ function PositionCard({ strategy, data, loading }) {
     <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
       <h3>{strategy.name}</h3>
       <dl className="strat-live-metrics">
-        <PnlFigure label="Live P&L" value={liveSessionPnl(data)} />
+        <PnlFigure label={pnlAwaitingExpiry(data) ? "P&L so far" : "Live P&L"} value={liveSessionPnl(data)} />
         <PnlFigure label="Realized today" value={data?.realized_pnl}
           title="Includes fees already booked for this strategy, including on open legs." />
         <PnlFigure label="Open P&L" value={data?.unrealized_pnl} />
@@ -125,7 +129,7 @@ function PositionCard({ strategy, data, loading }) {
           ? `The ${data.expiry.date} session received a ${data.expiry.shares > 0 ? "long" : "short"} position of ${Math.abs(data.expiry.shares)} SPY shares. Final session P&L awaits the closing fill.`
           : data.expiry.review_required
             ? `The broker records for ${data.expiry.date} need review before final P&L can be calculated.`
-            : `Awaiting Alpaca expiry records for the ${data.expiry.date} session.`}
+            : `P&L excludes unsettled contracts. Awaiting Alpaca expiry records for the ${data.expiry.date} session.`}
       </p>}
       {data?.expiry_unconfirmed && !data.expiry && <p className="strat-expiry-note">
         Awaiting the final outcome of expired contracts.

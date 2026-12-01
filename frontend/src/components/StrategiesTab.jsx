@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import StrategyDetail from "./StrategyDetail.jsx";
-import LiveStrategyPositions, { liveSessionPnl, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
+import LiveStrategyPositions, { liveSessionPnl, pnlAwaitingExpiry, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import {
   usd,
   signedUsd,
@@ -155,7 +155,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
         key={detail.key}
         keyName={detail.key}
         positionSymbols={positionSymbols}
-        awaitingSettlement={holdings && Boolean(holdings.expiry_unconfirmed || holdings.expiry?.status === "expiry_pending")}
+        awaitingSettlement={holdings && pnlAwaitingExpiry(holdings)}
         initialView={detail.view}
         summary={strategies.find((s) => s.key === detail.key) || null}
         onBack={() => {
@@ -169,7 +169,9 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
   const placeholders = strategies.filter((s) => !s.ready);
   const running = ready.filter((s) => s.running);
   const allocated = running.reduce((n, s) => n + (s.capital_allocation || 0), 0);
-  const pnls = tracked.map((s) => liveSessionPnl(live.snapshot?.strategies?.[s.key]));
+  const liveRows = tracked.map((s) => live.snapshot?.strategies?.[s.key]);
+  const pendingExpiry = liveRows.some(pnlAwaitingExpiry);
+  const pnls = liveRows.map(liveSessionPnl);
   const sessionPnl = !live.error && pnls.length && pnls.every(Number.isFinite)
     ? pnls.reduce((a, b) => a + b, 0) : null;
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
@@ -241,9 +243,9 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
           <p>Across running strategies</p>
         </div>
         <div>
-          <dt>Live session P&amp;L</dt>
+          <dt>{pendingExpiry ? "Session P&L so far" : "Live session P&L"}</dt>
           <dd className={tone(sessionPnl)}>{signedUsd(sessionPnl)}</dd>
-          <p>Realized today + open P&amp;L</p>
+          <p>{pendingExpiry ? "Excludes options awaiting settlement" : "Realized today + open P&L"}</p>
         </div>
         <div>
           <dt>Execution</dt>

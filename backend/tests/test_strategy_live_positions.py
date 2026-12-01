@@ -375,6 +375,8 @@ def test_expiry_outcomes_and_delivered_stock_on_home(client, monkeypatch, assign
 
 @pytest.mark.parametrize("proof_status", ["pending", "ambiguous"])
 def test_expiration_waiting_for_broker_proof_on_home(client, monkeypatch, proof_status):
+    from app.services import strategy_summary
+
     async def no_quotes(symbols):
         assert list(symbols) == []
         return {}
@@ -391,13 +393,25 @@ def test_expiration_waiting_for_broker_proof_on_home(client, monkeypatch, proof_
     before = asyncio.run(fly_store.get_session(SPY, today))
     monkeypatch.setattr(strategy_positions, "positions_as_of",
                         lambda: datetime.combine(today, time(18), ET))
+    monkeypatch.setattr(strategy_summary, "today_et", lambda: today)
     fly = client.get(URL).json()["strategies"][SPY]
     assert fly["positions"] == []
     assert fly["expiry"] == {"status": "expiry_pending", "date": str(today), "shares": None,
                              "review_required": proof_status == "ambiguous"}
-    assert fly["realized_pnl"] is None and fly["unrealized_pnl"] == 0
+    # The one bought-back short lost $50 gross. All nine dollars of fees are booked.
+    assert fly["expiry_unconfirmed"] and fly["realized_pnl"] == -59 and fly["unrealized_pnl"] == 0
     assert [row["realized_pnl"] for row in fly["closed_positions"]] == [-52]
+    listing = client.get("/api/strategies").json()["strategies"]
+    summary = next(s for s in listing if s["key"] == SPY)
+    assert summary["session_pnl"] == summary["month_pnl"] == summary["year_pnl"] == -59
     assert asyncio.run(fly_store.get_session(SPY, today)) == before
+
+
+def test_unverified_interrupted_entry_does_not_publish_zero_pnl(client):
+    asyncio.run(fly_store.create_session(SPY, SESSION_DATE, status="expiry_pending",
+        reconciliation={"interrupted_entry": True, "expiry": {"status": "ambiguous"}}))
+    fly = client.get(URL).json()["strategies"][SPY]
+    assert fly["realized_pnl"] is None
 
 
 @pytest.mark.parametrize("today,close_hour", [(date(2026, 7, 13), 16), (date(2026, 11, 27), 13)],
