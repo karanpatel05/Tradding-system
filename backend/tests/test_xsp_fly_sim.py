@@ -20,7 +20,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 
 from app.db.base import init_db, session_scope
-from app.db.models import SystemFlag, TradeRecord, XspFlySession
+from app.db.models import SystemFlag, TradeRecord, IronFlySession
 from app.options.blackscholes import bs_price
 from app.strategies.iron_fly import calendar as cal
 from app.strategies.iron_fly import logic as L
@@ -154,7 +154,7 @@ async def _db():
     await init_db()
     xsp_fakes.reset()                    # a fresh fake Alpaca for every test
     async with session_scope() as s:
-        await s.execute(delete(XspFlySession))
+        await s.execute(delete(IronFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
         await s.execute(delete(SystemFlag).where(SystemFlag.key == store.HALT_FLAG))
     yield

@@ -16,15 +16,8 @@ logger = logging.getLogger("trading.backtest_reports")
 
 # Only completed replay artifacts are public. Raw option data and the equity
 # backtester's strategy slots share this cache and have different meanings.
-_XSP_REPORTS = {
-    "alpaca-5m": ("Alpaca · 5-minute replay", "xsp_bt_alpaca/results_5m.json"),
-    "tastytrade-5m": ("Tastytrade · 5-minute replay", "xsp_bt/results_5m.json"),
-    "tastytrade-1m-oct27": ("Tastytrade · 1-minute comparison", "xsp_bt/results_1m_oct27.json"),
-    "tastytrade-5m-oct27": ("Tastytrade · 5-minute comparison", "xsp_bt/results_5m_oct27.json"),
-}
 SPY_SOURCE = "Alpaca SPY SIP and eligible single-leg SPY 0DTE option trades"
 _CATALOG = {
-    "xsp_iron_fly": _XSP_REPORTS,
     "spy_iron_fly": {"alpaca-prints": ("Archive · SPY option prints with modeled spreads", "spy_bt_alpaca/results_5m.json")},
 }
 
@@ -81,8 +74,7 @@ class _Report(_ReplayModel):
 def _parse(key: str, path: Path, version: tuple[int, int, int]) -> _Report | None:
     # version invalidates this parsed copy when a report is replaced or rewritten.
     report = _Report.model_validate_json(path.read_bytes())
-    expected_ticker = "SPY" if key == "spy_iron_fly" else "XSP"
-    if report.params.get("ticker") != expected_ticker:
+    if report.params.get("ticker") != "SPY":
         return None
     if key == "spy_iron_fly" and (report.params.get("replay_source") != SPY_SOURCE
                                   or report.params.get("close_before_settlement") is not True

@@ -24,7 +24,7 @@ from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
 from app.routers.system import router as system_router
 from app.routers.ws import router as ws_router
-from app.routers.iron_fly import router as xsp_fly_router
+from app.routers.iron_fly import router as iron_fly_router
 from app.routers.qqq_spread import router as qqq_spread_router
 from app.strategies.registry import seed_strategy_state
 
@@ -150,7 +150,7 @@ app.include_router(logs_router)
 app.include_router(strategies_router)
 app.include_router(system_router)
 app.include_router(ws_router)
-app.include_router(xsp_fly_router)
+app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
 
 

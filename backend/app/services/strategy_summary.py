@@ -79,7 +79,7 @@ def _counts_as_session(s: dict) -> bool:
 
 
 def session_record(sessions: list[dict]) -> dict | None:
-    """Record from a strategy's own session rows (e.g. the XSP fly store), keyed by
+    """Record from a strategy's own session rows (e.g. the iron fly store), keyed by
     session_date and using each row's realized_pnl, which includes unwind P&L and
     fees that never reach a TradeRecord. Settled/closed sessions count, as do
     skipped/failed days with a nonzero realized P&L (an unwind loss); other skipped,

@@ -17,7 +17,7 @@ from sqlalchemy import delete, select
 
 from app.broker import ledger
 from app.db.base import init_db, session_scope
-from app.db.models import SystemFlag, TradeRecord, XspFlySession
+from app.db.models import SystemFlag, TradeRecord, IronFlySession
 from app.strategies.iron_fly import logic as L
 from app.strategies.iron_fly import store
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, occ
@@ -35,7 +35,7 @@ async def _db():
     await init_db()
     xsp_fakes.reset()
     async with session_scope() as s:
-        await s.execute(delete(XspFlySession))
+        await s.execute(delete(IronFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
         await s.execute(delete(SystemFlag).where(
             SystemFlag.key.in_((store.HALT_FLAG, "spy_fly_halt"))))

@@ -203,7 +203,7 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
     from datetime import date as _date
 
     from app.db.base import init_db, session_scope
-    from app.db.models import XspFlySession
+    from app.db.models import IronFlySession
     from app.strategies.iron_fly import XspIronFlyStrategy, store
     from app.strategies.iron_fly.params import IronFlyParams
     from sqlalchemy import delete
@@ -211,7 +211,7 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
     async def go():
         await init_db()
         async with session_scope() as s:
-            await s.execute(delete(XspFlySession).where(XspFlySession.strategy_key == KEY))
+            await s.execute(delete(IronFlySession).where(IronFlySession.strategy_key == KEY))
         await store.create_session(KEY, _date(2026, 11, 23), status="settled", realized_pnl=1442.0,
                                    mode="alpaca_paper")
         await store.create_session(KEY, _date(2026, 11, 24), status="settled", realized_pnl=-339.5,

@@ -1,5 +1,5 @@
-"""XSP 0DTE iron fly: the registry-facing strategy. The trading logic lives in
-``runner.IronFlyRunner``; this class wires it to the live feed, the Alpaca paper executor
+"""SPY 0DTE iron fly: the registry-facing strategy. The trading logic lives in
+``runner.IronFlyRunner``; this class wires it to the live feed, the Alpaca paper executor,
 the strategy's own equity (starting equity + realized P&L) and alerts."""
 from __future__ import annotations
 
@@ -8,53 +8,36 @@ from app.strategies.iron_fly.executor import LiveExecutorUnavailable
 from app.strategies.iron_fly.params import IronFlyParams
 
 
-class XspIronFlyStrategy(BaseStrategy):
-    key = "xsp_iron_fly"
-    name = "XSP 0DTE Iron Fly"
+class SpyIronFlyStrategy(BaseStrategy):
     ready = True
     category = "Options · 0DTE iron fly"
-    universe = ("XSP",)
-
-    description = (
-        "Sells a 10-point-wide XSP (Mini-SPX, cash-settled, European) 0DTE iron fly at "
-        "09:45 ET and holds it to the PM cash settlement, with an independent 1.5x stop on "
-        "each short leg. Trades the Alpaca paper account with real orders and fills "
-        "(no simulated fills); quotes come from Tastytrade, which never receives orders."
-    )
+    key = "spy_iron_fly"
+    name = "SPY 0DTE Iron Fly"
+    universe = ("SPY",)
+    description = ("Sells a same-day iron fly on SPY at 09:45 ET with a separate stop on each "
+                   "short option. Holds surviving contracts to expiration on Alpaca paper.")
     rules = [
-        "Once per trading day at 09:45 ET, on the 0DTE PM-settled XSP expiry (skip the day "
-        "if none is listed).",
-        "Body = XSP spot rounded to the nearest listed strike (x.50 rounds up). Sell the "
-        "body call and put, buy the call 10 points above and the put 10 points below "
-        "(nearest listed strike if missing; wing width recomputed).",
-        "One 4-leg net-credit combo, limit from the mid and conceded 0.05 every 5 s, at most "
-        "0.30 from the mid, sent to Alpaca paper as one mleg DAY limit (negative limit = "
-        "credit); each attempt is cancelled after a few seconds if unfilled.",
-        "Each short leg has its own stop at 1.5x its entry fill, on the buy-to-close price "
-        "(the ask). A stop closes only that leg; the other short keeps its stop; wings are "
-        "never stopped; no profit target, no adjustment.",
-        "Everything else is held to the 4:00 pm cash settlement at intrinsic (no assignment "
-        "risk). Optional: flatten at 15:58 instead.",
-        "Size: 1 fly per $5,000 of equity (starting equity $5,000 plus the strategy's "
-        "realized P&L), never below 1 while equity covers one fly's max loss. No "
-        "contract cap; the daily-loss limit is $1,000 per fly sized that day.",
-        "Skip entry on a stale XSP quote, a leg spread over max_leg_spread, too little "
-        "time to an early close, holidays or a strategy halt.",
+        "Once per trading day, select the standard 100-share SPY options expiring that day.",
+        "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
+        "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
+        "Buy back a short leg when its ask triggers the 1.5× entry-fill stop and passes the quote checks.",
+        "Hold remaining contracts through the session close. Confirm expiration, exercise and "
+        "assignment against Alpaca's records and track resulting SPY shares separately.",
+        "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",
     ]
-    entry_logic = "09:45 ET: sell the ATM iron fly with 10-point wings as one net-credit combo."
-    exit_logic = ("Per short leg: buy to close at 1.5x its entry fill. Otherwise hold to the "
-                  "4:00 pm ET cash settlement (optional flatten at 15:58).")
-    selection_criteria = "Fixed underlying: XSP 0DTE (PM-settled)."
-    backtest_note = ("No in-app backtest: the app's backtester is equity-only and there is "
-                     "no historical XSP option quote data here. Validate with the "
-                     "Alpaca paper sessions (GET /api/strategies/xsp_iron_fly/sessions).")
+    entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
+    exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
+                  "Hold remaining legs to expiration and reconcile any share delivery with Alpaca.")
+    selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
+    backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
+                     "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")
 
     def __init__(self, params: IronFlyParams | None = None) -> None:
         self._params = params
 
     @property
     def params(self) -> IronFlyParams:
-        return self._params or IronFlyParams.from_settings()
+        return self._params or IronFlyParams.for_spy()
 
     async def scan(self, universe: list[str]) -> list[Candidate]:
         return []   # fixed underlying; the runner does its own daily schedule
@@ -98,11 +81,11 @@ class XspIronFlyStrategy(BaseStrategy):
                     if why else None)
         if p.mode != "alpaca_paper":
             return (f"Live mode is refused: {LiveExecutorUnavailable.REASON}. "
-                    "Set XSP_FLY_MODE=alpaca_paper.")
+                    "Set XSP_FLY_MODE=alpaca_paper (the fly's settings keep their original env names).")
         return None
 
     def resume_block_reason(self) -> str | None:
-        """An XSP worker that was on always resumes at boot unless its settings are
+        """A fly worker that was on always resumes at boot unless its settings are
         invalid: a refusal (routing off, keys missing) must never strand an open fly.
         Its orders still go through the gated path, so nothing is sent while routing
         is off; a rejected stop close alerts."""
@@ -125,13 +108,12 @@ class XspIronFlyStrategy(BaseStrategy):
             executor = LiveExecutorUnavailable()
         return IronFlyRunner(self.key, p, feed, executor, clock,
                              equity_fn=self._equity, alert_fn=send_alert,
-                             entries_paused_fn=self._entries_paused if p.ticker == "SPY" else None)
+                             entries_paused_fn=self._entries_paused)
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""
         await self.build_runner().run_forever()
-        if self.params.ticker == "SPY":
-            await self._finish_pause()
+        await self._finish_pause()
 
     async def _entries_paused(self) -> bool:
         from app.db.base import session_scope
@@ -191,43 +173,3 @@ class XspIronFlyStrategy(BaseStrategy):
                 "starting_equity": self.params.starting_equity,
                 "capital_per_fly": self.params.capital_per_fly,
                 "sessions": [view(s) for s in recent]}
-
-
-class SpyIronFlyStrategy(XspIronFlyStrategy):
-    key = "spy_iron_fly"
-    name = "SPY 0DTE Iron Fly"
-    universe = ("SPY",)
-    description = ("Sells a same-day iron fly on SPY at 09:45 ET with a separate stop on each "
-                   "short option. Holds surviving contracts to expiration on Alpaca paper.")
-    rules = [
-        "Once per trading day, select the standard 100-share SPY options expiring that day.",
-        "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
-        "Buy back a short leg when its ask triggers the 1.5× entry-fill stop and passes the quote checks.",
-        "Hold remaining contracts through the session close. Confirm expiration, exercise and "
-        "assignment against Alpaca's records and track resulting SPY shares separately.",
-        "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",
-    ]
-    entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
-    exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
-                  "Hold remaining legs to expiration and reconcile any share delivery with Alpaca.")
-    selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
-    backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
-                     "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")
-
-    @property
-    def params(self) -> IronFlyParams:
-        return self._params or IronFlyParams.for_spy()
-
-
-class ArchivedXspIronFlyStrategy(XspIronFlyStrategy):
-    """Keep the old key for its history and to finish positions from before the switch."""
-    archived = True
-    name = "XSP 0DTE Iron Fly (archived)"
-    description = "Historical XSP iron fly sessions and replays. New iron fly entries use SPY."
-
-    def activation_block_reason(self) -> str:
-        return "XSP is archived. New iron fly entries use SPY."
-
-    async def run_live(self) -> None:
-        await self.build_runner().run_forever(manage_only=True)

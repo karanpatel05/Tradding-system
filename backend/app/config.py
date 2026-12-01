@@ -126,7 +126,8 @@ class Settings(BaseSettings):
     qqq_spread_final_close_seconds: int = 600    # 15:50 ET sweep
     qqq_spread_close_deadline_seconds: int = 300  # aim flat by 15:55 ET
 
-    # --- XSP 0DTE iron fly (xsp_iron_fly) ---
+    # --- SPY 0DTE iron fly (spy_iron_fly). The settings keep their original XSP_FLY_*
+    # names so existing backend/.env overrides still apply; they configure SPY. ---
     # "alpaca_paper" (the only trading mode): REAL orders and fills on the Alpaca paper
     # account through the app's tagged order path; activation needs ENABLE_LIVE_ORDERS on.
     # "live" is refused. There is no simulated mode.

@@ -103,9 +103,6 @@ class SpyPrintFeed:
         price, stamp = latest
         return Quote(max(0.0, price - SPREAD_WIDTH / 2), price + SPREAD_WIDTH / 2, stamp)
 
-    async def settlement_price(self, *_):
-        raise AssertionError("A SPY replay cannot cash-settle options")
-
 
 class BacktestPort:
     """Alpaca stand-in for the replay, behind the REAL ``AlpacaFlyExecutor``: an order

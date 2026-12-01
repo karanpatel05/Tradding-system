@@ -131,6 +131,8 @@ _REGULAR_CLOSE = time(16, 0)
 # position simply disappears (no closing order). Equity/ETF options are NOT here: they
 # are physically settled into shares, so an expired equity leg must stay visible (the
 # shares are untagged and the app ledger would otherwise go quietly "flat").
+# XSP stays listed: the shared paper account still has expired XSP fills from the
+# retired XSP fly, and they must keep netting out as cash-settled.
 CASH_SETTLED_ROOTS = frozenset({"XSP", "SPX", "SPXW", "NDX", "NDXP", "RUT", "RUTW",
                                 "VIX", "VIXW", "DJX", "XND", "MRUT"})
 
@@ -142,7 +144,7 @@ def _now() -> datetime:
 
 def _close_on(d: date) -> time:
     """The session close for an expiry date: 13:00 ET on an early-close day, else 16:00.
-    Uses the exchange calendar the XSP strategy keeps (2026-2027); unknown dates fall
+    Uses the exchange calendar the iron fly strategy keeps (2026-2027); unknown dates fall
     back to 16:00, so a half day outside it only delays the drop to 16:00."""
     try:
         from app.strategies.iron_fly.calendar import close_time

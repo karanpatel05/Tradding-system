@@ -1,3 +1,3 @@
-from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+from app.strategies.iron_fly.strategy import SpyIronFlyStrategy
 
-__all__ = ["XspIronFlyStrategy"]
+__all__ = ["SpyIronFlyStrategy"]

@@ -211,7 +211,7 @@ async def live_positions() -> dict:
 @router.get("/{key}/record")
 async def record(key: str) -> dict:
     """Research snapshot for the Strategies screen: the stored backtest when there is
-    one, else the strategy's own session store (XSP), else the app's trade ledger.
+    one, else the strategy's own session store (the iron fly), else the app's trade ledger.
     External runners keep their own records ("external"); "none" before any result."""
     from sqlalchemy import select
 
@@ -226,7 +226,7 @@ async def record(key: str) -> dict:
     if snap:
         return snap
     try:
-        own = await strat.research_record()  # e.g. XSP's session rows (source of truth)
+        own = await strat.research_record()  # e.g. the iron fly's session rows (source of truth)
     except Exception as exc:  # noqa: BLE001 - fall through to the ledger path
         logger.warning("Research record unavailable for %s: %s", key, exc)
         own = None

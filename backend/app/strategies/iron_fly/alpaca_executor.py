@@ -1,4 +1,4 @@
-"""Alpaca PAPER executor for the XSP and SPY iron flies: real orders, real fills.
+"""Alpaca PAPER executor for the SPY iron fly: real orders, real fills.
 
 Every order goes through the app's own Alpaca path (``broker.orders._transmit``):
 ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
@@ -25,18 +25,16 @@ from app.broker.alpaca_client import AlpacaError
 from app.strategies.iron_fly import logic as L
 from app.strategies.iron_fly.executor import OrderResult
 
-logger = logging.getLogger("trading.xsp_fly.alpaca")
+logger = logging.getLogger("trading.iron_fly.alpaca")
 
 # Terminal order states. Anything else (including stopped, suspended, pending_cancel,
 # an unexpected value or an empty status) counts as still working: treated as open, so
 # a stuck order becomes "unknown" and the strategy holds further orders for review.
 TERMINAL = frozenset({"filled", "canceled", "expired", "rejected", "done_for_day",
                       "replaced"})
-def option_tick(price: float, underlying: str = "XSP") -> float:
-    """SPY trades in pennies at all premiums. XSP increments change at $3."""
-    if underlying == "SPY":
-        return 0.01
-    return 0.01 if price < 3.0 - 1e-9 else 0.05
+def option_tick(price: float, underlying: str = "SPY") -> float:
+    """SPY options trade in pennies at all premiums."""
+    return 0.01
 
 
 def _f(v) -> float | None:
@@ -243,7 +241,7 @@ class AlpacaFlyExecutor:
             if o is not None and status_of(o) in TERMINAL:
                 return o
             await self.clock.sleep(self.step)
-        logger.error("XSP order %s still open after cancel", order_id)
+        logger.error("Iron fly order %s still open after cancel", order_id)
         return o
 
     # --- executor protocol -----------------------------------------------------

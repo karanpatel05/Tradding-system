@@ -21,8 +21,8 @@ async def local_open_positions() -> dict[str, int]:
     exactly as the ledger drops them (a cash-settled leg has no closing order; its
     TradeRecord closes when the strategy books the settlement)."""
     from app.broker.ledger import option_expired
-    from app.strategies.iron_fly import store as xsp_store
-    fly_keys = ("xsp_iron_fly", "spy_iron_fly")
+    from app.strategies.iron_fly import store as fly_store
+    fly_keys = ("spy_iron_fly",)
     out: dict[str, int] = {}
     async with session_scope() as s:
         rows = (await s.execute(select(TradeRecord).where(
@@ -39,7 +39,7 @@ async def local_open_positions() -> dict[str, int]:
     # TradeRecords only exist after the entry completes and keep the entry qty through
     # a partial stop, which would report a false mismatch mid-entry or mid-stop.
     for key in fly_keys:
-        for sym, q in (await xsp_store.broker_expected_positions(key)).items():
+        for sym, q in (await fly_store.broker_expected_positions(key)).items():
             if not option_expired(sym):
                 out[sym] = out.get(sym, 0) + q
     return {k: v for k, v in out.items() if v != 0}

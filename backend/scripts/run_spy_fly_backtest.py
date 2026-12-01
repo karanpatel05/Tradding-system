@@ -146,7 +146,7 @@ def main():
                 parser.error(f"Cached day does not match filename: {day}")
             yield record
 
-    logging.getLogger("trading.xsp_fly").setLevel(logging.ERROR)
+    logging.getLogger("trading.iron_fly").setLevel(logging.ERROR)
     result = asyncio.run(replay(records(), params))
     write_json(root / "results_5m.json", result)
     for width, scenario in result["by_width"].items():

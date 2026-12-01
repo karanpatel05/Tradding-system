@@ -435,7 +435,7 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
                   "type": "limit" if net_price is not None else "market"}
     if net_price is not None:
         # Alpaca mleg sign convention, verified on this paper account (QQQ 2026-11-03;
-        # XSP index test order ef205d21 on 2026-11-24): positive limit = the most debit
+        # index option test order ef205d21 on 2026-11-24): positive limit = the most debit
         # paid (BUY), negative = the least credit accepted (SELL).
         net = round(abs(float(net_price)), 2)
         body["limit_price"] = str(net if action.upper() == "BUY" else -net)
@@ -614,7 +614,7 @@ def _spy_option_legs(orders: list[dict]):
 
 
 def index_option_tick(price: float) -> float:
-    """$0.01 under $3.00, $0.05 from $3.00 (same rule as the XSP executor)."""
+    """$0.01 under $3.00, $0.05 from $3.00 (standard index option increments)."""
     return 0.01 if price < 3.0 - 1e-9 else 0.05
 
 

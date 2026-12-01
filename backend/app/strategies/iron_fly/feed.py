@@ -1,4 +1,4 @@
-"""Iron fly market data: 0DTE contracts, raw NBBO, underlying spot and XSP settlement.
+"""Iron fly market data: 0DTE contracts, raw NBBO and the underlying spot.
 
 The runner only talks to the ``Feed`` protocol, so tests drive it with a scripted fake
 and a simulated clock. ``TastytradeFeed`` is the live implementation.
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Protocol
 
-logger = logging.getLogger("trading.xsp_fly.feed")
+logger = logging.getLogger("trading.iron_fly.feed")
 
 # Network lookups never get to stall the strategy loop: candle requests queue behind the
 # chart's (facade.bars has no outer timeout), and a slow chain fetch must not eat the
@@ -47,8 +47,8 @@ class Spot:
 class Contract:
     right: str                   # "C" | "P"
     strike: float
-    symbol: str                  # streamer symbol, e.g. ".XSP261120C660"
-    occ: str                     # broker symbol, e.g. "XSP   261120C00660000"
+    symbol: str                  # streamer symbol, e.g. ".SPY261120C660"
+    occ: str                     # broker symbol, e.g. "SPY   261120C00660000"
     stops_trading_at: datetime | None = None
 
 
@@ -61,10 +61,6 @@ class Feed(Protocol):
     def spot(self, ticker: str) -> Spot | None: ...
 
     def quote(self, symbol: str) -> Quote | None: ...
-
-    async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
-                               now: datetime) -> float | None:
-        """Cash settlement value for XSP after the close; None for physical delivery."""
 
     def data_ready(self) -> bool: ...
 
@@ -150,24 +146,3 @@ class TastytradeFeed:
         if not q:
             return None
         return Quote(bid=q.get("bid"), ask=q.get("ask"), ts=_utc(ts))
-
-    async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
-                               now: datetime) -> float | None:
-        # A SPY close is a stock price. Only the cash-settled index uses this path.
-        if ticker != "XSP" or now < close_dt:
-            return None
-        s = self.spot(ticker)
-        # An index print received after the close is the closing value.
-        if s is not None and s.ts is not None and s.ts >= close_dt and d == now.date():
-            return s.price
-        try:
-            from app.marketdata import facade
-            bars = await asyncio.wait_for(facade.bars(ticker, "1d", datetime.combine(
-                d, datetime.min.time(), tzinfo=timezone.utc)), LOOKUP_TIMEOUT)
-        except Exception:  # noqa: BLE001 - incl. TimeoutError: a miss, retried later
-            return None
-        for b in bars or []:
-            t = datetime.fromtimestamp(int(b["time"]) / 1000, tz=close_dt.tzinfo)
-            if t.date() == d and b.get("close"):
-                return float(b["close"])
-        return None

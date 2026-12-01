@@ -7,7 +7,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 
 from app.db.base import init_db, session_scope
-from app.db.models import SystemFlag, TradeRecord, XspFlySession
+from app.db.models import SystemFlag, TradeRecord, IronFlySession
 from app.strategies.iron_fly import calendar, expiry_evidence, spy_settlement, store
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, option_tick
 from app.strategies.iron_fly.feed import Contract, Quote, Spot
@@ -71,7 +71,7 @@ class EtfBroker(FakeAlpaca):
 async def clean_db():
     await init_db()
     async with session_scope() as db:
-        await db.execute(delete(XspFlySession))
+        await db.execute(delete(IronFlySession))
         await db.execute(delete(TradeRecord).where(TradeRecord.strategy_key.in_((KEY, "xsp_iron_fly"))))
         await db.execute(delete(SystemFlag).where(SystemFlag.key.in_(
             ("spy_fly_halt", store.HALT_FLAG))))

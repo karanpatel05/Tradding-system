@@ -6,7 +6,7 @@ only** (quotes, option chains, history; OAuth personal grant). The Alpaca paper 
 may be shared with other tools: the app only touches orders it tagged (`tsys-`
 client_order_id). Includes a live engine, dashboard, journal, equity backtests and an
 options Builder (paper-tracked, never places orders). The Strategies tab lists the QQQ
-first-hour credit spread and SPY 0DTE iron fly, alongside the XSP history archive. Runs as a local web app, a macOS
+first-hour credit spread and SPY 0DTE iron fly. Runs as a local web app, a macOS
 LaunchAgent service, or a hosted Docker stack.
 
 ## Architecture
@@ -251,10 +251,6 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   a modeled $0.01 bid/ask spread per option leg, and the historical exit 30 minutes before the close.
   Open **Strategies → SPY 0DTE Iron Fly → Backtest results** to review the saved report.
   A session with an unconfirmed exit has unknown final P&L.
-
-The former **XSP 0DTE Iron Fly** keeps its original `xsp_iron_fly` key for session history,
-cash settlement of existing positions, and archived XSP backtests. The archive is accessible
-from Strategies. Its records, capital and halt are separate from SPY.
 
 ## Run the full stack (Docker, hosted)
 

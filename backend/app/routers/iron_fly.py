@@ -1,4 +1,4 @@
-"""Session history and operator halt controls for the two independent iron-fly books."""
+"""Session history and operator halt controls for the SPY iron fly."""
 from fastapi import APIRouter
 
 from app.services.journal import log_event
@@ -25,5 +25,4 @@ def fly_routes(key: str) -> APIRouter:
 
 
 router = APIRouter()
-router.include_router(fly_routes("xsp_iron_fly"))
 router.include_router(fly_routes("spy_iron_fly"))
