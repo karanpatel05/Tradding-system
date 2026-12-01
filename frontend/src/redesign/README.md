@@ -18,7 +18,7 @@ The output is `frontend/dist-redesign`. The existing production entry and backen
 
 ## Scope
 
-Interactive design sample covering Overview, Strategies, Options builder, Journal, and Connections. All data is fictional. Controls use browser-local React state, reset on reload, and never call broker or application APIs. The builder implements the expiration payoff of a bull call spread with illustrative premiums, not a pricing engine. Portfolio history and research statistics are fixtures. The preview uses IBM Plex Sans from Google Fonts with a system-font fallback.
+Interactive design sample covering Overview, Strategies, Journal, and Connections. All data is fictional. Controls use browser-local React state, reset on reload, and never call broker or application APIs. Portfolio history and research statistics are fixtures. The preview uses IBM Plex Sans from Google Fonts with a system-font fallback.
 
 The design prioritizes positions, allocation, and system health, with a dark navigation rail and restrained blue accents on a light workspace. It is a reviewable direction for a later production integration, not a replacement for the full existing functionality.
 
@@ -32,4 +32,4 @@ The design prioritizes positions, allocation, and system health, with a dark nav
 - 390px responsive view had no horizontal page overflow.
 - No browser console errors observed.
 
-Screenshots of the implemented overview and builder are in `frontend/redesign-preview`.
+Screenshots of the implemented overview are in `frontend/redesign-preview`.

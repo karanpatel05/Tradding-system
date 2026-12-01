@@ -5,7 +5,7 @@ export const CATALOG = [
   ["TQQQ", "ProShares UltraPro QQQ", "ETF", "NASDAQ"], ["SQQQ", "ProShares UltraPro Short QQQ", "ETF", "NASDAQ"],
   ["SPY", "SPDR S&P 500 ETF Trust", "ETF", "NYSE Arca"], ["VOO", "Vanguard S&P 500 ETF", "ETF", "NYSE Arca"],
   ["IVV", "iShares Core S&P 500 ETF", "ETF", "NYSE Arca"], ["IWM", "iShares Russell 2000 ETF", "ETF", "NYSE Arca"],
-  ["DIA", "SPDR Dow Jones Industrial Average ETF", "ETF", "NYSE Arca"], ["XSP", "Mini-SPX (cash-settled index options)", "Index", "CBOE"],
+  ["DIA", "SPDR Dow Jones Industrial Average ETF", "ETF", "NYSE Arca"],
   ["TLT", "iShares 20+ Year Treasury Bond ETF", "ETF", "NASDAQ"], ["GLD", "SPDR Gold Shares", "ETF", "NYSE Arca"],
   ["XLF", "Financial Select Sector SPDR", "ETF", "NYSE Arca"], ["XLK", "Technology Select Sector SPDR", "ETF", "NYSE Arca"],
   ["XLE", "Energy Select Sector SPDR", "ETF", "NYSE Arca"], ["SMH", "VanEck Semiconductor ETF", "ETF", "NASDAQ"],

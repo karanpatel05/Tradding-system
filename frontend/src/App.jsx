@@ -6,7 +6,6 @@ import Dashboard from "./components/Dashboard.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
-import BuilderTab from "./components/BuilderTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import DataBrokerChips from "./components/DataBrokerChips.jsx";
@@ -19,7 +18,6 @@ const Icon = ({ name }) => {
     Strategies: "M13 2L3 14h7l-1 8 10-12h-7l1-8z",
     Journal: "M7 2h10a2 2 0 012 2v16l-7-3-7 3V4a2 2 0 012-2z",
     API: "M12.65 10A6 6 0 1 0 7 14h.65l4.35 4.35V21h3v-3h3v-3h2v-5h-7.35zM7 12a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
-    Builder: "M4 4h16v4H4V4zm0 6h10v4H4v-4zm0 6h16v4H4v-4z",
   };
   return (
     <svg
@@ -38,7 +36,6 @@ const NAV_LABELS = {
   Dashboard: "Overview",
   Chart: "Chart",
   Strategies: "Strategies",
-  Builder: "Options builder",
   Journal: "Journal",
   API: "Connections",
 };
@@ -92,7 +89,6 @@ export default function App() {
       ? { key, view: params.get("strategy") ? "overview" : "backtests" } : null;
   });
   const [tab, setTab] = useState(strategyFocus ? "Strategies" : "Dashboard");
-  const [builderSymbol, setBuilderSymbol] = useState(null); // set by the chart's "Open in options builder"
   const [connecting, setConnecting] = useState(false);
   const [acct, setAcct] = useState(null);
   const [accountError, setAccountError] = useState(null);
@@ -278,10 +274,6 @@ export default function App() {
               <ChartWorkspace
                 account={acct}
                 accountError={accountError}
-                onOpenBuilder={(symbol) => {
-                  setBuilderSymbol(symbol);
-                  setTab("Builder");
-                }}
               />
             )}
             {tab === "Dashboard" && (
@@ -305,7 +297,6 @@ export default function App() {
               />
             )}
             {tab === "Journal" && <CalendarTab />}
-            {tab === "Builder" && <BuilderTab initialUnderlying={builderSymbol} />}
             {tab === "API" && <ApiTab onChange={refresh} />}
             {!chartOpen && <footer className="operator-footer">
               <span>TradingSystem</span>

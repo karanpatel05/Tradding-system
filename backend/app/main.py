@@ -18,7 +18,6 @@ from app.auth.host_guard import HostGuardMiddleware
 from app.auth.routes import router as auth_router
 from app.config import get_settings
 from app.db import init_db
-from app.routers.builder import router as builder_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
@@ -51,8 +50,6 @@ async def lifespan(app: FastAPI):
     )
     await _startup_recovery()
     await _resume_active_workers()
-    from app.options.monitor import run_builder_monitor
-    asyncio.create_task(run_builder_monitor())
     from app.broker.status import refresher
     asyncio.create_task(refresher())
     from app.services.alpaca_status import alpaca_refresher
@@ -143,7 +140,6 @@ app.add_middleware(HostGuardMiddleware)
 
 
 app.include_router(auth_router)
-app.include_router(builder_router)
 app.include_router(dashboard_router)
 app.include_router(journal_router)
 app.include_router(logs_router)

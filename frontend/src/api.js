@@ -97,32 +97,6 @@ export const api = {
   strategyPnl: (key, year) => request(`/api/strategies/${key}/pnl${year ? `?year=${year}` : ""}`),
   // Live detail/metrics for the strategy's open position (TP/SL/fill/live price).
   position: (key) => request(`/api/strategies/${key}/position`),
-  // Options Strategy Builder (tracked paper trades — no orders transmitted).
-  builderChain: (underlying) => request(`/api/builder/chain?underlying=${encodeURIComponent(underlying)}`),
-  // Header quote: last price + day change vs previous close.
-  builderSpot: (underlying) => request(`/api/builder/spot?underlying=${encodeURIComponent(underlying)}`),
-  // Strikes available for ONE expiry (the ruler shows only these).
-  builderChainStrikes: (underlying, expiry) =>
-    request(`/api/builder/chain-strikes?underlying=${encodeURIComponent(underlying)}&expiry=${expiry}`),
-  builderChainQuotes: (underlying, expiry, count) =>
-    request(`/api/builder/chain-quotes?underlying=${encodeURIComponent(underlying)}&expiry=${expiry}&count=${count}`),
-  builderQuote: (underlying, legs, spot, iv) =>
-    request(`/api/builder/quote`, { method: "POST", body: JSON.stringify({ underlying, legs, spot, iv: Number(iv) || 0.25 }) }),
-  builderPayoff: (body) =>
-    request(`/api/builder/payoff`, { method: "POST", body: JSON.stringify(body) }),
-  // Per-leg + net position greeks; body.curve requests the net-delta curve overlay.
-  builderGreeks: (body) =>
-    request("/api/builder/greeks", { method: "POST", body: JSON.stringify(body) }),
-  // Implied-vol smile for one expiry (live mids -> bisection-inverted IV per strike).
-  builderIvSmile: (u, expiry, count = 10) =>
-    request(`/api/builder/iv-smile?underlying=${encodeURIComponent(u)}&expiry=${expiry}&count=${count}`),
-  builderSaveTrade: (body) =>
-    request(`/api/builder/trades`, { method: "POST", body: JSON.stringify(body) }),
-  builderTrades: (status) =>
-    request(`/api/builder/trades${status ? `?status=${status}` : ""}`),
-  builderTrade: (id) => request(`/api/builder/trades/${id}`),
-  builderCloseTrade: (id) =>
-    request(`/api/builder/trades/${id}/close`, { method: "POST" }),
   // Streaming backtest: reads NDJSON progress lines, calls onProgress({scanned,
   // total, symbol}) as the universe is scanned, and resolves with the final result.
   backtestStream: async (key, cfg = {}, onProgress) => {

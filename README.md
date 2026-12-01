@@ -4,9 +4,8 @@ Runs trading strategies with **orders routed to an Alpaca paper account** (paper
 code; live Alpaca is a deliberate future code change) and **Tastytrade for market data
 only** (quotes, option chains, history; OAuth personal grant). The Alpaca paper account
 may be shared with other tools: the app only touches orders it tagged (`tsys-`
-client_order_id). Includes a live engine, dashboard, journal, equity backtests and an
-options Builder (paper-tracked, never places orders). The Strategies tab lists the QQQ
-first-hour credit spread and SPY 0DTE iron fly. Runs as a local web app, a macOS
+client_order_id). Includes a live engine, dashboard, journal and equity backtests.
+The Strategies tab lists the QQQ first-hour credit spread and SPY 0DTE iron fly. Runs as a local web app, a macOS
 LaunchAgent service, or a hosted Docker stack.
 
 ## Architecture
@@ -28,7 +27,7 @@ backend/   FastAPI + async SQLAlchemy + httpx (Alpaca) + tastytrade SDK (data)
 frontend/  React + Vite + Recharts — the operator console (see "Frontend" below)
   src/
     App.jsx              shell: navigation rail, toolbar, emergency stop, banners
-    components/          Dashboard, StrategiesTab/StrategyDetail, BuilderTab (+ builder/),
+    components/          Dashboard, StrategiesTab/StrategyDetail,
                          CalendarTab (journal), ApiTab (connections), shared widgets
     operator.css         operator console design system (layout, panels, tables, charts)
     redesign/            standalone sample-data concept preview (never calls the API)
@@ -52,7 +51,6 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Overview** | Market board, Alpaca paper account metrics, app-owned positions, strategy activity, allocation budgets, system health |
 | **Chart** | New charts fill the workspace with price and volume. **Indicators** adds studies, and **Watchlist** and **Positions** open the optional panels. Intraday charts show available saved candles while full history loads and live trades update the current candle. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and session date. |
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
-| **Options builder** | Analysis workspace (quote, payoff, Greeks, IV smile) and a trade setup panel with templates and stock/option legs; **Build \| Trades** toggle for paper-tracked trades and portfolio P&L |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
 
@@ -295,11 +293,11 @@ DATABASE_URL=sqlite+aiosqlite:///./_t.db ../.venv/bin/python -m tests.test_strat
 DATABASE_URL=sqlite+aiosqlite:///./_t.db ../.venv/bin/python -m tests.test_engine_worker
 ```
 
-Frontend (options builder payoff and tracked-trade math):
+Frontend:
 
 ```bash
 cd frontend
-node --test src/components/builder/*.test.mjs
+node --test $(find src -name '*.test.mjs')
 ```
 
 ## Adding real strategy logic

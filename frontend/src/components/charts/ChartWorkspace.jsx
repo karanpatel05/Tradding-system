@@ -187,7 +187,7 @@ function BottomPanel({positions, positionsNote, quotes, account, accountError, a
   </section>;
 }
 
-export default function ChartWorkspace({account, accountError, onOpenBuilder}) {
+export default function ChartWorkspace({account, accountError}) {
   const [s,set]=useState(load);
   const [tool,setTool]=useState("Crosshair");
   const [selected,setSelected]=useState(null);
@@ -330,7 +330,6 @@ export default function ChartWorkspace({account, accountError, onOpenBuilder}) {
     {ctx && <ContextMenu at={{x:ctx.x,y:ctx.y}} onClose={()=>setCtx(null)} symbol={ctxPane.symbol} price={ctx.price}
       onAlert={()=>setAlertDraft({symbol:ctxPane.symbol, price:ctx.price})}
       onLine={()=>saveDrawings(ctx.pane,[...drawingsOf(ctxPane),{id:globalThis.crypto?.randomUUID?.()||String(Date.now()),type:"Horizontal line",points:[{time:ctx.time,price:ctx.price}]}])}
-      onBuilder={onOpenBuilder ? ()=>onOpenBuilder(ctxPane.symbol) : null}
       onReset={()=>resetPane(ctx.pane)}
       onCopy={()=>{const svg=document.querySelector(`.cx-pane[data-pane="${ctx.pane}"] svg.cx-plot`); if(svg) copyChartImage(svg, ctxPane.symbol+"-"+ctxPane.interval).then(notify).catch(()=>notify("Could not create the chart image"));}}
       drawingsHidden={hidden} onToggleDrawings={()=>setHidden(h=>!h)} hasDrawings={drawingsOf(ctxPane).length>0}
