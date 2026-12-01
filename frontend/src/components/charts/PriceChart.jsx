@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Drawings from "./Drawings.jsx";
-import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, makeScale, priceTicks, resizeViewLength, rsi, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
-import { PRICE_STUDIES, studyLabel, studyLines } from "./chartData.js";
+import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, labelGaps, makeScale, onTimeTick, priceTicks, resizeViewLength, rsi, timeTickMinutes, timeTickStride, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
+import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
 
@@ -158,7 +158,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   // Round-number price labels, as many as fit: a taller chart shows more of them. Percent mode
   // puts the round numbers on the percent change instead of the price.
   const priceLabels = (() => {
-    const gap = axisPx(30), base = visible[0]?.close;   // ~30 px between labels at the base font
+    const gap = labelGaps(axisFont).price, base = visible[0]?.close;   // as many labels as fit
     if (sc.mode === "percent" && base) {
       const pct = p => (p / base - 1) * 100;
       return priceTicks(pct(low), pct(high), priceHeight, gap).map(v => base * (1 + v / 100));
@@ -186,11 +186,16 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const prevClose = bars[start + shown - 1]?.close;
   const change = prevClose ? selected.close - prevClose : null;
   const label = b => interval === "1D" ? b.session.slice(5) : clock.format(b.time);
-  const tickStride = Math.max(1, Math.ceil(axisPx(64) / step));
+  // As many time labels as fit, on round ET clock times (every 10 min, hourly, …); daily charts
+  // and very dense views fall back to labelling every Nth candle.
+  const timeGap = labelGaps(axisFont).time(label(visible.at(-1)).length);
+  const tickMinutes = interval !== "1D" ? timeTickMinutes(step, timeGap, intervals[interval]) : null;
+  const tickStride = timeTickStride(step, timeGap);
   const tickMargin = axisPx(20);
   const ticks = visible.flatMap((bar,index) => {
     const px = x(index);
-    return (start + index) % tickStride === 0 && px >= tickMargin && px <= axisX - tickMargin ? [index] : [];
+    const on = tickMinutes ? onTimeTick(bar, tickMinutes) : (start + index) % tickStride === 0;
+    return on && px >= tickMargin && px <= axisX - tickMargin ? [index] : [];
   });
   const hoverLabel = interval === "1D" ? selected.session : dayFmt.format(selected.time) + " · " + clock.format(selected.time) + " ET";
   const badgeWidth = Math.min(axisX, axisPx(interval === "1D" ? 80 : 150));

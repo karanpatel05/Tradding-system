@@ -370,3 +370,32 @@ export function priceTicks(low, high, heightPx, minGapPx) {
   for (let k = Math.ceil(low / step - 1e-9); k * step <= high + 1e-9; k++) out.push(+(k * step).toFixed(decimals + 2));
   return out;
 }
+
+// Minimum spacing so each axis shows as many labels as fit without touching: price labels need
+// about 1.5x the font height; a time label needs its own width (~0.6em per tabular digit) plus
+// a small gap. `time(chars)` takes the label length in characters ("14:42" = 5).
+export function labelGaps(fontPx) {
+  const pad = Math.round(fontPx * 2 / 3);
+  return { price: Math.round(fontPx * 1.5), time: chars => Math.ceil(chars * 0.6 * fontPx) + pad };
+}
+
+// Label every Nth candle on the time axis so labels are at least `gapPx` apart.
+export function timeTickStride(stepPx, gapPx) {
+  return Math.max(1, Math.ceil(gapPx / Math.max(1e-6, stepPx)));
+}
+
+// Round label steps for intraday time axes, in minutes. timeTickMinutes picks the smallest one
+// that keeps labels `gapPx` apart and is a whole number of candles; null means even 4 hours is
+// too dense (the caller then labels every Nth candle instead).
+const TIME_STEPS_MIN = [1, 2, 5, 10, 15, 30, 60, 120, 240];
+export function timeTickMinutes(stepPx, gapPx, intervalMin) {
+  const need = timeTickStride(stepPx, gapPx) * intervalMin;
+  return TIME_STEPS_MIN.find(m => m >= need && m % intervalMin === 0) ?? null;
+}
+
+// Whether a candle starts on a round ET clock time for a `minutes` label step (09:30 counts
+// for 30-minute steps; hourly steps label 10:00, 11:00, …).
+export function onTimeTick(bar, minutes) {
+  const etMinute = 570 + Math.round((bar.time - dailyStart(bar.session)) / 60000);
+  return etMinute % minutes === 0;
+}
