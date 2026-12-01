@@ -10,10 +10,10 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
-from app.db.models import SystemFlag, TradeRecord, XspFlySession
+from app.db.models import SystemFlag, TradeRecord, IronFlySession
 
-HALT_FLAG = "xsp_fly_halt"
-_HALT_FLAGS = {"xsp_iron_fly": HALT_FLAG, "spy_iron_fly": "spy_fly_halt"}
+HALT_FLAG = "spy_fly_halt"
+_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG}
 _UNFINISHED = ("entering", "open", "error", "expiry_pending", "shares_open")
 
 _FIELDS = ("status", "reason", "mode", "ticker", "expiry", "close_time", "spot_at_entry",
@@ -37,7 +37,7 @@ def _aware(dt):
     return dt
 
 
-def _to_dict(row: XspFlySession) -> dict:
+def _to_dict(row: IronFlySession) -> dict:
     d = {"id": row.id, "strategy_key": row.strategy_key, "session_date": row.session_date}
     for f in _FIELDS:
         v = getattr(row, f)
@@ -51,9 +51,9 @@ def _to_dict(row: XspFlySession) -> dict:
 
 async def get_session(key: str, d: date) -> dict | None:
     async with session_scope() as s:
-        row = (await s.execute(select(XspFlySession).where(
-            XspFlySession.strategy_key == key,
-            XspFlySession.session_date == d))).scalars().first()
+        row = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key,
+            IronFlySession.session_date == d))).scalars().first()
         return _to_dict(row) if row else None
 
 
@@ -61,7 +61,7 @@ async def create_session(key: str, d: date, **fields) -> dict | None:
     """Insert the day's row. None if one already exists (the idempotency guard)."""
     try:
         async with session_scope() as s:
-            row = XspFlySession(strategy_key=key, session_date=d,
+            row = IronFlySession(strategy_key=key, session_date=d,
                                 **{k: _db(v) for k, v in fields.items() if k in _FIELDS})
             s.add(row)
             await s.flush()
@@ -70,7 +70,7 @@ async def create_session(key: str, d: date, **fields) -> dict | None:
         return None
 
 
-def _write_session(row: XspFlySession, sess: dict) -> None:
+def _write_session(row: IronFlySession, sess: dict) -> None:
     for f in _FIELDS:
         if f in sess:
             v = sess[f]
@@ -79,17 +79,17 @@ def _write_session(row: XspFlySession, sess: dict) -> None:
 
 async def save(sess: dict) -> None:
     async with session_scope() as s:
-        _write_session(await s.get(XspFlySession, sess["id"]), sess)
+        _write_session(await s.get(IronFlySession, sess["id"]), sess)
 
 
 async def record_expiry(session: dict, before: str, option_closes: list[tuple],
                         stock_basis: float | None = None, entry_times: dict | None = None) -> dict:
     """Commit one evidence transition, retiring options and creating any delivered shares together."""
     async with session_scope() as db:
-        changed = await db.execute(update(XspFlySession).where(
-            XspFlySession.id == session["id"], XspFlySession.status == before
+        changed = await db.execute(update(IronFlySession).where(
+            IronFlySession.id == session["id"], IronFlySession.status == before
         ).values(status=session["status"]))
-        row = await db.get(XspFlySession, session["id"])
+        row = await db.get(IronFlySession, session["id"])
         if not changed.rowcount:
             return _to_dict(row)   # Another worker finished reconciliation.
         for leg, price, pnl in option_closes:
@@ -148,16 +148,16 @@ async def has_recorded_legs(key: str, symbols: list[str]) -> bool:
 async def unfinished_before(key: str, d: date) -> list[dict]:
     """Earlier sessions with unfinished entry, open exposure or unresolved settlement."""
     async with session_scope() as s:
-        rows = (await s.execute(select(XspFlySession).where(
-            XspFlySession.strategy_key == key, XspFlySession.session_date < d,
-            XspFlySession.status.in_(_UNFINISHED)))).scalars().all()
+        rows = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key, IronFlySession.session_date < d,
+            IronFlySession.status.in_(_UNFINISHED)))).scalars().all()
         return [_to_dict(r) for r in rows]
 
 
 async def has_unfinished(key: str) -> bool:
     async with session_scope() as s:
-        return (await s.scalar(select(XspFlySession.id).where(
-            XspFlySession.strategy_key == key, XspFlySession.status.in_(_UNFINISHED)
+        return (await s.scalar(select(IronFlySession.id).where(
+            IronFlySession.strategy_key == key, IronFlySession.status.in_(_UNFINISHED)
         ).limit(1))) is not None
 
 
@@ -180,15 +180,15 @@ def expected_broker(sess: dict, closed_trade_ids: set | frozenset = frozenset())
 
 
 async def broker_expected_positions(key: str) -> dict[str, int]:
-    """What the app should hold at Alpaca for XSP right now: the order-fill net of every
+    """What the app should hold at Alpaca for the fly right now: the order-fill net of every
     alpaca_paper session not yet settled (entering/open/error). Used by engine startup
-    recovery instead of XSP's TradeRecords, which don't exist mid-entry and don't track
+    recovery instead of the fly's TradeRecords, which don't exist mid-entry and don't track
     a partial stop."""
     out: dict[str, int] = {}
     async with session_scope() as s:
-        rows = (await s.execute(select(XspFlySession).where(
-            XspFlySession.strategy_key == key, XspFlySession.mode == "alpaca_paper",
-            XspFlySession.status.in_(("entering", "open", "error", "expiry_pending"))))).scalars().all()
+        rows = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key, IronFlySession.mode == "alpaca_paper",
+            IronFlySession.status.in_(("entering", "open", "error", "expiry_pending"))))).scalars().all()
         sessions = [_to_dict(r) for r in rows]
     ids = [l["trade_id"] for sess in sessions for l in sess.get("legs") or []
            if l.get("trade_id")]
@@ -207,11 +207,11 @@ async def spy_settlement_versions() -> list:
     update the corresponding session and TradeRecord in the same transaction.
     """
     async with session_scope() as db:
-        return (await db.execute(select(XspFlySession.id, XspFlySession.status,
-                                        XspFlySession.updated_at).where(
-            XspFlySession.strategy_key == "spy_iron_fly", XspFlySession.mode == "alpaca_paper",
-            XspFlySession.status.in_(("expiry_pending", "shares_open", "settled"))
-        ).order_by(XspFlySession.id))).all()
+        return (await db.execute(select(IronFlySession.id, IronFlySession.status,
+                                        IronFlySession.updated_at).where(
+            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
+            IronFlySession.status.in_(("expiry_pending", "shares_open", "settled"))
+        ).order_by(IronFlySession.id))).all()
 
 
 async def spy_expiry_adjustments(days: set[date]) -> tuple[dict[str, int], int]:
@@ -223,9 +223,9 @@ async def spy_expiry_adjustments(days: set[date]) -> tuple[dict[str, int], int]:
     retired: dict[str, int] = {}
     shares = 0
     async with session_scope() as db:
-        rows = (await db.execute(select(XspFlySession.legs, XspFlySession.reconciliation).where(
-            XspFlySession.strategy_key == "spy_iron_fly", XspFlySession.mode == "alpaca_paper",
-            XspFlySession.session_date.in_(days)))).all()
+        rows = (await db.execute(select(IronFlySession.legs, IronFlySession.reconciliation).where(
+            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
+            IronFlySession.session_date.in_(days)))).all()
     for legs, reconciliation in rows:
         proof = (reconciliation or {}).get("expiry") or {}
         if proof.get("status") != "confirmed":
@@ -244,10 +244,10 @@ async def spy_expiry_pending() -> dict[str, int]:
     """Exact expired contracts whose broker lifecycle records are still publishing."""
     out = {}
     async with session_scope() as db:
-        rows = (await db.execute(select(XspFlySession).where(
-            XspFlySession.strategy_key == "spy_iron_fly", XspFlySession.mode == "alpaca_paper",
-            XspFlySession.status == "expiry_pending",
-            XspFlySession.close_time <= _db(datetime.now(timezone.utc))))).scalars().all()
+        rows = (await db.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
+            IronFlySession.status == "expiry_pending",
+            IronFlySession.close_time <= _db(datetime.now(timezone.utc))))).scalars().all()
         for row in rows:
             if ((row.reconciliation or {}).get("expiry") or {}).get("status") == "pending":
                 for symbol, qty in expected_broker(_to_dict(row)).items():
@@ -267,9 +267,9 @@ async def open_spy_deliveries() -> list[dict]:
             TradeRecord.transmitted.is_(True), TradeRecord.status == "open"))).scalars().all()
         if not rows:
             return []
-        reconciliations = await db.execute(select(XspFlySession.id, XspFlySession.reconciliation).where(
-            XspFlySession.strategy_key == "spy_iron_fly", XspFlySession.mode == "alpaca_paper",
-            XspFlySession.status == "shares_open"))
+        reconciliations = await db.execute(select(IronFlySession.id, IronFlySession.reconciliation).where(
+            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
+            IronFlySession.status == "shares_open"))
         delivered = {}
         for session_id, rec in reconciliations:
             proof = (rec or {}).get("expiry") or {}
@@ -317,7 +317,7 @@ async def record_spy_stock_fills(lot: dict, remaining: int, fills: list[dict], *
                               (1 if trade.side == "buy" else -1), 2)
             cost = trade.entry_price * closed
             trade.return_pct = round(trade.pnl / cost, 6) if cost else None
-        session = await db.get(XspFlySession, lot["session_id"])
+        session = await db.get(IronFlySession, lot["session_id"])
         rec = deepcopy(session.reconciliation)
         rec["expiry"]["stock_fills"] = fills
         session.reconciliation = rec
@@ -328,17 +328,17 @@ async def realized_total(key: str) -> float:
     sessions. Sessions from the deleted simulator don't count toward equity."""
     from sqlalchemy import func
     async with session_scope() as s:
-        v = (await s.execute(select(func.sum(XspFlySession.realized_pnl)).where(
-            XspFlySession.strategy_key == key, XspFlySession.mode == "alpaca_paper",
-            XspFlySession.realized_pnl.is_not(None)))).scalar()
+        v = (await s.execute(select(func.sum(IronFlySession.realized_pnl)).where(
+            IronFlySession.strategy_key == key, IronFlySession.mode == "alpaca_paper",
+            IronFlySession.realized_pnl.is_not(None)))).scalar()
         return float(v or 0.0)
 
 
 async def recent_sessions(key: str, limit: int = 10) -> list[dict]:
     async with session_scope() as s:
-        rows = (await s.execute(select(XspFlySession).where(
-            XspFlySession.strategy_key == key).order_by(
-            XspFlySession.session_date.desc()).limit(limit))).scalars().all()
+        rows = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key).order_by(
+            IronFlySession.session_date.desc()).limit(limit))).scalars().all()
         return [_to_dict(r) for r in rows]
 
 
@@ -362,7 +362,7 @@ async def finalize_entry(sess: dict, key: str, now: datetime) -> None:
             s.add(tr)
             await s.flush()
             leg["trade_id"] = tr.id
-        _write_session(await s.get(XspFlySession, sess["id"]), sess)
+        _write_session(await s.get(IronFlySession, sess["id"]), sess)
 
 
 async def close_leg_trade(trade_id: int | None, exit_price: float, pnl: float,
@@ -373,7 +373,7 @@ async def close_leg_trade(trade_id: int | None, exit_price: float, pnl: float,
         if session is not None:
             # The session's close fill and the TradeRecord must commit together.
             # Otherwise restart can mistake our own close for an external kill.
-            _write_session(await s.get(XspFlySession, session["id"]), session)
+            _write_session(await s.get(IronFlySession, session["id"]), session)
         tr = await s.get(TradeRecord, trade_id)
         if tr is None or tr.status != "open":
             return
@@ -396,13 +396,13 @@ async def trade_states(trade_ids: list[int]) -> dict[int, dict]:
 
 
 # --- persisted halt ---------------------------------------------------------------
-async def halt_reason(*, key: str = "xsp_iron_fly") -> str | None:
+async def halt_reason(*, key: str) -> str | None:
     async with session_scope() as s:
         row = await s.get(SystemFlag, _HALT_FLAGS[key])
         return (row.reason or "halted") if row and row.on else None
 
 
-async def set_halt(reason: str, *, key: str = "xsp_iron_fly") -> None:
+async def set_halt(reason: str, *, key: str) -> None:
     async with session_scope() as s:
         flag = _HALT_FLAGS[key]
         row = await s.get(SystemFlag, flag)
@@ -412,7 +412,7 @@ async def set_halt(reason: str, *, key: str = "xsp_iron_fly") -> None:
             row.on, row.reason = True, reason
 
 
-async def clear_halt(*, key: str = "xsp_iron_fly") -> bool:
+async def clear_halt(*, key: str) -> bool:
     async with session_scope() as s:
         row = await s.get(SystemFlag, _HALT_FLAGS[key])
         was = bool(row and row.on)

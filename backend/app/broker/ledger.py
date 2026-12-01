@@ -131,6 +131,8 @@ _REGULAR_CLOSE = time(16, 0)
 # position simply disappears (no closing order). Equity/ETF options are NOT here: they
 # are physically settled into shares, so an expired equity leg must stay visible (the
 # shares are untagged and the app ledger would otherwise go quietly "flat").
+# XSP stays listed: the shared paper account still has expired XSP fills from the
+# retired XSP fly, and they must keep netting out as cash-settled.
 CASH_SETTLED_ROOTS = frozenset({"XSP", "SPX", "SPXW", "NDX", "NDXP", "RUT", "RUTW",
                                 "VIX", "VIXW", "DJX", "XND", "MRUT"})
 
@@ -142,10 +144,10 @@ def _now() -> datetime:
 
 def _close_on(d: date) -> time:
     """The session close for an expiry date: 13:00 ET on an early-close day, else 16:00.
-    Uses the exchange calendar the XSP strategy keeps (2026-2027); unknown dates fall
+    Uses the exchange calendar the iron fly strategy keeps (2026-2027); unknown dates fall
     back to 16:00, so a half day outside it only delays the drop to 16:00."""
     try:
-        from app.strategies.xsp_iron_fly.calendar import close_time
+        from app.strategies.iron_fly.calendar import close_time
         c = close_time(d)
         return c.time() if c is not None else _REGULAR_CLOSE
     except Exception:  # noqa: BLE001 - never let a calendar problem break the ledger
@@ -181,7 +183,7 @@ async def app_net_positions(*, include_expired: bool = False,
     if not include_expired:
         # A physical expiration has no sell/buy order. Consume only the shares and
         # option quantities assigned to this strategy by verified broker activities.
-        from app.strategies.xsp_iron_fly.store import spy_expiry_adjustments
+        from app.strategies.iron_fly.store import spy_expiry_adjustments
         days = set()
         today = (now or _now()).astimezone(_ET).date()
         for symbol in net:
@@ -260,7 +262,7 @@ async def reconcile_spy_share_close(*, app_net: dict | None = None,
     """Read-only broker check for delivered shares. On a fully proved operator kill
     fill, persist the real exit. Never submit an order or book an unverified sale.
     """
-    from app.strategies.xsp_iron_fly import store
+    from app.strategies.iron_fly import store
     try:
         lots = await store.open_spy_deliveries()
         if not lots:

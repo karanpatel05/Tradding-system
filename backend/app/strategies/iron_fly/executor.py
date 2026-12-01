@@ -1,9 +1,9 @@
-"""Order execution interface for the XSP fly.
+"""Order execution interface for the SPY iron fly.
 
 The runner talks to an ``Executor``: ``combo`` (the 4-leg entry), ``single`` (one leg:
 stop closes, flattens, unwinds) and ``cancel_all``. The only executor that trades is
 ``alpaca_executor.AlpacaFlyExecutor`` (real orders on the Alpaca paper account). There is
-no simulated executor: XSP never books a fill Alpaca didn't report.
+no simulated executor: the fly never books a fill Alpaca didn't report.
 
 ``LiveExecutorUnavailable`` refuses every order: real-money trading is not supported,
 and this app never sends orders to Tastytrade.
@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from app.strategies.xsp_iron_fly import logic as L
+from app.strategies.iron_fly import logic as L
 
 
 @dataclass
@@ -42,7 +42,7 @@ class Executor(Protocol):
 class LiveExecutorUnavailable:
     name = "live"
     supports_combo = True
-    REASON = ("real-money XSP orders are not supported: this app routes orders only to "
+    REASON = ("real-money iron fly orders are not supported: this app routes orders only to "
               "Alpaca paper (XSP_FLY_MODE=alpaca_paper) and never sends orders to "
               "Tastytrade")
 

@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from app.strategies.xsp_iron_fly import expiry_evidence as evidence
+from app.strategies.iron_fly import expiry_evidence as evidence
 
 DAY = "2026-12-01"
 CALL = "SPY261201C00730000"

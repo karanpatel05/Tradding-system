@@ -1,6 +1,6 @@
-"""Pure XSP iron-fly math: strikes, wings, credit, max loss, sizing, stops, settlement.
+"""Pure iron-fly math: strikes, wings, credit, max loss, sizing, stops, expiry payoff.
 
-Run: DATABASE_URL=sqlite+aiosqlite:///./_t_xsp.db ../.venv/bin/python -m pytest tests/test_xsp_fly_logic.py
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_fly.db ../.venv/bin/python -m pytest tests/test_iron_fly_logic.py
 """
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from datetime import date
 
 import pytest
 
-from app.strategies.xsp_iron_fly import calendar as cal
-from app.strategies.xsp_iron_fly import logic as L
-from app.strategies.xsp_iron_fly.params import IronFlyParams
+from app.strategies.iron_fly import calendar as cal
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly.params import IronFlyParams
 
 STRIKES = [float(k) for k in range(580, 621)]
 
@@ -211,7 +211,10 @@ def test_calendar_holiday_half_day_and_unconfigured_year():
 def test_default_params_are_spec_values_and_valid():
     p = IronFlyParams()
     assert (p.ticker, p.entry_time.strftime("%H:%M"), p.wing_width, p.stop_mult,
-            p.capital_per_fly, p.close_before_settlement) == ("XSP", "09:45", 10.0, 1.5,
+            p.capital_per_fly, p.close_before_settlement) == ("SPY", "09:45", 10.0, 1.5,
                                                               5000.0, False)
     assert p.validate() == []
     assert IronFlyParams(stop_trigger="bid").validate()
+    assert IronFlyParams(ticker="XSP").validate() == ["unsupported iron fly underlying (SPY only)"]
+    assert IronFlyParams(close_before_settlement=True).validate()     # 2 min is too short
+    assert IronFlyParams(close_before_settlement=True, flatten_minutes_before_close=30).validate() == []

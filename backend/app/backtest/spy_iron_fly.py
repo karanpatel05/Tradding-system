@@ -6,8 +6,8 @@ from statistics import mean
 from zoneinfo import ZoneInfo
 
 from app.services.backtest_reports import SPY_SOURCE
-from app.strategies.xsp_iron_fly import calendar, logic
-from app.strategies.xsp_iron_fly.feed import Contract, Quote, Spot
+from app.strategies.iron_fly import calendar, logic
+from app.strategies.iron_fly.feed import Contract, Quote, Spot
 
 ET = ZoneInfo("America/New_York")
 REPLAY_DATABASE = "sqlite+aiosqlite:///:memory:"
@@ -102,9 +102,6 @@ class SpyPrintFeed:
             return None
         price, stamp = latest
         return Quote(max(0.0, price - SPREAD_WIDTH / 2), price + SPREAD_WIDTH / 2, stamp)
-
-    async def settlement_price(self, *_):
-        raise AssertionError("A SPY replay cannot cash-settle options")
 
 
 class BacktestPort:
@@ -244,8 +241,8 @@ def aggregate(rows):
 
 async def replay(records, params):
     from app.db.base import engine, init_db
-    from app.strategies.xsp_iron_fly.alpaca_executor import AlpacaFlyExecutor
-    from app.strategies.xsp_iron_fly.runner import IronFlyRunner, _params_dict
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    from app.strategies.iron_fly.runner import IronFlyRunner, _params_dict
 
     if str(engine.url) != REPLAY_DATABASE:
         raise RuntimeError("Run the replay CLI with its private in-memory database")

@@ -14,18 +14,15 @@ from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.strategies.base import BaseStrategy, ComingSoonStrategy
 from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
-from app.strategies.xsp_iron_fly.strategy import ArchivedXspIronFlyStrategy, SpyIronFlyStrategy
+from app.strategies.iron_fly.strategy import SpyIronFlyStrategy
 
 settings = get_settings()
 
-# XSP retains its original key for history and management of pre-migration positions.
 _qqq = QqqCreditSpreadStrategy()
 _spy = SpyIronFlyStrategy()
-_xsp = ArchivedXspIronFlyStrategy()
 _STRATEGIES: dict[str, BaseStrategy] = {
     _qqq.key: _qqq,
     _spy.key: _spy,
-    _xsp.key: _xsp,
     **{
         f"strategy_{i}": ComingSoonStrategy(key=f"strategy_{i}", name=f"Strategy {i}")
         for i in range(2, settings.max_strategies)

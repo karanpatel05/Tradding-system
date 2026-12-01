@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from tastytrade import instruments
 
-from app.strategies.xsp_iron_fly.feed import TastytradeFeed
+from app.strategies.iron_fly.feed import TastytradeFeed
 from app.tastytrade import session
 
 EXPIRY = date(2026, 11, 20)
@@ -73,17 +73,3 @@ async def test_spy_uses_its_equity_trade_and_each_option_uses_its_own_quote(monk
     assert (quote.bid, quote.ask, quote.ts) == (1.23, 1.29, CLOSE)
     streamer.cached_trade.assert_called_once_with("SPY")
     streamer.cached_quote.assert_called_once_with(symbol)
-
-
-@pytest.mark.asyncio
-async def test_spy_close_cannot_supply_cash_settlement(monkeypatch):
-    from app.marketdata import facade
-
-    feed = TastytradeFeed()
-    stock_price = Mock()
-    daily_bars = AsyncMock()
-    monkeypatch.setattr(feed, "spot", stock_price)
-    monkeypatch.setattr(facade, "bars", daily_bars)
-    assert await feed.settlement_price("SPY", EXPIRY, CLOSE, CLOSE) is None
-    stock_price.assert_not_called()
-    daily_bars.assert_not_awaited()

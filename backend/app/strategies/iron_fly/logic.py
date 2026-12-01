@@ -2,7 +2,7 @@
 
 Everything here is deterministic and side-effect free so it can be unit-tested
 exhaustively. Prices are per-share index points; dollar values multiply by
-``multiplier`` (100 for XSP).
+``multiplier`` (100 for SPY).
 """
 from __future__ import annotations
 

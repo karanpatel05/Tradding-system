@@ -10,7 +10,7 @@ import pytest
 
 from app.broker import ledger, orders
 from app.broker.ledger import SpyShareClose
-from app.strategies.xsp_iron_fly import spy_settlement, store
+from app.strategies.iron_fly import spy_settlement, store
 
 
 @pytest.fixture

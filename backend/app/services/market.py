@@ -86,7 +86,7 @@ def _is_trading_day(d: date) -> bool:
 
 def regular_session_close(day: date) -> datetime | None:
     """Close used for historical equity session dates, including half days."""
-    from app.strategies.xsp_iron_fly import calendar
+    from app.strategies.iron_fly import calendar
     if calendar.calendar_configured(day):
         return calendar.close_time(day)
     if _is_trading_day(day):

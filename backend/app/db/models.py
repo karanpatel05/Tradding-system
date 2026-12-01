@@ -228,12 +228,14 @@ class WorkerState(Base):
     )
 
 
-class XspFlySession(Base):
-    """One XSP 0DTE iron-fly trading day. The unique (strategy_key, session_date) row is
+class IronFlySession(Base):
+    """One SPY 0DTE iron-fly trading day. The unique (strategy_key, session_date) row is
     the idempotency key: written as ``entering`` BEFORE any order, so a day is never
     entered twice and a restart recovers open legs and their stop levels from ``legs``.
     Each filled leg is also an ordinary ``TradeRecord`` (``legs[i].trade_id``)."""
 
+    # Table and constraint keep their original (XSP-era) names: renaming them would need
+    # a migration of the live database for no behavioural gain.
     __tablename__ = "xsp_fly_sessions"
     __table_args__ = (UniqueConstraint("strategy_key", "session_date",
                                        name="uq_xsp_fly_day"),)
@@ -245,7 +247,7 @@ class XspFlySession(Base):
     status: Mapped[str] = mapped_column(String(16), default="entering")
     reason: Mapped[str] = mapped_column(Text, default="")
     mode: Mapped[str] = mapped_column(String(8), default="sim")
-    ticker: Mapped[str] = mapped_column(String(8), default="XSP")
+    ticker: Mapped[str] = mapped_column(String(8), default="SPY")
     expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
     close_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     spot_at_entry: Mapped[float | None] = mapped_column(Float, nullable=True)

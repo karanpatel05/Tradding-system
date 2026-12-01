@@ -231,7 +231,7 @@ async def test_full_day_hold_then_final_close():
 
 @pytest.mark.asyncio
 async def test_spy_halt_does_not_block_qqq_entry():
-    from app.strategies.xsp_iron_fly import store as fly_store
+    from app.strategies.iron_fly import store as fly_store
 
     await fly_store.set_halt("SPY order awaiting review", key="spy_iron_fly")
     try:

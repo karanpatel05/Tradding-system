@@ -12,7 +12,7 @@ logger = logging.getLogger("trading.alerts")
 
 AlertChannel = Callable[[str, str, "dict | None"], Awaitable[None]]
 _CHANNELS: list[AlertChannel] = []
-_ERROR_KINDS = {"reconciliation_failed", "reconnect_failed", "spy_fly_error", "xsp_fly_error"}
+_ERROR_KINDS = {"reconciliation_failed", "reconnect_failed", "spy_fly_error"}
 
 
 def register_channel(ch: AlertChannel) -> None:

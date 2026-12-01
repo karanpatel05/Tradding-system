@@ -10,7 +10,7 @@ from app.config import get_settings
 from app.services import bundled_backtests
 from app.services.alpaca_option_costs import COST_MODEL
 from app.services.backtest_equity import COST_FIELDS, BacktestEquity
-from app.strategies.xsp_iron_fly import calendar
+from app.strategies.iron_fly import calendar
 
 KEY = "qqq_credit_spread"
 REPORT_ID = "first-hour-alpaca-zero-spread"

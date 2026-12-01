@@ -1,6 +1,8 @@
-"""Fill-confirmed emergency closes for XSP index and SPY ETF option spreads.
+"""Fill-confirmed emergency closes for SPY ETF option spreads, and for cash-settled
+index option legs still held on the shared paper account (XSP symbols below are index
+option examples: the flatten keeps its index-option path).
 
-Run: DATABASE_URL=sqlite+aiosqlite:///./_t_kill.db ../.venv/bin/python -m pytest tests/test_xsp_kill_switch.py
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_kill.db ../.venv/bin/python -m pytest tests/test_iron_fly_kill_switch.py
 """
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ import itertools
 import time
 
 import pytest
+import pytest_asyncio
 
 from app.broker import alpaca_client as ac
 from app.broker import ledger, orders
@@ -79,9 +82,11 @@ class Broker:
         return {"transmitted": True, "order_id": "m1", "ref": ref}
 
 
-@pytest.fixture
-def broker(monkeypatch):
+@pytest_asyncio.fixture
+async def broker(monkeypatch):
     from app.config import get_settings
+    from app.db.base import init_db
+    await init_db()                    # the flatten reads delivered-share TradeRecords
     st = get_settings()
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
@@ -397,7 +402,7 @@ async def test_close_open_trades_keeps_still_held_index_legs_open():
 
 
 def test_expected_broker_skips_legs_the_kill_switch_closed():
-    from app.strategies.xsp_iron_fly.store import expected_broker
+    from app.strategies.iron_fly.store import expected_broker
     legs = [{"role": "short_call", "symbol": ".a", "occ": SC, "action": "SELL",
              "trade_id": 1, "status": "open"},
             {"role": "long_call", "symbol": ".b", "occ": LC, "action": "BUY",

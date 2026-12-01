@@ -1,4 +1,5 @@
-"""XSP 0DTE iron fly parameters (env-driven via Settings, prefix ``XSP_FLY_``).
+"""SPY 0DTE iron fly parameters (env-driven via Settings; the env names keep their
+original ``XSP_FLY_`` prefix so existing backend/.env overrides still apply).
 
 The strategy rules (entry time, wing width, 1.5x per-leg stop, hold to settlement) are
 fixed by the spec; everything else here is execution hygiene or a risk limit.
@@ -17,7 +18,7 @@ def _hhmm(s: str) -> time:
 @dataclass(frozen=True)
 class IronFlyParams:
     # --- strategy rules (spec; do not add variations) ---
-    ticker: str = "XSP"
+    ticker: str = "SPY"
     entry_time: time = time(9, 45)          # ET
     wing_width: float = 10.0                # index points
     stop_mult: float = 1.5                  # per short leg, x its entry fill
@@ -30,7 +31,7 @@ class IronFlyParams:
     max_daily_loss_per_contract: float = 1000.0  # $ per fly sized that day; halts entries
     flatten_on_daily_loss: bool = False
     max_leg_spread: float = 0.15            # index points, any leg at entry
-    max_quote_age: float = 5.0              # seconds, XSP spot at entry
+    max_quote_age: float = 5.0              # seconds, underlying spot at entry
     min_minutes_to_close: float = 240.0     # skips half days (195 min left at 09:45)
     entry_grace_seconds: float = 120.0      # guards re-checked this long, then skip/missed
 
@@ -58,15 +59,13 @@ class IronFlyParams:
     stop_close_cap_pct: float = 0.10
     stop_held_alert_seconds: float = 30.0   # alert once when a stop is held back this long
     stop_held_near_fraction: float = 0.80   # stale-quote alert only if last price >= 80% of stop
-    feed_quiet_max_move: float = 0.0025     # XSP move (fraction) since a quote = "not quiet"
-    settlement_delay_seconds: float = 60.0  # wait after the close before reading the print
-    settlement_timeout_minutes: float = 60.0
+    feed_quiet_max_move: float = 0.0025     # underlying move (fraction) since a quote = "not quiet"
 
     def validate(self) -> list[str]:
         errs = []
-        if self.ticker not in ("SPY", "XSP"):
-            errs.append("unsupported iron fly underlying")
-        if (self.ticker == "SPY" and self.close_before_settlement
+        if self.ticker != "SPY":
+            errs.append("unsupported iron fly underlying (SPY only)")
+        if (self.close_before_settlement
                 and not 30 <= self.flatten_minutes_before_close < self.min_minutes_to_close):
             errs.append("SPY pre-close mode requires at least 30 minutes to exit")
         if self.wing_width <= 0:

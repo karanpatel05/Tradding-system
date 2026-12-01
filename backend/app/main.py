@@ -24,7 +24,7 @@ from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
 from app.routers.system import router as system_router
 from app.routers.ws import router as ws_router
-from app.routers.xsp_fly import router as xsp_fly_router
+from app.routers.iron_fly import router as iron_fly_router
 from app.routers.qqq_spread import router as qqq_spread_router
 from app.strategies.registry import seed_strategy_state
 
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(alpaca_refresher())
     from app.services.minute_archive import run_minute_archive
     archive_task = asyncio.create_task(run_minute_archive(), name="market-minute-archive")
-    from app.strategies.xsp_iron_fly.spy_settlement import monitor_stopped_spy_expiries
+    from app.strategies.iron_fly.spy_settlement import monitor_stopped_spy_expiries
     expiry_task = asyncio.create_task(monitor_stopped_spy_expiries(), name="spy-expiry-reconciliation")
     try:
         yield
@@ -98,7 +98,7 @@ async def _resume_active_workers() -> None:
             st = await session.get(StrategyState, strat.key)
             if st and (strat.archived and st.status in ("active", "scanning", "paused", "exiting")
                        or strat.key == "spy_iron_fly" and st.status == "exiting"):
-                from app.strategies.xsp_iron_fly import store
+                from app.strategies.iron_fly import store
                 pending = await store.has_unfinished(strat.key)
                 st.status = "exiting" if pending else "stopped"
                 await session.commit()
@@ -150,7 +150,7 @@ app.include_router(logs_router)
 app.include_router(strategies_router)
 app.include_router(system_router)
 app.include_router(ws_router)
-app.include_router(xsp_fly_router)
+app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
 
 

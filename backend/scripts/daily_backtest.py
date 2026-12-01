@@ -12,7 +12,7 @@ from time import sleep
 import httpx
 
 from app.broker import alpaca_client
-from app.strategies.xsp_iron_fly.calendar import ET
+from app.strategies.iron_fly.calendar import ET
 
 
 def exchange_sessions(client: httpx.Client, start: date, end: date) -> list[dict]:

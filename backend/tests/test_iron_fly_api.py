@@ -1,0 +1,149 @@
+"""SPY iron fly wiring: Strategies-tab routes for its key, kill switch keeps it
+stopped across a restart, live-wiring construction, and bounded feed lookups.
+
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_fly_api.db ../.venv/bin/python -m pytest tests/test_iron_fly_api.py
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+
+import pytest
+from fastapi.testclient import TestClient
+
+KEY = "spy_iron_fly"
+
+
+@pytest.fixture
+def client():
+    from app.db.base import init_db
+    from app.main import app
+    from app.strategies.registry import seed_strategy_state
+
+    async def setup():
+        await init_db()
+        await seed_strategy_state()
+    asyncio.run(setup())
+    return TestClient(app)     # no lifespan: no recovery/refresher tasks, no network
+
+
+def test_strategies_routes_for_the_fly_never_500(client, monkeypatch, tmp_path):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))   # empty cache
+    for path in ("", f"/{KEY}", f"/{KEY}/position", f"/{KEY}/positions", f"/{KEY}/risk",
+                 f"/{KEY}/backtest/last", f"/{KEY}/selection-history"):
+        r = client.get(f"/api/strategies{path}")
+        assert r.status_code == 200, (path, r.text)
+    assert client.get(f"/api/strategies/{KEY}").json()["overview"]["ready"] is True
+    flags = {s["key"]: s["has_backtest_reports"]
+             for s in client.get("/api/strategies").json()["strategies"]}
+    # SPY and QQQ have bundled histories even when the writable cache is empty.
+    assert {key for key, present in flags.items() if present} == {KEY, "qqq_credit_spread"}
+
+
+def test_sessions_view_and_clear_halt(client):
+    from app.strategies.iron_fly import store
+    asyncio.run(store.set_halt("test breach", key=KEY))
+    r = client.get(f"/api/strategies/{KEY}/sessions")
+    assert r.status_code == 200 and r.json()["halt"] == "test breach"
+    r = client.post(f"/api/strategies/{KEY}/clear-halt")
+    assert r.json() == {"cleared": True}
+    assert asyncio.run(store.halt_reason(key=KEY)) is None
+
+
+def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
+    from app import main
+    from app.db.base import session_scope
+    from app.db.models import StrategyState
+    from app.engine.manager import engine_manager
+    from app.routers import dashboard
+
+    async def set_scanning():
+        async with session_scope() as s:
+            (await s.get(StrategyState, KEY)).status = "scanning"
+    asyncio.run(set_scanning())
+
+    async def flat():
+        return "flat"
+    monkeypatch.setattr(dashboard, "flatten_all", flat)
+    r = client.post("/api/kill")
+    assert r.status_code == 200, r.text
+    assert KEY in r.json()["strategies_stopped"]
+
+    started = []
+
+    async def fake_start(wid, coro):
+        coro.close()
+        started.append(wid)
+    monkeypatch.setattr(engine_manager, "start_worker", fake_start)
+    asyncio.run(main._resume_active_workers())     # what boot does
+    assert KEY not in started
+
+
+def test_build_runner_wires_alpaca_executor_and_live_feed():
+    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    from app.strategies.iron_fly.feed import TastytradeFeed
+    from app.strategies.iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly.runner import RealClock
+    r = SpyIronFlyStrategy(IronFlyParams()).build_runner()
+    assert isinstance(r.ex, AlpacaFlyExecutor) and isinstance(r.feed, TastytradeFeed)
+    assert isinstance(r.clock, RealClock) and r.p.mode == "alpaca_paper"
+    assert r.key == KEY and r.p.ticker == "SPY"
+
+
+def test_feed_lookups_time_out_instead_of_stalling(monkeypatch):
+    """A slow option chain fetch must not stall the strategy loop: it is a miss,
+    retried later, not a hang."""
+    import time as _time
+
+    import tastytrade.instruments as ti
+
+    import app.tastytrade.session as ts
+    from app.strategies.iron_fly import feed as feed_mod
+    from app.strategies.iron_fly.feed import TastytradeFeed
+
+    async def hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    async def sess():
+        return object()
+    monkeypatch.setattr(feed_mod, "LOOKUP_TIMEOUT", 0.05)
+    monkeypatch.setattr(ti, "get_option_chain", hang)
+    monkeypatch.setattr(ts, "get_tt_session", sess)
+    f = TastytradeFeed()
+    d = date(2026, 11, 20)
+    t0 = _time.monotonic()
+    assert asyncio.run(f.contracts("SPY", d)) is None       # a miss, not cached
+    assert ("SPY", d) not in f._contracts
+    assert _time.monotonic() - t0 < 2.0
+
+
+def test_sizing_equity_is_starting_equity_plus_realized_pnl():
+    from datetime import date as _date
+
+    from app.db.base import init_db, session_scope
+    from app.db.models import IronFlySession
+    from app.strategies.iron_fly import SpyIronFlyStrategy, store
+    from app.strategies.iron_fly.params import IronFlyParams
+    from sqlalchemy import delete
+
+    async def go():
+        await init_db()
+        async with session_scope() as s:
+            await s.execute(delete(IronFlySession).where(IronFlySession.strategy_key == KEY))
+        await store.create_session(KEY, _date(2026, 11, 23), status="settled", realized_pnl=1442.0,
+                                   mode="alpaca_paper")
+        await store.create_session(KEY, _date(2026, 11, 24), status="settled", realized_pnl=-339.5,
+                                   mode="alpaca_paper")
+        await store.create_session(KEY, _date(2026, 11, 25), status="killed",
+                                   mode="alpaca_paper")                       # unknown: 0
+        await store.create_session(KEY, _date(2026, 11, 20), status="settled", realized_pnl=999.0,
+                                   mode="sim")              # old simulator: not equity
+        strat = SpyIronFlyStrategy(IronFlyParams(starting_equity=5000, capital_per_fly=5000))
+        view = await strat.status_view()
+        return await strat._equity(), view["equity"], view["capital_per_fly"]
+    eq, shown, per_fly = asyncio.run(go())
+    assert eq == pytest.approx(5000 + 1442 - 339.5) and shown == pytest.approx(6102.5)
+    assert per_fly == 5000           # the Strategies page shows how many flies this equity buys

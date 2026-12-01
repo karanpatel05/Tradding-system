@@ -66,7 +66,7 @@ async def fetch_snapshot() -> dict:
     try:
         net = await ledger.app_net_positions()
         account = await ledger.account_positions()
-        from app.strategies.xsp_iron_fly.store import spy_expiry_pending
+        from app.strategies.iron_fly.store import spy_expiry_pending
         pending = await spy_expiry_pending()
         delivery = await ledger.reconcile_spy_share_close(app_net=net, account=account)
         open_orders, _ = await ledger.app_open_orders()

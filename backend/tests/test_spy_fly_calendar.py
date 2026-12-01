@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from app.strategies.xsp_iron_fly import calendar
+from app.strategies.iron_fly import calendar
 
 
 @pytest.mark.parametrize(("year", "sessions", "half_days"), [

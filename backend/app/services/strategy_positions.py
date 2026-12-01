@@ -11,12 +11,12 @@ from sqlalchemy import or_, select
 from app.broker.alpaca_client import occ_unpadded
 from app.broker.orders import parse_occ
 from app.db.base import session_scope
-from app.db.models import QqqSpreadSession, TradeRecord, XspFlySession
+from app.db.models import QqqSpreadSession, TradeRecord, IronFlySession
 from app.marketdata.facade import option_nbbo, symbol_nbbo
 from app.services.market import regular_session_close
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
-from app.strategies.xsp_iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
+from app.strategies.iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
 
 
 def positions_as_of() -> datetime:
@@ -133,7 +133,7 @@ def _fly_exit_pnl(leg, entries, exits, quantity, price, total_fees):
     return round(gross - fees, 2)
 
 
-def _fly_closes(closed: dict, fly: XspFlySession, today: date) -> None:
+def _fly_closes(closed: dict, fly: IronFlySession, today: date) -> None:
     proof = (fly.reconciliation or {}).get("expiry") or {}
     confirmed = proof.get("legs", {}) if proof.get("status") == "confirmed" else {}
     for leg in fly.legs:
@@ -188,7 +188,7 @@ def _fly_closes(closed: dict, fly: XspFlySession, today: date) -> None:
                               round(price, 4) if price is not None else None, pnl, when)
 
 
-def _fly_realized(fly: XspFlySession, stock: TradeRecord | None = None) -> float | None:
+def _fly_realized(fly: IronFlySession, stock: TradeRecord | None = None) -> float | None:
     if fly.status == "killed" or any(l.get("exit_reason") == "kill_switch" for l in fly.legs):
         return None
     if fly.realized_pnl is not None:
@@ -215,7 +215,7 @@ def _fly_realized(fly: XspFlySession, stock: TradeRecord | None = None) -> float
     return round(realized, 2)
 
 
-def _apply_fly_fills(open_legs: dict, fly: XspFlySession) -> None:
+def _apply_fly_fills(open_legs: dict, fly: IronFlySession) -> None:
     # Fly trade records retain the original size until the final close. The
     # session also captures fills during entry, before a trade record exists.
     for index, leg in enumerate(fly.legs):
@@ -285,13 +285,13 @@ async def holdings(strat, today: date) -> dict:
             stock_trades = {t.id: t for t in trades if t.symbol == "SPY"}
             prior_stock_pnl = 0.0
             current = None
-            flies = (await db.scalars(select(XspFlySession).where(
-                XspFlySession.strategy_key == strat.key,
-                or_(XspFlySession.session_date == today,
-                    (XspFlySession.closed_time >= start.astimezone(timezone.utc)) &
-                    (XspFlySession.closed_time < tomorrow.astimezone(timezone.utc)),
-                    XspFlySession.status.in_(("entering", "open", "error", "expiry_pending", "shares_open")))
-            ).order_by(XspFlySession.session_date))).all()
+            flies = (await db.scalars(select(IronFlySession).where(
+                IronFlySession.strategy_key == strat.key,
+                or_(IronFlySession.session_date == today,
+                    (IronFlySession.closed_time >= start.astimezone(timezone.utc)) &
+                    (IronFlySession.closed_time < tomorrow.astimezone(timezone.utc)),
+                    IronFlySession.status.in_(("entering", "open", "error", "expiry_pending", "shares_open")))
+            ).order_by(IronFlySession.session_date))).all()
             for fly in flies:
                 if fly.session_date == today:
                     current = fly

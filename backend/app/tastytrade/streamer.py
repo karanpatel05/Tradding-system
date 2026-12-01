@@ -256,7 +256,7 @@ class TTStreamer:
         # The closing auction belongs to the final regular-session candle.
         # Preserve its exchange timestamp on the tape, including on half days.
         if ev.time % 3_600_000 == 0:
-            from app.strategies.xsp_iron_fly import calendar
+            from app.strategies.iron_fly import calendar
             at = datetime.fromtimestamp(ev.time / 1000, calendar.ET)
             close = calendar.EARLY_CLOSE if calendar.is_early_close(at.date()) else calendar.REGULAR_CLOSE
             if at.time() == close:
