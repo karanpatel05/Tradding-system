@@ -576,6 +576,16 @@ def saved_report(key: str, report_id: str) -> dict:
     return report
 
 
+@router.get("/{key}/backtest/reports/{report_id}/trades")
+def saved_report_trades(key: str, report_id: str) -> dict:
+    """Per-day trade detail for a daily backtest, keyed by ISO date."""
+    _require_ready(key)
+    trades = backtest_reports.report_trades(key, report_id)
+    if trades is None:
+        raise HTTPException(status_code=404, detail="Trade detail unavailable for this report")
+    return {"trades": trades}
+
+
 @router.get("/{key}/backtest/reports/{report_id}/files/{filename}")
 def saved_report_file(key: str, report_id: str, filename: str) -> FileResponse:
     _require_ready(key)

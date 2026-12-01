@@ -1,0 +1,87 @@
+/* Year → month → day → trade drill-down for daily backtests. */
+.bt-tree-scroll {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+}
+.bt-overview .bt-tree { margin: 0; }
+.bt-overview .bt-tree th { white-space: normal; background: var(--surface-2); }
+.bt-tree td:first-child { min-width: 168px; }
+.bt-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 0;
+  margin: -2px 0;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bt-tree-toggle:hover { color: var(--accent); }
+.bt-tree-chev {
+  flex: none;
+  color: var(--muted);
+  transition: transform 120ms ease;
+}
+.bt-tree-chev.open { transform: rotate(90deg); }
+.bt-tree-month td:first-child { padding-left: 28px; }
+.bt-tree-day td:first-child { padding-left: 48px; }
+.bt-tree-day td { color: var(--text); font-size: 12px; }
+.bt-tree-year td { background: var(--surface); }
+.bt-tree-month td { background: #fafbfd; }
+.bt-overview .bt-tree small { display: block; margin: 2px 0 0 20px; color: var(--muted); font-size: 11px; }
+.bt-tree-trade > td { padding: 0 8px 12px 68px; background: #fafbfd; }
+
+.bt-trade {
+  padding: 12px 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  max-width: 640px;
+}
+.bt-trade-summary { margin: 0 0 12px; font-size: 12px; color: var(--text); line-height: 1.5; }
+.bt-trade-note { margin: 8px 0 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+.bt-trade-note:first-child { margin-top: 0; }
+.bt-trade-legs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bt-trade-legs th {
+  padding: 4px 8px 4px 0;
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border-soft);
+}
+.bt-trade-legs td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--border-soft); }
+.bt-trade-legs tr:last-child td { border-bottom: 0; }
+.bt-trade-legs .num { text-align: right; }
+.bt-trade-legs sup { color: var(--muted); margin-left: 2px; }
+.bt-trade-costs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+}
+.bt-trade-summary + .bt-trade-costs { margin-top: 0; padding-top: 0; border-top: 0; }
+.bt-trade-costs dt { font-size: 11px; color: var(--muted); }
+.bt-trade-costs dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.bt-trade-costs b { font-weight: 600; }
+.bt-trade .pos { color: var(--pos); }
+.bt-trade .neg { color: var(--neg); }
+.bt-monthly-note { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 600px) {
+  .bt-tree-month td:first-child { padding-left: 20px; }
+  .bt-tree-day td:first-child { padding-left: 32px; }
+  .bt-tree-trade > td { padding-left: 8px; }
+}

@@ -42,6 +42,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   const performanceOverview = hasPerformanceOverview(keyName);
   const [view, setView] = useState(performanceOverview ? "overview" : initialView);
   const [sessions, setSessions] = useState(null);
+  const [equity, setEquity] = useState(null); // strategies that size from their own equity (SPY)
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -86,7 +87,11 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     if (ready && view === "overview") {
       api
         .strategySessions(keyName)
-        .then((d) => alive && setSessions(d?.sessions || []))
+        .then((d) => {
+          if (!alive) return;
+          setSessions(d?.sessions || []);
+          setEquity(Number.isFinite(d?.equity) ? { equity: d.equity, starting: d.starting_equity, perFly: d.capital_per_fly } : null);
+        })
         .catch(() => alive && setSessions([]));
     }
     return () => {
@@ -274,42 +279,103 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
             {detail.external_runner ? (
               <ExternalRunnerCard detail={detail} />
             ) : (
-              <section className="card sd-controls" aria-label="Allocation">
-                <h2>Allocation</h2>
-                <div className="sd-alloc-now">
-                  <span>Current</span>
-                  <b>{usd(detail.capital_allocation || 0)}</b>
-                </div>
-                <div className="sd-alloc-form">
-                  <input
-                    className="input"
-                    type="number"
-                    placeholder="Amount in $"
-                    aria-label="Capital allocation in dollars"
-                    value={alloc}
-                    onChange={(e) => setAlloc(e.target.value)}
-                  />
-                  <button className="btn" disabled={busy || alloc === ""} onClick={() => act(() => api.allocate(keyName, Number(alloc)))}>
-                    Set allocation
-                  </button>
-                </div>
-                <dl className="sd-kv">
-                  <div><dt>Execution</dt><dd>{summary?.execution || "—"}</dd></div>
-                  <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>
-                  <div><dt>Broker</dt><dd>{detail.broker_connected ? "Connected" : "Disconnected"}</dd></div>
-                </dl>
-                {summary && !isOptions(summary) && (
-                  <p className="strat-caption">
-                    Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
-                    Alpaca paper only when <code>ENABLE_LIVE_ORDERS</code> is set server-side, otherwise they are simulated in the app.
-                  </p>
-                )}
-              </section>
+              <SizingCard
+                detail={detail}
+                summary={summary}
+                equity={equity}
+                alloc={alloc}
+                setAlloc={setAlloc}
+                busy={busy}
+                onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
+              />
             )}
           </aside>}
         </div>
       )}
     </div>
+  );
+}
+
+// How the strategy sizes its positions. Most size from the allocation set here;
+// equity-sized strategies (SPY) size from starting equity plus realized P&L, so
+// they show that equity and offer no allocation to set.
+function SizingCard({ detail, summary, equity, alloc, setAlloc, busy, onSet }) {
+  const current = detail.capital_allocation || 0;
+  const amount = Number(alloc);
+  const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
+  const flies = equity?.perFly > 0 ? Math.max(1, Math.floor(equity.equity / equity.perFly + 1e-9)) : null;
+  return (
+    <section className="card sd-controls sd-sizing" aria-label="Position sizing">
+      <h2>Sizing</h2>
+      {equity ? (
+        <>
+          <div className="sd-size-figure">
+            <span>Sizing equity</span>
+            <b>{usd(equity.equity)}</b>
+            <p>
+              {usd(equity.starting)} starting, {signedUsd(equity.equity - equity.starting)} realized
+            </p>
+          </div>
+          {flies != null && (
+            <p className="sd-size-rule">
+              1 fly per {usd(equity.perFly)} of equity: <b>{flies} {flies === 1 ? "fly" : "flies"}</b> at this equity,
+              before the max-loss check
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="sd-size-figure">
+            <span>Allocation</span>
+            <b>{usd(current)}</b>
+          </div>
+          <form
+            className="sd-size-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (valid && !busy) onSet();
+            }}
+          >
+            <label htmlFor="sd-alloc-input">New allocation</label>
+            <div className="sd-size-input">
+              <span aria-hidden="true">$</span>
+              <input
+                id="sd-alloc-input"
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="100"
+                placeholder={String(current)}
+                value={alloc}
+                onChange={(e) => setAlloc(e.target.value)}
+              />
+              <button type="submit" className={"btn" + (valid ? " primary" : "")} disabled={busy || !valid}>
+                {busy ? "Saving…" : "Update"}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
+      <dl className="sd-kv">
+        <div><dt>Execution</dt><dd>{summary?.execution || "—"}</dd></div>
+        {!equity && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
+        <div>
+          <dt>Broker</dt>
+          <dd>
+            <span className={"sd-dot " + (detail.broker_connected ? "live" : "bad")}>
+              <i aria-hidden="true" />{detail.broker_connected ? "Connected" : "Disconnected"}
+            </span>
+          </dd>
+        </div>
+      </dl>
+      {equity && <p className="strat-caption">This strategy sizes from its own equity, so there is no allocation to set.</p>}
+      {summary && !isOptions(summary) && (
+        <p className="strat-caption">
+          Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
+          Alpaca paper only when <code>ENABLE_LIVE_ORDERS</code> is set server-side, otherwise they are simulated in the app.
+        </p>
+      )}
+    </section>
   );
 }
 

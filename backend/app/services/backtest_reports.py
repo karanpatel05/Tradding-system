@@ -154,6 +154,15 @@ def get_report(key: str, report_id: str) -> dict | None:
     return {**_metadata(report_id, label, report), **report.model_dump(mode="json", exclude_unset=True)}
 
 
+def report_trades(key: str, report_id: str) -> dict[str, dict] | None:
+    """Per-day trade detail for a daily backtest (strikes, entry/exit prices, costs)."""
+    if key == qqq.KEY and report_id == qqq.REPORT_ID:
+        return qqq.trades()
+    if key == research.KEY and report_id == research.PERIOD_ID:
+        return research.trades()
+    return None
+
+
 def report_file(key: str, report_id: str, filename: str) -> Path | None:
     if key == qqq.KEY and report_id == qqq.REPORT_ID and filename == qqq.FILENAME:
         return qqq.report_csv()

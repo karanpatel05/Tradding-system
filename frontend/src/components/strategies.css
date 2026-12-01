@@ -535,25 +535,80 @@
 }
 .sd-note { color: var(--muted); max-width: 48ch; }
 
-.sd-controls .sd-alloc-now {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 16px 0;
-}
-.sd-alloc-now span { font-size: 12px; color: var(--muted); }
-.sd-alloc-now b {
-  font-size: 24px;
+/* Sizing card: allocation (or sizing equity), how to change it, and routing. */
+.sd-size-figure { margin: 16px 0 0; }
+.sd-size-figure span { display: block; font-size: 12px; color: var(--muted); }
+.sd-size-figure b {
+  display: block;
+  margin-top: 4px;
+  font-size: 28px;
   font-weight: 500;
-  letter-spacing: -0.3px;
+  line-height: 1.15;
+  letter-spacing: -0.4px;
   font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
-.sd-alloc-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
+.sd-size-figure p { margin: 4px 0 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sd-size-rule {
+  margin: 16px 0 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
 }
-.sd-alloc-form .input { width: 100%; min-width: 0; }
+.sd-size-rule b { font-weight: 500; color: var(--text); }
+.sd-size-form { margin: 20px 0 0; }
+.sd-size-form label { display: block; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.sd-size-input {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.sd-size-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.sd-size-input > span {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sd-size-input input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px 0 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sd-size-input input:focus-visible { outline: none; } /* the field shows the focus ring */
+.sd-size-input input::-webkit-outer-spin-button,
+.sd-size-input input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.sd-size-input input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.strategy-detail .sd-size-input .btn {
+  margin: 3px;
+  padding: 0 14px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.strategy-detail .sd-size-input .btn:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  border-color: var(--surface-2);
+  color: var(--faint);
+}
+.sd-sizing .sd-kv { margin-top: 20px; }
+.sd-sizing .sd-kv dd .sd-dot { justify-content: flex-end; }
 .sd-kv { margin: 20px 0 0; }
 .sd-kv > div {
   display: flex;

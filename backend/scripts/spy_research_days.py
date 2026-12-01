@@ -57,6 +57,33 @@ def _stop_fill(bars, entry, close, entry_price):
     return None
 
 
+def _px(value) -> str:
+    """A leg price exactly as ``price_fly`` uses it (rounded to four decimals)."""
+    return f"{Decimal(str(round(value, 4))):.4f}"
+
+
+def fly_detail(body, spot, spot_close, short_entries, wing_entries, stop_fills, wing_sources) -> dict[str, str]:
+    """Strikes, leg entry/exit prices and exit methods behind one priced fly.
+
+    Every price is the rounded value ``price_fly`` values, so 100 x (short entries -
+    short exits - wing entries + wing exits) reproduces gross_pnl_usd exactly. Wings
+    expire at intrinsic; a short exits at its stop fill or else expires at intrinsic.
+    ``wing_sources`` says whether a wing's entry is a traded VWAP ("market") or a
+    Black-Scholes estimate ("model") when that wing had no entry bar."""
+    out = {"spot_entry": f"{round(spot, 4):.4f}", "spot_close": f"{round(spot_close, 4):.4f}",
+           "body_strike": f"{body:g}", "call_wing_strike": f"{body + 10:g}", "put_wing_strike": f"{body - 10:g}"}
+    for kind, name in (("C", "call"), ("P", "put")):
+        wing = body + 10 if kind == "C" else body - 10
+        stopped = stop_fills[kind] is not None
+        out[f"short_{name}_entry"] = _px(short_entries[kind])
+        out[f"long_{name}_entry"] = _px(wing_entries[kind])
+        out[f"long_{name}_source"] = wing_sources[kind]
+        out[f"short_{name}_exit"] = _px(stop_fills[kind] if stopped else _intrinsic(kind, spot_close, body))
+        out[f"long_{name}_exit"] = _px(_intrinsic(kind, spot_close, wing))
+        out[f"short_{name}_exit_method"] = "stop" if stopped else "expiry"
+    return out
+
+
 def price_fly(body, spot_close, short_entries, wing_entries, stop_fills) -> dict[str, str]:
     """Value one $10-wing fly. A missing stop fill means that short expires at intrinsic."""
     gross_points = Decimal(0)
@@ -139,10 +166,14 @@ def price_session(client: httpx.Client, session: dict) -> tuple[dict[str, str] |
     available = [vol for vol in vols if vol is not None]
     iv = sum(available) / len(available) if available else 0
     wing_entries = {}
+    wing_sources = {}
     stop_fills = {}
     for k, strike in strikes.items():
         stop_fills[k] = _stop_fill(body_bars[k], entry, close, premiums[k])
         wing = _entry_bar(options.get(wing_symbols[k], []), entry)
-        wing_entries[k] = (wing["vw"] if wing and wing["vw"] > 0
-                           else bs_price(spot, strike, years, iv, 0, k))
-    return price_fly(body, spot_close, premiums, wing_entries, stop_fills), None
+        traded = bool(wing and wing["vw"] > 0)
+        wing_entries[k] = wing["vw"] if traded else bs_price(spot, strike, years, iv, 0, k)
+        wing_sources[k] = "market" if traded else "model"
+    amounts = price_fly(body, spot_close, premiums, wing_entries, stop_fills)
+    detail = fly_detail(body, spot, spot_close, premiums, wing_entries, stop_fills, wing_sources)
+    return {**amounts, **detail}, None
