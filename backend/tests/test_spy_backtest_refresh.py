@@ -1,17 +1,79 @@
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta
 
 import httpx
 import pytest
 
 from app.config import get_settings
 from app.services import spy_research_report as report
-from scripts import refresh_spy_backtest as job
+from scripts import daily_backtest, refresh_spy_backtest as job
 
 
-def test_cutoff_uses_previous_new_york_date():
-    assert job.previous_date(datetime(2026, 11, 28, 2, tzinfo=timezone.utc)) == date(2026, 11, 26)
-    assert job.previous_date(datetime(2026, 11, 28, 6, tzinfo=timezone.utc)) == date(2026, 11, 27)
+@pytest.mark.parametrize("day,close", [("2026-11-30", "16:00"), ("2026-11-27", "13:00"),
+                                      ("2026-07-01", "16:00")])
+def test_session_publishes_only_one_hour_after_its_exchange_close(monkeypatch, day, close):
+    session = {"date": day, "open": "09:30", "close": close}
+    due = datetime.fromisoformat(f"{day}T{close}").replace(tzinfo=daily_backtest.ET) + timedelta(hours=1)
+    now = due - timedelta(seconds=1)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    def sleep(seconds):
+        nonlocal now
+        assert seconds == 1
+        now += timedelta(seconds=seconds)
+
+    def calendar(request):
+        assert request.url.params["start"] == request.url.params["end"] == day
+        return httpx.Response(200, json=[session])
+
+    monkeypatch.setattr(daily_backtest, "datetime", Clock)
+    monkeypatch.setattr(daily_backtest, "sleep", sleep)
+    calls = []
+
+    def refresh(through, *_):
+        calls.append((now, through))
+        return True
+
+    with httpx.Client(base_url="https://calendar.test", transport=httpx.MockTransport(calendar)) as client:
+        daily_backtest.refresh_after_close(refresh, client, None, scheduled=False)
+        before = (now, due.date() - timedelta(days=1))
+        assert calls == [before]
+        calls.clear()
+        daily_backtest.refresh_after_close(refresh, client, None, scheduled=True)
+        assert calls == [before, (due, due.date())]
+        calls.clear()
+        daily_backtest.refresh_after_close(refresh, client, None, scheduled=False)
+        assert calls == [(due, due.date())]
+        with pytest.raises(RuntimeError, match="pending"):
+            daily_backtest.refresh_after_close(lambda *_: False, client, None, scheduled=True)
+
+
+def test_wake_on_a_holiday_catches_up_without_waiting_for_a_session(monkeypatch):
+    now = datetime(2026, 11, 25, 16, 59, 59, tzinfo=daily_backtest.ET)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+
+    def wake(_):
+        nonlocal now
+        now += timedelta(days=1)
+
+    def calendar(request):
+        session = {"date": "2026-11-25", "open": "09:30", "close": "16:00"}
+        return httpx.Response(200, json=[session] if request.url.params["start"] == session["date"] else [])
+
+    monkeypatch.setattr(daily_backtest, "datetime", Clock)
+    monkeypatch.setattr(daily_backtest, "sleep", wake)
+    through = []
+    with httpx.Client(base_url="https://calendar.test", transport=httpx.MockTransport(calendar)) as client:
+        daily_backtest.refresh_after_close(lambda day, *_: through.append(day), client, None, scheduled=True)
+    assert through == [date(2026, 11, 24), date(2026, 11, 26)]
 
 
 def test_holiday_catchup_retries_and_preserves_published_history(tmp_path, monkeypatch, spy_bundle):

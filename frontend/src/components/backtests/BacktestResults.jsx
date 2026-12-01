@@ -7,7 +7,7 @@ import SavedBacktest from "./SavedBacktest.jsx";
 
 const dateFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const displayDate = (date) => dateFormat.format(new Date(date + "T12:00:00Z"));
-const DAILY_REPORT_POLL_MS = 15 * 60 * 1000;
+const DAILY_REPORT_POLL_MS = 60 * 1000;
 const dailyTitles = { "research-period": "SPY daily backtest", "daily-backtest": "QQQ daily backtest" };
 
 function LoadError({ message, retry }) {
