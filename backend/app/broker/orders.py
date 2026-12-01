@@ -196,6 +196,31 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     return out
 
 
+async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
+    """MARKET DAY order closing SPY shares delivered to the SPY iron fly by exercise or
+    assignment: SELL a long lot, BUY back a short one. Attributed to the fly (intent
+    ``spy_iron_fly`` / ``exit_long`` | ``exit_short``) so the delivered-lot
+    reconciliation books its real fill. Never simulated: refused unless order routing
+    is on. Allowed in SAFE_MODE (it only reduces exposure). Outside regular hours Alpaca
+    queues the order for the next open."""
+    q = abs(int(shares))
+    if q < 1:
+        return {"transmitted": False, "detail": "no delivered shares to close"}
+    if not get_settings().enable_live_orders:
+        return {"transmitted": False,
+                "detail": "blocked: order routing is off (ENABLE_LIVE_ORDERS); shares not sold"}
+    if (blocked := _paper_lock_blocked()) is not None:
+        return blocked
+    from app.engine.order_store import record_intent
+    side = "sell" if shares > 0 else "buy"
+    ref = await record_intent("spy_iron_fly", "SPY", "exit_long" if shares > 0 else "exit_short", q)
+    out = await _transmit(_market_body("SPY", q, side), ref, f"DELIVERED SPY {side.upper()}")
+    out.setdefault("detail", f"market {side} SPY x{q}")
+    logger.warning("[ALPACA PAPER] delivered SPY shares: market %s x%d (%s) -> %s",
+                   side, q, reason, out.get("order_id") or out.get("detail"))
+    return out
+
+
 async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_price: float,
                                stop: float, target: float, *, reason: str = "") -> dict:
     if quantity <= 0:
