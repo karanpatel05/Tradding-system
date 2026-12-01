@@ -68,7 +68,7 @@ function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
   if (daily) return <>
     {error && <p role="status" className="bt-status">Could not refresh. Showing the last loaded report.{" "}
       <button className="btn tiny" onClick={retry}>Try again</button></p>}
-    <BacktestOverview report={report} />
+    <BacktestOverview report={report} strategyKey={strategyKey} />
   </>;
   if (report.kind === "research") return <ResearchReport report={report} />;
   return <ReplayReport report={report} />;
