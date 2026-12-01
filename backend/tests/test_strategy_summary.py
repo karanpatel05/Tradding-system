@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.services import strategy_summary as ss
 
 
-def _t(exit_utc, pnl, status="closed", key="xsp_iron_fly"):
+def _t(exit_utc, pnl, status="closed", key="strategy_x"):
     return SimpleNamespace(strategy_key=key, status=status, pnl=pnl, exit_time=exit_utc)
 
 
@@ -63,6 +63,17 @@ def test_backtest_snapshot_prefers_longest_timeframe():
     assert ss.backtest_snapshot({}) is None and ss.backtest_snapshot(None) is None
 
 
+def _fly_holdings(monkeypatch, realized):
+    """The SPY fly's today P&L comes from strategy_positions.holdings (its session row and
+    leg records; covered in test_strategy_live_positions). Script it here."""
+    from app.services import strategy_positions
+
+    async def holdings(strat, today):
+        assert strat.key == "spy_iron_fly"
+        return {"positions": [], "closed_positions": [], "realized_pnl": realized}
+    monkeypatch.setattr(strategy_positions, "holdings", holdings)
+
+
 @pytest.fixture
 def client():
     from app.db.base import init_db
@@ -82,16 +93,19 @@ def test_list_exposes_category_universe_execution_and_session_pnl(client, monkey
     now = datetime.now(timezone.utc)
 
     async def recent(days):
-        return [_t(now, 42.0), _t(now, 8.0), _t(now, 500.0, key="qqq_credit_spread")]
+        return [_t(now, 42.0, key="spy_iron_fly"), _t(now, 8.0, key="spy_iron_fly"),
+                _t(now, 500.0, key="qqq_credit_spread")]
 
     monkeypatch.setattr(r, "_closed_trades_since", recent)
+    _fly_holdings(monkeypatch, 50.0)
     body = client.get("/api/strategies").json()
     by = {s["key"]: s for s in body["strategies"]}
     assert body["session_date"] == ss.today_et().isoformat()
-    xsp, qqq = by["xsp_iron_fly"], by["qqq_credit_spread"]
-    assert xsp["category"].startswith("Options") and xsp["universe"] == ["XSP"]
-    assert xsp["execution"] == "Alpaca paper"
-    assert xsp["session_pnl"] == 50.0
+    assert "xsp_iron_fly" not in by
+    fly, qqq = by["spy_iron_fly"], by["qqq_credit_spread"]
+    assert fly["category"].startswith("Options") and fly["universe"] == ["SPY"]
+    assert fly["execution"] == "Alpaca paper"
+    assert fly["session_pnl"] == 50.0
     # In-app on Alpaca paper: today's P&L comes from its own session row (none yet),
     # falling back to its closed ledger trades.
     assert qqq["execution"].startswith("Alpaca paper") and not qqq["external_runner"]
@@ -106,8 +120,9 @@ def test_record_endpoint_sources(client, monkeypatch):
         "none", "sessions", "paper")
     assert client.get("/api/strategies/strategy_2/record").status_code == 409
     assert client.get("/api/strategies/nope/record").status_code == 404
-    xsp = client.get("/api/strategies/xsp_iron_fly/record").json()
-    assert xsp["source"] in ("none", "paper")
+    fly = client.get("/api/strategies/spy_iron_fly/record").json()
+    assert fly["source"] in ("none", "paper")
+    assert client.get("/api/strategies/xsp_iron_fly/record").status_code == 404
 
 
 def test_session_record_uses_session_status_not_ledger_rows():
@@ -132,46 +147,28 @@ def test_session_record_uses_session_status_not_ledger_rows():
     assert ss.session_record([]) is None
 
 
-def test_xsp_record_and_pnl_come_from_its_session_store(client, monkeypatch):
+def test_fly_record_and_pnl_come_from_its_session_store(client, monkeypatch):
     from app.routers import strategies as r
     from app.strategies.iron_fly import store
 
     today = ss.today_et()
 
     async def recent_sessions(key, limit=10):
+        assert key == "spy_iron_fly"
         return [{"session_date": today, "status": "settled", "realized_pnl": 75.0},
                 {"session_date": date(2026, 11, 2), "status": "skipped", "realized_pnl": None}]
 
-    async def get_session(key, d):
-        return {"session_date": d, "status": "settled", "realized_pnl": 75.0} if d == today else None
-
-    async def recent(days):  # leg rows would double count; the session row wins
+    async def recent(days):  # leg rows would double count; the session figure wins
         now = datetime.now(timezone.utc)
-        return [_t(now, 100.0), _t(now, -25.0), _t(now, 10.0), _t(now, -10.0)]
+        return [_t(now, 100.0, key="spy_iron_fly"), _t(now, -10.0, key="spy_iron_fly")]
 
     monkeypatch.setattr(store, "recent_sessions", recent_sessions)
-    monkeypatch.setattr(store, "get_session", get_session)
     monkeypatch.setattr(r, "_closed_trades_since", recent)
-    rec = client.get("/api/strategies/xsp_iron_fly/record").json()
+    _fly_holdings(monkeypatch, 75.0)
+    rec = client.get("/api/strategies/spy_iron_fly/record").json()
     assert rec["source"] == "sessions" and rec["sessions"] == 1 and rec["skipped"] == 1
-    xsp = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "xsp_iron_fly")
-    assert xsp["session_pnl"] == 75.0
-
-
-def test_xsp_unfinished_session_falls_back_to_closed_legs(client, monkeypatch):
-    from app.routers import strategies as r
-    from app.strategies.iron_fly import store
-
-    async def get_session(key, d):
-        return {"session_date": d, "status": "open", "realized_pnl": None}
-
-    async def recent(days):  # one short leg already stopped out today
-        return [_t(datetime.now(timezone.utc), -30.0)]
-
-    monkeypatch.setattr(store, "get_session", get_session)
-    monkeypatch.setattr(r, "_closed_trades_since", recent)
-    xsp = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "xsp_iron_fly")
-    assert xsp["session_pnl"] == -30.0
+    fly = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "spy_iron_fly")
+    assert fly["session_pnl"] == 75.0
 
 
 def test_unwind_loss_day_counts_with_session_pnl():
@@ -192,22 +189,6 @@ def test_unwind_loss_day_counts_with_session_pnl():
     assert (r["first_date"], r["last_date"]) == ("2026-11-16", "2026-11-18")
 
 
-def test_xsp_session_pnl_includes_unwind_loss_with_no_trade_rows(client, monkeypatch):
-    from app.routers import strategies as r
-    from app.strategies.iron_fly import store
-
-    async def get_session(key, d):
-        return {"session_date": d, "status": "skipped", "realized_pnl": -12.4}
-
-    async def recent(days):  # the ledger has nothing for an unwind
-        return []
-
-    monkeypatch.setattr(store, "get_session", get_session)
-    monkeypatch.setattr(r, "_closed_trades_since", recent)
-    xsp = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "xsp_iron_fly")
-    assert xsp["session_pnl"] == -12.4
-
-
 def test_one_strategy_summary_error_does_not_blank_the_list(client, monkeypatch, caplog):
     """If a strategy's own store fails, the list still loads (so activate/stop stay
     reachable) and that strategy's session_pnl is None; /record falls back too."""
@@ -223,11 +204,15 @@ def test_one_strategy_summary_error_does_not_blank_the_list(client, monkeypatch,
     monkeypatch.setattr(store, "get_session", boom)
     monkeypatch.setattr(store, "recent_sessions", boom)
     monkeypatch.setattr(r, "_closed_trades_since", recent)
+    async def holdings_down(strat, today):
+        raise RuntimeError("session store down")
+    from app.services import strategy_positions
+    monkeypatch.setattr(strategy_positions, "holdings", holdings_down)
     with caplog.at_level("WARNING", logger="trading.strategies"):
         resp = client.get("/api/strategies")
-        rec = client.get("/api/strategies/xsp_iron_fly/record")
+        rec = client.get("/api/strategies/spy_iron_fly/record")
     assert resp.status_code == 200
-    xsp = next(s for s in resp.json()["strategies"] if s["key"] == "xsp_iron_fly")
-    assert xsp["session_pnl"] is None and xsp["ready"] is True
+    fly = next(s for s in resp.json()["strategies"] if s["key"] == "spy_iron_fly")
+    assert fly["session_pnl"] is None and fly["ready"] is True
     assert rec.status_code == 200 and rec.json()["source"] in ("none", "paper")
-    assert "xsp_iron_fly" in caplog.text
+    assert "spy_iron_fly" in caplog.text

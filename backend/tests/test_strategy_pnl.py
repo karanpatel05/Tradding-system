@@ -90,7 +90,7 @@ def client():
     return TestClient(app)  # no lifespan: no engine or feed side effects
 
 
-def test_pnl_route_reads_the_xsp_session_store(client, monkeypatch):
+def test_pnl_route_reads_the_fly_session_store(client, monkeypatch):
     from app.routers import strategies as r
     from app.strategies.iron_fly import store
 
@@ -98,36 +98,40 @@ def test_pnl_route_reads_the_xsp_session_store(client, monkeypatch):
     last_year = date(today.year - 1, 6, 15)
 
     async def recent_sessions(key, limit=10):
+        assert key == "spy_iron_fly"
         assert limit >= 1000                     # the whole history, not the last 10
         return [{"session_date": today, "status": "open", "realized_pnl": None},
                 {"session_date": date(today.year, 1, 2), "status": "settled", "realized_pnl": 120.0},
                 {"session_date": last_year, "status": "closed", "realized_pnl": -80.0}]
 
-    async def get_session(key, d):
-        return {"session_date": d, "status": "open", "realized_pnl": None} if d == today else None
+    async def holdings(strat, d):  # the open fly: one short leg stopped out today
+        assert strat.key == "spy_iron_fly" and d == today
+        return {"positions": [], "closed_positions": [], "realized_pnl": -30.0}
 
-    async def recent(days):  # one short leg stopped out today
-        return [_t(datetime.now(timezone.utc), -30.0, key="xsp_iron_fly")]
+    async def recent(days):
+        return [_t(datetime.now(timezone.utc), -30.0, key="spy_iron_fly")]
 
+    from app.services import strategy_positions
     monkeypatch.setattr(store, "recent_sessions", recent_sessions)
-    monkeypatch.setattr(store, "get_session", get_session)
+    monkeypatch.setattr(strategy_positions, "holdings", holdings)
     monkeypatch.setattr(r, "_closed_trades_since", recent)
 
-    body = client.get("/api/strategies/xsp_iron_fly/pnl").json()
+    body = client.get("/api/strategies/spy_iron_fly/pnl").json()
     assert body["source"] == "sessions" and body["year"] == today.year
     assert body["today"] == -30.0
     assert body["year_to_date"] == round(120.0 - 30.0, 2)
     assert body["years"] == [today.year - 1, today.year]
-    assert client.get(f"/api/strategies/xsp_iron_fly/pnl?year={today.year - 1}").json()["total"] == -80.0
+    assert client.get(f"/api/strategies/spy_iron_fly/pnl?year={today.year - 1}").json()["total"] == -80.0
 
-    xsp = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "xsp_iron_fly")
-    assert xsp["session_pnl"] == -30.0
-    assert xsp["year_pnl"] == body["year_to_date"] and xsp["month_pnl"] == body["month_to_date"]
+    fly = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "spy_iron_fly")
+    assert fly["session_pnl"] == -30.0
+    assert fly["year_pnl"] == body["year_to_date"] and fly["month_pnl"] == body["month_to_date"]
 
 
 def test_pnl_route_gates(client):
     assert client.get("/api/strategies/nope/pnl").status_code == 404
     assert client.get("/api/strategies/strategy_2/pnl").status_code == 409
-    assert client.get("/api/strategies/xsp_iron_fly/pnl?year=1999").status_code == 422
+    assert client.get("/api/strategies/spy_iron_fly/pnl?year=1999").status_code == 422
+    assert client.get("/api/strategies/xsp_iron_fly/pnl").status_code == 404
     placeholder = next(s for s in client.get("/api/strategies").json()["strategies"] if not s["ready"])
     assert placeholder["month_pnl"] is None and placeholder["year_pnl"] is None

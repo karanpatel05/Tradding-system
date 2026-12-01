@@ -13,8 +13,8 @@ from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, option_ti
 from app.strategies.iron_fly.feed import Contract, Quote, Spot
 from app.strategies.iron_fly.params import IronFlyParams
 from app.strategies.iron_fly.runner import IronFlyRunner
-from tests.test_xsp_fly_sim import FakeFeed, SimClock, at, flat
-from tests.xsp_fakes import FakeAlpaca, TestExec
+from tests.test_iron_fly_sim import SimClock, at
+from tests.fly_fakes import FakeAlpaca, confirmed_expiry, stub_expiry
 
 
 KEY = "spy_iron_fly"
@@ -49,9 +49,6 @@ class EtfFeed:
         bid = 3.05 if symbol.endswith("00600000") else 0.45
         return Quote(bid, bid + 0.04, self.clock.now())
 
-    async def settlement_price(self, *args):
-        raise AssertionError("SPY must never request an index cash settlement")
-
 
 class EtfBroker(FakeAlpaca):
     blocked_short = None
@@ -67,14 +64,20 @@ class EtfBroker(FakeAlpaca):
         return await super().submit(body, intent, qty)
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def clean_db():
-    await init_db()
+async def _clean():
     async with session_scope() as db:
         await db.execute(delete(IronFlySession))
-        await db.execute(delete(TradeRecord).where(TradeRecord.strategy_key.in_((KEY, "xsp_iron_fly"))))
-        await db.execute(delete(SystemFlag).where(SystemFlag.key.in_(
-            ("spy_fly_halt", store.HALT_FLAG))))
+        await db.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
+        await db.execute(delete(SystemFlag).where(SystemFlag.key == store.HALT_FLAG))
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def clean_db(monkeypatch):
+    await init_db()
+    stub_expiry(monkeypatch)       # never the real Alpaca records; tests script their own
+    await _clean()
+    yield
+    await _clean()
 
 
 def setup_day(d=MONDAY, *, pre_close=True, **changes):
@@ -128,7 +131,7 @@ async def test_failed_close_keeps_record_open_for_assignment_review(failure):
         broker.extra[wing] = 1
     s = await runner.run_session(MONDAY)
     assert s["status"] == "error" and s["realized_pnl"] is None and s["settlement_price"] is None
-    assert await store.halt_reason(key=KEY) and await store.halt_reason() is None
+    assert await store.halt_reason(key=KEY)
     assert all(f["kind"] not in ("abandon", "settle") for f in s["fills"])
     if failure in ("short_rejected", "close_unknown"):
         assert not any(b.get("symbol") == wing and b.get("side") == "sell" for b in broker.bodies)
@@ -143,46 +146,32 @@ async def test_failed_close_keeps_record_open_for_assignment_review(failure):
 
 
 @pytest.mark.asyncio
-async def test_unknown_spy_order_halts_spy_while_xsp_can_enter_and_settle():
+async def test_unknown_spy_order_halts_the_fly_after_one_order():
     spy, broker, _, _ = setup_day()
     broker.unknown, broker.lookup = True, "error"
     affected = await spy.run_session(MONDAY)
     assert affected["status"] == "error" and await store.halt_reason(key=KEY) == affected["reason"]
     assert len(broker.bodies) == 1
 
-    clock = SimClock(at(MONDAY, 9, 45))
-    feed = FakeFeed(clock, flat())
-    executor = TestExec(feed, clock, port=FakeAlpaca(feed))
-    xsp = IronFlyRunner("xsp_iron_fly", replace(IronFlyParams(), monitor_interval=60), feed,
-                        executor, clock, equity_fn=spy.equity_fn)
-    unaffected = await xsp.run_session(MONDAY)
-    assert unaffected["status"] == "settled"
-    assert len([fill for fill in unaffected["fills"] if fill["kind"] == "entry"]) == 4
-    assert await store.halt_reason(key=KEY) == affected["reason"]
+
+@pytest.mark.asyncio
+async def test_exit_only_worker_never_opens_a_new_session():
+    runner, broker, _, _ = setup_day()
+    await runner.run_forever(manage_only=True)
+    assert await store.get_session(KEY, MONDAY) is None and not broker.bodies
 
 
 @pytest.mark.asyncio
-async def test_legacy_exit_only_worker_never_opens_a_new_session():
-    runner, _, _, _ = setup_day()
-    legacy = IronFlyRunner("xsp_iron_fly", IronFlyParams(), runner.feed, runner.ex, runner.clock,
-                           equity_fn=runner.equity_fn)
-    await legacy.run_forever(manage_only=True)
-    assert await store.get_session("xsp_iron_fly", MONDAY) is None
-
-
-@pytest.mark.asyncio
-async def test_legacy_exit_only_worker_finishes_existing_fly_and_returns():
-    runner, _, _, clock = setup_day()
-    feed = FakeFeed(clock, flat())
-    executor = TestExec(feed, clock, port=FakeAlpaca(feed))
-    legacy = IronFlyRunner("xsp_iron_fly", replace(IronFlyParams(), monitor_interval=60), feed,
-                           executor, clock, equity_fn=runner.equity_fn)
-    assert (await legacy._enter(MONDAY, calendar.close_time(MONDAY)))["status"] == "open"
-    clock.t = at(MONDAY, 15, 58)
-    await legacy.run_forever(manage_only=True)
-    assert not await store.has_unfinished("xsp_iron_fly")
-    assert (await store.get_session("xsp_iron_fly", MONDAY))["status"] == "settled"
-    assert await store.get_session("xsp_iron_fly", MONDAY + timedelta(days=1)) is None
+async def test_exit_only_worker_finishes_existing_fly_and_returns():
+    runner, broker, _, clock = setup_day()
+    assert (await runner._enter(MONDAY, calendar.close_time(MONDAY)))["status"] == "open"
+    clock.t = at(MONDAY, 15, 45)              # past the 15:30 pre-close flatten time
+    await runner.run_forever(manage_only=True)
+    assert not await store.has_unfinished(KEY)
+    s = await store.get_session(KEY, MONDAY)
+    assert s["status"] == "closed" and s["reconciliation"]["ok"]
+    assert await broker.positions() == {}
+    assert await store.get_session(KEY, MONDAY + timedelta(days=1)) is None
 
 
 @pytest.mark.asyncio
@@ -257,26 +246,6 @@ async def test_pause_during_reprice_keeps_filled_fly_and_cancels_remaining_entry
     assert len(broker.bodies) == 1 and broker.bodies[0]["qty"] == "2"
     assert broker.orders["o1"]["status"] == "canceled"
     assert all(leg["qty"] == 1 and leg["trade_id"] for leg in session["legs"])
-
-
-def confirmed_expiry(session, deliveries):
-    legs = {}
-    for leg in session["legs"]:
-        qty = leg["qty"] - leg.get("exit_qty", 0)
-        if qty <= 0:
-            continue
-        role = leg["role"]
-        shares = deliveries.get(role, 0)
-        cash = -shares * leg["strike"]
-        event = {"id": role, "type": "OPEXP", "quantity": qty,
-                 "date": session["session_date"].isoformat()}
-        if shares:
-            event.update(type="OPASN" if leg["action"] == "SELL" else "OPEXC",
-                         shares=shares, cash=cash, stock_activity_id=f"stock-{role}")
-        legs[role] = {"quantity": qty, "shares": shares, "cash": cash, "events": [event]}
-    return {"status": "confirmed", "issues": [], "legs": legs,
-            "shares": sum(l["shares"] for l in legs.values()),
-            "cash": sum(l["cash"] for l in legs.values())}
 
 
 @pytest.mark.asyncio
@@ -376,7 +345,6 @@ async def test_legacy_expiry_review_preserves_fills_and_operator_halts(monkeypat
     historical = await runner.run_session(MONDAY)
     assert spy_settlement.legacy_unconfirmed(historical)
     assert await store.halt_reason(key=KEY) == historical["reason"]
-    assert await store.halt_reason(key="xsp_iron_fly") is None
     actual_fills = historical["fills"]
     body_count = len(broker.bodies)
     async def confirm(s):

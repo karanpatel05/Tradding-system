@@ -1,12 +1,14 @@
-"""XSP iron fly runner on simulated time: a fake feed (Black-Scholes mids, scripted spot
+"""SPY iron fly runner on simulated time: a fake feed (Black-Scholes mids, scripted spot
 paths, per-symbol quote overrides) and the real AlpacaFlyExecutor on a fake Alpaca
-(tests/xsp_fakes.py; one fake broker per test, shared across restarts), store and DB.
+(tests/fly_fakes.py; one fake broker per test, shared across restarts), store and DB.
 
-These exercise the full live code path (entry, per-leg stops incl. gap-through,
-settlement, guards, breakers, restart/kill recovery, multi-session) without network.
+These exercise the full live code path (entry, per-leg stops incl. gap-through, the
+hand-off of surviving legs to broker-confirmed expiry, pre-close flatten, guards,
+breakers, restart/kill recovery, multi-session) without network. Broker expiry
+evidence is scripted (fly_fakes): "pending" unless a test confirms it.
 They are NOT a substitute for a paper run over real sessions.
 
-Run: DATABASE_URL=sqlite+aiosqlite:///./_t_xsp.db ../.venv/bin/python -m pytest tests/test_xsp_fly_sim.py
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_fly.db ../.venv/bin/python -m pytest tests/test_iron_fly_sim.py
 """
 from __future__ import annotations
 
@@ -24,16 +26,16 @@ from app.db.models import SystemFlag, TradeRecord, IronFlySession
 from app.options.blackscholes import bs_price
 from app.strategies.iron_fly import calendar as cal
 from app.strategies.iron_fly import logic as L
-from app.strategies.iron_fly import store
+from app.strategies.iron_fly import spy_settlement, store
 from app.strategies.iron_fly.executor import OrderResult
-from tests import xsp_fakes
-from tests.xsp_fakes import TestExec
+from tests import fly_fakes
+from tests.fly_fakes import TestExec, occ_for, stub_expiry, worthless_expiry
 from app.strategies.iron_fly.feed import Contract, Quote, Spot
 from app.strategies.iron_fly.params import IronFlyParams
 from app.strategies.iron_fly.runner import IronFlyRunner, reconcile_session
 
 ET = ZoneInfo("America/New_York")
-KEY = "xsp_iron_fly"
+KEY = "spy_iron_fly"
 D = date(2026, 11, 23)                      # a Monday, regular session
 
 
@@ -60,19 +62,17 @@ class FakeFeed:
     spreads, frozen feeds)."""
 
     def __init__(self, clock, path, *, iv=0.30, half_spread=0.02, has_expiry=True,
-                 spot_stale_until: datetime | None = None, settle_none=False,
-                 needs_subscribe=False) -> None:
+                 spot_stale_until: datetime | None = None, needs_subscribe=False) -> None:
         self.needs_subscribe = needs_subscribe      # like the live cache: no sub, no quote
         self.subscribed: set[str] = set()
         self.clock, self.path, self.iv, self.hs = clock, path, iv, half_spread
         self.has_expiry = has_expiry
         self.spot_stale_until = spot_stale_until
-        self.settle_none = settle_none
         self.overrides: dict[str, object] = {}
         self.meta: dict[str, tuple[str, float, date]] = {}
 
     def sym(self, d: date, right: str, k: float) -> str:
-        return f".XSP{d:%y%m%d}{right}{k:g}"
+        return f".SPY{d:%y%m%d}{right}{k:g}"
 
     async def contracts(self, ticker, expiry):
         if not self.has_expiry:
@@ -83,7 +83,7 @@ class FakeFeed:
             for r in ("C", "P"):
                 sym = self.sym(expiry, r, k)
                 self.meta[sym] = (r, float(k), expiry)
-                out.append(Contract(r, float(k), sym, f"XSP {expiry:%y%m%d}{r}{k:08d}"))
+                out.append(Contract(r, float(k), sym, occ_for(expiry, r, k)))
         return out
 
     async def subscribe(self, symbols):
@@ -114,13 +114,10 @@ class FakeFeed:
         m = bs_price(self.path(now), k, T, self.iv, 0.0, r)
         return Quote(max(0.0, round(m - self.hs, 2)), round(m + self.hs, 2), now)
 
-    async def settlement_price(self, ticker, d, close_dt, now):
-        if self.settle_none or now < close_dt:
-            return None
-        return self.path(close_dt)
 
-
-P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0)
+P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0)    # live SPY: hold to expiry
+# Pre-close mode: every leg is closed by order 30 minutes before the bell.
+PRE = replace(P, close_before_settlement=True, flatten_minutes_before_close=30.0)
 
 
 def flat(level=600.2):
@@ -137,6 +134,14 @@ def ramp(t0: datetime, t1: datetime, a: float, b: float):
     return f
 
 
+def bid_wings_late(feed, d=D, body=600, *, after=None):
+    """Near the close the model gives 10-point wings no bid. A one-cent bid lets a
+    pre-close flatten sell them (an unbid SPY wing can't be closed or abandoned)."""
+    after = after or at(d, 15, 0)
+    for right, k in (("C", body + 10), ("P", body - 10)):
+        feed.overrides[feed.sym(d, right, k)] = lambda t: (0.01, 0.05) if t >= after else None
+
+
 def make(clock, feed, params=P, *, equity=5000.0, executor=None, alerts=None):
     async def cap():
         return equity
@@ -149,15 +154,21 @@ def make(clock, feed, params=P, *, equity=5000.0, executor=None, alerts=None):
                          equity_fn=cap, alert_fn=alert)
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def _db():
-    await init_db()
-    xsp_fakes.reset()                    # a fresh fake Alpaca for every test
+async def _clean():
     async with session_scope() as s:
         await s.execute(delete(IronFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
         await s.execute(delete(SystemFlag).where(SystemFlag.key == store.HALT_FLAG))
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _db(monkeypatch):
+    await init_db()
+    fly_fakes.reset()                    # a fresh fake Alpaca for every test
+    stub_expiry(monkeypatch)             # never the real Alpaca records; pending by default
+    await _clean()
     yield
+    await _clean()                       # leave no SPY fly rows for later test files
 
 
 async def trades():
@@ -174,47 +185,83 @@ def entry_fills(s):
     return [f for f in s["fills"] if f["kind"] == "entry"]
 
 
+async def book_next_morning(runner, clock, monkeypatch, d=D, evidence=worthless_expiry):
+    """The next morning the fake broker's expiry records post; the runner books them."""
+    nxt = d + timedelta(days=1)
+    clock.t = at(nxt, 8, 0)
+    stub_expiry(monkeypatch, evidence)
+    await runner.recover_stale(nxt)
+    return await store.get_session(KEY, d)
+
+
+async def assert_booked(s):
+    """A session booked from broker expiry records: its P&L is the actual fill cash
+    less fees, the fee ledger adds up, and every leg's TradeRecord is closed with a
+    P&L that sums to the session's (stopped legs keep their own stop P&L)."""
+    assert s["status"] == "settled", s["reason"]
+    assert s["reconciliation"]["expiry"]["status"] == "confirmed"
+    assert s["fees"] == pytest.approx(sum(f["fee"] for f in s["fills"]))
+    assert s["realized_pnl"] == pytest.approx(L.option_premium_cash(s["fills"]) - s["fees"],
+                                              abs=0.01)
+    trs = await trades()
+    assert trs and all(t.status == "closed" for t in trs)
+    assert sum(t.pnl for t in trs) == pytest.approx(s["realized_pnl"], abs=0.02)
+
+
 # --- full days ---------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_quiet_day_settles_for_most_of_the_credit():
+async def test_quiet_day_holds_to_expiry_and_books_the_credit(monkeypatch):
     clock = SimClock(at(D, 9, 0))
-    s = await make(clock, FakeFeed(clock, flat(600.2))).run_session(D)
-    assert s["status"] == "settled", s["reason"]
+    runner = make(clock, FakeFeed(clock, flat(600.0)))
+    s = await runner.run_session(D)
+    # Held through the bell: the surviving legs wait for Alpaca's expiration records.
+    assert s["status"] == "expiry_pending", s["reason"]
+    assert s["realized_pnl"] is None and s["reconciliation"]["expiry"]["status"] == "pending"
     assert s["body_strike"] == 600.0
     assert [(l["role"], l["strike"]) for l in s["legs"]] == [
         ("short_call", 600.0), ("short_put", 600.0), ("long_call", 610.0), ("long_put", 590.0)]
     # Walks mid -> natural in 0.05 steps every 5 s; fills at the second concession.
     assert at(D, 9, 45) <= s["entry_time"] <= at(D, 9, 45, 35)
-    assert all(l["status"] == "settled" for l in s["legs"])
-    assert s["settlement_price"] == pytest.approx(600.2)
-    gross = L.fly_settlement_pnl(s["legs"], 600.2, 1)
-    assert s["realized_pnl"] == pytest.approx(gross - 4.0, abs=0.02)   # 4 entry fees
-    assert s["realized_pnl"] > 0
+    assert all(l["status"] == "open" for l in s["legs"])
+    assert {f["kind"] for f in s["fills"]} == {"entry"}            # nothing closed by order
     assert s["max_loss"] == pytest.approx((10 - s["net_credit"]) * 100, abs=0.01)
-    assert s["reconciliation"]["ok"], s["reconciliation"]
-    trs = await trades()
-    assert len(trs) == 4 and all(t.status == "closed" and t.transmitted for t in trs)
-    assert sum(t.pnl for t in trs) == pytest.approx(s["realized_pnl"], abs=0.02)
     # Entry filled at the natural (pessimistic) and slippage vs mid was logged per fill.
     assert all(f["slippage_vs_mid"] == pytest.approx(0.02) for f in entry_fills(s))
+    trs = await trades()
+    assert len(trs) == 4 and all(t.status == "open" and t.transmitted for t in trs)
+    # Next morning the broker reports all four expired worthless (spot 600.0 at the
+    # close): the day books the whole credit less the 4 entry fees.
+    s = await book_next_morning(runner, clock, monkeypatch)
+    await assert_booked(s)
+    assert all(l["status"] == "expired" for l in s["legs"])
+    assert s["realized_pnl"] == pytest.approx(s["net_credit"] * 100 - 4.0, abs=0.02)
+    assert s["realized_pnl"] > 0
+    assert len(await trades()) == 4
 
 
 @pytest.mark.asyncio
-async def test_one_short_stops_other_runs_wings_held():
+async def test_one_short_stops_other_runs_wings_held(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
-    s = await make(clock, FakeFeed(clock, path)).run_session(D)
+    runner = make(clock, FakeFeed(clock, path))
+    s = await runner.run_session(D)
     sc, sp, lc, lp = (leg(s, r) for r in L.ROLES)
     assert sc["status"] == "stopped" and sc["exit_reason"] == "stop"
     assert sc["exit_price"] >= sc["stop_level"] - 1e-9
     assert sc["stop_level"] == pytest.approx(1.5 * sc["entry_price"], abs=1e-4)
-    # The put short was never stopped or moved, and settles.
-    assert sp["status"] == "settled"
+    # The put short was never stopped or moved, and is held to expiry.
+    assert sp["status"] == "open"
     assert sp["stop_level"] == pytest.approx(1.5 * sp["entry_price"], abs=1e-4)
-    assert lc["status"] == "settled" and lp["status"] == "settled"   # wings never stopped
-    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert lc["status"] == "open" and lp["status"] == "open"         # wings never stopped
+    assert s["status"] == "expiry_pending"
     stop_fills = [f for f in s["fills"] if f["kind"] == "stop"]
     assert len(stop_fills) == 1 and stop_fills[0]["side"] == "BUY"
+    stop_pnl = sc["pnl"]
+    # 603.5 at the close: the 600 put and both wings expire worthless.
+    s = await book_next_morning(runner, clock, monkeypatch)
+    await assert_booked(s)
+    assert leg(s, "short_call")["status"] == "stopped" and leg(s, "short_call")["pnl"] == stop_pnl
+    assert {leg(s, r)["status"] for r in ("short_put", "long_call", "long_put")} == {"expired"}
 
 
 @pytest.mark.asyncio
@@ -230,38 +277,46 @@ async def test_gap_through_stop_fills_at_market():
     assert sc["exit_price"] > sc["stop_level"] * 1.5
     assert sc["stop_trigger_quote"] == [4.20, 4.32]
     assert datetime.fromisoformat(sc["stop_triggered_at"]) - gap_at < timedelta(seconds=3)
-    assert leg(s, "short_put")["status"] == "settled"
+    assert leg(s, "short_put")["status"] == "open" and s["status"] == "expiry_pending"
 
 
 @pytest.mark.asyncio
-async def test_whipsaw_stops_both_shorts_independently():
+async def test_whipsaw_stops_both_shorts_independently(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     up = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     down = ramp(at(D, 11, 0), at(D, 13, 0), 603.5, 596.0)
     path = lambda t: up(t) if t < at(D, 11, 0) else down(t)  # noqa: E731
-    s = await make(clock, FakeFeed(clock, path)).run_session(D)
+    runner = make(clock, FakeFeed(clock, path))
+    s = await runner.run_session(D)
     sc, sp = leg(s, "short_call"), leg(s, "short_put")
     assert sc["status"] == "stopped" and sp["status"] == "stopped"
     assert sc["exit_time"] < sp["exit_time"]
-    assert leg(s, "long_call")["status"] == "settled"
-    assert leg(s, "long_put")["status"] == "settled"
-    assert s["reconciliation"]["ok"]
+    assert leg(s, "long_call")["status"] == "open"
+    assert leg(s, "long_put")["status"] == "open"
+    assert s["status"] == "expiry_pending"
+    # 596 at the close: both wings (610 C, 590 P) expire worthless.
+    s = await book_next_morning(runner, clock, monkeypatch)
+    await assert_booked(s)
+    assert [leg(s, r)["status"] for r in L.ROLES] == ["stopped", "stopped", "expired", "expired"]
 
 
 @pytest.mark.asyncio
-async def test_close_before_settlement_flattens_at_1558():
+async def test_close_before_settlement_flattens_30_minutes_before_the_close():
     clock = SimClock(at(D, 9, 0))
-    s = await make(clock, FakeFeed(clock, flat(600.4)),
-                   replace(P, close_before_settlement=True)).run_session(D)
-    shorts = [leg(s, r) for r in L.SHORT_ROLES]
-    assert all(l["status"] == "closed" and l["exit_reason"] == "pre_settlement" for l in shorts)
-    t = datetime.fromisoformat(shorts[0]["exit_time"])
-    assert at(D, 15, 58) <= t < at(D, 16, 0)
-    # Two minutes out the 10-point wings have no bid: they cannot be sold, so they are
-    # left to cash-settle (worthless here) instead of being dumped at a fake price.
-    for r in L.LONG_ROLES:
-        assert leg(s, r)["exit_reason"] in ("pre_settlement", "settlement")
-    assert s["status"] in ("closed", "settled") and s["reconciliation"]["ok"]
+    feed = FakeFeed(clock, flat(600.4))
+    bid_wings_late(feed)
+    s = await make(clock, feed, PRE).run_session(D)
+    assert all(l["status"] == "closed" and l["exit_reason"] == "pre_settlement" for l in s["legs"])
+    exits = [f for f in s["fills"] if f["kind"] == "pre_settlement"]
+    t = datetime.fromisoformat(exits[0]["ts"])
+    assert at(D, 15, 30) <= t < at(D, 16, 0)
+    # Shorts are bought back first; each wing is sold only once its short is closed.
+    assert [(f["role"], f["side"]) for f in exits] == [
+        ("short_call", "BUY"), ("short_put", "BUY"), ("long_call", "SELL"), ("long_put", "SELL")]
+    assert all(f["order_id"] for f in exits)
+    assert s["status"] == "closed" and s["reconciliation"]["ok"], s["reconciliation"]
+    assert s["fees"] == pytest.approx(8.0)
+    assert s["realized_pnl"] == pytest.approx(sum(l["pnl"] for l in s["legs"]), abs=0.02)
 
 
 # --- skips / guards ----------------------------------------------------------------
@@ -290,13 +345,20 @@ async def test_half_day_skips_for_too_little_time():
 
 
 @pytest.mark.asyncio
-async def test_half_day_allowed_when_configured_uses_1300_close():
+async def test_half_day_allowed_when_configured_uses_1300_close(monkeypatch):
     d = date(2026, 11, 27)
     clock = SimClock(at(d, 9, 0))
+    asked = []
+
+    async def pending_after_the_bell(session):
+        asked.append(clock.now())
+        return await fly_fakes.pending_expiry(session)
+    stub_expiry(monkeypatch, pending_after_the_bell)
     s = await make(clock, FakeFeed(clock, flat()),
                    replace(P, min_minutes_to_close=60)).run_session(d)
-    assert s["status"] == "settled"
+    assert s["status"] == "expiry_pending" and len(entry_fills(s)) == 4
     assert s["close_time"].astimezone(ET).time() == time(13, 0)
+    assert asked and asked[0] == at(d, 13, 0)          # handed to expiry at the 13:00 bell
 
 
 @pytest.mark.asyncio
@@ -313,7 +375,7 @@ async def test_briefly_stale_spot_enters_within_grace():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 9, 45, 30))
     s = await make(clock, feed).run_session(D)
-    assert s["status"] == "settled"
+    assert s["status"] == "expiry_pending" and len(entry_fills(s)) == 4
     assert at(D, 9, 45, 30) <= s["entry_time"] <= at(D, 9, 47)
 
 
@@ -358,7 +420,7 @@ async def test_never_double_enters_a_day():
     s1 = await make(clock, feed).run_session(D)
     clock.t = at(D, 9, 30)                                  # same day, re-run
     s2 = await make(clock, feed).run_session(D)
-    assert s2["id"] == s1["id"] and s2["status"] == "settled"
+    assert s2["id"] == s1["id"] and s2["status"] == "expiry_pending"
     assert len(entry_fills(s2)) == 4 and len(await trades()) == 4
 
 
@@ -374,7 +436,7 @@ async def _run_until(runner_coro, clock, until: datetime):
 
 
 @pytest.mark.asyncio
-async def test_restart_mid_position_recovers_legs_and_stops():
+async def test_restart_mid_position_recovers_legs_and_stops(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 12, 0), at(D, 13, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
@@ -384,19 +446,22 @@ async def test_restart_mid_position_recovers_legs_and_stops():
     stops_before = {l["role"]: l.get("stop_level") for l in mid["legs"]}
     # New process: fresh runner, feed and executor; same DB.
     feed2 = FakeFeed(clock, path)
-    await feed2.contracts("XSP", D)                         # symbol table for the fake
-    s = await make(clock, feed2).run_session(D)
+    await feed2.contracts("SPY", D)                         # symbol table for the fake
+    runner = make(clock, feed2)
+    s = await runner.run_session(D)
     assert s["id"] == mid["id"]
     assert len(entry_fills(s)) == 4                         # no second entry
     assert {l["role"]: l.get("stop_level") for l in s["legs"]} == stops_before
     assert leg(s, "short_call")["status"] == "stopped"      # stop still enforced
-    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert s["status"] == "expiry_pending"
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
 
 
 @pytest.mark.asyncio
 async def test_crash_during_entry_does_not_reenter():
     clock = SimClock(at(D, 10, 0))
-    await store.create_session(KEY, D, status="entering", mode="alpaca_paper")
+    await store.create_session(KEY, D, status="entering", mode="alpaca_paper",
+                               close_time=at(D, 16, 0))
     s = await make(clock, FakeFeed(clock, flat())).run_session(D)
     assert s["status"] == "failed" and "interrupted during entry" in s["reason"]
     assert await trades() == []
@@ -411,49 +476,39 @@ async def test_kill_switch_mid_position_stops_management():
     assert await close_open_trades() >= 4                   # what the kill route does
     assert all(t.status == "closed" for t in await trades())
     feed2 = FakeFeed(clock, flat())
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     s = await make(clock, feed2).run_session(D)
     assert s["status"] == "killed"
     assert all(l["status"] == "abandoned" for l in s["legs"])
     assert len(entry_fills(s)) == 4
 
 
-@pytest.mark.asyncio
-async def test_unsettled_prior_day_settles_on_next_start():
-    clock = SimClock(at(D, 9, 0))
-    feed = FakeFeed(clock, flat(600.2), settle_none=True)
-    s = await make(clock, feed, replace(P, settlement_timeout_minutes=5)).run_session(D)
-    assert s["status"] == "open" and "settlement price unavailable" in s["reason"]
-    nxt = D + timedelta(days=1)
-    clock.t = at(nxt, 8, 0)
-    feed2 = FakeFeed(clock, flat(600.2))
-    await feed2.contracts("XSP", D)
-    await make(clock, feed2).recover_stale(nxt)
-    s = await store.get_session(KEY, D)
-    assert s["status"] == "settled" and s["settlement_price"] == pytest.approx(600.2)
-
-
 # --- circuit breaker ---------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_daily_loss_breach_halts_until_cleared():
+async def test_daily_loss_breach_halts_until_cleared(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     feed.overrides[feed.sym(D, "C", 600)] = lambda t: (14.8, 15.0) if t >= at(D, 10) else None
     alerts = []
-    s = await make(clock, feed, alerts=alerts).run_session(D)
+    runner = make(clock, feed, alerts=alerts)
+    s = await runner.run_session(D)
     assert s["daily_loss_breached"] is True
-    assert leg(s, "short_put")["status"] == "settled"       # no flatten by default
-    assert any(k == "xsp_fly_daily_loss" for k, _ in alerts)
-    assert "max_daily_loss" in (await store.halt_reason())
+    assert leg(s, "short_put")["status"] == "open"          # no flatten by default
+    assert any(k == "spy_fly_daily_loss" for k, _ in alerts)
+    assert "max_daily_loss" in (await store.halt_reason(key=KEY))
     d2 = D + timedelta(days=1)
     clock.t = at(d2, 9, 0)
     s2 = await make(clock, FakeFeed(clock, flat())).run_session(d2)
     assert s2["status"] == "skipped" and "halted" in s2["reason"]
-    assert await store.clear_halt() is True
+    assert await store.clear_halt(key=KEY) is True
+    # The breach day's surviving legs are booked from the broker's expiry records
+    # (an unreconciled earlier SPY session would block the next entry on its own).
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
+    stub_expiry(monkeypatch)
     d3 = D + timedelta(days=2)
     clock.t = at(d3, 9, 0)
     s3 = await make(clock, FakeFeed(clock, flat())).run_session(d3)
-    assert s3["status"] == "settled"
+    assert s3["status"] == "expiry_pending" and len(entry_fills(s3)) == 4
 
 
 @pytest.mark.asyncio
@@ -463,31 +518,38 @@ async def test_daily_loss_breach_can_flatten():
     feed.overrides[feed.sym(D, "C", 600)] = lambda t: (14.8, 15.0) if t >= at(D, 10) else None
     s = await make(clock, feed, replace(P, flatten_on_daily_loss=True)).run_session(D)
     assert leg(s, "short_put")["exit_reason"] == "daily_loss"
-    assert leg(s, "long_call")["exit_reason"] in ("daily_loss", "settlement")
+    assert leg(s, "long_call")["exit_reason"] == "daily_loss"
+    assert leg(s, "long_put")["exit_reason"] == "daily_loss"
+    exit_at = datetime.fromisoformat(leg(s, "short_put")["exit_time"])
+    assert exit_at < at(D, 10, 5)                            # flattened on the breach
+    assert s["status"] == "closed" and s["reconciliation"]["ok"], s["reconciliation"]
 
 
 # --- execution paths ---------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_combo_partial_fills_accumulate_to_target():
+async def test_combo_partial_fills_accumulate_to_target(monkeypatch):
     clock = SimClock(at(D, 9, 0))
-    feed = FakeFeed(clock, flat())
+    feed = FakeFeed(clock, flat(600.0))
     params = P
-    s = await make(clock, feed, params, equity=10_000,
-                   executor=TestExec(feed, clock, max_fill_qty=1)).run_session(D)
+    runner = make(clock, feed, params, equity=10_000,
+                  executor=TestExec(feed, clock, max_fill_qty=1))
+    s = await runner.run_session(D)
     assert s["contracts"] == 2 and all(l["qty"] == 2 for l in s["legs"])
     assert len(entry_fills(s)) == 8
-    assert s["reconciliation"]["ok"]
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
 
 
 @pytest.mark.asyncio
-async def test_leg_in_buys_wings_before_body():
+async def test_leg_in_buys_wings_before_body(monkeypatch):
     clock = SimClock(at(D, 9, 0))
-    feed = FakeFeed(clock, flat())
-    s = await make(clock, feed, executor=TestExec(feed, clock, supports_combo=False)).run_session(D)
+    feed = FakeFeed(clock, flat(600.0))
+    runner = make(clock, feed, executor=TestExec(feed, clock, supports_combo=False))
+    s = await runner.run_session(D)
     order = [(f["role"], f["side"]) for f in entry_fills(s)]
     assert order[:2] == [("long_call", "BUY"), ("long_put", "BUY")]
     assert set(order[2:]) == {("short_call", "SELL"), ("short_put", "SELL")}
-    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert s["status"] == "expiry_pending"
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
 
 
 class _NoPutBody(TestExec):
@@ -518,15 +580,22 @@ async def test_leg_in_unwinds_cleanly_when_body_does_not_fill():
 
 # --- several sessions --------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_multi_session_paper_week_over_thanksgiving():
+async def test_multi_session_paper_week_over_thanksgiving(monkeypatch):
     """run_forever across Mon 11/23 .. Mon 11/30: three regular days, Thanksgiving
-    (closed), the 13:00 half day (skipped by default), then Monday."""
+    (closed), the 13:00 half day (skipped by default), then Monday. Each day's
+    surviving legs wait for the broker's expiry records, which post after midnight
+    (all out of the money at these closes), before the next day can enter."""
+    async def posts_next_day(session):
+        if clock.now().date() <= session["session_date"]:
+            return await fly_fakes.pending_expiry(session)
+        return fly_fakes.confirmed_expiry(session)
+    stub_expiry(monkeypatch, posts_next_day)
     start = at(date(2026, 11, 23), 7, 0)
     paths = {
-        date(2026, 11, 23): flat(600.2),
+        date(2026, 11, 23): flat(600.0),
         date(2026, 11, 24): ramp(at(date(2026, 11, 24), 10), at(date(2026, 11, 24), 11),
                                  605.0, 609.0),
-        date(2026, 11, 25): flat(598.4),
+        date(2026, 11, 25): flat(598.0),
         date(2026, 11, 27): flat(601.0),
         date(2026, 11, 30): ramp(at(date(2026, 11, 30), 12), at(date(2026, 11, 30), 15),
                                  600.0, 594.0),
@@ -542,7 +611,9 @@ async def test_multi_session_paper_week_over_thanksgiving():
     assert rows[date(2026, 11, 27)]["status"] == "skipped"
     for d in (date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30)):
         assert rows[d]["status"] == "settled", (d, rows[d]["reason"])
-        assert rows[d]["reconciliation"]["ok"], rows[d]["reconciliation"]
+        assert rows[d]["reconciliation"]["expiry"]["status"] == "confirmed"
+        assert rows[d]["realized_pnl"] == pytest.approx(
+            L.option_premium_cash(rows[d]["fills"]) - rows[d]["fees"], abs=0.01)
     assert leg(rows[date(2026, 11, 24)], "short_call")["status"] == "stopped"
     assert leg(rows[date(2026, 11, 30)], "short_put")["status"] == "stopped"
     trs = await trades()
@@ -556,18 +627,18 @@ async def test_multi_session_paper_week_over_thanksgiving():
 def test_registered_alpaca_only_and_refused_live(monkeypatch):
     from app.config import get_settings
     from app.strategies import registry
-    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy
     st = get_settings()
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(st, "enable_live_orders", True)
     s = registry.get_strategy(KEY)
-    assert isinstance(s, XspIronFlyStrategy) and s.ready and not s.external_runner
+    assert isinstance(s, SpyIronFlyStrategy) and s.ready and not s.external_runner
     assert IronFlyParams().mode == "alpaca_paper"
-    assert XspIronFlyStrategy(IronFlyParams()).activation_block_reason() is None
+    assert SpyIronFlyStrategy(IronFlyParams()).activation_block_reason() is None
     assert IronFlyParams(mode="sim").validate()            # there is no simulated mode
-    reason = XspIronFlyStrategy(IronFlyParams(mode="live")).activation_block_reason()
+    reason = SpyIronFlyStrategy(IronFlyParams(mode="live")).activation_block_reason()
     assert reason and "never sends orders to Tastytrade" in reason
 
 
@@ -610,31 +681,37 @@ class _StuckCallStop(TestExec):
 
 
 @pytest.mark.asyncio
-async def test_unfilled_stop_close_does_not_blind_the_other_short():
+async def test_unfilled_stop_close_does_not_blind_the_other_short(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, lambda t: 600.0 if t < at(D, 11) else ramp(
         at(D, 11), at(D, 13), 600.0, 596.0)(t))
     feed.overrides[feed.sym(D, "C", 600)] = lambda t: (4.20, 4.32) if t >= at(D, 10, 30) else None
-    s = await make(clock, feed, executor=_StuckCallStop(feed, clock)).run_session(D)
+    runner = make(clock, feed, executor=_StuckCallStop(feed, clock))
+    s = await runner.run_session(D)
     sc, sp = leg(s, "short_call"), leg(s, "short_put")
-    # The call's stop fired but never filled: it stays on and settles at the close...
-    assert sc["stop_triggered_at"] is not None and sc["exit_reason"] == "settlement"
+    # The call's stop fired but never filled: it stays on into the bell...
+    assert sc["stop_triggered_at"] is not None and sc["status"] == "stopping"
+    assert not sc.get("exit_qty") and sc.get("exit_reason") is None
     # ...while the put's stop was still watched and fired on the afternoon slide.
     assert sp["status"] == "stopped"
     assert datetime.fromisoformat(sp["exit_time"]) < at(D, 13, 30)
-    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert s["status"] == "expiry_pending"
+    # The unfilled short is booked from the broker's record, never from a price.
+    s = await book_next_morning(runner, clock, monkeypatch)
+    await assert_booked(s)
+    assert leg(s, "short_call")["status"] == "expired"
 
 
 @pytest.mark.asyncio
 async def test_executor_does_not_send_an_order_on_a_stale_quote():
     clock = SimClock(at(D, 10, 0))
     feed = FakeFeed(clock, flat())
-    await feed.contracts("XSP", D)
+    await feed.contracts("SPY", D)
     sym = feed.sym(D, "C", 600)
     feed.overrides[sym] = lambda t: (1.00, 1.04, at(D, 9, 59, 20))     # 40 s old
     ex = TestExec(feed, clock)
     one = {"role": "short_call", "symbol": sym, "action": "SELL",
-           "occ": f"XSP {D:%y%m%d}C{600:08d}"}
+           "occ": occ_for(D, "C", 600)}
     res = await ex.single(one, "BUY", 1, 1.10, max_age=30.0)
     assert res.status == "unfilled" and "stale" in res.detail
     res = await ex.combo([one], 1, 0.5, max_age=30.0)
@@ -647,15 +724,22 @@ async def test_executor_does_not_send_an_order_on_a_stale_quote():
 async def test_flatten_does_not_book_a_frozen_quote():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.4))
-    frozen = at(D, 15, 50)
+    bid_wings_late(feed)
+    frozen = at(D, 15, 20)
     feed.overrides[feed.sym(D, "C", 600)] = lambda t: (0.30, 0.34, frozen) if t >= frozen else None
-    s = await make(clock, feed, replace(P, close_before_settlement=True)).run_session(D)
-    sc, sp = leg(s, "short_call"), leg(s, "short_put")
+    s = await make(clock, feed, PRE).run_session(D)
+    sc, sp, lc, lp = (leg(s, r) for r in L.ROLES)
     assert sp["exit_reason"] == "pre_settlement"              # fresh quote: flattened
-    assert sc["exit_reason"] == "settlement"                  # frozen quote: not filled
-    assert not [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] != "entry"
-                and f["kind"] != "settle"]
-    assert s["reconciliation"]["ok"]
+    assert lp["exit_reason"] == "pre_settlement"
+    # Frozen quote: no close order is priced off it, and the call wing stays on as
+    # the short's protection.
+    assert not [f for f in s["fills"] if f["role"] in ("short_call", "long_call")
+                and f["kind"] != "entry"]
+    assert sc["status"] == "open" and lc["status"] == "open"
+    # A SPY close that never confirmed is left for broker reconciliation, never
+    # booked at a price.
+    assert s["status"] == "error" and spy_settlement.legacy_unconfirmed(s)
+    assert s["realized_pnl"] is None and await store.halt_reason(key=KEY) == s["reason"]
 
 
 class _HangAfterFirstFill(TestExec):
@@ -687,7 +771,7 @@ TWO = replace(P, max_daily_loss_per_contract=2500, entry_reprice_seconds=1.0)
 
 
 async def _interrupted_entry(clock, *, combo=True):
-    feed = FakeFeed(clock, flat())
+    feed = FakeFeed(clock, flat(600.0))
     ex = _HangAfterFirstFill(feed, clock, supports_combo=combo, max_fill_qty=1)
     task = asyncio.ensure_future(
         make(clock, feed, TWO, equity=10_000, executor=ex).run_session(D))
@@ -701,17 +785,19 @@ async def _interrupted_entry(clock, *, combo=True):
 
 
 @pytest.mark.asyncio
-async def test_restart_mid_combo_entry_manages_the_filled_fly():
+async def test_restart_mid_combo_entry_manages_the_filled_fly(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     s0 = await _interrupted_entry(clock)
     assert [l["qty"] for l in s0["legs"]] == [1, 1, 1, 1]
-    feed2 = FakeFeed(clock, flat())
-    await feed2.contracts("XSP", D)
-    s = await make(clock, feed2, TWO, equity=10_000).run_session(D)
+    feed2 = FakeFeed(clock, flat(600.0))
+    await feed2.contracts("SPY", D)
+    runner = make(clock, feed2, TWO, equity=10_000)
+    s = await runner.run_session(D)
     assert s["id"] == s0["id"] and len(entry_fills(s)) == 4   # resumed, never re-entered
     assert s["contracts"] == 1 and s["net_credit"] > 0
     assert all(l["stop_level"] for l in s["legs"] if l["action"] == "SELL")
-    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert s["status"] == "expiry_pending"
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
     assert len(await trades()) == 4
 
 
@@ -721,8 +807,8 @@ async def test_restart_mid_leg_in_unwinds_unmatched_wings():
     s0 = await _interrupted_entry(clock, combo=False)
     assert {l["role"]: l["qty"] for l in s0["legs"]} == {
         "short_call": 0, "short_put": 0, "long_call": 2, "long_put": 2}
-    feed2 = FakeFeed(clock, flat(), needs_subscribe=True)   # fresh process: empty cache
-    await feed2.contracts("XSP", D)
+    feed2 = FakeFeed(clock, flat(600.0), needs_subscribe=True)   # fresh process: empty cache
+    await feed2.contracts("SPY", D)
     s = await make(clock, feed2, TWO, equity=10_000).run_session(D)
     assert s["status"] == "failed" and "unmatched fills unwound" in s["reason"]
     net: dict[str, int] = {}
@@ -741,27 +827,25 @@ async def test_entry_skip_reason_names_stale_option_quotes():
 
 
 @pytest.mark.asyncio
-async def test_entry_interrupted_on_a_prior_day_settles_its_fills():
+async def test_entry_interrupted_on_a_prior_day_is_booked_from_broker_expiry(monkeypatch):
     clock = SimClock(at(D, 9, 0))
-    await _interrupted_entry(clock)
-    nxt = D + timedelta(days=1)
-    clock.t = at(nxt, 8, 0)
-    feed2 = FakeFeed(clock, flat(600.2))
-    await feed2.contracts("XSP", D)
-    await make(clock, feed2, TWO, equity=10_000).recover_stale(nxt)
-    s = await store.get_session(KEY, D)
-    assert s["status"] == "settled" and s["settlement_price"] == pytest.approx(600.2)
-    assert s["reconciliation"]["ok"] and len(await trades()) == 4
+    s0 = await _interrupted_entry(clock)
+    feed2 = FakeFeed(clock, flat(600.0))
+    await feed2.contracts("SPY", D)
+    s = await book_next_morning(make(clock, feed2, TWO, equity=10_000), clock, monkeypatch)
+    assert s["fills"] == s0["fills"]                          # booked from its own fills
+    await assert_booked(s)
+    assert s["reconciliation"]["interrupted_entry"] and len(await trades()) == 4
 
 
 @pytest.mark.asyncio
 async def test_status_view_shows_killed_right_after_the_kill_switch():
     from app.engine.worker import close_open_trades
-    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy
     clock = SimClock(at(D, 9, 0))
     await _run_until(make(clock, FakeFeed(clock, flat())).run_session(D), clock, at(D, 11))
-    view = await XspIronFlyStrategy(IronFlyParams()).status_view()
+    view = await SpyIronFlyStrategy(IronFlyParams()).status_view()
     assert view["sessions"][0]["status"] == "open"
     await close_open_trades()
-    view = await XspIronFlyStrategy(IronFlyParams()).status_view()
+    view = await SpyIronFlyStrategy(IronFlyParams()).status_view()
     assert view["sessions"][0]["status"] == "killed"

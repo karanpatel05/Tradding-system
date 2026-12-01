@@ -1,8 +1,8 @@
-"""XSP iron fly on Alpaca paper (fake Alpaca): real-order executor semantics, the runner
+"""SPY iron fly on Alpaca paper (fake Alpaca): real-order executor semantics, the runner
 end to end in alpaca_paper mode, restart recovery, EOD reconciliation, the expiry-aware
-ledger, and activation gating. No network.
+ledger, and activation gating. No network (broker expiry evidence is scripted).
 
-Run: DATABASE_URL=sqlite+aiosqlite:///./_t_xspa.db ../.venv/bin/python -m pytest tests/test_xsp_fly_alpaca.py
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_flya.db ../.venv/bin/python -m pytest tests/test_iron_fly_alpaca.py
 """
 from __future__ import annotations
 
@@ -21,29 +21,36 @@ from app.db.models import SystemFlag, TradeRecord, IronFlySession
 from app.strategies.iron_fly import logic as L
 from app.strategies.iron_fly import store
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, occ
-from tests.test_xsp_fly_sim import D, P, FakeFeed, SimClock, at, flat, make, ramp
-from tests import xsp_fakes
-from tests.xsp_fakes import FakeAlpaca
+from tests.test_iron_fly_sim import (D, P, PRE, FakeFeed, SimClock, assert_booked, at,
+                                     bid_wings_late, book_next_morning, flat, make, ramp)
+from tests import fly_fakes
+from tests.fly_fakes import FakeAlpaca, stub_expiry
 
 ET = ZoneInfo("America/New_York")
-KEY = "xsp_iron_fly"
+KEY = "spy_iron_fly"
 PA = replace(P, mode="alpaca_paper")
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def _db():
-    await init_db()
-    xsp_fakes.reset()
+async def _clean():
     async with session_scope() as s:
         await s.execute(delete(IronFlySession))
         await s.execute(delete(TradeRecord).where(TradeRecord.strategy_key == KEY))
-        await s.execute(delete(SystemFlag).where(
-            SystemFlag.key.in_((store.HALT_FLAG, "spy_fly_halt"))))
+        await s.execute(delete(SystemFlag).where(SystemFlag.key == store.HALT_FLAG))
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _db(monkeypatch):
+    await init_db()
+    fly_fakes.reset()
+    stub_expiry(monkeypatch)             # never the real Alpaca records; pending by default
+    await _clean()
+    yield
+    await _clean()
 
 
 async def _legs(clock, feed):
     """The day's four legs as the runner builds them (symbols bound to the fake)."""
-    cs = await feed.contracts("XSP", D)
+    cs = await feed.contracts("SPY", D)
     by = {(c.right, c.strike): c for c in cs}
     legs = L.build_fly(600.0, 610.0, 590.0)
     for l in legs:
@@ -146,15 +153,13 @@ async def test_stop_close_is_single_leg_buy_to_close_on_the_tick():
         "buy", "buy_to_close", "limit", "day")
     lim = float(b["limit_price"])
     assert lim >= q.ask + 0.03 - 1e-9                                 # rounded up
-    if lim >= 3.0:
-        assert round(lim * 100) % 5 == 0                              # nickel from $3
+    assert lim == pytest.approx(round(lim, 2))                       # SPY: pennies
     assert res.status == "filled" and res.prices["short_call"] == pytest.approx(q.ask)
 
 
-def test_option_tick_penny_under_3_nickel_above():
+def test_option_tick_is_a_penny_at_every_premium():
     from app.strategies.iron_fly.alpaca_executor import option_tick
-    assert option_tick(0.03) == 0.01 and option_tick(2.99) == 0.01
-    assert option_tick(3.00) == 0.05 and option_tick(7.2) == 0.05
+    assert {option_tick(p) for p in (0.03, 2.99, 3.00, 7.2)} == {0.01}
 
 
 @pytest.mark.asyncio
@@ -182,19 +187,19 @@ async def _bound_fake(clock, feed):
 
 
 @pytest.mark.asyncio
-async def test_day_on_alpaca_entry_stop_settlement_and_eod_reconciliation():
+async def test_day_on_alpaca_entry_stop_and_expiry_handoff():
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
     alp = await _bound_fake(clock, feed)
     s = await _runner(clock, feed, alp).run_session(D)
-    assert s["status"] == "settled" and s["mode"] == "alpaca_paper"
+    assert s["status"] == "expiry_pending" and s["mode"] == "alpaca_paper"
     sc = next(l for l in s["legs"] if l["role"] == "short_call")
     assert sc["status"] == "stopped" and sc["exit_price"] >= sc["stop_level"] - 1e-9
     kinds = [b.get("order_class") or b["position_intent"] for b in alp.bodies]
-    assert kinds[-1] == "buy_to_close" and kinds.count("buy_to_close") == 1  # no wing stops
-    rec = s["reconciliation"]
-    assert rec["ok"] and rec["broker"]["issues"] == [], rec
+    # No wing stops, and nothing is sent at the bell: the rest waits for expiry.
+    assert kinds[-1] == "buy_to_close" and kinds.count("buy_to_close") == 1
+    assert len(await alp.positions()) == 3
     async with session_scope() as db:
         trs = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == KEY))).scalars().all()
@@ -206,15 +211,22 @@ async def test_day_on_alpaca_entry_stop_settlement_and_eod_reconciliation():
 async def test_eod_reconciliation_flags_a_fill_the_session_never_saw():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
+    bid_wings_late(feed)
     alp = await _bound_fake(clock, feed)
-    runner = _runner(clock, feed, alp)
+    runner = _runner(clock, feed, alp, replace(PRE, mode="alpaca_paper"))
     task = asyncio.ensure_future(runner.run_session(D))
-    while clock.now() < at(D, 12, 0):
+    while clock.now() < at(D, 12, 0) and not task.done():
         await asyncio.sleep(0)
+    assert not task.done()
     alp.extra[occ((await _legs(clock, feed))[2])] = 1     # a stray long-call fill
     s = await task
-    assert s["status"] == "settled" and not s["reconciliation"]["ok"]
-    assert any("Alpaca +2 vs session +1" in i for i in s["reconciliation"]["broker"]["issues"])
+    # Every leg was closed by order before the bell, but Alpaca still holds the stray
+    # call: the day is not booked, and the fly halts for a human.
+    assert all(l["status"] == "closed" for l in s["legs"])
+    assert s["status"] == "error" and s["realized_pnl"] is None
+    assert not s["reconciliation"]["ok"]
+    assert any("Alpaca +1 vs session +0" in i for i in s["reconciliation"]["broker"]["issues"])
+    assert await store.halt_reason(key=KEY) == s["reason"]
 
 
 async def _crash_at(coro, clock, when):
@@ -235,15 +247,17 @@ async def test_restart_resumes_when_alpaca_matches():
     alp = await _bound_fake(clock, feed)
     await _crash_at(_runner(clock, feed, alp).run_session(D), clock, at(D, 11, 0))
     assert (await store.get_session(KEY, D))["status"] == "open"
-    # Clean restart: same fake Alpaca, fresh runner -> resumes and settles.
+    # Clean restart: same fake Alpaca, fresh runner -> resumes and holds to expiry.
+    sent = len(alp.bodies)
     feed2 = FakeFeed(clock, flat(600.0))
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     s = await _runner(clock, feed2, alp).run_session(D)
-    assert s["status"] == "settled" and not await store.halt_reason(key=KEY)
+    assert s["status"] == "expiry_pending" and not await store.halt_reason(key=KEY)
+    assert len(alp.bodies) == sent                            # nothing re-entered or sent
 
 
 @pytest.mark.asyncio
-async def test_restart_with_an_unrecorded_alpaca_fill_halts_only_this_fly():
+async def test_restart_with_an_unrecorded_alpaca_fill_halts_the_fly():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
@@ -251,11 +265,10 @@ async def test_restart_with_an_unrecorded_alpaca_fill_halts_only_this_fly():
     legs = await _legs(clock, feed)
     alp.extra[occ(legs[0])] = 1             # e.g. a stop fill that landed after the crash
     feed2 = FakeFeed(clock, flat(600.0))
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     s = await _runner(clock, feed2, alp).run_session(D)
     assert s["status"] == "error" and "Alpaca positions differ" in s["reason"]
     assert await store.halt_reason(key=KEY) == s["reason"]
-    assert await store.halt_reason(key="spy_iron_fly") is None
 
 
 @pytest.mark.asyncio
@@ -270,10 +283,11 @@ async def test_restart_cancels_orders_a_crash_left_working():
                       "position_intent": "buy_to_close"}, "leg", 1)
     alp.open_polls = 10**6
     feed2 = FakeFeed(clock, flat(600.0))
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     task = asyncio.ensure_future(_runner(clock, feed2, alp).run_session(D))
-    while clock.now() < at(D, 11, 5):
+    while clock.now() < at(D, 11, 5) and not task.done():
         await asyncio.sleep(0)
+    assert not task.done()
     assert alp.orders["o2"]["status"] == "canceled"
     task.cancel()
     try:
@@ -292,7 +306,7 @@ async def test_unreadable_stop_close_halts_the_fly_and_stops_managing():
     s = await _runner(clock, feed, alp).run_session(D)
     assert s["status"] == "error" and "stop close for short_call state unknown" in s["reason"]
     assert await store.halt_reason(key=KEY)
-    assert s["settlement_price"] is None     # left for a human, not settled over
+    assert s["realized_pnl"] is None         # left for a human, not booked over
 
 
 @pytest.mark.asyncio
@@ -321,7 +335,7 @@ async def test_legacy_sim_session_is_never_managed_by_the_alpaca_executor():
     alerts = []
     s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
     assert s["status"] == "mode_mismatch" and alp.bodies == []
-    assert any(k == "xsp_fly_mode_mismatch" for k, _ in alerts)
+    assert any(k == "spy_fly_mode_mismatch" for k, _ in alerts)
     assert (await store.get_session(KEY, D))["status"] == "open"           # untouched
 
 
@@ -368,14 +382,14 @@ async def test_app_net_positions_drops_expired_options(monkeypatch):
 # --- activation gating ------------------------------------------------------------
 def test_alpaca_mode_activation_requires_order_routing(monkeypatch):
     from app.config import get_settings
-    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy
     from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor as AFE
     from app.strategies.iron_fly.params import IronFlyParams
     s = get_settings()
     monkeypatch.setattr(s, "apca_api_key_id", "k")
     monkeypatch.setattr(s, "apca_api_secret_key", "s")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    strat = XspIronFlyStrategy(IronFlyParams(mode="alpaca_paper"))
+    strat = SpyIronFlyStrategy(IronFlyParams(mode="alpaca_paper"))
     monkeypatch.setattr(s, "enable_live_orders", False)
     assert "ENABLE_LIVE_ORDERS" in strat.activation_block_reason()
     monkeypatch.setattr(s, "enable_live_orders", True)
@@ -421,17 +435,20 @@ async def test_rejected_stop_close_alerts_once_and_keeps_retrying():
     alp.submit = reject_stops
     alerts = []
     s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
-    rejected = [k for k, _ in alerts if k == "xsp_fly_close_rejected"]
+    rejected = [k for k, _ in alerts if k == "spy_fly_close_rejected"]
     assert len(rejected) == 1                # alerted once, not every tick
     sc = next(l for l in s["legs"] if l["role"] == "short_call")
-    assert sc["exit_reason"] == "settlement"  # never closed: settled at the close
+    # Never closed: still stopping at the bell, handed to broker expiry reconciliation.
+    assert sc["status"] == "stopping" and not sc.get("exit_qty")
+    assert s["status"] == "expiry_pending"
 
 
 @pytest.mark.asyncio
 async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close(monkeypatch):
-    """The global startup recovery (not just the runner's own check) with real XSP OCC
-    symbols: clean while the legs are open, and still clean at 16:05 before the runner
-    has booked the settlement (both sides drop expired contracts)."""
+    """The global startup recovery (not just the runner's own check) with real SPY OCC
+    symbols: clean while the legs are open, and still clean at 16:05 while the
+    physically settled legs wait for the broker's expiry records (neither side drops
+    them). Booking confirmed expiries in the ledger: tests/test_spy_expiry_ledger.py."""
     from datetime import datetime as _dt
 
     from app.config import get_settings
@@ -440,8 +457,8 @@ async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close
     monkeypatch.setattr(s, "apca_api_key_id", "k")
     monkeypatch.setattr(s, "apca_api_secret_key", "x")
     monkeypatch.setattr(recovery, "_schedule_backfill", lambda: None)
-    syms = {"XSP261123C00600000": ("sell", -1), "XSP261123P00600000": ("sell", -1),
-            "XSP261123C00610000": ("buy", 1), "XSP261123P00590000": ("buy", 1)}
+    syms = {"SPY261123C00600000": ("sell", -1), "SPY261123P00600000": ("sell", -1),
+            "SPY261123C00610000": ("buy", 1), "SPY261123P00590000": ("buy", 1)}
     order = {"order_class": "mleg", "client_order_id": "tsys-x", "status": "filled",
              "legs": [{"symbol": k, "side": side, "filled_qty": "1"}
                       for k, (side, _) in syms.items()]}
@@ -458,29 +475,17 @@ async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close
         for k, (side, _) in syms.items():
             db.add(TradeRecord(strategy_key=KEY, symbol=k, side=side, quantity=1.0,
                                entry_price=1.0, status="open", transmitted=True))
-    # XSP's local side comes from its session's own order fills.
+    # The fly's local side comes from its session's own order fills.
     legs = [{"role": f"r{i}", "symbol": k, "occ": k, "action": side.upper(), "qty": 1}
             for i, (k, (side, _)) in enumerate(syms.items())]
     fills = [{"symbol": k, "side": side.upper(), "qty": 1, "kind": "entry"}
              for k, (side, _) in syms.items()]
-    sess = await store.create_session(KEY, D, status="open", mode="alpaca_paper",
-                                      legs=legs, fills=fills)
+    await store.create_session(KEY, D, status="open", mode="alpaca_paper",
+                               legs=legs, fills=fills)
     for hh, mm in ((11, 0), (16, 5)):
         monkeypatch.setattr(ledger, "_now",
                             lambda hh=hh, mm=mm: _dt.combine(D, time(hh, mm), tzinfo=ET))
         assert await recovery.run_recovery() is True, (hh, mm)
-    # After the strategy books the settlement (session settled, leg TradeRecords
-    # closed): still clean, the same evening and the next morning.
-    sess["status"] = "settled"
-    await store.save(sess)
-    async with session_scope() as db:
-        for tr in (await db.execute(select(TradeRecord).where(
-                TradeRecord.strategy_key == KEY))).scalars().all():
-            tr.status = "closed"
-    for day, hh in ((D, 16), (D + timedelta(days=1), 9)):
-        monkeypatch.setattr(ledger, "_now",
-                            lambda day=day, hh=hh: _dt.combine(day, time(hh, 30), tzinfo=ET))
-        assert await recovery.run_recovery() is True, (day, hh)
     assert not await store.halt_reason(key=KEY)
 
 
@@ -544,39 +549,43 @@ async def test_port_sends_the_fly_through_submit_combo_order_with_a_negative_cre
     """Pins the credit sign confirmed on this paper account by the 2026-11-24 test order
     (ef205d21...): Alpaca stored limit_price "-9.5" for a SELL fly and it rested
     unfilled, i.e. a NEGATIVE limit is the least credit accepted."""
+    from datetime import date as _date
     from app.strategies.iron_fly.alpaca_executor import AlpacaPort
+    far = _date(2099, 12, 31)                # the SPY port needs the session's cutoff
+    await store.create_session(KEY, far, mode="alpaca_paper", ticker="SPY",
+                               close_time=at(far, 16, 0))
     body = {"order_class": "mleg", "qty": "1", "type": "limit", "time_in_force": "day",
             "limit_price": "-9.50",
-            "legs": [{"symbol": "XSP261124C00715000", "side": "sell"},
-                     {"symbol": "XSP261124P00715000", "side": "sell"},
-                     {"symbol": "XSP261124C00725000", "side": "buy"},
-                     {"symbol": "XSP261124P00705000", "side": "buy"}]}
+            "legs": [{"symbol": "SPY991231C00715000", "side": "sell"},
+                     {"symbol": "SPY991231P00715000", "side": "sell"},
+                     {"symbol": "SPY991231C00725000", "side": "buy"},
+                     {"symbol": "SPY991231P00705000", "side": "buy"}]}
     out = await AlpacaPort(KEY).submit(body, "fly_open", 1)
     assert out["transmitted"] and out["order_id"] == "id1"
     (sent,) = routing_on
     assert sent["order_class"] == "mleg" and sent["limit_price"] == "-9.5"
     assert [(x["symbol"], x["side"], x["position_intent"]) for x in sent["legs"]] == [
-        ("XSP261124C00715000", "sell", "sell_to_open"),
-        ("XSP261124P00715000", "sell", "sell_to_open"),
-        ("XSP261124C00725000", "buy", "buy_to_open"),
-        ("XSP261124P00705000", "buy", "buy_to_open")]
+        ("SPY991231C00715000", "sell", "sell_to_open"),
+        ("SPY991231P00715000", "sell", "sell_to_open"),
+        ("SPY991231C00725000", "buy", "buy_to_open"),
+        ("SPY991231P00705000", "buy", "buy_to_open")]
 
 
 @pytest.mark.asyncio
 async def test_single_leg_helper_submits_a_limit_close_only_when_routing_is_enabled(routing_on, monkeypatch):
     from app.broker import orders
-    out = await orders.submit_option_order("XSP261124C00715000", "BUY", 1, limit_price=3.456,
+    out = await orders.submit_option_order("SPY261124C00715000", "BUY", 1, limit_price=3.456,
                                            position_intent="buy_to_close",
                                            strategy_key=KEY, reason="stop")
     assert out["transmitted"]
     b = routing_on[-1]
     assert (b["symbol"], b["side"], b["type"], b["limit_price"], b["time_in_force"],
-            b["position_intent"]) == ("XSP261124C00715000", "buy", "limit", "3.46", "day",
+            b["position_intent"]) == ("SPY261124C00715000", "buy", "limit", "3.46", "day",
                                       "buy_to_close")
 
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    off = await orders.submit_option_order("XSP261124C00715000", "BUY", 1, limit_price=3.5,
+    off = await orders.submit_option_order("SPY261124C00715000", "BUY", 1, limit_price=3.5,
                                            position_intent="buy_to_close")
     assert not off["transmitted"] and "ENABLE_LIVE_ORDERS" in off["detail"]
 
@@ -633,12 +642,12 @@ async def test_unknown_entry_halts_the_fly_and_does_not_resend():
     s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
     assert s["status"] == "error" and "state unknown" in s["reason"]
     assert await store.halt_reason(key=KEY) == s["reason"]
-    assert any(kind == "xsp_fly_error" and s["reason"] in message for kind, message in alerts)
+    assert any(kind == "spy_fly_error" and s["reason"] in message for kind, message in alerts)
     assert len(alp.bodies) == 1
 
 
 @pytest.mark.asyncio
-async def test_partial_single_leg_stop_closes_over_ticks():
+async def test_partial_single_leg_stop_closes_over_ticks(monkeypatch):
     from app.strategies.iron_fly.params import IronFlyParams  # noqa: F401
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
@@ -660,7 +669,9 @@ async def test_partial_single_leg_stop_closes_over_ticks():
     assert s["contracts"] == 2 and sc["status"] == "stopped" and sc["exit_qty"] == 2
     stops = [f for f in s["fills"] if f["kind"] == "stop" and f["role"] == "short_call"]
     assert len(stops) == 2 and all(f["qty"] == 1 and f["order_id"] for f in stops)
-    assert s["reconciliation"]["ok"], s["reconciliation"]
+    assert s["status"] == "expiry_pending"
+    # 603.5 at the close: the rest expires worthless; the two stop fills keep their P&L.
+    await assert_booked(await book_next_morning(runner, clock, monkeypatch))
 
 
 @pytest.mark.asyncio
@@ -671,14 +682,14 @@ async def test_restart_fails_closed_when_working_orders_cannot_be_listed():
     await _crash_at(_runner(clock, feed, alp).run_session(D), clock, at(D, 11, 0))
     alp.list_error = True
     feed2 = FakeFeed(clock, flat(600.0))
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     s = await _runner(clock, feed2, alp).run_session(D)
     assert s["status"] == "error" and "could not list open Alpaca orders" in s["reason"]
     assert await store.halt_reason(key=KEY)
 
 
 @pytest.mark.asyncio
-async def test_error_session_settles_next_day_once_alpaca_agrees():
+async def test_error_session_is_left_for_a_human_on_the_next_start():
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
@@ -689,24 +700,25 @@ async def test_error_session_settles_next_day_once_alpaca_agrees():
     (stop_oid,) = alp.unreadable_ids             # the stop did fill at Alpaca...
     alp.unreadable_ids.clear()
     alp.orders[stop_oid].update(status="filled", filled_qty="1", filled_avg_price="4.0")
-    # ...but the session never recorded it: Alpaca disagrees, so it stays an error.
+    # ...but the session never recorded it. A SPY error session is never booked or
+    # settled automatically, even once Alpaca and the session agree again.
     nxt = D + timedelta(days=1)
     clock.t = at(nxt, 8, 0)
     feed2 = FakeFeed(clock, path)
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
+    orders_before = len(alp.bodies)
     await _runner(clock, feed2, alp).recover_stale(nxt)
     assert (await store.get_session(KEY, D))["status"] == "error"
-    # Once Alpaca and the session agree (the stray order never filled), it settles.
     alp.orders[stop_oid]["filled_qty"] = "0"
     alp.orders[stop_oid]["status"] = "canceled"
     await _runner(clock, feed2, alp).recover_stale(nxt)
     s = await store.get_session(KEY, D)
-    assert s["status"] == "settled" and "resolved after error" in s["reason"]
-    assert await store.halt_reason(key=KEY)  # reconciliation does not resume new entries
+    assert s["status"] == "error" and s["realized_pnl"] is None
+    assert await store.halt_reason(key=KEY) and len(alp.bodies) == orders_before
     async with session_scope() as db:
         trs = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == KEY))).scalars().all()
-    assert trs and all(t.status == "closed" for t in trs)
+    assert len(trs) == 4 and all(t.status == "open" for t in trs)
 
 
 @pytest.mark.asyncio
@@ -747,12 +759,12 @@ async def test_engine_recovery_mid_entry_counts_session_fills_not_trade_records(
 
 def test_resume_ignores_routing_but_not_invalid_settings(monkeypatch):
     from app.config import get_settings
-    from app.strategies.iron_fly import XspIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy
     from app.strategies.iron_fly.params import IronFlyParams
     monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    s = XspIronFlyStrategy(IronFlyParams())
+    s = SpyIronFlyStrategy(IronFlyParams())
     assert s.activation_block_reason() and s.resume_block_reason() is None
-    assert XspIronFlyStrategy(IronFlyParams(mode="sim")).resume_block_reason()
+    assert SpyIronFlyStrategy(IronFlyParams(mode="sim")).resume_block_reason()
 
 
 @pytest.mark.asyncio
@@ -788,11 +800,12 @@ async def test_error_during_pre_settlement_flatten_stops_orders_and_settlement()
     feed = FakeFeed(clock, flat(600.4))
     alp = await _bound_fake(clock, feed)
     alp.unreadable_intents = {"buy_to_close"}
-    s = await _runner(clock, feed, alp, replace(PA, close_before_settlement=True)).run_session(D)
+    s = await _runner(clock, feed, alp, replace(PRE, mode="alpaca_paper")).run_session(D)
     assert s["status"] == "error" and await store.halt_reason(key=KEY)
+    assert "pre_settlement close for short_call state unknown" in s["reason"]
     closes = [b for b in alp.bodies if b.get("position_intent") == "buy_to_close"]
     assert len(closes) == 1                      # no second close after the error
-    assert s["settlement_price"] is None and s["realized_pnl"] is None
+    assert s["realized_pnl"] is None and s["closed_time"] is None
 
 
 @pytest.mark.asyncio
@@ -822,7 +835,7 @@ async def test_error_during_entry_is_never_auto_booked():
     nxt = D + timedelta(days=1)
     clock.t = at(nxt, 8, 0)
     feed2 = FakeFeed(clock, flat(600.0))
-    await feed2.contracts("XSP", D)
+    await feed2.contracts("SPY", D)
     await _runner(clock, feed2, alp).recover_stale(nxt)
     s = await store.get_session(KEY, D)
     assert s["status"] == "error" and s["realized_pnl"] is None

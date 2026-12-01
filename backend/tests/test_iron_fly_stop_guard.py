@@ -1,6 +1,10 @@
-"""XSP stop trigger and stop-close pricing must ignore bad quotes (2026-11-25: a
+"""Iron fly stop trigger and stop-close pricing must ignore bad quotes (2026-11-25: a
 bid 4.52 / ask 9.99 stub fired the short-call stop 3 s after entry, and the close was
-priced at that ask + 0.05) while a REAL gap through the stop still fires promptly."""
+priced at that ask + 0.05) while a REAL gap through the stop still fires promptly.
+
+The quote numbers are the recorded 2026-11-25 replays. The end-to-end runs use the
+SPY sim harness: a short the guard correctly leaves alone is held to the bell and
+handed to broker expiry reconciliation (``expiry_pending``)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -9,8 +13,8 @@ import pytest
 
 from app.strategies.iron_fly import logic as L
 from app.strategies.iron_fly.feed import Quote, Spot
-from tests.test_xsp_fly_sim import _db  # noqa: F401  (autouse: fresh tables per test)
-from tests.test_xsp_fly_sim import D, P, FakeFeed, SimClock, at, flat, leg, make
+from tests.test_iron_fly_sim import _db  # noqa: F401  (autouse: fresh tables per test)
+from tests.test_iron_fly_sim import D, P, FakeFeed, SimClock, at, flat, leg, make
 
 TODAY_STOP = 7.875                       # 1.5 x the 5.25 short-call entry on 2026-11-25
 GUARD = dict(max_age=3.0, max_spread_abs=0.50, max_spread_pct=0.25)
@@ -96,7 +100,9 @@ async def test_a_wide_stub_quote_after_entry_does_not_stop_the_short():
     feed = WideStubFeed(clock, flat(600.0), t0=at(D, 9, 46), t1=at(D, 10, 30))
     s = await make(clock, feed).run_session(D)
     sc = leg(s, "short_call")
-    assert sc["status"] == "settled" and sc.get("stop_triggered_at") is None
+    assert sc["status"] == "open" and sc.get("stop_triggered_at") is None
+    assert s["status"] == "expiry_pending"
+    assert not [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] != "entry"]
 
 
 class MiddayStubFeed(WideStubFeed):
@@ -119,7 +125,9 @@ async def test_a_stub_whose_mid_is_past_the_stop_does_not_fire():
     feed = MiddayStubFeed(clock, flat(600.0), t0=at(D, 10, 0), t1=at(D, 10, 2))
     s = await make(clock, feed).run_session(D)
     sc = leg(s, "short_call")
-    assert sc["status"] == "settled" and sc.get("stop_triggered_at") is None
+    assert sc["status"] == "open" and sc.get("stop_triggered_at") is None
+    assert s["status"] == "expiry_pending"
+    assert not [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] != "entry"]
 
 
 @pytest.mark.asyncio
@@ -157,7 +165,7 @@ async def test_a_real_gap_still_fires_within_a_few_seconds():
 
 
 # --- held-stop alert: the guard is holding a stop back while the leg may be past it -------
-HELD = "xsp_fly_stop_held"
+HELD = "spy_fly_stop_held"
 
 
 def test_todays_three_replays_unchanged():
@@ -218,7 +226,7 @@ async def test_per_leg_stale_quote_far_from_the_stop_does_not_alert():
 
 class QuietLegsFeed(FakeFeed):
     """From t0 every option quote is frozen (no new events, as DXLink sends only on
-    change) while the XSP underlying keeps ticking, unless spot_stale_until says not."""
+    change) while the SPY underlying keeps ticking, unless spot_stale_until says not."""
 
     def __init__(self, *a, t0, t1, spot_silent=False, **k):
         super().__init__(*a, **k)
@@ -242,7 +250,7 @@ class QuietLegsFeed(FakeFeed):
 
 
 def _stale(alerts):
-    return [m for k, m in alerts if k == "xsp_fly_stale"]
+    return [m for k, m in alerts if k == "spy_fly_stale"]
 
 
 @pytest.mark.asyncio
@@ -339,7 +347,7 @@ async def test_held_alert_re_arms_after_the_condition_clears():
     assert leg(s, "short_call").get("stop_triggered_at") is None
 
 
-# --- option-only outage: XSP keeps trading (and moving) while option quotes are dead -----
+# --- option-only outage: SPY keeps trading (and moving) while option quotes are dead -----
 def _move(t0, t1, a, b):
     """Spot flat at a until t0, ramps to b by t1, then holds."""
     def f(t):
@@ -356,7 +364,7 @@ async def test_option_only_outage_during_a_move_still_alerts_blind_stops():
     clock = SimClock(at(D, 9, 0))
     t0 = at(D, 13, 25)
     feed = QuietLegsFeed(clock, _move(t0, t0 + timedelta(minutes=2), 600.0, 603.0),
-                         t0=t0, t1=at(D, 13, 30))       # XSP +0.5%, option quotes frozen
+                         t0=t0, t1=at(D, 13, 30))       # SPY +0.5%, option quotes frozen
     alerts = []
     await make(clock, feed, alerts=alerts).run_session(D)
     assert len(_stale(alerts)) == 1
@@ -364,7 +372,7 @@ async def test_option_only_outage_during_a_move_still_alerts_blind_stops():
 
 class OneLegDeadFeed(FakeFeed):
     """From t0 only the short PUT's quote is frozen (a dropped subscription); every other
-    leg keeps ticking, and XSP moves."""
+    leg keeps ticking, and SPY moves."""
 
     def __init__(self, *a, t0, t1, **k):
         super().__init__(*a, **k)
@@ -381,10 +389,10 @@ class OneLegDeadFeed(FakeFeed):
 
 
 @pytest.mark.asyncio
-async def test_one_dead_leg_far_from_its_stop_alerts_when_xsp_moves():
+async def test_one_dead_leg_far_from_its_stop_alerts_when_spy_moves():
     clock = SimClock(at(D, 9, 0))
     t0 = at(D, 13, 25)
-    # XSP down 0.5%: the frozen short put looks far below its stop, but its real price moved
+    # SPY down 0.5%: the frozen short put looks far below its stop, but its real price moved
     feed = OneLegDeadFeed(clock, _move(t0, t0 + timedelta(minutes=2), 600.0, 597.0),
                           t0=t0, t1=at(D, 13, 30))
     alerts = []
