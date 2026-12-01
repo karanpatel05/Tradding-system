@@ -4,9 +4,9 @@
 
 .strategies-tab,
 .strategy-detail {
-  --ink: #182431;
-  --hold: #e7eefc;
-  --hold-line: #c3d3f3;
+  --ink: #27272a;
+  --hold: var(--accent-soft);
+  --hold-line: #2e3157;
 }
 
 /* ---- page head ---------------------------------------------------------- */
@@ -177,7 +177,7 @@
 .strategies-tab .strat-table td { padding-top: 12px; padding-bottom: 12px; vertical-align: middle; }
 .strat-table tbody tr { cursor: pointer; transition: background-color 120ms ease; }
 .strat-table tbody tr.selected,
-.strat-table tbody tr.selected:hover { background: #f5f8fd; }
+.strat-table tbody tr.selected:hover { background: #141416; }
 .strat-table tbody tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 .strat-name {
   background: none;
@@ -318,7 +318,7 @@
   border-radius: 1px;
 }
 .rail-track { left: 0; right: 0; background: var(--border); }
-.rail-elapsed { left: 0; background: #9aa8b8; }
+.rail-elapsed { left: 0; background: var(--dim); }
 .rail-hold {
   position: absolute;
   top: 0;
@@ -497,9 +497,9 @@
   color: var(--muted);
 }
 .sd-outcome b { font-weight: 500; color: var(--text); }
-.sd-outcome.warn { background: #fbf6ec; }
+.sd-outcome.warn { background: var(--warn-soft); }
 .sd-outcome.warn b { color: var(--amber); }
-.sd-outcome.bad { background: #fbf0f2; }
+.sd-outcome.bad { background: var(--neg-soft); }
 .sd-outcome.bad b { color: var(--neg); }
 
 .sd-logic { margin: 16px 0 0; }
@@ -659,7 +659,7 @@
 .sd-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* ---- realized P&L: year, month, day --------------------------------------- */
-.strategy-detail .pnl { --pnl-pos-soft: #b5dccf; --pnl-neg-soft: #ebc0c7; }
+.strategy-detail .pnl { --pnl-pos-soft: #2a5a43; --pnl-neg-soft: #6b3036; }
 .pnl-head {
   display: flex;
   align-items: center;

@@ -4,7 +4,7 @@ import { CHART_TYPES } from "./Menus.jsx";
 import { CONDITIONS, sessionCloseAfter, unlockSound } from "../alerts.js";
 
 export const DEFAULT_SETTINGS = {
-  type: "Candles", scale: "auto", up: "#2dd4a7", down: "#f0657a", wickUp: "#2dd4a7", wickDown: "#f0657a",
+  type: "Candles", scale: "auto", up: "#4ade9a", down: "#f47a7a", wickUp: "#4ade9a", wickDown: "#f47a7a",
   grid: true, lastLine: true, countdown: true, sessionBreaks: false,
   positionLine: true, crossMarkers: true, syncCrosshair: true, dataWindow: "follow",
 };

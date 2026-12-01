@@ -63,7 +63,7 @@ async function copyChartImage(svg, name) {
   src.forEach((t,i)=>{ const cs=getComputedStyle(t); dst[i].setAttribute("fill", cs.fill); dst[i].setAttribute("font-size", cs.fontSize); dst[i].setAttribute("font-family", cs.fontFamily); });
   clone.setAttribute("width", rect.width); clone.setAttribute("height", rect.height);
   const bg = document.createElementNS("http://www.w3.org/2000/svg","rect");
-  bg.setAttribute("width","100%"); bg.setAttribute("height","100%"); bg.setAttribute("fill","#0b0f14");
+  bg.setAttribute("width","100%"); bg.setAttribute("height","100%"); bg.setAttribute("fill","#09090b");
   clone.insertBefore(bg, clone.firstChild);
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], {type:"image/svg+xml"}));
   const img = new Image();

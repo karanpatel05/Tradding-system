@@ -6,8 +6,8 @@ import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
 
 const C = {
-  grid: "#151b23", axis: "#7d8a9a", cross: "#5f6b7a", tag: "#2a3340", entry: "#7aa2ff",
-  rsi: "#b58cff", alert: "#f5b84a", bg: "#0b0f14", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
+  grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
+  rsi: "#b58cff", alert: "#f5b84a", bg: "#09090b", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
 };
 const INTERVAL_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "30m": 1800e3, "1h": 3600e3 };
 const clock = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hour12:false});
