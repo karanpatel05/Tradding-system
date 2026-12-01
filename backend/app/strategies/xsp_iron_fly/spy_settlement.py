@@ -54,10 +54,79 @@ def _interrupted_entry_times(session: dict) -> dict[str, datetime]:
     return times
 
 
+_last_issue: dict[str, str] = {}
+
+
+MAX_EXIT_REJECTIONS = 3
+
+
+async def dispose_delivered_shares() -> dict:
+    """Sell (or buy back) SPY shares delivered by exercise/assignment with a MARKET
+    order as soon as the broker shows them. Only when the read-only reconciliation has
+    proved the lot is the fly's alone, and no exit for it is already working (so a
+    restart or a 5-minute re-check never sends a second order). Holds the shared
+    ``spy_share_lock`` so it can't interleave with the kill switch's flatten. After
+    ``MAX_EXIT_REJECTIONS`` definite rejections for the lot it stops and asks a human.
+    Returns what it did."""
+    from app.broker.orders import spy_share_lock
+
+    async with spy_share_lock():
+        return await _dispose_locked()
+
+
+async def _dispose_locked() -> dict:
+    from app.broker.ledger import reconcile_spy_share_close
+    from app.broker.orders import submit_delivered_spy_exit
+    from app.services.alerts import send_alert
+
+    delivery = await reconcile_spy_share_close()
+    if delivery.issue:
+        if _last_issue.get("issue") != delivery.issue:     # alert once per new issue
+            _last_issue["issue"] = delivery.issue
+            await send_alert("spy_delivery", f"Delivered SPY shares not sold: {delivery.issue}")
+        return {"action": "held", "detail": delivery.issue}
+    _last_issue.pop("issue", None)
+    if not delivery.owned:
+        return {"action": "none"}
+    if delivery.working:
+        return {"action": "working"}
+    lots = await store.open_spy_deliveries()
+    if len(lots) != 1:
+        return {"action": "held", "detail": "expected exactly one delivered SPY lot"}
+    lot = lots[0]
+    shares = lot["remaining"] if lot["qty"] > 0 else -lot["remaining"]
+    rejected = sum(1 for _, _, state in lot["refs"].values() if state == "rejected")
+    if rejected >= MAX_EXIT_REJECTIONS:
+        detail = (f"{rejected} market exits for {abs(shares)} delivered SPY shares were "
+                  "rejected; not retrying, close them by hand")
+        if _last_issue.get("refusal") != detail:
+            _last_issue["refusal"] = detail
+            await send_alert("spy_delivery", f"Delivered SPY shares not sold: {detail}",
+                             {"shares": shares})
+        return {"action": "held", "detail": detail}
+    out = await submit_delivered_spy_exit(shares, reason=f"lot {lot['id']}")
+    msg = (f"Delivered SPY shares: market {'sell' if shares > 0 else 'buy'} x{abs(shares)} "
+           + ("sent" if out.get("transmitted") else f"NOT sent ({out.get('detail')})"))
+    logger.warning(msg)
+    if out.get("transmitted"):
+        _last_issue.pop("refusal", None)
+        await send_alert("spy_delivery", msg, {"order_id": out.get("order_id"), "shares": shares})
+    elif _last_issue.get("refusal") != out.get("detail"):   # alert once per new refusal
+        _last_issue["refusal"] = out.get("detail")
+        await send_alert("spy_delivery", msg, {"shares": shares})
+    return {"action": "submitted" if out.get("transmitted") else "refused",
+            "detail": out.get("detail"), "order_id": out.get("order_id")}
+
+
 async def reconcile_delivered_shares(session: dict) -> dict:
-    """Only a confirmed, attributed trade can close the delivered stock exposure."""
+    """Close the delivered stock exposure at market (``dispose_delivered_shares``), then
+    book the session once a confirmed, attributed trade has closed it."""
     from app.broker.ledger import reconcile_spy_share_close
 
+    try:
+        await dispose_delivered_shares()
+    except Exception:  # never block the booking check; the next pass retries
+        logger.exception("Selling delivered SPY shares failed")
     await reconcile_spy_share_close()
     session = await store.get_session(session["strategy_key"], session["session_date"])
     if session["status"] != "shares_open":
@@ -169,6 +238,10 @@ async def reconcile_session_expiry(session: dict) -> dict:
             stock_basis = round(-evidence["cash"] / shares, 6)
         result.update(status="shares_open", closed_time=None, realized_pnl=None,
                       reason=f"Broker confirmed delivery of {shares:+d} SPY shares")
+        recorded = await store.record_expiry(result, before, closes, stock_basis, recovered)
+        if recorded.get("status") == "shares_open":
+            return await reconcile_delivered_shares(recorded)       # sell at market now
+        return recorded
     else:
         realized = round(option_premium_cash(result["fills"]) + evidence["cash"] - result["fees"], 2)
         result.update(status="settled", closed_time=result["close_time"], realized_pnl=realized,
@@ -177,7 +250,8 @@ async def reconcile_session_expiry(session: dict) -> dict:
 
 
 async def reconcile_pending_spy_expiries() -> None:
-    """Startup pass. Reads broker records and books evidence without submitting or cancelling orders."""
+    """Startup pass. Reads broker records and books evidence. The only order it can send
+    is the market exit for SPY shares delivered to the fly (``dispose_delivered_shares``)."""
     now = datetime.now(ET)
     sessions = await store.unfinished_before("spy_iron_fly", now.date() + timedelta(days=1))
     for session in sessions:

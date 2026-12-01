@@ -196,6 +196,37 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     return out
 
 
+async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
+    """MARKET DAY order closing SPY shares delivered to the SPY iron fly by exercise or
+    assignment: SELL a long lot, BUY back a short one. Attributed to the fly (intent
+    ``spy_iron_fly`` / ``exit_long`` | ``exit_short``) so the delivered-lot
+    reconciliation books its real fill. Never simulated: refused unless order routing
+    is on; the paper lock applies. Outside regular hours Alpaca queues the order for the
+    next open. Callers hold ``spy_share_lock``."""
+    q = abs(int(shares))
+    if q < 1:
+        return {"transmitted": False, "detail": "no delivered shares to close"}
+    if not get_settings().enable_live_orders:
+        return {"transmitted": False,
+                "detail": "blocked: order routing is off (ENABLE_LIVE_ORDERS); shares not sold"}
+    if (blocked := _paper_lock_blocked()) is not None:
+        return blocked
+    from app.engine.order_store import record_intent
+    side = "sell" if shares > 0 else "buy"
+    ref = await record_intent("spy_iron_fly", "SPY", "exit_long" if shares > 0 else "exit_short", q)
+    out = await _transmit(_market_body("SPY", q, side), ref, f"DELIVERED SPY {side.upper()}")
+    if not out.get("transmitted") and not out.get("unknown_state"):
+        # A definite refusal (4xx / paper lock): mark the intent so the delivered-lot
+        # check doesn't wait forever on it, and a later pass can try again. An unknown
+        # state stays "submitting": the order may exist, so nothing is resent.
+        from app.engine.order_store import set_status
+        await set_status(ref, "rejected")
+    out.setdefault("detail", f"market {side} SPY x{q}")
+    logger.warning("[ALPACA PAPER] delivered SPY shares: market %s x%d (%s) -> %s",
+                   side, q, reason, out.get("order_id") or out.get("detail"))
+    return out
+
+
 async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_price: float,
                                stop: float, target: float, *, reason: str = "") -> dict:
     if quantity <= 0:
@@ -711,7 +742,32 @@ async def transmitted_open_trades() -> dict[str, int]:
     return out          # any transmitted open row counts, even if it nets to zero
 
 
+_spy_share_locks: "weakref.WeakKeyDictionary" = None  # type: ignore[assignment]
+
+
+def spy_share_lock() -> asyncio.Lock:
+    """One lock per event loop, held by the kill switch's flatten and by the automatic
+    delivered-SPY-share exit: neither can run between the other's cancel and close
+    (which could send a second close and over-close into an opposite position)."""
+    import weakref
+    global _spy_share_locks
+    if _spy_share_locks is None:
+        _spy_share_locks = weakref.WeakKeyDictionary()
+    loop = asyncio.get_running_loop()
+    lock = _spy_share_locks.get(loop)
+    if lock is None:
+        lock = _spy_share_locks[loop] = asyncio.Lock()
+    return lock
+
+
 async def flatten_all() -> str:
+    """Kill-switch flatten, serialized with the delivered-SPY-share exit (see
+    ``spy_share_lock``)."""
+    async with spy_share_lock():
+        return await _flatten_all_unlocked()
+
+
+async def _flatten_all_unlocked() -> str:
     """Kill-switch flatten of what the APP opened on the shared paper account.
 
     Gate ON: paper lock (refused before any request) -> cancel app-owned open orders ->
