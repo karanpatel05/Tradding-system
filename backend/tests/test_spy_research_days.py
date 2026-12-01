@@ -50,8 +50,22 @@ def query(*, stock_close=True, missing_entry=False, partial_options=False, empty
 
 def test_half_day_stop_on_gap_through_and_execution_fees():
     with query() as client:
-        assert price_session(client, SESSION) == ({"gross_pnl_usd": "50.000000", "commissions_usd": "0.00",
-                                                  "fees_usd": "0.23", "net_pnl_usd": "49.770000"}, None)
+        amounts, reason = price_session(client, SESSION)
+    assert reason is None
+    assert {k: amounts[k] for k in ("gross_pnl_usd", "commissions_usd", "fees_usd", "net_pnl_usd")} == {
+        "gross_pnl_usd": "50.000000", "commissions_usd": "0.00", "fees_usd": "0.23", "net_pnl_usd": "49.770000"}
+    # The legs behind that P&L: body 500 (499.5 rounds up), $10 wings, the call
+    # stopped at its 1.70 gap-through open, everything else expired at intrinsic.
+    assert {k: v for k, v in amounts.items() if k not in ("gross_pnl_usd", "commissions_usd", "fees_usd",
+                                                          "net_pnl_usd")} == {
+        "spot_entry": "499.5000", "spot_close": "505.0000", "body_strike": "500",
+        "call_wing_strike": "510", "put_wing_strike": "490",
+        "short_call_entry": "1.0000", "short_put_entry": "1.5000",
+        "long_call_entry": "0.2000", "long_put_entry": "0.1000",
+        "long_call_source": "market", "long_put_source": "market",
+        "short_call_exit": "1.7000", "short_put_exit": "0.0000",
+        "long_call_exit": "0.0000", "long_put_exit": "0.0000",
+        "short_call_exit_method": "stop", "short_put_exit_method": "expiry"}
 
 
 def test_entry_unavailable_after_a_complete_options_day():

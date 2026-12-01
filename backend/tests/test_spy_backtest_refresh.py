@@ -20,7 +20,7 @@ def test_holiday_catchup_retries_and_preserves_published_history(tmp_path, monke
     existing.parent.mkdir(parents=True)
     with existing.open("w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(report.DAILY_FIELDS)
+        w.writerow(report.LEGACY_FIELDS)
         w.writerow(("2026-11-25", "1", *report.DAILY_SETTINGS, "1032.75", "0.00", "0.23", "1032.52"))
     original = existing.read_bytes()
     friday = {"date": "2026-11-27", "open": "09:30", "close": "13:00"}
@@ -78,7 +78,7 @@ def test_clean_system_backfills_independently_of_old_spread_report(tmp_path, mon
 
 def test_seeded_spy_refresh_prices_only_new_sessions(tmp_path, monkeypatch, spy_bundle):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path / "cache"))
-    header = ",".join(report.DAILY_FIELDS) + "\n"
+    header = ",".join(report.LEGACY_FIELDS) + "\n"
     spy_bundle.write_text(header + "2024-02-01,1,10,1.5,0,5.00,0,0.18,4.82\n")
     original = spy_bundle.read_bytes()
     priced = []

@@ -101,6 +101,30 @@ def _parse(path: Path, version: tuple[int, int, int]) -> dict:
     }
 
 
+def _num(value: str) -> float | None:
+    return float(value) if value else None
+
+
+def trades() -> dict[str, dict] | None:
+    """Per-day spread detail for the selected daily backtest, keyed by ISO date.
+    Credit and debit are per share; P&L and costs are dollars for one spread."""
+    path = report_csv()
+    if path is None:
+        return None
+    out = {}
+    with path.open(newline="", encoding="utf-8") as data:
+        for row in csv.DictReader(data):
+            out[row["date"]] = {
+                "status": row["status"], "side": row["side"] or None,
+                "short_strike": _num(row["short_strike"]), "long_strike": _num(row["long_strike"]),
+                "entry_credit": _num(row["entry_credit"]), "exit_debit": _num(row["exit_debit"]),
+                "exit_method": row["exit_method"] or None,
+                **{k.removesuffix("_usd"): _num(row[k]) for k in COST_FIELDS},
+                "reason": row["reason"] or None,
+            }
+    return out
+
+
 def load_daily_csv(path: Path) -> dict:
     stat = path.stat()
     return _parse(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))

@@ -56,7 +56,7 @@ def test_period_report_uses_saved_daily_rows_and_offers_exact_csv(tmp_path, monk
     (root / "results/summary.txt").write_text(SUMMARY)
     path = research.daily_csv_path()
     path.parent.mkdir()
-    path.write_text(",".join(research.DAILY_FIELDS) + "\n"
+    path.write_text(",".join(research.LEGACY_FIELDS) + "\n"
                     "2024-02-01,1,10,1.5,0,-4.033,0,0.09,-4.123\n"
                     "2024-02-05,1,10,1.5,0,5.151,0,0.03,5.121\n")
     client = TestClient(app)
@@ -82,7 +82,7 @@ def test_period_report_uses_saved_daily_rows_and_offers_exact_csv(tmp_path, monk
 
 def test_max_dollar_and_percent_drawdowns_can_come_from_different_peaks(tmp_path):
     path = tmp_path / "daily.csv"
-    path.write_text(",".join(research.DAILY_FIELDS) + "\n"
+    path.write_text(",".join(research.LEGACY_FIELDS) + "\n"
                     "2024-02-01,1,10,1.5,0,-500,0,0,-500\n"
                     "2024-02-02,1,10,1.5,0,5500,0,0,5500\n"
                     "2024-02-05,1,10,1.5,0,-600,0,0,-600\n")
@@ -94,7 +94,7 @@ def test_max_dollar_and_percent_drawdowns_can_come_from_different_peaks(tmp_path
 
 def test_ytd_uses_report_end_even_when_the_new_year_starts_without_a_trade(tmp_path):
     path = tmp_path / "daily.csv"
-    path.write_text(",".join(research.DAILY_FIELDS) + "\n"
+    path.write_text(",".join(research.LEGACY_FIELDS) + "\n"
                     "2024-12-31,1,10,1.5,0,65.00,0,0,65.00\n"
                     "2025-01-02,0,10,1.5,0,,,,\n")
     first = research.load_daily_csv(path)["performance"]
@@ -119,7 +119,7 @@ def test_legacy_one_cent_datasets_cannot_supply_the_zero_spread_report(tmp_path,
 
 def test_spy_report_and_download_match_with_an_empty_or_older_cache(tmp_path, monkeypatch, spy_bundle):
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path / "cache"))
-    header = ",".join(research.DAILY_FIELDS) + "\n"
+    header = ",".join(research.LEGACY_FIELDS) + "\n"
     first = "2024-02-01,1,10,1.5,0,12.00,0.00,0.20,11.80\n"
     second = "2024-02-02,1,10,1.5,0,3.00,0.00,0.20,2.80\n"
     spy_bundle.write_text(header + first + second)
