@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.auth.host_guard import HostGuardMiddleware
 from app.auth.routes import router as auth_router
 from app.config import get_settings
 from app.db import init_db
@@ -133,6 +134,12 @@ async def check_browser_origin(request: Request, call_next):
         if origin != f"{scheme}://{request.url.netloc}" and origin not in settings.cors_origin_list:
             return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
     return await call_next(request)
+
+
+# Added last = runs first: refuse unknown Host names (DNS rebinding) before CORS, the
+# origin check or any route. The origin check alone trusts Origin == Host, which a
+# rebinding page satisfies under its own name.
+app.add_middleware(HostGuardMiddleware)
 
 
 app.include_router(auth_router)
