@@ -305,8 +305,8 @@ class IronFlyRunner:
         """A restart found the day mid-entry. Every fill was saved as it happened (and the
         restart check has already confirmed Alpaca agrees), so filled legs are positions. Before the
         close: unwind whatever does not pair up (excess body first) and manage the
-        matched fly. At or after the close: open the filled legs as they are so they
-        settle at the close print. Never re-enters."""
+        matched fly. At or after the close: open the filled legs as they are and hand them
+        to broker-confirmed expiry reconciliation. Never re-enters."""
         d = s["session_date"]
         legs = s.get("legs") or []
         if not any(int(l.get("qty") or 0) for l in legs):
@@ -339,7 +339,7 @@ class IronFlyRunner:
         await self._log(
             f"{d}: resumed an interrupted entry: opened "
             f"{[(l['role'], l['qty']) for l in legs if int(l.get('qty') or 0)]}"
-            + ("" if self.clock.now() < close else "; settling at the close print"),
+            + ("" if self.clock.now() < close else "; handing the legs to broker expiry reconciliation"),
             level="warning", category="action")
         return s
 
@@ -819,7 +819,7 @@ class IronFlyRunner:
         """Mark the leg 'stopping' (persisted first), then make ONE buy-to-close attempt.
         _manage calls this again every tick while the leg stays 'stopping', so a close
         that cannot fill never blinds the other short's stop or the daily-loss check.
-        Whatever is still open at the close is flattened or settles."""
+        Whatever is still open at the close is flattened or goes to broker expiry."""
         first = leg["status"] != "stopping"
         if first:
             held_key = (s.get("session_date"), leg["role"])     # stopped: held alert re-arms
@@ -859,7 +859,7 @@ class IronFlyRunner:
     async def _flatten(self, s: dict, reason: str) -> None:
         """Close every open leg, shorts first, one attempt per leg per round until all
         are closed or the session close, so a leg with no usable quote never holds up
-        the others. A leg nobody bids for is left to settle."""
+        the others. A leg nobody bids for is left to broker expiry."""
         left = sorted(self._legs_open(s), key=lambda l: l["action"] != "SELL")
         while left and self.clock.now() < s["close_time"]:
             for leg in list(left):
@@ -1009,7 +1009,7 @@ class IronFlyRunner:
             if leg["status"] == "stopping":
                 await self._log(f"stop close for {leg['role']} incomplete at the end of "
                                 f"monitoring ({leg.get('exit_qty') or 0}/{leg['qty']}); the "
-                                "remainder is flattened or settles", level="warning")
+                                "remainder is flattened or goes to broker expiry", level="warning")
         if flatten_at and self.clock.now() >= flatten_at and self._legs_open(s):
             await self._flatten(s, "pre_settlement")
         if s["status"] != "open":
