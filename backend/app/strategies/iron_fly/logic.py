@@ -122,6 +122,11 @@ class Sizing:
     by_buying_power: int
 
 
+def flies_by_equity(equity: float, capital_per_fly: float) -> int:
+    """Flies this equity sizes before the max-loss and buying-power checks."""
+    return max(1, int(math.floor(equity / capital_per_fly + EPS)))
+
+
 def size_flies(equity: float, max_loss: float, *, capital_per_fly: float,
                max_daily_loss_per_contract: float) -> Sizing:
     """Flies = floor(equity / capital_per_fly), but never below 1 while equity still
@@ -137,7 +142,7 @@ def size_flies(equity: float, max_loss: float, *, capital_per_fly: float,
     by_bp = int(math.floor(equity / max_loss + EPS)) if equity > 0 else 0
     if by_bp == 0:
         return Sizing(0, f"equity {equity:.0f} < one fly's max loss {max_loss:.0f}", 0, 0)
-    by_eq = max(1, int(math.floor(equity / capital_per_fly + EPS)))
+    by_eq = flies_by_equity(equity, capital_per_fly)
     return Sizing(min(by_eq, by_bp), "", by_eq, by_bp)
 
 

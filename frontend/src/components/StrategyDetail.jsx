@@ -17,6 +17,7 @@ import {
   scheduleOf,
   ChevronLeft,
 } from "./strategyUi.jsx";
+import { fixedSizing, positionText, settlementPending, sizingEquity } from "./strategyData.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -135,15 +136,14 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     archived: detail.archived,
     external_runner: detail.external_runner,
     activation_blocked: detail.activation_blocked,
+    controls: detail.controls,
   };
   const overview = view === "overview";
   const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
-  const { entry, exit } = scheduleOf(ov);
+  const { entry, exit } = scheduleOf(ov, detail.session?.scheduled);
   const today = nyToday();
   const todaySession = sessions?.find((x) => x.session_date === today);
-  const pos = detail.position;
-  const settlementPending = awaitingSettlement ?? (todaySession?.status === "expiry_pending");
-  const emptyPosition = settlementPending ? "Awaiting settlement" : "Flat";
+  const emptyPosition = settlementPending(awaitingSettlement, detail, todaySession) ? "Awaiting settlement" : "Flat";
 
   return (
     <div className="strategy-detail">
@@ -204,7 +204,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 <div><dt>Trades today</dt><dd>{fmt(detail.trades_today)}</dd></div>
                 <div>
                   <dt>Position</dt>
-                  <dd>{pos ? `${humanize(pos.side)} ${fmt(pos.quantity)} ${fmt(pos.symbol)} @ ${fmt(pos.entry_price)}` : emptyPosition}</dd>
+                  <dd>{positionText(detail, emptyPosition)}</dd>
                 </div>
                 <div><dt>Last signal</dt><dd>{timeOf(detail.last_signal_time)}</dd></div>
               </dl>
@@ -284,8 +284,8 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
               <SizingCard
                 detail={detail}
                 summary={summary}
-                equity={equity}
-                fixedSize={fixedSize}
+                equity={sizingEquity(detail, equity)}
+                fixedSize={fixedSizing(detail, fixedSize)}
                 alloc={alloc}
                 setAlloc={setAlloc}
                 busy={busy}
@@ -306,7 +306,8 @@ function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy,
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
-  const flies = equity?.perFly > 0 ? Math.max(1, Math.floor(equity.equity / equity.perFly + 1e-9)) : null;
+  const flies = Number.isFinite(equity?.units) ? equity.units
+    : equity?.perFly > 0 ? Math.max(1, Math.floor(equity.equity / equity.perFly + 1e-9)) : null;
   return (
     <section className="card sd-controls sd-sizing" aria-label="Position sizing">
       <h2>Sizing</h2>

@@ -140,16 +140,20 @@ async def _calendar(strat, year: int, today, recent) -> dict:
     return {**pnl_calendar(days, year, today, tp), "source": source}
 
 
-@router.get("")
-async def list_all() -> dict:
+async def _summaries() -> tuple[list[dict], object]:
+    """Directory summaries, one per strategy in registry order: the legacy flat fields
+    plus the structured ``controls``/``sizing``/``session``/``holdings`` blocks."""
+    from app.services import strategy_directory, strategy_positions
     from app.services.strategy_summary import today_et
 
     today = today_et()
+    as_of = strategy_positions.positions_as_of()
     recent = await _closed_trades_since(2)
     out = []
     async with session_scope() as session:
         for strat in list_strategies():
             st = await session.get(StrategyState, strat.key)
+            running = engine_manager.is_running(strat.key)
             # Realized P&L today, this month and this year from the app's records.
             # External runners keep their own records, so the app cannot report
             # theirs (None, shown as "—").
@@ -172,8 +176,9 @@ async def list_all() -> dict:
                 "archived": strat.archived,
                 "status": st.status if st else "idle",
                 "selected_symbol": st.selected_symbol if st else None,
+                # Legacy: the stored column. Read ``sizing`` for how the runner sizes.
                 "capital_allocation": st.capital_allocation if st else 0.0,
-                "running": engine_manager.is_running(strat.key),
+                "running": running,
                 "external_runner": strat.external_runner,
                 "activation_blocked": strat.activation_block_reason() if strat.ready else None,
                 "category": strat.category if strat.ready else None,
@@ -184,17 +189,47 @@ async def list_all() -> dict:
                 "session_pnl": pnl,
                 "month_pnl": month_pnl,
                 "year_pnl": year_pnl,
+                **await strategy_directory.blocks(strat, st, running, as_of),
             })
-    return {"strategies": out, "session_date": today.isoformat()}
+    return out, today
+
+
+@router.get("")
+async def list_all() -> dict:
+    from app.services.strategy_directory import totals
+
+    out, today = await _summaries()
+    return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out)}
+
+
+@router.get("/directory")
+async def directory() -> dict:
+    """The same summaries keyed by strategy key, with registry order and totals."""
+    from app.services.strategy_directory import totals
+
+    out, today = await _summaries()
+    return {"session_date": today.isoformat(), "order": [s["key"] for s in out],
+            "strategies": {s["key"]: s for s in out}, "totals": totals(out)}
 
 
 @router.get("/live-positions")
-async def live_positions() -> dict:
-    """Open option legs, unrealized P&L and today's realized P&L for each strategy."""
+async def live_positions(strategy: str | None = Query(default=None, max_length=64)) -> dict:
+    """Every tracked leg (options and assigned shares) with marks, unrealized and
+    today's realized P&L, quote availability and pending settlement, for all tracked
+    strategies or the one named by ``strategy``. This is the authoritative holdings
+    ledger; the directory's leg counts come from the same snapshot."""
     from app.services import strategy_positions
 
     as_of = strategy_positions.positions_as_of()
-    strategies = [s for s in list_strategies() if s.ready and not s.archived and not s.external_runner]
+    strategies = strategy_positions.tracked(list_strategies())
+    if strategy is not None:
+        strat = get_strategy(strategy)
+        if strat is None:
+            raise HTTPException(status_code=404, detail="Unknown strategy")
+        if strat not in strategies:
+            raise HTTPException(status_code=409,
+                                detail=f"{strat.name} has no holdings tracked by this app")
+        strategies = [strat]
 
     async def snapshot(strat):
         try:
@@ -212,31 +247,36 @@ async def live_positions() -> dict:
 async def record(key: str) -> dict:
     """Research snapshot for the Strategies screen: the stored backtest when there is
     one, else the strategy's own session store (the iron fly), else the app's trade ledger.
-    External runners keep their own records ("external"); "none" before any result."""
-    from sqlalchemy import select
+    External runners keep their own records ("external"); "none" before any result.
+    Every result carries ``source`` and ``label``; ``/performance`` keeps them apart."""
+    from app.services import strategy_performance
 
-    from app.db.models import TradeRecord
-    from app.services.strategy_summary import backtest_snapshot, paper_record
+    return await strategy_performance.research_record(_require_ready(key))
+
+
+@router.get("/{key}/performance")
+async def performance(key: str) -> dict:
+    """Recorded paper sessions and historical backtests side by side, never merged,
+    plus the screen's deep links."""
+    from app.services import strategy_performance as perf
 
     strat = _require_ready(key)
-    if strat.external_runner:
-        return {"source": "external",
-                "note": "Results are kept by the external runner, not this app."}
-    snap = None if strat.backtest_note else backtest_snapshot(backtest_store.load(key))
-    if snap:
-        return snap
-    try:
-        own = await strat.research_record()  # e.g. the iron fly's session rows (source of truth)
-    except Exception as exc:  # noqa: BLE001 - fall through to the ledger path
-        logger.warning("Research record unavailable for %s: %s", key, exc)
-        own = None
-    if own:
-        return own
-    async with session_scope() as session:
-        trades = (await session.execute(
-            select(TradeRecord).where(TradeRecord.strategy_key == key, TradeRecord.status == "closed")
-        )).scalars().all()
-    return paper_record(trades) or {"source": "none"}
+    return {"paper": await perf.paper(strat), "backtests": perf.backtests(strat),
+            "links": perf.links(key)}
+
+
+@router.get("/{key}/performance/paper")
+async def performance_paper(key: str) -> dict:
+    from app.services import strategy_performance as perf
+
+    return await perf.paper(_require_ready(key))
+
+
+@router.get("/{key}/performance/backtests")
+async def performance_backtests(key: str) -> dict:
+    from app.services import strategy_performance as perf
+
+    return perf.backtests(_require_ready(key))
 
 
 @router.get("/{key}/pnl")
@@ -259,25 +299,47 @@ async def detail(key: str) -> dict:
     strat = get_strategy(key)
     if strat is None:
         raise HTTPException(status_code=404, detail="Unknown strategy")
+    from app.services import strategy_directory, strategy_positions, strategy_session
+    from app.services.strategy_controls import controls
+    from app.services.strategy_summary import today_et
+
     st = await _state(key)
-    last_signal, last_trade = await _last_event_times(key)
+    status_now = st.status if st else "idle"
+    last_signal, last_trade = await strategy_session.last_event_times(key)
     position = await _open_position(key)
     trades_today = await _trades_today_count(key)
     running = engine_manager.is_running(key)
-    # Live phase: a single strategy holds at most one position at a time. It is
-    # "in_position" while that one trade is open, otherwise "scanning" for the
-    # next setup while running. It can re-enter after an exit (many trades/day).
-    if position is not None:
-        phase = "in_position"
-    elif running:
-        phase = "scanning"
-    else:
-        phase = st.status if st else "idle"  # stopped / idle
+    as_of = strategy_positions.positions_as_of()
+    holdings = None
+    if strategy_positions.tracked([strat]):
+        try:
+            snapshot = await strategy_positions.tracked_holdings(strat, as_of)
+            holdings = {"available": True, **strategy_positions.holding_counts(snapshot),
+                        "positions": snapshot["positions"], "expiry": snapshot.get("expiry"),
+                        "ledger": f"/api/strategies/live-positions?strategy={key}"}
+        except Exception as exc:  # noqa: BLE001 - the page still loads its controls
+            logger.warning("Holdings unavailable for %s: %s", key, exc)
+            holdings = {"available": False, "open_legs": None, "closed_today": None,
+                        "pending_settlement": False, "positions": None,
+                        "ledger": f"/api/strategies/live-positions?strategy={key}"}
+    elif position is not None:
+        # Untracked strategies (e.g. the equity crossover) keep their trade-ledger view.
+        holdings = {"available": True, "open_legs": len(await _visible_open_trades(key)),
+                    "closed_today": None, "pending_settlement": False, "positions": None}
+    session = await strategy_session.session_state(strat, status_now, running, holdings, today_et())
+    sizing = await strategy_directory.sizing_of(strat, st)
     return {
         "overview": strat.overview(),
         "archived": strat.archived,
-        "status": st.status if st else "idle",
-        "phase": phase,
+        "status": status_now,
+        # Legacy: equals session.phase, which owns it.
+        "phase": session["phase"],
+        "session": session,
+        "controls": controls(strat, st, running, sizing),
+        "sizing": sizing,
+        "holdings": holdings,
+        # Legacy: the most recently entered open trade only. Read ``holdings`` (or the
+        # live-positions ledger) for every open leg.
         "position": position,
         "trades_today": trades_today,
         "selected_symbol": st.selected_symbol if st else None,
@@ -404,30 +466,20 @@ async def _trades_today_count(key: str) -> int:
                and (t.entry_time or t.exit_time).date() == today)
 
 
-async def _last_event_times(key: str) -> tuple[str | None, str | None]:
-    """Most-recent signal-category and trade-category log timestamps for a strategy."""
-    from sqlalchemy import select
-
-    from app.db.models import LogEntry
-
-    async def latest(category: str) -> str | None:
-        async with session_scope() as session:
-            stmt = (select(LogEntry.ts)
-                    .where(LogEntry.strategy_key == key, LogEntry.category == category)
-                    .order_by(LogEntry.ts.desc()).limit(1))
-            ts = (await session.execute(stmt)).scalars().first()
-            return ts.isoformat() if ts else None
-
-    return await latest("signal"), await latest("trade")
-
-
 class AllocationBody(BaseModel):
     amount: float = Field(..., ge=0, description="Dollar capital allocated to this strategy")
 
 
 @router.put("/{key}/allocation")
 async def set_allocation(key: str, body: AllocationBody) -> dict:
-    _require_in_app(key)  # rejected for Coming-Soon strategies
+    from app.services.strategy_directory import sizing_of
+
+    strat = _require_in_app(key)  # rejected for Coming-Soon strategies
+    sizing = await sizing_of(strat, await _state(key))
+    if sizing is not None and not sizing.get("editable"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"{strat.name} sizes from {sizing.get('source')}; "
+                                   "there is no allocation to set.")
     async with session_scope() as session:
         st = await session.get(StrategyState, key)
         st.capital_allocation = body.amount
@@ -496,15 +548,14 @@ async def risk(key: str) -> dict:
 
 @router.post("/{key}/activate")
 async def activate(key: str) -> dict:
+    from app.services.strategy_controls import start_refusal
+
     strat = _require_ready(key)  # rejected for Coming-Soon strategies
-    if (reason := strat.activation_block_reason()):
+    st = await _state(key)
+    if (reason := start_refusal(strat, st, engine_manager.is_running(key))):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
-    if key == "spy_iron_fly":
-        st = await _state(key)
-        if st and st.status == "exiting":
-            raise HTTPException(status_code=409, detail="Finishing the existing SPY session")
-        if engine_manager.is_running(key):
-            return {"key": key, "status": st.status if st else "scanning", "running": True}
+    if strat.managed_exit and engine_manager.is_running(key):
+        return {"key": key, "status": st.status if st else "scanning", "running": True}
     from app.engine.worker import run_strategy  # lazy: engine wiring
 
     async with session_scope() as session:
@@ -738,31 +789,11 @@ async def selection_history(
 
 @router.post("/{key}/stop")
 async def stop(key: str) -> dict:
+    from app.services.strategy_controls import pause
+
     strat = get_strategy(key)
     if strat is None:
         raise HTTPException(status_code=404, detail="Unknown strategy")
     if strat.archived:
         raise HTTPException(status_code=409, detail=strat.activation_block_reason())
-    # Persist exit-only intent first. A restart during cancellation must never re-arm entries.
-    if key == "spy_iron_fly":
-        async with session_scope() as session:
-            st = await session.get(StrategyState, key)
-            st.status = "exiting"
-        from app.strategies.iron_fly import store
-        if engine_manager.is_running(key) and await store.has_unfinished(key):
-            # Let the in-flight order finish and persist its fills before the worker exits.
-            await log_event("SPY entries paused; managing the existing session", category="action", strategy_key=key)
-            return {"key": key, "status": "exiting", "was_running": True}
-    stopped = await engine_manager.stop_worker(key)
-    if key == "spy_iron_fly":
-        if await store.has_unfinished(key):
-            await engine_manager.start_worker(key, strat.manage_existing())
-            await log_event("SPY entries paused; managing the existing session", category="action", strategy_key=key)
-            return {"key": key, "status": "exiting", "was_running": stopped}
-    async with session_scope() as session:
-        st = await session.get(StrategyState, key)
-        if st:
-            st.status = "stopped"
-            st.selected_symbol = None
-    await log_event("Strategy stopped", category="action", strategy_key=key)
-    return {"key": key, "status": "stopped", "was_running": stopped}
+    return await pause(strat)
