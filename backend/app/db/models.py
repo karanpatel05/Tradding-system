@@ -294,3 +294,28 @@ class QqqSpreadSession(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+
+
+class FundAllocation(Base):
+    """Share of the live account equity given to one strategy, in percent."""
+
+    __tablename__ = "fund_allocations"
+
+    strategy_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    percent: Mapped[float] = mapped_column(Float)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class FundSnapshot(Base):
+    """Account equity read once per New York session, with the split it was sized from."""
+
+    __tablename__ = "fund_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_date: Mapped[date] = mapped_column(Date, unique=True)
+    equity: Mapped[float] = mapped_column(Float)
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    allocations: Mapped[dict] = mapped_column(JSON, default=dict)
+    source: Mapped[str] = mapped_column(String(16), default="auto")
