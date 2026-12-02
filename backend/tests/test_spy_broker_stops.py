@@ -215,3 +215,85 @@ async def test_order_helper_builds_a_stop_market_body(monkeypatch):
     bad = await orders.submit_option_order("SPY261202C00600000", "buy", 1, order_type="stop",
                                            stop_price=None, position_intent="buy_to_close")
     assert not bad["transmitted"]
+
+
+# --- stub-offer guard, fast backstop, halt keeps protection, immediate trigger ------
+@pytest.mark.asyncio
+async def test_stubby_quote_near_the_trigger_pauses_then_resumes_the_stop():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    runner = _runner(clock, feed, alp, PB)
+    task = __import__("asyncio").ensure_future(runner.run_session(D))
+    while clock.now() < at(D, 9, 50) and not task.done():
+        await __import__("asyncio").sleep(0)
+    mid = await store.get_session(KEY, D)
+    sc = _leg(mid, "short_call")
+    trigger = sc["broker_stop"]["stop_price"]
+    sym = sc["symbol"]
+    first_id = sc["broker_stop"]["order_id"]
+    stub_from, stub_to = at(D, 10, 0), at(D, 10, 5)
+    # One-sided book just under the trigger for five minutes, then normal again.
+    feed.overrides[sym] = lambda t: (0.0, round(trigger * 0.95, 2)) if stub_from <= t < stub_to else None
+    s = await task
+    sc = _leg(s, "short_call")
+    assert alp.orders[first_id]["status"] == "canceled"            # paused, never filled
+    assert any(h.get("status") == "paused" and "one-sided" in (h.get("pause_reason") or "")
+               for h in sc["broker_stop"]["history"])
+    assert sc["broker_stop"]["order_id"] != first_id               # re-placed afterwards
+    assert len(_stops(alp)) == 3
+    assert not any(f["role"] == "short_call" and f["kind"] == "stop" for f in s["fills"])
+
+
+@pytest.mark.asyncio
+async def test_backstop_takes_over_within_about_one_confirmation():
+    from datetime import timedelta
+    clock = SimClock(at(D, 9, 0))
+    path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
+    feed = FakeFeed(clock, path)
+    alp = await _bound_fake(clock, feed)
+    alp.stops_never_trigger = True
+    s = await _runner(clock, feed, alp, PB).run_session(D)
+    sc = _leg(s, "short_call")
+    # First moment the call's ask reached its stop level (sampled each second).
+    t = at(D, 10, 0)
+    probe = FakeFeed(SimClock(t), path)
+    await probe.contracts("SPY", D)
+    while probe.quote(sc["symbol"]).ask < sc["stop_level"]:
+        t += timedelta(seconds=1)
+        probe.clock.t = t
+    triggered = __import__("datetime").datetime.fromisoformat(sc["stop_triggered_at"])
+    # monitor_interval (2 s in these params) + the 1 s two-quote confirmation.
+    assert (triggered - t).total_seconds() <= 4.0
+    assert sc["broker_stop"]["status"] == "canceled" and sc["status"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_halt_keeps_the_other_legs_broker_stop_resting():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    await _crash_at(_runner(clock, feed, alp, PB).run_session(D), clock, at(D, 11, 0))
+    s = await store.get_session(KEY, D)
+    call_id = _leg(s, "short_call")["broker_stop"]["order_id"]
+    put_id = _leg(s, "short_put")["broker_stop"]["order_id"]
+    runner = _runner(clock, feed, alp, PB)
+    await runner._fatal(s, "short_call close state unknown", leg=_leg(s, "short_call"))
+    assert alp.orders[call_id]["status"] == "canceled"     # the involved leg's stop goes
+    assert alp.orders[put_id]["status"] == "new"           # the other short stays protected
+
+
+@pytest.mark.asyncio
+async def test_stop_already_through_the_market_fills_immediately():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    # An offset so large the trigger sits below the current ask when placed (like a
+    # fast move during entry): Alpaca triggers it at once.
+    s = await _runner(clock, feed, alp, replace(PB, broker_stop_offset=2.0)).run_session(D)
+    for role in ("short_call", "short_put"):
+        leg = _leg(s, role)
+        assert leg["broker_stop"]["status"] == "filled" and leg["status"] == "stopped"
+        assert (__import__("datetime").datetime.fromisoformat(leg["exit_time"])
+                - s["entry_time"]).total_seconds() <= 10
+    assert _app_closes(alp) == []

@@ -69,7 +69,15 @@ class IronFlyParams:
     broker_stops: bool = False
     broker_stop_offset: float = 0.10        # $ below the stop level
     broker_stop_poll_seconds: float = 5.0   # how often a resting stop is read back
-    broker_stop_backstop_seconds: float = 20.0
+    # Extra wait beyond the app's own stop confirmation (stop_confirm_seconds) before
+    # the app takes over from a resting broker stop. 0 = the app acts exactly when it
+    # would without broker stops.
+    broker_stop_backstop_seconds: float = 0.0
+    # Stub-offer guard: a STOP market order fills at whatever offer is there. While the
+    # short's quote near the trigger is stubby (wide or one-sided), the broker stop is
+    # paused (cancelled) and the app's guarded stop handles the leg; it is re-placed
+    # once the quote has been healthy this long.
+    broker_stop_resume_seconds: float = 3.0
 
     def validate(self) -> list[str]:
         errs = []

@@ -222,6 +222,23 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
 - Each short closes when its own stop triggers. The other legs remain open through
   expiration unless an operator or a separate risk control closes them. The default
   minimum time to close skips half-day entries.
+- **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default). As soon as the entry
+  fills, each short gets an Alpaca `buy_to_close` **stop (market)** DAY order, triggered
+  $0.10 below its 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`). While it rests:
+  - The app reads it back every 5 seconds and books its fills at Alpaca's price.
+  - **Stub-offer guard:** if the short's quote near the trigger turns stubby (one-sided,
+    or wider than the stop guard allows), the app cancels the broker stop and its own
+    guarded stop handles the leg. Once the quote has been healthy for 3 seconds, the
+    broker stop is placed again. A missing or stale quote doesn't pause it: when the app
+    is blind, the broker stop is the protection.
+  - **Backstop:** as soon as the app's own stop decision is confirmed (the same
+    ~1-second two-quote check), it cancels the broker stop, confirms the cancel, books
+    any fill, and closes the leg itself. It also takes over when a broker stop is
+    rejected, cancelled or expires.
+  - **One closer at a time:** any app close of a short cancels its broker stop first,
+    so the two never both close it.
+  - **Restarts and halts:** a restart keeps the stops and books fills that landed while
+    the app was down. A halt leaves them resting, except on the leg the halt involves.
 - Paper stops use executable quotes through the equity close. The daily backtest models
   stops from minute bars, including the minute after the close, and values survivors at intrinsic value.
 - At expiry, the runner waits for Alpaca to confirm which contracts expired, were
