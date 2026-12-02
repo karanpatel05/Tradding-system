@@ -22,6 +22,8 @@ import asyncio
 import logging
 from datetime import date, datetime, time, timedelta
 
+import httpx
+
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_qty,
                                                      leg_fill_prices, net_fill_price,
@@ -35,6 +37,13 @@ ERROR_BACKOFF = 30.0
 BAR_WAIT_STEP = 5.0
 BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 bar
 HOLDING = ("entering", "open", "closing")
+# After 15:55 the watcher reads Alpaca every few seconds. A dropped connection or a
+# timeout there is retried quietly with backoff; only a failure lasting longer than
+# WATCH_ALERT_AFTER (or still failing at the bell) alerts. HTTP errors with a response
+# (AlpacaError), an incomplete ledger and order/position errors are NOT transient.
+TRANSIENT_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+WATCH_BACKOFF = (5.0, 10.0, 20.0, 30.0)
+WATCH_ALERT_AFTER = 180.0
 
 
 class RealClock:
@@ -53,6 +62,11 @@ class QqqSpreadRunner:
         self.entry_guard_fn = entry_guard_fn      # extra NEW-entry checks (daemon copy...)
         self.feed, self.broker, self.clock, self.store = feed, broker, clock, store
         self.alert_fn, self.log_fn = alert_fn, log_fn
+        # Post-deadline watcher: the current Alpaca outage, if any (in memory only).
+        self._watch_fail_since: datetime | None = None
+        self._watch_fails = 0
+        self._watch_alerted = False
+        self._pin_alerted: set[tuple[str, str]] = set()   # (day, checkpoint) alerted
 
     # ------------------------------------------------------------------ helpers
     def plan(self, d: date) -> L.SessionPlan | None:
@@ -451,11 +465,85 @@ class QqqSpreadRunner:
         await self._log(f"QQQ spread {sess['session_date']}: {reason}", level="warning")
 
     async def _watch_after_deadline(self, plan: L.SessionPlan, sess: dict) -> None:
-        """After 15:55 with a close still working: watch for its fill until the bell."""
+        """After 15:55 with a close still working: watch for its fill until the bell.
+        A transient network error is retried quietly (see TRANSIENT_ERRORS)."""
         now = self.clock.now()
         if now >= plan.close + timedelta(minutes=4):
             await self._after_close(plan)
             return
+        await self._check_pin_risk(plan, sess, now)
+        try:
+            await self._watch_once(plan, sess, now)
+        except TRANSIENT_ERRORS as exc:
+            await self._watch_transient(plan, exc)
+            return
+        await self._watch_recovered()
+
+    async def _watch_transient(self, plan: L.SessionPlan, exc: Exception) -> None:
+        now = self.clock.now()
+        if self._watch_fail_since is None:
+            self._watch_fail_since, self._watch_fails = now, 0
+        self._watch_fails += 1
+        delay = WATCH_BACKOFF[min(self._watch_fails, len(WATCH_BACKOFF)) - 1]
+        down = (now - self._watch_fail_since).total_seconds()
+        await self._log(f"QQQ watcher: Alpaca read failed ({type(exc).__name__}); retry "
+                        f"{self._watch_fails} in {delay:.0f} s", level="info")
+        if not self._watch_alerted and (down >= WATCH_ALERT_AFTER or now >= plan.close):
+            self._watch_alerted = True
+            await self._alert(f"QQQ watcher cannot reach Alpaca for {down / 60:.1f} min "
+                              f"({type(exc).__name__}): the spread may still be open and its "
+                              f"close is unconfirmed - check the Alpaca paper account")
+        await self.clock.sleep(delay)
+
+    async def _watch_recovered(self) -> None:
+        if self._watch_fail_since is not None:
+            await self._log(f"QQQ watcher reached Alpaca again after {self._watch_fails} "
+                            f"failed read(s)", level="info")
+        self._watch_fail_since, self._watch_fails, self._watch_alerted = None, 0, False
+
+    def _pin_windows(self, plan: L.SessionPlan) -> list[tuple[str, datetime, datetime]]:
+        """(label, start, end): 15:55 until 15:59, then 15:59 until the bell."""
+        last = plan.close - timedelta(seconds=60)
+        return [(f"{plan.close_deadline:%H:%M}", plan.close_deadline, last),
+                (f"{last:%H:%M}", last, plan.close)]
+
+    async def _check_pin_risk(self, plan: L.SessionPlan, sess: dict, now: datetime) -> None:
+        """Alert once per window (15:55, 15:59) while legs are open and QQQ trades
+        strictly BETWEEN the strikes: the only case that can leave shares overnight
+        (one leg exercised, the other expiring worthless)."""
+        data = sess["data"]
+        qty = int(data.get("open_qty") or 0)
+        sig = data.get("signal") or {}
+        if qty < 1 or sig.get("short_strike") is None or sig.get("long_strike") is None:
+            return
+        lo, hi = sorted((float(sig["short_strike"]), float(sig["long_strike"])))
+        done = data.get("pin_alerts") or {}
+        for label, start, end in self._pin_windows(plan):
+            key = (plan.day.isoformat(), label)
+            if not start <= now < end or key in self._pin_alerted or label in done:
+                continue
+            price = await self.feed.spot()
+            if price is None:
+                logger.warning("QQQ pin check %s: no fresh QQQ price", label)
+                continue
+            if not lo < price < hi:
+                continue
+            self._pin_alerted.add(key)      # in memory first: never alert twice
+            info = {"checkpoint": label, "qqq": price, "short_strike": sig["short_strike"],
+                    "long_strike": sig["long_strike"], "qty": qty,
+                    "short_symbol": sig.get("short_symbol"), "long_symbol": sig.get("long_symbol")}
+            await self._alert(f"QQQ PIN RISK at {label} ET: QQQ {price:.2f} is between the "
+                              f"{sig['short_strike']:g}/{sig['long_strike']:g} strikes with "
+                              f"{qty} spread(s) still open - one leg may be exercised and "
+                              f"leave shares overnight (Alpaca paper)", info)
+            data.setdefault("pin_alerts", {})[label] = {"at": now.isoformat(), "qqq": price}
+            try:
+                await self.store.save(sess)
+            except Exception:  # noqa: BLE001 - e.g. the store refuses a settled row
+                logger.warning("QQQ pin alert flag not saved (%s); the in-memory flag "
+                               "still prevents a repeat", label, exc_info=True)
+
+    async def _watch_once(self, plan: L.SessionPlan, sess: dict, now: datetime) -> None:
         s, l = self._syms(sess)
         sq, lq = await self.broker.leg_quantities(s, l)
         if min(sq, lq) < int(sess["data"].get("open_qty") or 0) or (sq == 0 and lq == 0):
