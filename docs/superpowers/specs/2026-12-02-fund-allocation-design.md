@@ -1,112 +1,223 @@
-# Fund Allocation section: design
+# Fund Allocation and position sizing: design
 
-Status: proposed, 2026-12-02. Size: small feature (backend + one console tab).
+Status: proposed, 2026-12-02. Size: a project (backend storage + daily snapshot +
+both strategies' sizing + a console tab + Strategies display).
 
 ## Intent
 
-The user wants one place to split the portfolio between strategies by percentage, for
-example 60/40, 50/50 or 20/80, fully editable. Each strategy's share is shown as its
-allocated fund. **This first step is only the allocation itself.** How each strategy
-sizes positions from its fund is a later discussion, so saving percentages must not
-change any trade.
+The user wants to split the account between strategies by percentage (for example
+60/40, 50/50 or 20/80), with everything editable. Each strategy treats its share as
+its fund and sizes its trades from that fund. In the user's words:
+
+- Total account equity = QQQ fund + SPY fund.
+- QQQ position = round(QQQ fund / 1000) spreads.
+- SPY position = round(SPY fund / 5000) flies.
+- The position is decided every morning before taking a position.
+- The Strategies section displays the position size and the QQQ or SPY fund amount.
 
 ## Decisions (the user's)
 
-- The portfolio total is the **live Alpaca account equity**, not a typed number.
-- Separate allocation storage plus a **new Allocation tab** in the console (chosen over
-  reusing `capital_allocation` or storing the splits in `.env`).
+1. The total is the **live Alpaca account equity**, not a typed number.
+2. Allocations are kept in **their own storage**, with a **new Allocation tab** (not
+   `capital_allocation`, not `.env`).
+3. The funds add up to the whole account: **the percentages must total exactly 100%**.
+4. The sizing formulas are as above, with **round**.
+5. **QQQ's 1-contract testing cap is removed.**
+6. **One morning snapshot.** Equity is read once each trading morning, and both
+   strategies trade that day's funds and sizes from it (chosen over each strategy
+   reading equity at its own entry time).
 
 ## Goals
 
-- Show the live account equity, each strategy's percentage, its dollar amount at that
-  equity, and what's unallocated.
-- Let the user edit every percentage and save.
+- Edit the allocation percentages in one place (the Allocation tab).
+- Each trading morning, freeze that day's equity, funds and position sizes.
+- SPY and QQQ trade exactly the snapshot's position size.
+- Show each strategy's fund and today's position size on the Strategies screen (and
+  on the Allocation tab).
 
 ## Non-goals
 
-- No change to any strategy's position sizing. SPY keeps sizing from its own strategy
-  equity, and QQQ keeps reading `capital_allocation` dollars. That wiring is a later
-  step.
-- No allocation history, scheduling or rebalancing.
+- No intraday re-sizing. An allocation change takes effect at the next trading
+  morning's snapshot.
+- No per-strategy P&L pots. A strategy's fund is its percentage of the whole
+  account's equity, so one strategy's results affect the others' next-day funds.
+  The user accepted this by choosing live account equity.
+- No new sizing rules beyond the two formulas. No allocation history UI beyond the
+  stored daily snapshots.
 
 ## Anti-goals (a failure even if it works)
 
-- Saving an allocation changes a live trade size or touches `capital_allocation`.
-- A broker outage hides or breaks the saved percentages.
-- Percentages above 100% in total get saved.
+- A strategy trades a size that differs from that day's snapshot, or trades without
+  a snapshot.
+- A snapshot is taken twice for one day with different numbers, or one strategy uses
+  a different snapshot than the other.
+- SPY's existing safety checks are bypassed: max loss per fly ≤ $1,000, flies never
+  more than the money covers, and the daily-loss halt at $1,000 per fly.
+- An Alpaca outage leads to a guessed size.
 
 ## Approaches considered
 
-1. **Chosen: new `fund_allocations` table, `/api/allocation` endpoints, new Allocation
-   tab.** Independent of the strategy code, so it can't affect sizing until we wire it.
-2. Reuse `strategy_state.capital_allocation`: rejected. QQQ reads it as dollars when it
-   sizes, so storing a percentage there would change QQQ's trades immediately.
-3. Store the splits in `backend/.env` settings: rejected. They can't be edited at runtime
-   from the app, and that file holds credentials.
+- **Sizing time:** one 09:30 snapshot (**chosen**) vs each strategy reading live
+  equity at its own entry. The snapshot makes the funds add up to one equity figure
+  and gives both strategies the same basis. The cost is a scheduled step, which is
+  covered by "get or create", below.
+- **Storage:** a new table (**chosen**) vs reusing `capital_allocation`, whose
+  meaning QQQ reads as dollars today, vs `.env`, which can't be edited at runtime and
+  holds credentials.
 
 ## Design
 
-**Storage.** New SQLAlchemy model `FundAllocation` (table `fund_allocations`):
-`strategy_key` (primary key, string), `percent` (float, 0-100), `updated_at`. It's
-created by the existing `create_all` at startup, so no migration is needed. A strategy
-without a row counts as 0%.
+### Allocation storage
 
-**Which strategies.** Those the app runs itself: `ready`, not archived, not an external
-runner (today SPY 0DTE Iron Fly and QQQ credit spread). Coming-soon slots are left out.
-A new strategy shows up automatically at 0%. Rows for strategies that are no longer
-listed are ignored, not deleted.
+- **Table:** new model `FundAllocation` (table `fund_allocations`) with
+  `strategy_key` (PK), `percent` (float, 0-100, 2 decimals) and `updated_at`. It's
+  created by the existing `create_all`.
+- **Listed strategies:** those the app runs itself: ready, not archived, not an
+  external runner (today SPY and QQQ). A strategy with no row counts as 0%.
+- **Default before the user saves:** SPY 50% / QQQ 50%. Builder note: there must be
+  a valid 100% state, or no strategy can size. Until saved, the tab shows "default
+  50/50 — not saved yet".
 
-**API** (behind the existing Host guard like every route):
+### Daily snapshot
 
-- `GET /api/allocation` returns:
-  ```json
-  {"equity": 100000.0, "equity_available": true, "as_of": "<ET ISO time>",
-   "strategies": [{"key": "spy_iron_fly", "name": "SPY 0DTE Iron Fly",
-                   "percent": 60.0, "amount": 60000.0}, ...],
-   "allocated_percent": 100.0, "unallocated_percent": 0.0,
-   "unallocated_amount": 0.0}
-  ```
-  `equity` is the account's `equity` from Alpaca (`broker.account.balances()`
-  `net_liquidation`). If Alpaca can't be read: `equity` and every `amount` are null,
-  `equity_available` is false, and the percentages are still returned.
-- `PUT /api/allocation` with body `{"allocations": {"<key>": <percent>, ...}}`:
-  - Each value must be a number from 0 to 100 (decimals allowed; stored as given,
-    rounded to 2 places).
-  - Every key must be a listed strategy, else 422.
-  - The total of the saved state (keys sent plus the existing rows not sent) must be
-    ≤ 100 (with a 1e-9 tolerance), else 422 with the total in the message.
-  - The write is one transaction (upsert), then it returns the same body as GET.
-  - It writes a journal entry ("Fund allocation updated: SPY 60%, QQQ 40%") with
-    category `action`.
+- **Table:** new model `FundSnapshot` (table `fund_snapshots`), one row per trading
+  day (`session_date` unique). It holds:
+  - `equity` (the Alpaca account `equity` read for it), `taken_at`;
+  - `allocations` (JSON: per key `{percent, fund, position, unit, per_unit}`);
+  - `source` (`"scheduled"` or `"on_demand"`).
+- **Get or create** (`snapshot_for(day)`):
+  - It returns the day's row if one exists. Otherwise it reads equity and the current
+    percentages, computes, and inserts.
+  - The unique constraint plus re-reading after a conflict means two callers can
+    never write different snapshots for one day.
+- **When it's taken:** a background task takes it at **09:30 ET** each trading day
+  (exchange calendar; no snapshot on holidays). Each strategy also calls get-or-create
+  right before sizing, so a late or missed 09:30 run still yields exactly one snapshot
+  (`source="on_demand"`).
+- **Formulas:**
+  - fund = equity × percent / 100.
+  - QQQ position = round_half_up(fund / 1000); SPY position = round_half_up(fund /
+    5000).
+  - Rounding: halves round up (Python `round` is banker's rounding and is not used).
+  - Store the fund to the cent.
+- **Equity unavailable** (Alpaca read fails or returns no equity): no row is
+  written. The scheduled task retries every minute. A strategy that needs sizing
+  retries within its existing entry grace window, then skips the day with an alert
+  ("fund snapshot unavailable: Alpaca equity not readable").
+- **Percentages must total 100%** to save, so a snapshot always covers the whole
+  account. A strategy at 0% gets position 0.
 
-**Console tab "Allocation".** Added to the sidebar next to Strategies.
-- **Header:** "Account equity $100,000.00 (live)", or "—" with a short note when Alpaca
-  is unavailable.
-- **One row per strategy:** name, a percentage input (step 0.5, 0-100), and the live
-  dollar amount, which recalculates as you type.
-- **Footer:** allocated %, unallocated % and $, with a warning and a disabled Save while
-  the total is over 100%. Save sends all rows. A success or error message follows.
-- It refreshes equity when opened and after saving, with no fast polling.
+### Strategy sizing changes
 
-**Not wired yet:** the response and the tab say plainly that allocations don't change
-position sizing yet. The tab shows "Sizing still uses each strategy's own settings".
+**SPY iron fly:**
+- Sizing equity becomes the snapshot fund, replacing starting equity + realized P&L.
+- The flies come from the snapshot's position, replacing floor(equity / 5,000) with
+  its minimum of 1.
+- **Unchanged and still applied after it:**
+  - skip if max loss per fly > `max_daily_loss_per_contract` ($1,000);
+  - cap at floor(fund / max loss), so flies are never more than the fund covers;
+  - the daily-loss halt at $1,000 × flies.
+- A position of 0 skips the day ("fund too small: $X < $2,500").
+- **Builder note:** `size_flies` keeps its checks, and its by-equity count is replaced
+  by the snapshot position.
+
+**QQQ credit spread:**
+- Capital becomes the snapshot fund, replacing `capital_allocation` dollars.
+- Quantity becomes the snapshot position, replacing the $500 first-spread ladder.
+- The `max_contracts` cap is removed.
+- A position of 0 skips the day ("fund too small").
+
+**Both:**
+- Record in the day's session data: `{snapshot_date, equity, percent, fund,
+  position}`.
+- Their sizing hooks report `method: "fund_allocation"` and are not editable on the
+  Strategies screen. `PUT /{key}/allocation` refuses them with 409 ("set percentages
+  on the Allocation tab").
+- `capital_allocation` is no longer read by either strategy. The column stays.
+
+### API (behind the existing Host guard)
+
+- **`GET /api/allocation`:**
+  - live equity (`equity_available`);
+  - each strategy's `percent`, `fund_now` and `position_now` (at live equity, a
+    preview);
+  - `saved` (false while on the default);
+  - `today` (today's snapshot row, or null) and `next_snapshot_at`.
+- **`PUT /api/allocation`** `{"allocations": {key: percent}}`:
+  - every listed strategy must be present, each 0-100, and the total exactly 100
+    (±0.01), else 422 with the total;
+  - it upserts in one transaction and writes a journal `action` entry;
+  - the response says the change applies from the next snapshot.
+- **Strategies screen data** (`/api/strategies` and the detail route), per
+  strategy: `fund` and `position`. They come from today's snapshot once it exists
+  ("today"); before 09:30, from a live preview ("projected"), labelled as such.
+
+### Console
+
+**Allocation tab** (sidebar, next to Strategies):
+- **Header:** live account equity, plus today's snapshot (time, equity) or "next
+  snapshot 09:30 ET".
+- **One row per strategy:** a percentage input, the fund and position at live equity,
+  and today's frozen fund and position when the snapshot exists.
+- **Footer:** the total %. Save is enabled only at exactly 100%, and a note says
+  changes apply from the next trading morning.
+
+**Strategies section:** show "Fund $X" and "Position N spreads/flies (today)" or
+"(projected)" for SPY and QQQ, replacing the allocation input on QQQ's page.
 
 ## Tests
 
-- **API:**
-  - GET with no rows returns 0% each.
-  - GET with Alpaca stubbed to $100,000 and 60/40 rows returns 60k/40k and 0
-    unallocated.
-  - GET with Alpaca failing still returns the percentages, with null dollars.
-  - PUT validation: >100 total, negative, >100 each, unknown key and coming-soon key
-    are each 422.
-  - A partial PUT keeps other rows and checks the combined total.
-  - PUT writes a journal row.
-  - A PUT leaves `strategy_state.capital_allocation` unchanged (the anti-goal).
-- The frontend build passes. Browser check of the tab: edit, the over-100% state, save
-  and refresh.
+- **Snapshot:**
+  - formulas and half-up rounding (e.g. $4,500 → 5 QQQ, $2,499.99 → 0 SPY,
+    $2,500 → 1);
+  - one row per day under concurrent get-or-create;
+  - no row and a skip with an alert when equity fails;
+  - holidays take no snapshot;
+  - an allocation edit after the snapshot doesn't change today's row.
+- **API:** the exactly-100% rule, missing or unknown keys, the default 50/50 with
+  `saved=false`, and a journal entry on save.
+- **SPY:**
+  - flies = the snapshot position;
+  - the max-loss skip and the buying-power cap still apply;
+  - position 0 skips;
+  - the daily-loss limit scales with flies.
+- **QQQ:** quantity = the snapshot position with no cap at 1 (e.g. a $40k fund trades
+  40); position 0 skips.
+- **Strategies routes:** they show fund and position, "projected" before the snapshot
+  and "today" after it.
+- **Existing suites pass.** Browser check of the Allocation tab and the Strategies
+  display.
+
+## Dependencies and rollout
+
+- Build on top of PR #29 (Strategies architecture). It changes the same strategy
+  sizing hooks and routes, so start after it merges.
+- Deploy through the usual merge, then a restart outside market hours.
+- The first trading morning after deploy takes the first snapshot from whatever
+  percentages are saved (or the 50/50 default).
+
+## Calls made in writing this (check these)
+
+- The default before the first save is 50/50, and nothing trades without a valid
+  100% state.
+- The snapshot is taken at 09:30 ET, and strategies get-or-create it, so a late job
+  can't block trading.
+- Halves round up, so $4,500 gives 5 QQQ spreads and $2,500 gives 1 SPY fly.
+- SPY keeps its safety checks after the snapshot position: the $1,000 max loss per
+  fly, the buying-power cap and the daily-loss halt. They can lower the traded size,
+  never raise it.
+- The formulas use literal $1,000 and $5,000, not the env-configurable per-unit
+  settings.
+- Alpaca's 09:30 equity is taken as is, even when yesterday's SPY expiration hasn't
+  posted yet (paper can post the next morning). The marks then sit near settlement
+  value, so the difference is small. SPY already skips while an earlier session is
+  unreconciled.
+- The sizing source stays injectable into both runners, like today's `equity_fn` /
+  `capital_fn`. The SPY backtest replay and the tests keep a fixed fund and never
+  call live Alpaca.
 
 ## Left to the builder
 
-The exact file names, component styling (following the existing console CSS) and
-rounding display (2 decimals for %, whole cents for $).
+File and module names, the scheduler mechanism (an asyncio task in the app lifespan,
+like the existing background tasks), UI styling following the console CSS, and the
+exact alert wording.
