@@ -72,6 +72,8 @@ class IronFlyRunner:
         self._spot_at_quote: dict[str, tuple] = {}
         self._held_alerted: set[tuple] = set()
         self._reject_alerted: set = set()
+        self._bs_polled: dict = {}        # (date, role) -> last broker-stop read
+        self._backstop_since: dict = {}   # (date, role) -> app stop condition first seen
         self._last_miss = ""          # why the latest entry order did not fill
 
     # ------------------------------------------------------------------ utilities
@@ -230,13 +232,23 @@ class IronFlyRunner:
         mismatch (e.g. a fill that landed after the crash) halts this strategy. True = ok."""
         if not hasattr(self.ex, "check_positions") or s.get("mode") != "alpaca_paper":
             return True
-        n, problem = await self.ex.cancel_working_for(s.get("legs") or [])
+        keep = {l["broker_stop"]["order_id"] for l in s.get("legs") or []
+                if self._broker_stop_working(l)}
+        n, problem = await self.ex.cancel_working_for(s.get("legs") or [], keep=keep)
         if problem:
             await self._fatal(s, f"restart: {problem}")
             return False
         if n:
             await self._log(f"restart: cancelled {n} working Alpaca order(s) on today's legs",
                             level="warning")
+        for leg in s.get("legs") or []:
+            if self._broker_stop_working(leg):
+                if await self._sync_broker_stop(s, leg) == "unreadable":
+                    await self._fatal(s, f"restart: broker stop {leg['broker_stop']['order_id']} "
+                                         f"for {leg['role']} unreadable")
+                    return False
+                if s["status"] == "error":
+                    return False
         issues = await self.ex.check_positions(self._expected_broker(s))
         if issues:
             await self._fatal(s, "restart: Alpaca positions differ from the session: "
@@ -558,6 +570,116 @@ class IronFlyRunner:
             s.update(net_credit=round(net, 4), max_loss=round(
                 L.max_loss_per_fly(cw, pw, net, self.p.multiplier) * min(qtys), 2))
         await store.finalize_entry(s, self.key, now)
+        await self._place_broker_stops(s)
+
+    # ------------------------------------------------------------ broker-side stops
+    @staticmethod
+    def _broker_stop_working(leg: dict) -> bool:
+        bs = leg.get("broker_stop") or {}
+        return bs.get("status") == "working" and bool(bs.get("order_id"))
+
+    async def _place_broker_stops(self, s: dict) -> None:
+        """One Alpaca buy_to_close STOP (market) DAY order per open short leg, triggered
+        broker_stop_offset below its stop level. A rejection leaves the app's own stop
+        watching that leg (alerted); an unknown result halts (it may be resting)."""
+        if (not self.p.broker_stops or not hasattr(self.ex, "place_stop")
+                or s.get("mode") != "alpaca_paper" or s["status"] != "open"):
+            return
+        from app.strategies.iron_fly.alpaca_executor import option_tick
+        for leg in self._legs_open(s):
+            if leg["action"] != "SELL" or leg["status"] != "open" or leg.get("broker_stop"):
+                continue
+            qty = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
+            raw = float(leg["stop_level"]) - self.p.broker_stop_offset
+            price = L.round_to_tick(raw, option_tick(raw, self.p.ticker), "down")
+            if qty < 1 or price <= 0:
+                continue
+            res = await self.ex.place_stop(leg, qty, price)
+            if res.status == "placed":
+                leg["broker_stop"] = {"order_id": res.order_id, "stop_price": price, "qty": qty,
+                                      "recorded": 0, "notional": 0.0, "status": "working",
+                                      "placed_at": _iso(self.clock.now())}
+                await store.save(s)
+                await self._log(
+                    f"broker stop placed for {leg['role']}: buy_to_close x{qty} STOP {price:.2f} "
+                    f"(stop level {leg['stop_level']:.2f} - {self.p.broker_stop_offset:.2f})",
+                    category="trade", data=dict(leg["broker_stop"]))
+            elif res.status == "unknown":
+                await self._fatal(s, f"broker stop for {leg['role']} state unknown: {res.detail}")
+                return
+            else:
+                leg["broker_stop"] = {"status": "rejected", "detail": res.detail}
+                await store.save(s)
+                msg = (f"broker stop for {leg['role']} rejected ({res.detail}); the app's own "
+                       "stop is watching this leg")
+                await self._log(msg, level="error")
+                await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
+
+    async def _sync_broker_stop(self, s: dict, leg: dict) -> str:
+        """Read a resting broker stop back from Alpaca and book any new fill at Alpaca's
+        price. Returns its status (working / filled / canceled / expired / ... /
+        unreadable)."""
+        from app.strategies.iron_fly.alpaca_executor import TERMINAL, _f, filled_qty, status_of
+        bs = leg.get("broker_stop") or {}
+        if bs.get("status") != "working":
+            return bs.get("status") or "none"
+        o = await self.ex.read_order(bs["order_id"])
+        if o is None:
+            return "unreadable"
+        n, avg = filled_qty(o), _f(o.get("filled_avg_price"))
+        new = n - int(bs.get("recorded") or 0)
+        if new > 0:
+            if avg is None:
+                await self._fatal(s, f"broker stop {bs['order_id']} for {leg['role']} filled "
+                                     f"{n} without a price")
+                return "error"
+            total = abs(avg) * n
+            px = (total - float(bs.get("notional") or 0.0)) / new
+            self._record_fill(s, leg, "BUY", new, px, None, "stop", order_id=bs["order_id"])
+            self._add_exit(leg, new, px, by_order=True)
+            bs["recorded"], bs["notional"] = n, total
+            leg.setdefault("stop_triggered_at", _iso(self.clock.now()))
+        st = status_of(o)
+        if st in TERMINAL:
+            bs["status"] = st
+        if int(leg.get("exit_qty") or 0) >= int(leg["qty"]) and leg["status"] in ("open", "stopping"):
+            await self._finish_leg(s, leg, "stopped", "stop")
+            px = float(leg["exit_price"])
+            await self._log(
+                f"STOPPED {leg['role']} x{leg['qty']} @ {px:.2f} by the broker stop "
+                f"(STOP {bs.get('stop_price')}, stop level {leg['stop_level']:.2f}, slippage vs "
+                f"stop level {px - leg['stop_level']:+.2f}); leg P&L ${leg['pnl']:.2f}. Other "
+                "legs unchanged.", category="trade",
+                data={"role": leg["role"], "fill": px, "stop_level": leg["stop_level"],
+                      "broker_stop": dict(bs), "pnl": leg["pnl"]})
+        elif st in TERMINAL and st != "filled" and not bs.get("retiring"):
+            msg = (f"broker stop for {leg['role']} ended {st} with "
+                   f"{int(leg['qty']) - int(leg.get('exit_qty') or 0)} still open; the app's "
+                   "own stop takes over")
+            await self._log(msg, level="warning")
+            await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
+        if new > 0 or st in TERMINAL:
+            await store.save(s)
+        return bs["status"]
+
+    async def _retire_broker_stop(self, s: dict, leg: dict) -> bool:
+        """Before the app closes a short itself: cancel its resting broker stop (confirmed)
+        and book any fill that landed meanwhile, so the two can never both close it.
+        False (and halted) if the stop can't be confirmed gone."""
+        if not self._broker_stop_working(leg):
+            return True
+        bs = leg["broker_stop"]
+        bs["retiring"] = True
+        await self.ex.cancel_order_confirmed(bs["order_id"])
+        await self._sync_broker_stop(s, leg)
+        if s["status"] == "error":
+            return False
+        if bs.get("status") == "working":
+            await self._fatal(s, f"broker stop {bs['order_id']} for {leg['role']} still working "
+                                 "after cancel")
+            return False
+        await store.save(s)
+        return True
 
     def _leg(self, s: dict, role: str) -> dict:
         return next(l for l in s["legs"] if l["role"] == role)
@@ -820,6 +942,10 @@ class IronFlyRunner:
         _manage calls this again every tick while the leg stays 'stopping', so a close
         that cannot fill never blinds the other short's stop or the daily-loss check.
         Whatever is still open at the close is flattened or goes to broker expiry."""
+        if not await self._retire_broker_stop(s, leg):
+            return
+        if int(leg.get("exit_qty") or 0) >= int(leg["qty"]):
+            return                     # the broker stop filled it while being cancelled
         first = leg["status"] != "stopping"
         if first:
             held_key = (s.get("session_date"), leg["role"])     # stopped: held alert re-arms
@@ -867,6 +993,12 @@ class IronFlyRunner:
                         l["action"] == "SELL" and l["right"] == leg["right"] for l in left):
                     # Leave the matching protective wing in place until the short
                     # is fully bought to close, including across retries.
+                    continue
+                if leg["action"] == "SELL" and not await self._retire_broker_stop(s, leg):
+                    await store.save(s)
+                    return
+                if leg["status"] not in ("open", "stopping"):
+                    left.remove(leg)               # the broker stop closed it
                     continue
                 remaining = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
                 got, px, no_bid = await self._close_qty(s, leg, remaining, reason,
@@ -946,6 +1078,37 @@ class IronFlyRunner:
                         marks[leg["role"]] = L.mid(q.bid, q.ask)
                 if leg["status"] == "stopping":
                     await self._stop_leg(s, leg)        # retry the unfilled stop close
+                elif leg["action"] == "SELL" and leg["status"] == "open" \
+                        and self._broker_stop_working(leg):
+                    key = (s.get("session_date"), leg["role"])
+                    now_t = self.clock.now()
+                    last = self._bs_polled.get(key)
+                    if last is None or (now_t - last).total_seconds() >= p.broker_stop_poll_seconds - 1e-9:
+                        self._bs_polled[key] = now_t
+                        await self._sync_broker_stop(s, leg)
+                        if s["status"] == "error":
+                            return
+                    if leg["status"] != "open" or not self._broker_stop_working(leg):
+                        self._backstop_since.pop(key, None)
+                        continue
+                    # Backstop: the app's own stop condition (ask at/over 1.5x) has held
+                    # this long and the broker stop still hasn't fired.
+                    past = q is not None and L.stop_check(
+                        q.bid, q.ask, q.age(now_t), leg["stop_level"], p.stop_trigger,
+                        max_age=p.stop_max_quote_age, max_spread_abs=p.stop_max_spread_abs,
+                        max_spread_pct=p.stop_max_spread_pct)[0]
+                    if not past:
+                        self._backstop_since.pop(key, None)
+                        continue
+                    since = self._backstop_since.setdefault(key, now_t)
+                    confirm_soon = True
+                    if (now_t - since).total_seconds() >= p.broker_stop_backstop_seconds - 1e-9:
+                        self._backstop_since.pop(key, None)
+                        await self._log(
+                            f"backstop: {leg['role']} at/over its stop for "
+                            f"{(now_t - since).total_seconds():.0f}s and the broker stop hasn't "
+                            "fired; cancelling it and closing with the app", level="warning")
+                        await self._stop_leg(s, leg, q)
                 elif leg["action"] == "SELL" and leg["status"] == "open":
                     key = (s.get("session_date"), leg["role"])
                     past = q is not None and L.stop_check(
@@ -1005,6 +1168,9 @@ class IronFlyRunner:
                 await self.clock.sleep(min(delay, remaining))
         if s["status"] == "error":
             return
+        for leg in self._legs_open(s):
+            if self._broker_stop_working(leg):
+                await self._sync_broker_stop(s, leg)      # a last fill before the close
         for leg in self._legs_open(s):
             if leg["status"] == "stopping":
                 await self._log(f"stop close for {leg['role']} incomplete at the end of "

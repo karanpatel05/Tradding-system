@@ -362,12 +362,16 @@ async def _submit_before_cutoff(body: dict, ref: str, what: str, cutoff: datetim
     return await _transmit(body, ref, what)
 
 
-async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_price: float,
+async def submit_option_order(symbol: str, side: str, quantity: int, *,
+                              limit_price: float | None = None,
                               position_intent: str, strategy_key: str = "",
-                              reason: str = "", submit_before: datetime | None = None) -> dict:
-    """Single-leg options LIMIT DAY order (e.g. a stop's buy_to_close), on the same path as
-    every other order: ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row ->
-    tagged POST. Returns the _transmit dict (order_id, ref) or transmitted False."""
+                              reason: str = "", submit_before: datetime | None = None,
+                              order_type: str = "limit", stop_price: float | None = None) -> dict:
+    """Single-leg options DAY order on the same path as every other order:
+    ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> tagged POST.
+    ``order_type`` "limit" (needs ``limit_price``) or "stop" (a STOP market order that
+    triggers at ``stop_price``, e.g. a broker-side buy_to_close stop). Returns the
+    _transmit dict (order_id, ref) or transmitted False."""
     q = int(quantity)
     if q < 1:
         return {"transmitted": False, "detail": "quantity < 1"}
@@ -376,6 +380,9 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
             "buy_to_open", "buy_to_close", "sell_to_open", "sell_to_close") \
             or not position_intent.startswith(side):
         return {"transmitted": False, "detail": f"bad side/intent {side}/{position_intent}"}
+    if order_type == "limit" and limit_price is None or order_type == "stop" and (
+            stop_price is None or stop_price <= 0) or order_type not in ("limit", "stop"):
+        return {"transmitted": False, "detail": f"bad {order_type} order price"}
     if not get_settings().enable_live_orders:
         return {"transmitted": False, "detail": "blocked: order routing is off "
                                                 "(ENABLE_LIVE_ORDERS)"}
@@ -383,13 +390,17 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *, limit_pr
         return blocked
     from app.engine.order_store import record_intent
     sym = ac.occ_unpadded(symbol)
-    body = {"symbol": sym, "qty": str(q), "side": side, "type": "limit",
-            "limit_price": _px(limit_price), "time_in_force": "day",
-            "position_intent": position_intent}
+    body = {"symbol": sym, "qty": str(q), "side": side, "type": order_type,
+            "time_in_force": "day", "position_intent": position_intent}
+    if order_type == "limit":
+        body["limit_price"] = _px(limit_price)
+    else:
+        body["stop_price"] = _px(stop_price)
     ref = await record_intent(strategy_key, sym[:16], position_intent, q)
     out = await _submit_before_cutoff(body, ref, f"OPTION {position_intent} {sym}", submit_before)
-    logger.warning("[ALPACA PAPER] %s %s x%d @ %s (%s) -> %s", position_intent, sym, q,
-                   body["limit_price"], reason, out.get("detail") or out.get("order_id"))
+    logger.warning("[ALPACA PAPER] %s %s %s x%d @ %s (%s) -> %s", order_type, position_intent,
+                   sym, q, body.get("limit_price") or body.get("stop_price"), reason,
+                   out.get("detail") or out.get("order_id"))
     return out
 
 

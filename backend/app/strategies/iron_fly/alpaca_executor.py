@@ -109,9 +109,12 @@ class AlpacaPort:
             if parsed is None or parsed[0] != expected_root:
                 return {"transmitted": False, "detail": f"unexpected OCC {body['symbol']} for {self.key}"}
             out = await orders.submit_option_order(
-                body["symbol"], body["side"], int(qty), limit_price=float(body["limit_price"]),
+                body["symbol"], body["side"], int(qty),
+                limit_price=float(body["limit_price"]) if "limit_price" in body else None,
                 position_intent=body["position_intent"], strategy_key=self.key,
-                reason=intent, submit_before=deadline)
+                reason=intent, submit_before=deadline,
+                order_type=body.get("type", "limit"),
+                stop_price=float(body["stop_price"]) if "stop_price" in body else None)
         if out.get("paper"):        # the gate turned off between checks: nothing was sent
             out = {**out, "transmitted": False}
         return out
@@ -338,6 +341,27 @@ class AlpacaFlyExecutor:
         return n
 
     # --- reconciliation hooks (used by the runner) -----------------------------
+    # --- broker-side stops ----------------------------------------------------------
+    async def place_stop(self, leg: dict, qty: int, stop_price: float) -> OrderResult:
+        """A resting buy_to_close STOP (market) DAY order for a short leg. Not added to
+        ``_working``: ``cancel_all`` after each close must never cancel it."""
+        body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop",
+                "stop_price": f"{stop_price:.2f}", "time_in_force": "day",
+                "position_intent": "buy_to_close"}
+        oid, why, unknown = await self._submit(body, "leg_buy_to_close_stop", qty)
+        if oid is None:
+            return OrderResult("unknown" if unknown else "rejected",
+                               detail=f"stop not placed: {why}")
+        return OrderResult("placed", detail=f"alpaca stop {oid} buy_to_close x{qty} "
+                                            f"@ stop {stop_price:.2f}", order_id=oid)
+
+    async def read_order(self, order_id: str) -> dict | None:
+        return await self.port.get_order(order_id)
+
+    async def cancel_order_confirmed(self, order_id: str) -> dict | None:
+        """Cancel and re-read until terminal (a fill can land during the cancel)."""
+        return await self._cancel_confirmed(order_id)
+
     async def check_positions(self, expected: dict[str, int]) -> list[str]:
         """Compare the session's expected net quantity per OCC symbol (from its own
         order fills) with what the app's tagged Alpaca fills say. Expired contracts are
@@ -350,8 +374,10 @@ class AlpacaFlyExecutor:
         return [f"{sym}: Alpaca {int(held.get(sym, 0)):+d} vs session {want:+d}"
                 for sym, want in sorted(expected.items()) if int(held.get(sym, 0)) != want]
 
-    async def cancel_working_for(self, legs: list[dict]) -> tuple[int, str | None]:
-        """Cancel app-owned open orders on this session's symbols (left by a crash).
+    async def cancel_working_for(self, legs: list[dict],
+                                 keep: set | frozenset = frozenset()) -> tuple[int, str | None]:
+        """Cancel app-owned open orders on this session's symbols (left by a crash),
+        except the ids in ``keep`` (the session's recorded broker-side stops).
         Returns (cancelled, problem). A failed listing or an unconfirmed cancel is a
         problem: the caller fails closed (an old stop may still be live)."""
         syms = {occ(l) for l in legs}
@@ -363,7 +389,7 @@ class AlpacaFlyExecutor:
         for o in orders:
             touched = {ac.occ_unpadded(x.get("symbol") or "") for x in o.get("legs") or []}
             touched.add(ac.occ_unpadded(o.get("symbol") or ""))
-            if touched & syms and o.get("id"):
+            if touched & syms and o.get("id") and str(o["id"]) not in keep:
                 final = await self._cancel_confirmed(str(o["id"]))
                 if final is None or status_of(final) not in TERMINAL:
                     stuck.append(str(o["id"]))
