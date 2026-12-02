@@ -41,8 +41,9 @@ class FakeAlpaca:
         self.unreadable_intents: set = set()     # e.g. {"buy_to_close"}: reads back None
         self.unreadable_ids: set = set()
         self.extra: dict[str, int] = {}          # fills Alpaca has that the app didn't see
-        self.stops_never_trigger = False         # a resting STOP order never fires
-        self.reject_stops: str | None = None     # STOP orders refused with this message
+        self.stops_never_trigger = False         # a resting stop order never fires
+        self.reject_stops: str | None = None     # stop orders refused with this message
+        self.market_never_fills = False          # market orders rest unfilled (halted book)
 
     def _touch(self, occ_sym):
         """Resolve an OCC symbol to the fake feed's contract and return its (bid, ask)."""
@@ -57,7 +58,7 @@ class FakeAlpaca:
 
     async def submit(self, body, intent, qty):
         self.bodies.append(body)
-        if self.reject_stops and body.get("type") == "stop":
+        if self.reject_stops and body.get("type") in ("stop", "stop_limit"):
             return {"transmitted": False, "detail": f"rejected by Alpaca: {self.reject_stops}"}
         if self.reject:
             return {"transmitted": False, "detail": f"rejected by Alpaca: {self.reject}"}
@@ -97,15 +98,27 @@ class FakeAlpaca:
                           "filled_avg_price": str(touches[x["symbol"]][0 if x["side"] == "sell"
                                                                        else 1])}
                          for x in b["legs"]]
-        elif b.get("type") == "stop":
-            # STOP market order: rests until the touch reaches the stop price (a buy stop
-            # on the ask), then fills at that touch.
+        elif b.get("type") in ("stop", "stop_limit"):
+            # STOP / STOP-LIMIT: rests until the touch reaches the stop price (a buy stop
+            # on the ask). A stop then fills at that touch; a stop-limit becomes a limit
+            # (stays triggered) and fills only while the touch is within its limit.
             if self.stops_never_trigger:
                 return
             bid, ask = self._touch(b["symbol"])
             stop = float(b["stop_price"])
-            if b["side"] == "buy" and ask + 1e-9 < stop or b["side"] == "sell" and bid > stop:
+            if not o.get("triggered"):
+                if b["side"] == "buy" and ask + 1e-9 < stop or b["side"] == "sell" and bid > stop:
+                    return
+                o["triggered"] = True
+            if b["type"] == "stop_limit":
+                lim = float(b["limit_price"])
+                if b["side"] == "buy" and lim + 1e-9 < ask or b["side"] == "sell" and lim > bid:
+                    return
+            o["filled_avg_price"] = str(ask if b["side"] == "buy" else bid)
+        elif b.get("type") == "market":
+            if self.market_never_fills:
                 return
+            bid, ask = self._touch(b["symbol"])
             o["filled_avg_price"] = str(ask if b["side"] == "buy" else bid)
         else:
             bid, ask = self._touch(b["symbol"])

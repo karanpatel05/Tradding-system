@@ -291,7 +291,10 @@ class AlpacaFlyExecutor:
                            f"{body['limit_price']}", order_id=oid)
 
     async def single(self, leg: dict, side: str, qty: int, limit: float, *,
-                     max_age: float | None = None) -> OrderResult:
+                     max_age: float | None = None, market: bool = False) -> OrderResult:
+        """One single-leg DAY order, polled for a few seconds then cancelled (confirmed).
+        ``market`` sends a MARKET order (``limit`` is then only the reference price for
+        the log); a confirmed stop's close on a sane quote."""
         mids = self._mids([leg], max_age)
         if isinstance(mids, str):
             return OrderResult("unfilled", detail=mids)
@@ -307,6 +310,9 @@ class AlpacaFlyExecutor:
         body = {"symbol": occ(leg), "qty": str(int(qty)), "side": side.lower(),
                 "type": "limit", "time_in_force": "day", "limit_price": f"{px:.2f}",
                 "position_intent": intent}
+        if market:
+            body["type"] = "market"
+            del body["limit_price"]
         oid, why, unknown = await self._submit(body, f"leg_{intent}", qty)
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
@@ -327,7 +333,8 @@ class AlpacaFlyExecutor:
         status = "filled" if n >= qty else ("partial" if n else "unfilled")
         return OrderResult(status, n, {leg["role"]: abs(fill)} if n else {}, mids,
                            f"alpaca {intent} {oid} {status_of(o)} {n}/{qty} @ "
-                           f"{fill if fill is not None else '-'} (limit {px:.2f})",
+                           f"{fill if fill is not None else '-'} "
+                           f"({'market, ref ' if market else 'limit '}{px:.2f})",
                            order_id=oid)
 
     async def cancel_all(self) -> int:
@@ -342,18 +349,22 @@ class AlpacaFlyExecutor:
 
     # --- reconciliation hooks (used by the runner) -----------------------------
     # --- broker-side stops ----------------------------------------------------------
-    async def place_stop(self, leg: dict, qty: int, stop_price: float) -> OrderResult:
-        """A resting buy_to_close STOP (market) DAY order for a short leg. Not added to
-        ``_working``: ``cancel_all`` after each close must never cancel it."""
-        body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop",
-                "stop_price": f"{stop_price:.2f}", "time_in_force": "day",
-                "position_intent": "buy_to_close"}
+    async def place_stop(self, leg: dict, qty: int, stop_price: float,
+                         limit_price: float) -> OrderResult:
+        """A resting buy_to_close STOP-LIMIT DAY order for a short leg: triggers at
+        ``stop_price``, then buys at ``limit_price`` or better (never chases a stub offer
+        past it). Not added to ``_working``: ``cancel_all`` after each close must never
+        cancel it."""
+        body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop_limit",
+                "stop_price": f"{stop_price:.2f}", "limit_price": f"{limit_price:.2f}",
+                "time_in_force": "day", "position_intent": "buy_to_close"}
         oid, why, unknown = await self._submit(body, "leg_buy_to_close_stop", qty)
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
                                detail=f"stop not placed: {why}")
-        return OrderResult("placed", detail=f"alpaca stop {oid} buy_to_close x{qty} "
-                                            f"@ stop {stop_price:.2f}", order_id=oid)
+        return OrderResult("placed", detail=f"alpaca stop-limit {oid} buy_to_close x{qty} "
+                                            f"@ stop {stop_price:.2f} limit {limit_price:.2f}",
+                           order_id=oid)
 
     async def read_order(self, order_id: str) -> dict | None:
         return await self.port.get_order(order_id)

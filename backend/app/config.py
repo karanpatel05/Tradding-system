@@ -147,11 +147,13 @@ class Settings(BaseSettings):
     xsp_fly_entry_grace_seconds: float = 120.0
     xsp_fly_fees_per_contract: float = 1.00
     xsp_fly_stop_trigger: str = "ask"            # "ask" | "mark"
-    # Broker-side stop per short leg (Alpaca STOP market order, buy_to_close), placed as
-    # soon as the entry fills, triggered this many dollars below the stop level; the
-    # app's own stop is the backstop.
+    # Broker-side stop per short leg (Alpaca buy_to_close STOP-LIMIT order), placed as
+    # soon as the entry fills, triggered this many dollars below the stop level, limit at
+    # the stop level + max($0.30, 10%); the app's own stop is the backstop.
     xsp_fly_broker_stops: bool = True
     xsp_fly_broker_stop_offset: float = 0.10
+    # A confirmed (skipped) stop closes with a market order on a sane quote.
+    xsp_fly_stop_close_market: bool = True
 
     # --- 9/15 EMA Scalping strategy (strategy_1) ---
     # Signal: EMA9/EMA15 on 5-min candles; ATR(14) for slope/stop scaling.

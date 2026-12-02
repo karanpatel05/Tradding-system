@@ -579,8 +579,9 @@ class IronFlyRunner:
         return bs.get("status") == "working" and bool(bs.get("order_id"))
 
     async def _place_broker_stops(self, s: dict) -> None:
-        """One Alpaca buy_to_close STOP (market) DAY order per open short leg, triggered
-        broker_stop_offset below its stop level."""
+        """One Alpaca buy_to_close STOP-LIMIT DAY order per open short leg: triggered
+        broker_stop_offset below its stop level, limit at the stop level plus the app's
+        stop-close cap (see ``_broker_stop_prices``)."""
         if (not self.p.broker_stops or not hasattr(self.ex, "place_stop")
                 or s.get("mode") != "alpaca_paper" or s["status"] != "open"):
             return
@@ -594,26 +595,26 @@ class IronFlyRunner:
         """Place (or, after a stub pause, re-place) one leg's broker stop. A rejection
         leaves the app's own stop watching the leg (alerted); an unknown result halts
         (it may be resting)."""
-        from app.strategies.iron_fly.alpaca_executor import option_tick
         qty = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
-        raw = float(leg["stop_level"]) - self.p.broker_stop_offset
-        price = L.round_to_tick(raw, option_tick(raw, self.p.ticker), "down")
+        price, limit = self._broker_stop_prices(leg)
         if qty < 1 or price <= 0:
             return
         history = list((leg.get("broker_stop") or {}).get("history") or [])
         if leg.get("broker_stop") and leg["broker_stop"].get("order_id"):
             history.append({k: leg["broker_stop"].get(k) for k in
                             ("order_id", "status", "recorded", "pause_reason")})
-        res = await self.ex.place_stop(leg, qty, price)
+        res = await self.ex.place_stop(leg, qty, price, limit)
         if res.status == "placed":
-            leg["broker_stop"] = {"order_id": res.order_id, "stop_price": price, "qty": qty,
+            leg["broker_stop"] = {"order_id": res.order_id, "stop_price": price,
+                                  "limit_price": limit, "qty": qty,
                                   "recorded": 0, "notional": 0.0, "status": "working",
                                   "placed_at": _iso(self.clock.now()), "history": history}
             await store.save(s)
             await self._log(
                 f"broker stop {'re-' if history else ''}placed for {leg['role']}: buy_to_close "
-                f"x{qty} STOP {price:.2f} (stop level {leg['stop_level']:.2f} - "
-                f"{self.p.broker_stop_offset:.2f})", category="trade",
+                f"x{qty} STOP {price:.2f} LIMIT {limit:.2f} (stop level "
+                f"{leg['stop_level']:.2f} - {self.p.broker_stop_offset:.2f}; limit capped "
+                f"+{limit - float(leg['stop_level']):.2f})", category="trade",
                 data={k: v for k, v in leg["broker_stop"].items() if k != "history"})
         elif res.status == "unknown":
             await self._fatal(s, f"broker stop for {leg['role']} state unknown: {res.detail}",
@@ -626,9 +627,25 @@ class IronFlyRunner:
             await self._log(msg, level="error")
             await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
 
+    def _broker_stop_prices(self, leg: dict) -> tuple[float, float]:
+        """(trigger, limit) for a short's broker stop. trigger = stop level -
+        broker_stop_offset, rounded down; limit = stop level + max(stop_close_cap_abs,
+        stop_close_cap_pct x stop level), rounded up: the same cap the app's own stop
+        close uses, so a stub offer that triggers the order can't fill it far beyond the
+        stop. A gap past the limit leaves it unfilled and the app's backstop takes over."""
+        from app.strategies.iron_fly.alpaca_executor import option_tick
+        level = float(leg["stop_level"])
+        raw = level - self.p.broker_stop_offset
+        trigger = L.round_to_tick(raw, option_tick(raw, self.p.ticker), "down")
+        raw_lim = level + max(self.p.stop_close_cap_abs, self.p.stop_close_cap_pct * level)
+        limit = L.round_to_tick(raw_lim, option_tick(raw_lim, self.p.ticker), "up")
+        return trigger, limit
+
     def _stub_quote(self, q, leg: dict) -> str | None:
-        """Why the short's live quote near its broker-stop trigger is unsafe for a STOP
-        market order to fill against (wide or one-sided), else None. No quote / a stale
+        """Why the short's live quote near its broker-stop trigger looks stubby (wide or
+        one-sided), else None. A stub offer can trigger the stop-limit on a move that
+        never happened; the limit keeps it from paying the stub, but the leg would still
+        be closed early, so the stop is pulled until the book is sane. No quote / a stale
         quote is NOT a reason: when the app is blind the broker stop is the protection."""
         bs = leg.get("broker_stop") or {}
         if q is None or q.ask is None or q.ask <= 0 or not bs.get("stop_price"):
@@ -906,8 +923,11 @@ class IronFlyRunner:
             if self.clock.now() >= s["close_time"]:
                 break
             q = self.feed.quote(leg["symbol"])
+            market = False
             if q is not None and L.quote_valid(q.bid, q.ask):
-                if kind == "stop" and q.bid > 0:
+                if kind == "stop" and self.p.stop_close_market and self._sane_quote(q):
+                    lim, market = q.ask, True     # confirmed stop, clean book: just close it
+                elif kind == "stop" and q.bid > 0:
                     # capped near the mid, stepping up per unfilled attempt: never pay a
                     # stub offer outright (2026-11-25: a 9.99 ask -> 10.05 limit)
                     lim = L.stop_close_limit(q.bid, q.ask, through=self.p.limit_through,
@@ -923,8 +943,12 @@ class IronFlyRunner:
                 if lim is None:
                     no_bid = True
                     break
-                res = await self.ex.single(leg, side, qty - got, lim,
-                                           max_age=self.p.feed_stale_alert_seconds)
+                if market:
+                    res = await self.ex.single(leg, side, qty - got, lim, market=True,
+                                               max_age=self.p.stop_max_quote_age)
+                else:
+                    res = await self.ex.single(leg, side, qty - got, lim,
+                                               max_age=self.p.feed_stale_alert_seconds)
                 if res.status == "unknown":     # a real order may have filled unseen
                     await self._fatal(s, f"{kind} close for {leg['role']} state unknown: "
                                          f"{res.detail}", leg=leg)
@@ -951,6 +975,18 @@ class IronFlyRunner:
             await self.clock.sleep(self.p.close_retry_seconds)
         await self.ex.cancel_all()
         return got, (notional / got if got else 0.0), no_bid
+
+    def _sane_quote(self, q) -> bool:
+        """Fresh, two-sided and not stub-wide: the only book a market stop close is sent
+        into (the same spread test as the stop trigger)."""
+        if q is None or not L.quote_valid(q.bid, q.ask) or q.bid <= 0:
+            return False
+        age = q.age(self.clock.now())
+        if age is None or age > self.p.stop_max_quote_age:
+            return False
+        m = L.mid(q.bid, q.ask)
+        return q.ask - q.bid <= max(self.p.stop_max_spread_abs,
+                                    self.p.stop_max_spread_pct * m) + 1e-9
 
     def _moved_since_quote(self, symbol: str | None, spot_now) -> bool:
         """True when the underlying has moved more than feed_quiet_max_move since ``symbol``'s newest
@@ -1034,6 +1070,11 @@ class IronFlyRunner:
             await self._log(f"stop close for {leg['role']} not filled yet "
                             f"({leg.get('exit_qty') or 0}/{leg['qty']}); retrying every tick",
                             level="warning")
+            if self.p.stop_close_market:
+                await self._alert(f"{self._alert_prefix}_stop_unfilled",
+                                  f"{self.p.ticker} fly: stop close for {leg['role']} not "
+                                  f"filled ({leg.get('exit_qty') or 0}/{leg['qty']}); the "
+                                  "app keeps retrying, one order at a time")
         await store.save(s)
 
     async def _flatten(self, s: dict, reason: str) -> None:
@@ -1145,7 +1186,7 @@ class IronFlyRunner:
                     if leg["status"] != "open" or not self._broker_stop_working(leg):
                         self._backstop_since.pop(key, None)
                         continue
-                    # Stub-offer guard: never leave a STOP market order resting against a
+                    # Stub-offer guard: never leave the broker stop resting against a
                     # stubby book near its trigger; the app's guarded stop handles it.
                     stub = self._stub_quote(q, leg)
                     if stub:

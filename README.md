@@ -223,20 +223,31 @@ names. SPY sizing uses its own starting equity and realized SPY paper P&L.
   expiration unless an operator or a separate risk control closes them. The default
   minimum time to close skips half-day entries.
 - **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default). As soon as the entry
-  fills, each short gets an Alpaca `buy_to_close` **stop (market)** DAY order, triggered
-  $0.10 below its 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`). While it rests:
+  fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY order. It triggers
+  $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`). Its limit is the stop plus
+  max($0.30, 10% of the stop), the same cap as the app's capped stop close. Example:
+  entry $3.00, stop $4.50, trigger $4.40, limit $4.95. A stub offer that triggers it
+  can't fill it at the stub price. While it rests:
   - The app reads it back every 5 seconds and books its fills at Alpaca's price.
-  - **Stub-offer guard:** if the short's quote near the trigger turns stubby (one-sided,
-    or wider than the stop guard allows), the app cancels the broker stop and its own
-    guarded stop handles the leg. Once the quote has been healthy for 3 seconds, the
-    broker stop is placed again. A missing or stale quote doesn't pause it: when the app
-    is blind, the broker stop is the protection.
-  - **Backstop:** as soon as the app's own stop decision is confirmed (the same
-    ~1-second two-quote check), it cancels the broker stop, confirms the cancel, books
-    any fill, and closes the leg itself. It also takes over when a broker stop is
-    rejected, cancelled or expires.
+  - **Stub-offer guard:** a stub can still trigger the order and close the leg early
+    at the real price. So if the short's quote near the trigger turns stubby
+    (one-sided, or wider than the stop guard allows), the app cancels the broker stop
+    and its own guarded stop handles the leg. Once the quote has been healthy for 3
+    seconds, the broker stop is placed again. A missing or stale quote doesn't pause
+    it: when the app is blind, the broker stop is the protection.
+  - **Skipped stop → market close:** every second the app checks for a skipped stop:
+    the ask at or over the stop on a fresh, two-sided, sane quote, confirmed by a
+    second quote 1 second later, with the broker stop unfilled. This covers a gap past
+    the limit and a broker stop that never triggered. The app then cancels the broker
+    stop, confirms the cancel, books any fill, and sends a **market** `buy_to_close`
+    (`XSP_FLY_STOP_CLOSE_MARKET`, on by default). A market order is sent only into a
+    sane book; on a stubby quote it falls back to the capped limit. An unfilled market
+    order is cancelled (confirmed) before the next one is sent, and the first miss
+    alerts. The app takes over the same way if a broker stop is rejected, cancelled or
+    expires.
   - **One closer at a time:** any app close of a short cancels its broker stop first,
-    so the two never both close it.
+    so the two never both close it. Pre-close and daily-loss flattens and the kill
+    switch keep their limit orders.
   - **Restarts and halts:** a restart keeps the stops and books fills that landed while
     the app was down. A halt leaves them resting, except on the leg the halt involves.
 - Paper stops use executable quotes through the equity close. The daily backtest models
