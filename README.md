@@ -189,8 +189,9 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   10:40 it is cancelled.
 - **15:50 flat exit.** No model, stop or target: the whole spread closes at 15:50, walking
   the limit from mid to marketable, aiming to be flat by 15:55 (half days: 12:50 / 12:55).
-- **Sizing:** one spread per $1,000 allocated (the first at $500), capped at
-  `QQQ_SPREAD_MAX_CONTRACTS` (1 while testing). No allocation, no trade.
+- **Sizing:** fixed at `QQQ_SPREAD_MAX_CONTRACTS` spreads per trade (1 while testing). It
+  never reads a capital allocation (there is none to set for QQQ), and QQQ is not counted in
+  the "Allocated capital" total.
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
   open/closed decision reads what the app's own tagged orders filled. The day's session row
   is written before any order, so a restart never enters twice; a restart mid-entry cancels

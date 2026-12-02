@@ -15,7 +15,6 @@ from app.services import strategy_positions, strategy_summary
 from app.services.strategy_summary import ET
 from app.strategies.iron_fly import logic as fly_logic
 from app.strategies.iron_fly import store as fly_store
-from app.strategies.qqq_credit_spread import logic as qqq_logic
 from app.strategies.registry import get_strategy, seed_strategy_state
 from tests.test_strategy_live_positions import open_strategies
 
@@ -150,28 +149,23 @@ def test_pending_settlement_reaches_directory_detail_and_ledger(client, monkeypa
 
 
 # --- sizing models ---------------------------------------------------------------
-def test_qqq_sizing_is_a_read_only_fixed_size(client):
-    asyncio.run(set_state(QQQ, capital_allocation=1000.0))
-    sizing = directory(client)["strategies"][QQQ]["sizing"]
+@pytest.mark.parametrize("stored", [0.0, 400.0, 1000.0])
+def test_qqq_size_is_max_contracts_whatever_allocation_is_stored(client, stored):
+    """QQQ is a truly fixed size: a stored allocation (even $0 or below the old $500
+    minimum) changes nothing, cannot be edited, and is not counted as allocated capital."""
+    asyncio.run(set_state(QQQ, capital_allocation=stored))
     params = get_strategy(QQQ).params
-    ladder, units = qqq_logic.spread_quantity(1000, params.capital_per_spread,
-                                              params.first_spread_capital, params.max_contracts)
+    sizing = directory(client)["strategies"][QQQ]["sizing"]
     assert sizing["method"] == "fixed_size" and sizing["editable"] is False
-    assert sizing["units"] == units and sizing["rule"]["max_units"] == params.max_contracts
-    assert sizing["rule"]["uncapped_units"] == ladder
-    # The runner still gates entries on the stored allocation, so it is reported as-is.
-    assert sizing["allocation_on_file"] == sizing["amount"] == 1000 and sizing["minimum_met"]
+    assert sizing["units"] == params.max_contracts and sizing["rule"]["max_units"] == params.max_contracts
+    assert sizing["applies_to_allocated_capital"] is False
+    assert sizing["budget"] is None and sizing["amount"] is None
+    assert "minimum_met" not in sizing and "allocation_on_file" not in sizing
     assert "set_allocation" not in directory(client)["strategies"][QQQ]["controls"]["actions"]
     refused = client.put(f"/api/strategies/{QQQ}/allocation", json={"amount": 2500})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]
     detail = client.get(f"/api/strategies/{QQQ}").json()
-    assert detail["capital_allocation"] == 1000 and detail["sizing"]["method"] == "fixed_size"
-
-
-def test_qqq_below_minimum_allocation_is_flagged(client):
-    asyncio.run(set_state(QQQ, capital_allocation=400.0))
-    sizing = directory(client)["strategies"][QQQ]["sizing"]
-    assert sizing["minimum_met"] is False and sizing["units"] == 0
+    assert detail["capital_allocation"] == stored and detail["sizing"]["method"] == "fixed_size"
 
 
 def test_spy_sizing_is_read_only_runner_equity(client):
@@ -198,7 +192,8 @@ def test_allocated_capital_sums_only_dollar_budgets_of_running_strategies(client
     asyncio.run(set_state(SPY, capital_allocation=5000.0))   # stored, but SPY never reads it
     monkeypatch.setattr(engine_manager, "is_running", lambda key: key in (QQQ, SPY))
     totals = directory(client)["totals"]
-    assert totals["running"] == 2 and totals["allocated_capital"] == 1000.0
+    # QQQ is a fixed size and SPY sizes from its own equity: neither is a dollar budget.
+    assert totals["running"] == 2 and totals["allocated_capital"] == 0.0
     assert client.get("/api/strategies").json()["totals"] == totals
     monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
     assert directory(client)["totals"]["allocated_capital"] == 0.0
