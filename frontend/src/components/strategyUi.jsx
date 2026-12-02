@@ -1,6 +1,9 @@
 // Shared pieces for the Strategies list and the strategy detail page.
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { canToggle, scheduledMinutes, strategyStatus } from "./strategyData.js";
+
+export { canToggle, strategyStatus };
 
 export const usd = (n) =>
   n == null || !Number.isFinite(Number(n))
@@ -19,18 +22,6 @@ export const tone = (n) => (n == null ? "" : n > 0 ? "pos" : n < 0 ? "neg" : "")
 export const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 export const isOptions = (s) => /^options/i.test(s?.category || "");
 export const hasPerformanceOverview = (key) => key === "spy_iron_fly" || key === "qqq_credit_spread";
-
-// One status vocabulary for the list, the selected panel and the detail page.
-export function strategyStatus(s) {
-  if (!s.ready) return { label: "Coming soon", cls: "soon" };
-  if (s.status === "exiting") return { label: "Managing exits", cls: "live" };
-  if (s.archived) return { label: "Archived", cls: "idle", title: s.activation_blocked };
-  if (s.running) return { label: "Running", cls: "live" };
-  if (s.external_runner) return { label: "External", cls: "external", title: s.activation_blocked || "Runs outside this app" };
-  if (s.activation_blocked) return { label: "Blocked", cls: "blocked", title: s.activation_blocked };
-  return { label: "Paused", cls: "idle" };
-}
-export const canToggle = (s) => s.ready && !s.archived && s.status !== "exiting" && !s.external_runner && (s.running || !s.activation_blocked);
 
 export function StatusMark({ s }) {
   const st = strategyStatus(s);
@@ -85,7 +76,9 @@ export function parseEtTime(text) {
   const mins = h * 60 + Number(m[2]);
   return mins >= OPEN && mins <= CLOSE ? mins : null;
 }
-export const scheduleOf = (ov) => ({ entry: parseEtTime(ov?.entry_logic), exit: parseEtTime(ov?.exit_logic) });
+// The server's scheduled events when it sends them; otherwise the rule text's times.
+export const scheduleOf = (ov, scheduled) =>
+  scheduledMinutes(scheduled) ?? { entry: parseEtTime(ov?.entry_logic), exit: parseEtTime(ov?.exit_logic) };
 
 function nyNow() {
   const parts = Object.fromEntries(

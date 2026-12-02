@@ -151,6 +151,37 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return round(sess["realized_pnl"], 2)
         return None
 
+    async def session_today(self, today) -> dict | None:
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, today)
+        return ({"status": sess["status"], "reason": sess["reason"],
+                 "realized_pnl": sess["realized_pnl"]} if sess else None)
+
+    def schedule(self, day) -> list[dict]:
+        from app.strategies.qqq_credit_spread import logic as L
+        p = self.params
+        plan = L.session_plan(day, p.final_close_seconds, p.close_deadline_seconds)
+        if plan is None:
+            return []
+        return [{"kind": "entry", "label": "Sell the first-hour spread", "at": plan.entry.isoformat()},
+                {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat()},
+                {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
+
+    async def sizing(self, state) -> dict | None:
+        """Editable dollar budget (``capital_allocation``), read and laddered exactly as
+        the runner does at entry."""
+        from app.strategies.qqq_credit_spread import logic as L
+        p = self.params
+        amount = await self._capital()
+        ladder, quantity = L.spread_quantity(amount, p.capital_per_spread,
+                                             p.first_spread_capital, p.max_contracts)
+        return {"method": "allocation", "editable": True, "amount": amount, "budget": amount,
+                "applies_to_allocated_capital": True, "source": "capital_allocation",
+                "units": quantity, "unit_label": "spread",
+                "rule": {"capital_per_unit": p.capital_per_spread,
+                         "first_unit_capital": p.first_spread_capital,
+                         "max_units": p.max_contracts, "uncapped_units": ladder}}
+
     async def status_view(self) -> dict:
         from app.strategies.qqq_credit_spread import store
         sessions = []

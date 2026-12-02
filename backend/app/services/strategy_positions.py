@@ -325,17 +325,55 @@ async def holdings(strat, today: date) -> dict:
             "closed_positions": list(closed.values()), "realized_pnl": None if unpriced_exit else realized}
 
 
-async def live_positions(strat, as_of: datetime) -> dict:
-    snapshot = await holdings(strat, as_of.date())
-    positions = snapshot["positions"]
+def tracked(strategies) -> list:
+    """Strategies whose holdings this app records: ready, current and run in-app."""
+    return [s for s in strategies if s.ready and not s.archived and not s.external_runner]
+
+
+def settlement_pending(snapshot: dict | None) -> bool:
+    """True while P&L excludes contracts whose expiration outcome is not yet confirmed."""
+    if not snapshot:
+        return False
+    return bool(snapshot.get("expiry_unconfirmed")
+                or (snapshot.get("expiry") or {}).get("status") == "expiry_pending")
+
+
+def holding_counts(snapshot: dict | None) -> dict:
+    """Leg counts from one holdings snapshot. The directory and the Positions ledger
+    both read these, so a four-leg fly counts as four in each."""
+    positions = (snapshot or {}).get("positions")
+    closed = (snapshot or {}).get("closed_positions")
+    return {"open_legs": len(positions) if positions is not None else None,
+            "closed_today": len(closed) if closed is not None else None,
+            "pending_settlement": settlement_pending(snapshot)}
+
+
+def apply_display_cutoff(snapshot: dict, as_of: datetime) -> dict:
+    """Newest exits first, and options past their session close leave the open list
+    (flagging ``expiry_unconfirmed``). Shared by the ledger and the directory."""
     snapshot["closed_positions"].sort(key=lambda leg: (_timestamp(leg["exit_time"]).timestamp()
                                       if leg["exit_time"] else float("-inf")), reverse=True)
+    positions = snapshot["positions"]
     if positions is None:
-        return {**snapshot, "unrealized_pnl": None}
+        return snapshot
     active = [p for p in positions if not is_expired_option(p["symbol"], as_of)]
     if len(active) < len(positions):
         snapshot["expiry_unconfirmed"] = True
     snapshot["positions"] = active
+    return snapshot
+
+
+async def tracked_holdings(strat, as_of: datetime) -> dict:
+    """The holdings snapshot as Positions shows it, without fetching quotes."""
+    return apply_display_cutoff(await holdings(strat, as_of.date()), as_of)
+
+
+async def live_positions(strat, as_of: datetime) -> dict:
+    """Every tracked leg with its current mark, unrealized and realized P&L."""
+    snapshot = await tracked_holdings(strat, as_of)
+    active = snapshot["positions"]
+    if active is None:
+        return {**snapshot, "unrealized_pnl": None}
     marks = await _marks(p["symbol"] for p in active)
     for position in active:
         mark = marks.get(position["symbol"])

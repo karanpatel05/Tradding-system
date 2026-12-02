@@ -94,7 +94,7 @@ async def _resume_active_workers() -> None:
         for strat in list_strategies():
             st = await session.get(StrategyState, strat.key)
             if st and (strat.archived and st.status in ("active", "scanning", "paused", "exiting")
-                       or strat.key == "spy_iron_fly" and st.status == "exiting"):
+                       or strat.managed_exit and st.status == "exiting"):
                 from app.strategies.iron_fly import store
                 pending = await store.has_unfinished(strat.key)
                 st.status = "exiting" if pending else "stopped"

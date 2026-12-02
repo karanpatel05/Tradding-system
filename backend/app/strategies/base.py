@@ -37,6 +37,9 @@ class BaseStrategy(ABC):
     #: Set when the app's equity backtester does not apply to this strategy; the
     #: backtest routes then return this note instead of running it.
     backtest_note: str | None = None
+    #: True when pausing stops new entries but keeps managing an open session until it
+    #: finishes (status "exiting"), instead of stopping the worker outright.
+    managed_exit: bool = False
 
     # --- metadata (shown in the Strategy tab once ready) ------------------
     #: Short category under the name in the Strategies table, e.g. "Options".
@@ -88,6 +91,30 @@ class BaseStrategy(ABC):
         """Every session row from the strategy's own store (one per day), for the
         year/month/day P&L view; None to use the trade ledger instead."""
         return None
+
+    async def session_today(self, today) -> dict | None:
+        """Today's row from the strategy's own session store ({status, reason,
+        realized_pnl}), or None when it keeps no session store."""
+        return None
+
+    def schedule(self, day) -> list[dict]:
+        """Scheduled actions for ``day`` as ``{kind, label, at}`` (ET ISO times), or
+        an empty list when the strategy has no fixed timetable or the market is shut."""
+        return []
+
+    async def has_unfinished_session(self) -> bool:
+        """True while a managed-exit strategy still holds a session to finish."""
+        return False
+
+    async def sizing(self, state) -> dict | None:
+        """How the runner sizes positions. The default is the dollar budget stored in
+        ``capital_allocation``, editable from the Strategies screen."""
+        if not self.ready or self.external_runner:
+            return None
+        amount = float(state.capital_allocation or 0.0) if state else 0.0
+        return {"method": "allocation", "editable": not self.archived,
+                "amount": amount, "budget": amount, "applies_to_allocated_capital": True,
+                "source": "capital_allocation", "units": None, "unit_label": None, "rule": None}
 
     def activation_block_reason(self) -> str | None:
         """Why this (ready) strategy must not be switched ON right now, or None.

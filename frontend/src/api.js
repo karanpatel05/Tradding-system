@@ -58,7 +58,12 @@ export const api = {
   kill: () => request("/api/kill", { method: "POST" }),
 
   strategies: () => request("/api/strategies"),
-  liveStrategyPositions: (signal) => request("/api/strategies/live-positions", { signal, cache: "no-store" }),
+  liveStrategyPositions: (signal, key) =>
+    request(`/api/strategies/live-positions${key ? `?strategy=${encodeURIComponent(key)}` : ""}`, { signal, cache: "no-store" }),
+  // One summary per strategy keyed by strategy key, with controls, sizing, session and holdings.
+  strategyDirectory: () => request("/api/strategies/directory"),
+  // Recorded paper results and historical backtests, kept apart ("paper" | "backtests" | both).
+  strategyPerformance: (key, part) => request(`/api/strategies/${key}/performance${part ? `/${part}` : ""}`),
   strategy: (key) => request(`/api/strategies/${key}`),
   activate: (key) => request(`/api/strategies/${key}/activate`, { method: "POST" }),
   stop: (key) => request(`/api/strategies/${key}/stop`, { method: "POST" }),

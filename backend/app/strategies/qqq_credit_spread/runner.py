@@ -180,8 +180,8 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", why)
             return
         capital = float(await self.capital_fn() or 0.0)
-        ladder = L.ladder_quantity(capital, self.p.capital_per_spread, self.p.first_spread_capital)
-        qty = min(ladder, int(self.p.max_contracts))
+        ladder, qty = L.spread_quantity(capital, self.p.capital_per_spread,
+                                        self.p.first_spread_capital, self.p.max_contracts)
         data = sess["data"]
         data.update(capital=capital, ladder_quantity=ladder, max_contracts=self.p.max_contracts)
         if qty < 1:

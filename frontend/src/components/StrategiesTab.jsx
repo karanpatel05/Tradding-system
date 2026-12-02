@@ -16,6 +16,7 @@ import {
   SessionRail,
   scheduleOf,
 } from "./strategyUi.jsx";
+import { allocatedCapital, allocationBudget } from "./strategyData.js";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -168,7 +169,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
   const archive = strategies.filter((s) => s.archived);
   const placeholders = strategies.filter((s) => !s.ready);
   const running = ready.filter((s) => s.running);
-  const allocated = running.reduce((n, s) => n + (s.capital_allocation || 0), 0);
+  const allocated = allocatedCapital(strategies);
   const liveRows = tracked.map((s) => live.snapshot?.strategies?.[s.key]);
   const pendingExpiry = liveRows.some(pnlAwaitingExpiry);
   const pnls = liveRows.map(liveSessionPnl);
@@ -177,7 +178,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
   const selected = ready.find((s) => s.key === selectedKey) || null;
   const selLive = selected && selDetail?.overview?.key === selected.key ? selDetail : null;
-  const selSchedule = selLive ? scheduleOf(selLive.overview) : {};
+  const selSchedule = selLive ? scheduleOf(selLive.overview, selLive.session?.scheduled) : {};
 
   const toggle = async (s) => {
     setBusy(true);
@@ -310,7 +311,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                         )}
                       </td>
                       <td className="strat-mono col-universe">{universeOf(s)}</td>
-                      <td className="num">{usd(s.capital_allocation || 0)}</td>
+                      <td className="num">{usd(allocationBudget(s))}</td>
                       <td
                         className={"num " + tone(realizedToday)}
                         title={realizedToday == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L unavailable") : undefined}
@@ -366,7 +367,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
             <SessionRail entry={selSchedule.entry} exit={selSchedule.exit} compact />
             <dl className="strat-facts">
               <div><dt>Universe</dt><dd className="strat-mono">{universeOf(selected)}</dd></div>
-              <div><dt>Allocation</dt><dd>{usd(selected.capital_allocation || 0)}</dd></div>
+              <div><dt>Allocation</dt><dd>{usd(allocationBudget(selected))}</dd></div>
               <div><dt>Execution</dt><dd>{selected.execution || "—"}</dd></div>
               <div><dt>Phase</dt><dd>{selLive ? humanize(selLive.phase || selLive.status) : "—"}</dd></div>
             </dl>

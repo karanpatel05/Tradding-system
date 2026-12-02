@@ -80,6 +80,14 @@ def ladder_quantity(equity: float, per_spread: float = 1000., first_spread: floa
     return max(1, int(math.floor(equity / per_spread)))
 
 
+def spread_quantity(capital: float, per_spread: float, first_spread: float,
+                    max_contracts: int) -> tuple[int, int]:
+    """(ladder, quantity) the runner sizes from this allocation: the capital ladder,
+    then capped at ``max_contracts``."""
+    ladder = ladder_quantity(capital, per_spread, first_spread)
+    return ladder, min(ladder, int(max_contracts))
+
+
 # --------------------------------------------------------------------------- signal
 @dataclass
 class Signal:

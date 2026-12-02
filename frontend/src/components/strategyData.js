@@ -1,0 +1,104 @@
+// Data logic shared by the Strategies screens. Reads the server's Strategies contract
+// (controls, sizing, session, holdings) and falls back to the older flat fields when a
+// response predates it, so the screens never need to check strategy names.
+
+const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
+const text = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
+
+const STATUS_CLASS = {
+  coming_soon: "soon", managing_exits: "live", archived: "idle", running: "live",
+  external: "external", blocked: "blocked", paused: "idle",
+};
+
+// One status vocabulary for the list, the selected panel and the detail page.
+export function strategyStatus(s) {
+  const c = s?.controls;
+  if (c) {
+    const title = c.state === "external" ? c.blocked_reason || "Runs outside this app"
+      : c.state === "archived" || c.state === "blocked" ? c.blocked_reason || undefined : undefined;
+    return { label: c.label, cls: STATUS_CLASS[c.state] || "idle", title };
+  }
+  if (!s.ready) return { label: "Coming soon", cls: "soon" };
+  if (s.status === "exiting") return { label: "Managing exits", cls: "live" };
+  if (s.archived) return { label: "Archived", cls: "idle", title: s.activation_blocked };
+  if (s.running) return { label: "Running", cls: "live" };
+  if (s.external_runner) return { label: "External", cls: "external", title: s.activation_blocked || "Runs outside this app" };
+  if (s.activation_blocked) return { label: "Blocked", cls: "blocked", title: s.activation_blocked };
+  return { label: "Paused", cls: "idle" };
+}
+
+// Whether the Start/Pause control applies right now (the server enforces the same).
+export function canToggle(s) {
+  const c = s?.controls;
+  if (c) return Boolean(c.can_start || c.can_pause);
+  return s.ready && !s.archived && s.status !== "exiting" && !s.external_runner && (s.running || !s.activation_blocked);
+}
+
+// The dollar budget a strategy runs on, or null when it sizes from its own equity.
+export function allocationBudget(s) {
+  if (s?.sizing) return s.sizing.applies_to_allocated_capital ? s.sizing.budget ?? 0 : null;
+  return s?.capital_allocation || 0;
+}
+
+// Allocated capital across running strategies: dollar budgets only.
+export function allocatedCapital(strategies) {
+  return (strategies || [])
+    .filter((s) => s.ready && !s.archived && (s.controls ? s.controls.running : s.running))
+    .reduce((sum, s) => sum + (allocationBudget(s) || 0), 0);
+}
+
+// Minutes after midnight New York time for an ISO timestamp.
+export function etMinutes(iso) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(new Date(ms))
+      .map((p) => [p.type, p.value]),
+  );
+  return Number(parts.hour) * 60 + Number(parts.minute);
+}
+
+// Entry and exit minutes from the server's scheduled events; null when none are given.
+export function scheduledMinutes(scheduled) {
+  if (!Array.isArray(scheduled) || !scheduled.length) return null;
+  const entry = scheduled.find((e) => e.kind === "entry" && !e.skipped);
+  const exit = scheduled.find((e) => e.kind === "exit");
+  return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null };
+}
+
+const legText = (leg) => `${humanize(leg.side)} ${text(leg.quantity)} ${text(leg.symbol)} @ ${text(leg.entry_price)}`;
+
+// The detail page's Position fact from the full holdings snapshot. The legacy
+// ``position`` field (latest open trade only) is used only when no snapshot exists.
+export function positionText(detail, empty) {
+  const holdings = detail?.holdings;
+  const legs = holdings?.positions;
+  if (Array.isArray(legs)) {
+    if (!legs.length) return empty;
+    return legs.length === 1 ? legText(legs[0]) : `${legs.length} open legs`;
+  }
+  if (holdings?.open_legs > 1) return `${holdings.open_legs} open legs`;
+  return detail?.position ? legText(detail.position) : empty;
+}
+
+// Whether today's P&L still excludes contracts awaiting their expiration outcome.
+export function settlementPending(fromLedger, detail, todaySession) {
+  if (typeof fromLedger === "boolean") return fromLedger;
+  if (typeof detail?.holdings?.pending_settlement === "boolean") return detail.holdings.pending_settlement;
+  return todaySession?.status === "expiry_pending";
+}
+
+// Read-only sizing equity for equity-sized strategies, or null when the strategy
+// runs on an editable allocation. ``fallback`` is the older sessions-view equity.
+export function sizingEquity(detail, fallback = null) {
+  const sizing = detail?.sizing;
+  if (!sizing) return fallback;
+  if (sizing.editable || sizing.method !== "strategy_equity") return null;
+  return {
+    equity: sizing.amount,
+    starting: sizing.starting_equity,
+    perFly: sizing.rule?.capital_per_unit,
+    units: sizing.units,
+  };
+}

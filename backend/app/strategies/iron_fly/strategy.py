@@ -31,6 +31,7 @@ class SpyIronFlyStrategy(BaseStrategy):
     selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
     backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
                      "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")
+    managed_exit = True
 
     def __init__(self, params: IronFlyParams | None = None) -> None:
         self._params = params
@@ -68,6 +69,50 @@ class SpyIronFlyStrategy(BaseStrategy):
         if sess and sess.get("realized_pnl") is not None:
             return round(sess["realized_pnl"], 2)
         return None
+
+    async def session_today(self, today) -> dict | None:
+        from app.strategies.iron_fly import store
+        sess = await store.get_session(self.key, today)
+        return ({"status": sess["status"], "reason": sess.get("reason"),
+                 "realized_pnl": sess.get("realized_pnl")} if sess else None)
+
+    def schedule(self, day) -> list[dict]:
+        from datetime import datetime, timedelta
+
+        from app.services.market import regular_session_close
+        from app.services.strategy_summary import ET
+        p = self.params
+        close = regular_session_close(day)
+        if close is None:
+            return []
+        entry = datetime.combine(day, p.entry_time, ET)
+        events = [{"kind": "entry", "label": "Sell the at-the-money iron fly", "at": entry.isoformat(),
+                   "skipped": (close - entry).total_seconds() / 60 < p.min_minutes_to_close}]
+        if p.close_before_settlement:
+            flatten = close - timedelta(minutes=p.flatten_minutes_before_close)
+            events.append({"kind": "exit", "label": "Flatten before settlement", "at": flatten.isoformat()})
+        else:
+            events.append({"kind": "exit", "label": "Hold to expiration", "at": close.isoformat()})
+        return events
+
+    async def has_unfinished_session(self) -> bool:
+        from app.strategies.iron_fly import store
+        return await store.has_unfinished(self.key)
+
+    async def sizing(self, state) -> dict | None:
+        """Read-only sizing equity: the runner's own equity (starting equity plus settled
+        session P&L) and the flies it buys before the max-loss check."""
+        from app.strategies.iron_fly import logic as L
+        p = self.params
+        equity = await self._equity()
+        return {"method": "strategy_equity", "editable": False, "amount": round(equity, 2),
+                "budget": None, "applies_to_allocated_capital": False,
+                "source": "starting_equity + settled session P&L",
+                "starting_equity": p.starting_equity,
+                "realized_pnl": round(equity - p.starting_equity, 2),
+                "units": L.flies_by_equity(equity, p.capital_per_fly), "unit_label": "fly",
+                "rule": {"capital_per_unit": p.capital_per_fly,
+                         "checks": "before the max-loss and buying-power checks"}}
 
     def activation_block_reason(self) -> str | None:
         p = self.params
