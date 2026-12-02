@@ -93,7 +93,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
           if (!alive) return;
           setSessions(d?.sessions || []);
           setEquity(Number.isFinite(d?.equity) ? { equity: d.equity, starting: d.starting_equity, perFly: d.capital_per_fly } : null);
-          setFixedSize(d?.sizing?.capital_per_spread > 0 ? d.sizing : null);
+          setFixedSize(d?.sizing?.max_contracts > 0 ? { max_contracts: d.sizing.max_contracts } : null);
         })
         .catch(() => alive && setSessions([]));
     }
@@ -314,19 +314,12 @@ function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy,
       {fixedSize ? (
         <>
           <div className="sd-size-figure">
-            <span>Capital per trade</span>
-            <b>{usd(fixedSize.capital_per_spread)}</b>
-            <p>
-              {fixedSize.max_contracts} spread{fixedSize.max_contracts === 1 ? "" : "s"} per trade · contract cap{" "}
-              {fixedSize.max_contracts}
-            </p>
+            <span>Size per trade</span>
+            <b>
+              {fixedSize.max_contracts} spread{fixedSize.max_contracts === 1 ? "" : "s"}
+            </b>
+            <p>Fixed size. It doesn&apos;t depend on any capital allocation.</p>
           </div>
-          {current < fixedSize.first_spread_capital && (
-            <p className="sd-size-rule warn">
-              The allocation on file is {usd(current)}, below the {usd(fixedSize.first_spread_capital)} minimum, so entries are
-              skipped.
-            </p>
-          )}
         </>
       ) : equity ? (
         <>

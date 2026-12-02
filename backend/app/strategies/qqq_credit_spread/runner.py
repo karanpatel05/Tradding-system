@@ -47,12 +47,11 @@ class RealClock:
 
 class QqqSpreadRunner:
     def __init__(self, key: str, params: QqqSpreadParams, feed, broker, clock, *,
-                 store, capital_fn, alert_fn, log_fn,
+                 store, alert_fn, log_fn,
                  entry_guard_fn=None) -> None:
         self.key, self.p = key, params
         self.entry_guard_fn = entry_guard_fn      # extra NEW-entry checks (daemon copy...)
         self.feed, self.broker, self.clock, self.store = feed, broker, clock, store
-        self.capital_fn = capital_fn
         self.alert_fn, self.log_fn = alert_fn, log_fn
 
     # ------------------------------------------------------------------ helpers
@@ -179,15 +178,13 @@ class QqqSpreadRunner:
         if (why := self.entry_block()) is not None:
             await self._finish(sess, "skipped", why)
             return
-        capital = float(await self.capital_fn() or 0.0)
-        ladder, qty = L.spread_quantity(capital, self.p.capital_per_spread,
-                                        self.p.first_spread_capital, self.p.max_contracts)
+        # Fixed size: every trade is max_contracts spreads. It never reads a capital
+        # allocation, so no stored figure can shrink or skip an entry.
+        qty = int(self.p.max_contracts)
         data = sess["data"]
-        data.update(capital=capital, ladder_quantity=ladder, max_contracts=self.p.max_contracts)
+        data.update(max_contracts=self.p.max_contracts)
         if qty < 1:
-            await self._finish(sess, "skipped", "no capital allocated" if capital <= 0 else
-                               f"allocation ${capital:,.0f} is below the "
-                               f"${self.p.first_spread_capital:,.0f} first-spread minimum")
+            await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
             return
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)

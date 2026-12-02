@@ -135,8 +135,8 @@ def test_trades_route_serves_spy_legs_and_qqq_strikes(tmp_path, monkeypatch, spy
 
 
 def test_qqq_sessions_view_reports_its_fixed_sizing(monkeypatch):
-    """The Strategies page shows QQQ's per-spread capital and contract cap instead
-    of an allocation input, because max_contracts pins every trade to one spread."""
+    """The Strategies page shows QQQ's fixed size (spreads per trade) instead of an
+    allocation input: max_contracts sizes every trade and no allocation is read."""
     import asyncio
 
     from app.strategies.qqq_credit_spread import store
@@ -147,8 +147,7 @@ def test_qqq_sessions_view_reports_its_fixed_sizing(monkeypatch):
         return []
 
     monkeypatch.setattr(store, "recent_sessions", no_sessions)
-    strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(max_contracts=1, capital_per_spread=1000.0,
-                                                           first_spread_capital=500.0))
+    strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(max_contracts=1))
     monkeypatch.setattr(strat, "daemon_status", lambda: {"running": False})
     view = asyncio.run(strat.status_view())
-    assert view["sizing"] == {"capital_per_spread": 1000.0, "first_spread_capital": 500.0, "max_contracts": 1}
+    assert view["sizing"] == {"max_contracts": 1}

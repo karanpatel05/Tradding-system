@@ -72,22 +72,6 @@ def occ_symbol(day: date, right: str, strike: float, symbol: str = TICKER) -> st
     return f"{symbol}{day:%y%m%d}{right}{int(round(strike * 1000)):08d}"
 
 
-def ladder_quantity(equity: float, per_spread: float = 1000., first_spread: float = 500.) -> int:
-    """Spreads affordable at this equity: one per ``per_spread``, the first at
-    ``first_spread`` (verbatim from the backtester)."""
-    if equity < first_spread:
-        return 0
-    return max(1, int(math.floor(equity / per_spread)))
-
-
-def spread_quantity(capital: float, per_spread: float, first_spread: float,
-                    max_contracts: int) -> tuple[int, int]:
-    """(ladder, quantity) the runner sizes from this allocation: the capital ladder,
-    then capped at ``max_contracts``."""
-    ladder = ladder_quantity(capital, per_spread, first_spread)
-    return ladder, min(ladder, int(max_contracts))
-
-
 # --------------------------------------------------------------------------- signal
 @dataclass
 class Signal:

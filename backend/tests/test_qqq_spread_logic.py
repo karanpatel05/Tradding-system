@@ -2,7 +2,7 @@
 
 ``fixtures/qqq_spread_golden.json`` was produced by running the runner's OWN functions
 (live_strategy.first_hour_signal / closing_limit_debit / spread_limit_credit,
-qqq_options_backtest.ladder_quantity and iter_sessions) on synthetic sessions, under
+qqq_options_backtest.iter_sessions) on synthetic sessions, under
 its own venv. (The in-app strategy has no model exit, so no model parity is checked.)"""
 import json
 import math
@@ -56,11 +56,6 @@ def test_spread_limit_credit_matches_runner(row):
     exp = row["credit"]
     assert got[1] == exp[1]
     assert (got[0] is None and exp[0] is None) or math.isclose(got[0], exp[0])
-
-
-@pytest.mark.parametrize("row", GOLD["ladder"])
-def test_ladder_matches_backtester(row):
-    assert L.ladder_quantity(row["equity"], 1000., 500.) == row["q"]
 
 
 def test_weekend_and_holiday_have_no_session():

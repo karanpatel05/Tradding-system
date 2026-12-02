@@ -138,8 +138,8 @@ class FakeBroker:
                 if o["status"] == "new" and {o["s"], o["l"]} & symbols]
 
 
-def make(clock, feed, broker, capital=1500.0):
-    params = QqqSpreadParams()
+def make(clock, feed, broker, max_contracts=1):
+    params = QqqSpreadParams(max_contracts=max_contracts)
     journal: list[str] = []
     alerts: list[str] = []
 
@@ -149,10 +149,7 @@ def make(clock, feed, broker, capital=1500.0):
     async def alert_fn(kind, msg, data):
         alerts.append(msg)
 
-    async def capital_fn():
-        return capital
-
-    r = QqqSpreadRunner(KEY, params, feed, broker, clock, store=store, capital_fn=capital_fn,
+    r = QqqSpreadRunner(KEY, params, feed, broker, clock, store=store,
                         alert_fn=alert_fn, log_fn=log_fn)
     r.journal, r.alerts = journal, alerts
     return r
@@ -272,15 +269,34 @@ async def test_routing_off_skips_without_orders():
 
 
 @pytest.mark.asyncio
-async def test_no_allocation_skips():
+@pytest.mark.parametrize("max_contracts", [1, 2])
+async def test_size_is_max_contracts(max_contracts):
+    """Every entry is max_contracts spreads: no capital allocation is read at all."""
+    import inspect
+    assert "capital_fn" not in inspect.signature(QqqSpreadRunner).parameters
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
     broker = FakeBroker(feed)
-    r = make(clock, feed, broker, capital=0.0)
+    r = make(clock, feed, broker, max_contracts=max_contracts)
     await r.startup()
     await r.step()
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "skipped" and "no capital" in sess["reason"]
+    assert sess["status"] == "open", sess
+    assert [o["qty"] for o in broker.submits if o["opening"]] == [max_contracts]
+    assert sess["data"]["open_qty"] == max_contracts
+    assert [t.quantity for t in await trades()] == [max_contracts, max_contracts]
+
+
+@pytest.mark.asyncio
+async def test_max_contracts_zero_skips_without_orders():
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, max_contracts=0)
+    await r.startup()
+    await r.step()
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "max_contracts is 0" in sess["reason"]
     assert broker.submits == []
 
 

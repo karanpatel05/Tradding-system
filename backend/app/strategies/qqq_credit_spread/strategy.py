@@ -43,8 +43,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "10 minutes after 10:30. Minimum credit 0.02.",
         "An action fires only within 10 minutes of its scheduled time; a late start "
         "records it as missed.",
-        "Size: one spread per $1,000 allocated (the first at $500), capped at "
-        "max_contracts (1 while testing).",
+        "Size: fixed at max_contracts spreads per trade (1 while testing), independent of "
+        "any capital allocation.",
         "Hold to the 15:50 close: no stop, no profit target, no model exit.",
     ]
     entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
@@ -120,19 +120,12 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         p = self.params
         return QqqSpreadRunner(
             self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
-            store=store, capital_fn=self._capital, alert_fn=send_alert, log_fn=log_event,
+            store=store, alert_fn=send_alert, log_fn=log_event,
             entry_guard_fn=self._entry_guard)
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""
         await self.build_runner().run_forever()
-
-    async def _capital(self) -> float:
-        from app.db.base import session_scope
-        from app.db.models import StrategyState
-        async with session_scope() as s:
-            st = await s.get(StrategyState, self.key)
-            return float(st.capital_allocation or 0.0) if st else 0.0
 
     # --- Strategies screen ----------------------------------------------------
     async def research_record(self) -> dict | None:
@@ -168,22 +161,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
 
     async def sizing(self, state) -> dict | None:
-        """Fixed size, not editable here: ``max_contracts`` pins every trade (one spread
-        while testing). The runner still reads the stored ``capital_allocation`` and skips
-        entries below the first-spread minimum, so that figure and ``minimum_met`` are
-        reported as-is, laddered exactly as the runner does at entry."""
-        from app.strategies.qqq_credit_spread import logic as L
+        """Fixed size, not editable here: every trade is ``max_contracts`` spreads (one
+        while testing). The runner never reads a capital allocation, so none is reported
+        and QQQ stays out of the "Allocated capital" total."""
         p = self.params
-        amount = await self._capital()
-        ladder, quantity = L.spread_quantity(amount, p.capital_per_spread,
-                                             p.first_spread_capital, p.max_contracts)
-        return {"method": "fixed_size", "editable": False, "amount": amount, "budget": amount,
-                "applies_to_allocated_capital": True, "source": "max_contracts",
-                "allocation_on_file": amount, "minimum_met": amount >= p.first_spread_capital,
-                "units": quantity, "unit_label": "spread",
-                "rule": {"capital_per_unit": p.capital_per_spread,
-                         "first_unit_capital": p.first_spread_capital,
-                         "max_units": p.max_contracts, "uncapped_units": ladder}}
+        return {"method": "fixed_size", "editable": False, "amount": None, "budget": None,
+                "applies_to_allocated_capital": False, "source": "max_contracts",
+                "units": p.max_contracts, "unit_label": "spread",
+                "rule": {"max_units": p.max_contracts}}
 
     async def status_view(self) -> dict:
         from app.strategies.qqq_credit_spread import store
@@ -205,10 +190,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
-                # Fixed sizing while max_contracts pins the ladder (1 while testing).
-                "sizing": {"capital_per_spread": p.capital_per_spread,
-                           "first_spread_capital": p.first_spread_capital,
-                           "max_contracts": p.max_contracts},
+                # Fixed size: max_contracts spreads per trade, no allocation read.
+                "sizing": {"max_contracts": p.max_contracts},
                 "sessions": sessions}
 
     # --- the external daemon (read-only) --------------------------------------

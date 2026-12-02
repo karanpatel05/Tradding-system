@@ -15,9 +15,8 @@ import {
 
 const qqq = {
   key: "qqq_credit_spread", ready: true, archived: false, running: true, capital_allocation: 1000,
-  sizing: { method: "fixed_size", editable: false, amount: 1000, budget: 1000, applies_to_allocated_capital: true,
-    allocation_on_file: 1000, minimum_met: true, units: 1,
-    rule: { capital_per_unit: 1000, first_unit_capital: 500, max_units: 1 } },
+  sizing: { method: "fixed_size", editable: false, amount: null, budget: null, applies_to_allocated_capital: false,
+    units: 1, unit_label: "spread", rule: { max_units: 1 } },
   controls: { state: "running", label: "Running", running: true, can_start: false, can_pause: true, blocked_reason: null },
 };
 const spy = {
@@ -28,10 +27,18 @@ const spy = {
     blocked_reason: "Finishing the existing SPY session" },
 };
 
+const budgeted = {
+  key: "budgeted", ready: true, archived: false, running: true, capital_allocation: 2500,
+  sizing: { method: "allocation", editable: true, amount: 2500, budget: 2500, applies_to_allocated_capital: true },
+};
+
 test("allocated capital adds only dollar budgets of running strategies", () => {
-  assert.equal(allocatedCapital([qqq, spy]), 1000);
+  // QQQ is a fixed size and SPY sizes from its own equity: neither is a dollar budget.
+  assert.equal(allocatedCapital([qqq, spy]), 0);
+  assert.equal(allocatedCapital([qqq, spy, budgeted]), 2500);
   assert.equal(allocationBudget(spy), null);
-  assert.equal(allocationBudget(qqq), 1000);
+  assert.equal(allocationBudget(qqq), null);
+  assert.equal(allocationBudget(budgeted), 2500);
   // A response without the sizing block keeps the old sum.
   assert.equal(allocatedCapital([{ ready: true, archived: false, running: true, capital_allocation: 700 }]), 700);
 });
@@ -74,8 +81,8 @@ test("scheduled events become New York minutes, skipping a skipped entry", () =>
 });
 
 test("fixed size comes only from fixed-size sizing", () => {
-  assert.deepEqual(fixedSizing({ sizing: qqq.sizing }), { capital_per_spread: 1000, first_spread_capital: 500, max_contracts: 1 });
-  assert.equal(fixedSizing({ sizing: spy.sizing }, { capital_per_spread: 1 }), null);
-  assert.deepEqual(fixedSizing({}, { capital_per_spread: 1 }), { capital_per_spread: 1 });
+  assert.deepEqual(fixedSizing({ sizing: qqq.sizing }), { max_contracts: 1 });
+  assert.equal(fixedSizing({ sizing: spy.sizing }, { max_contracts: 1 }), null);
+  assert.deepEqual(fixedSizing({}, { max_contracts: 1 }), { max_contracts: 1 });
   assert.equal(sizingEquity({ sizing: qqq.sizing }), null);
 });
