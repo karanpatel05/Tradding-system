@@ -168,15 +168,18 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
 
     async def sizing(self, state) -> dict | None:
-        """Editable dollar budget (``capital_allocation``), read and laddered exactly as
-        the runner does at entry."""
+        """Fixed size, not editable here: ``max_contracts`` pins every trade (one spread
+        while testing). The runner still reads the stored ``capital_allocation`` and skips
+        entries below the first-spread minimum, so that figure and ``minimum_met`` are
+        reported as-is, laddered exactly as the runner does at entry."""
         from app.strategies.qqq_credit_spread import logic as L
         p = self.params
         amount = await self._capital()
         ladder, quantity = L.spread_quantity(amount, p.capital_per_spread,
                                              p.first_spread_capital, p.max_contracts)
-        return {"method": "allocation", "editable": True, "amount": amount, "budget": amount,
-                "applies_to_allocated_capital": True, "source": "capital_allocation",
+        return {"method": "fixed_size", "editable": False, "amount": amount, "budget": amount,
+                "applies_to_allocated_capital": True, "source": "max_contracts",
+                "allocation_on_file": amount, "minimum_met": amount >= p.first_spread_capital,
                 "units": quantity, "unit_label": "spread",
                 "rule": {"capital_per_unit": p.capital_per_spread,
                          "first_unit_capital": p.first_spread_capital,

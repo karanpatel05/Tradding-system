@@ -89,6 +89,20 @@ export function settlementPending(fromLedger, detail, todaySession) {
   return todaySession?.status === "expiry_pending";
 }
 
+// Fixed per-trade size for fixed-size strategies (QQQ), in the shape the sizing card
+// reads, or null when the strategy sizes another way. ``fallback`` is the older
+// sessions-view sizing.
+export function fixedSizing(detail, fallback = null) {
+  const sizing = detail?.sizing;
+  if (!sizing) return fallback;
+  if (sizing.method !== "fixed_size") return null;
+  return {
+    capital_per_spread: sizing.rule?.capital_per_unit,
+    first_spread_capital: sizing.rule?.first_unit_capital,
+    max_contracts: sizing.rule?.max_units,
+  };
+}
+
 // Read-only sizing equity for equity-sized strategies, or null when the strategy
 // runs on an editable allocation. ``fallback`` is the older sessions-view equity.
 export function sizingEquity(detail, fallback = null) {

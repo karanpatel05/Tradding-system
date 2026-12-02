@@ -17,7 +17,7 @@ import {
   scheduleOf,
   ChevronLeft,
 } from "./strategyUi.jsx";
-import { positionText, settlementPending, sizingEquity } from "./strategyData.js";
+import { fixedSizing, positionText, settlementPending, sizingEquity } from "./strategyData.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -285,7 +285,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 detail={detail}
                 summary={summary}
                 equity={sizingEquity(detail, equity)}
-                fixedSize={fixedSize}
+                fixedSize={fixedSizing(detail, fixedSize)}
                 alloc={alloc}
                 setAlloc={setAlloc}
                 busy={busy}

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   allocatedCapital,
   allocationBudget,
+  fixedSizing,
   canToggle,
   positionText,
   scheduledMinutes,
@@ -14,7 +15,9 @@ import {
 
 const qqq = {
   key: "qqq_credit_spread", ready: true, archived: false, running: true, capital_allocation: 1000,
-  sizing: { method: "allocation", editable: true, amount: 1000, budget: 1000, applies_to_allocated_capital: true },
+  sizing: { method: "fixed_size", editable: false, amount: 1000, budget: 1000, applies_to_allocated_capital: true,
+    allocation_on_file: 1000, minimum_met: true, units: 1,
+    rule: { capital_per_unit: 1000, first_unit_capital: 500, max_units: 1 } },
   controls: { state: "running", label: "Running", running: true, can_start: false, can_pause: true, blocked_reason: null },
 };
 const spy = {
@@ -68,4 +71,11 @@ test("scheduled events become New York minutes, skipping a skipped entry", () =>
   assert.deepEqual(scheduledMinutes(day), { entry: 585, exit: 960 });
   assert.deepEqual(scheduledMinutes([{ ...day[0], skipped: true }, day[1]]), { entry: null, exit: 960 });
   assert.equal(scheduledMinutes([]), null);
+});
+
+test("fixed size comes only from fixed-size sizing", () => {
+  assert.deepEqual(fixedSizing({ sizing: qqq.sizing }), { capital_per_spread: 1000, first_spread_capital: 500, max_contracts: 1 });
+  assert.equal(fixedSizing({ sizing: spy.sizing }, { capital_per_spread: 1 }), null);
+  assert.deepEqual(fixedSizing({}, { capital_per_spread: 1 }), { capital_per_spread: 1 });
+  assert.equal(sizingEquity({ sizing: qqq.sizing }), null);
 });
