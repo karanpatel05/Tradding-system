@@ -226,7 +226,8 @@ async def test_pin_case_keeps_delivered_shares_in_the_ledger_and_alerts_once(bro
     net, issues, discrepancies = await _clean_recovery(AFTER_DEC2)
     assert issues == [] and discrepancies == []
     assert [m for _, m in broker["alerts"]] == [
-        "Delivered -100 QQQ shares from the 2026-12-02 spread; close them by hand"]
+        "Delivered -100 QQQ shares from the 2026-12-02 spread; close them with the kill switch "
+        "or a tagged app order; an untagged close in the Alpaca UI leaves the app ledger out of step"]
     assert broker["writes"] == []                                # never auto-sold
 
 
@@ -287,6 +288,27 @@ async def test_reconciling_twice_books_once(broker, monkeypatch):
     assert (await store.get_session(KEY, DEC1))["realized_pnl"] == first["realized_pnl"] == 25.0
     assert [(t.status, t.pnl) for t in await _trades()] == [("closed", 45.0), ("closed", -20.0)]
     assert broker["alerts"] == []
+
+
+@pytest.mark.asyncio
+async def test_record_expiry_compare_and_set_ignores_a_stale_copy(broker, monkeypatch):
+    _pin_ledger_clock(monkeypatch, AFTER_DEC1)
+    stale = await dec1(broker)
+    broker["activities"] += [_nta("OPEXP", P661, 1, "exp-short", DEC1),
+                             _nta("OPEXP", P660, -1, "exp-long", DEC1)]
+    await expiry.reconcile_qqq_expiry(stale, now=AFTER_DEC1)
+    booked = await store.get_session(KEY, DEC1)
+    trades_before = [(t.status, t.exit_price, t.pnl, t.exit_time) for t in await _trades()]
+    other = deepcopy(stale)
+    other.update(status="settled", realized_pnl=999.0, reason="stale")
+    other["data"]["expiry"] = {"status": "confirmed", "shares": 0, "legs": {}}
+    short_id = stale["data"]["trade_ids"]["sell"]
+    row, did_book = await store.record_expiry(
+        other, "error", [(short_id, 5.0, -455.0)], datetime(2026, 12, 1, 21, tzinfo=timezone.utc))
+    assert did_book is False
+    assert row == booked == await store.get_session(KEY, DEC1)
+    assert [(t.status, t.exit_price, t.pnl, t.exit_time) for t in await _trades()] == trades_before
+    assert len(await _trades()) == 2
 
 
 @pytest.mark.asyncio

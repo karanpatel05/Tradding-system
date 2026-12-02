@@ -69,7 +69,7 @@ async def run_recovery() -> bool:
             return False
         break
     else:
-        reason = "SPY settlement changed throughout the recovery comparison"
+        reason = "Expiry settlement changed throughout the recovery comparison"
         await _report_discrepancies(reason, [reason])
         return False
     _schedule_backfill()

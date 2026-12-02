@@ -39,6 +39,9 @@ HOLDING = ("entering", "open", "closing")
 # The runner books no fees on QQQ closes and keeps no fee model; expiry matches it.
 FEES = 0.0
 INTERVAL = 300.0
+# The ledger counts delivered shares from the evidence, so only a tagged close nets them out.
+CLOSE_SHARES = ("close them with the kill switch or a tagged app order; an untagged close "
+                "in the Alpaca UI leaves the app ledger out of step")
 
 _alerted: set[tuple[int, str]] = set()
 
@@ -91,6 +94,13 @@ async def _evidence_session(sess: dict, close: datetime) -> tuple[dict, list[dic
          *(oid for c in data.get("closes") or [] for oid in c.get("order_ids") or [])]))
     if not order_ids:
         raise Ambiguous("The session has no recorded order ids")
+    # Weaker than SPY's fill cross-check: the SPY runner durably records each fill, but a
+    # QQQ session records only order ids, so the "recorded" fills are rebuilt here from
+    # the same broker orders the evidence reader re-reads. What still holds: every order
+    # must carry the tsys-qqq_credit_spread- owner tag; FILL activities on the legs must
+    # match these orders' fills exactly (complete, no excess); any external or
+    # broker-initiated fill on a leg is ambiguous; and the orders' net fills must equal
+    # the open leg-record quantities.
     orders = await asyncio.gather(*(ac.request("GET", f"/v2/orders/{quote(i, safe='')}",
                                                params={"nested": "true"}) for i in order_ids))
     symbols = {leg["symbol"] for leg in legs}
@@ -216,8 +226,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     day = sess["session_date"].isoformat()
     if shares:
         result.update(status="shares_open", realized_pnl=None,
-                      reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; "
-                             "close them by hand")
+                      reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
     else:
         realized = round((sess.get("realized_pnl") or 0.0) + gross - FEES, 2)
         delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
@@ -233,7 +242,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
         if shares:
-            msg = f"Delivered {shares:+d} QQQ shares from the {day} spread; close them by hand"
+            msg = f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}"
             await _journal(msg, level="error")
             try:
                 from app.services.alerts import send_alert
