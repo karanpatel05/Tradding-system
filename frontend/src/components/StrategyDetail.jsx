@@ -43,6 +43,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   const [view, setView] = useState(performanceOverview ? "overview" : initialView);
   const [sessions, setSessions] = useState(null);
   const [equity, setEquity] = useState(null); // strategies that size from their own equity (SPY)
+  const [fixedSize, setFixedSize] = useState(null); // strategies pinned to a fixed size (QQQ)
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -91,6 +92,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
           if (!alive) return;
           setSessions(d?.sessions || []);
           setEquity(Number.isFinite(d?.equity) ? { equity: d.equity, starting: d.starting_equity, perFly: d.capital_per_fly } : null);
+          setFixedSize(d?.sizing?.capital_per_spread > 0 ? d.sizing : null);
         })
         .catch(() => alive && setSessions([]));
     }
@@ -283,6 +285,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 detail={detail}
                 summary={summary}
                 equity={equity}
+                fixedSize={fixedSize}
                 alloc={alloc}
                 setAlloc={setAlloc}
                 busy={busy}
@@ -299,7 +302,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
 // How the strategy sizes its positions. Most size from the allocation set here;
 // equity-sized strategies (SPY) size from starting equity plus realized P&L, so
 // they show that equity and offer no allocation to set.
-function SizingCard({ detail, summary, equity, alloc, setAlloc, busy, onSet }) {
+function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy, onSet }) {
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
@@ -307,7 +310,24 @@ function SizingCard({ detail, summary, equity, alloc, setAlloc, busy, onSet }) {
   return (
     <section className="card sd-controls sd-sizing" aria-label="Position sizing">
       <h2>Sizing</h2>
-      {equity ? (
+      {fixedSize ? (
+        <>
+          <div className="sd-size-figure">
+            <span>Capital per trade</span>
+            <b>{usd(fixedSize.capital_per_spread)}</b>
+            <p>
+              {fixedSize.max_contracts} spread{fixedSize.max_contracts === 1 ? "" : "s"} per trade · contract cap{" "}
+              {fixedSize.max_contracts}
+            </p>
+          </div>
+          {current < fixedSize.first_spread_capital && (
+            <p className="sd-size-rule warn">
+              The allocation on file is {usd(current)}, below the {usd(fixedSize.first_spread_capital)} minimum, so entries are
+              skipped.
+            </p>
+          )}
+        </>
+      ) : equity ? (
         <>
           <div className="sd-size-figure">
             <span>Sizing equity</span>
@@ -358,7 +378,7 @@ function SizingCard({ detail, summary, equity, alloc, setAlloc, busy, onSet }) {
       )}
       <dl className="sd-kv">
         <div><dt>Execution</dt><dd>{summary?.execution || "—"}</dd></div>
-        {!equity && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
+        {!equity && !fixedSize && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
         <div>
           <dt>Broker</dt>
           <dd>
@@ -369,6 +389,7 @@ function SizingCard({ detail, summary, equity, alloc, setAlloc, busy, onSet }) {
         </div>
       </dl>
       {equity && <p className="strat-caption">This strategy sizes from its own equity, so there is no allocation to set.</p>}
+      {fixedSize && <p className="strat-caption">This strategy trades a fixed size, so there is no allocation to set.</p>}
       {summary && !isOptions(summary) && (
         <p className="strat-caption">
           Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
