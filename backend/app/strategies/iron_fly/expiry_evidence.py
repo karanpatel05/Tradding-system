@@ -1,7 +1,10 @@
-"""Read-only Alpaca paper evidence for a SPY fly's physical expiration.
+"""Read-only Alpaca paper evidence for the physical expiration of a strategy's ETF options.
 
 Paper activities can arrive the day after balances change. A missing position
 alone does not identify an expiration, an assignment, or a risk liquidation.
+
+The SPY iron fly (``reconcile_spy_expiry``) and the in-app QQQ spread share this code;
+the underlying and the owning strategy's order-tag prefix are explicit parameters.
 """
 from __future__ import annotations
 
@@ -78,7 +81,7 @@ async def _activities(after: datetime, until: datetime) -> list[dict]:
     raise Pending("Incomplete account activity pagination")
 
 
-def _session_legs(session: dict, day: date) -> dict:
+def _session_legs(session: dict, day: date, *, underlying: str = "SPY") -> dict:
     legs = {}
     roles = set()
     for leg in session["legs"]:
@@ -87,17 +90,18 @@ def _session_legs(session: dict, day: date) -> dict:
             continue
         symbol = ac.occ_unpadded(leg.get("occ") or "")
         contract = parse_occ(symbol)
-        if (not contract or contract[:2] != ("SPY", day) or contract[2] != leg["right"]
+        if (not contract or contract[:2] != (underlying, day) or contract[2] != leg["right"]
                 or Decimal(str(contract[3])) != _number(leg["strike"], "strike")
                 or leg["action"] not in ("BUY", "SELL") or qty < 0 or symbol in legs
                 or leg["role"] in roles):
-            raise Ambiguous("Invalid or duplicate SPY session leg")
+            raise Ambiguous(f"Invalid or duplicate {underlying} session leg")
         legs[symbol] = leg, qty
         roles.add(leg["role"])
     return legs
 
 
-async def _check_fills(session: dict, legs: dict, activities: list[dict]) -> bool:
+async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
+                       owner: str = "spy_iron_fly") -> bool:
     # Multileg FILLs can name the child order rather than its tagged parent.
     # Tie both to the very order IDs durably recorded for this strategy.
     by_feed_symbol = {leg["symbol"]: sym for sym, (leg, _) in legs.items()}
@@ -131,7 +135,7 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict]) -> boo
                                               params={"nested": "true"}) for i in ids))
     for order_id, order in zip(ids, orders):
         if (not isinstance(order, dict) or order.get("id") != order_id
-                or not (order.get("client_order_id") or "").startswith(ac.tag("spy_iron_fly-"))):
+                or not (order.get("client_order_id") or "").startswith(ac.tag(f"{owner}-"))):
             raise Ambiguous(f"Cannot establish strategy ownership of order {order_id}")
         for part in order.get("legs") or [order]:
             sym = ac.occ_unpadded(part.get("symbol") or "")
@@ -176,7 +180,8 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict]) -> boo
     return seen == expected
 
 
-def _stock_delivery(option: dict, rows: list[dict], used: set) -> tuple[dict, int, Decimal]:
+def _stock_delivery(option: dict, rows: list[dict], used: set, *,
+                    underlying: str = "SPY") -> tuple[dict, int, Decimal]:
     # Alpaca can assign separate IDs to the option NTA and its stock trade.
     # Only match a unique same-day, same-strike, same-direction, same-size
     # delivery, including among other positions in this shared paper account.
@@ -185,7 +190,7 @@ def _stock_delivery(option: dict, rows: list[dict], used: set) -> tuple[dict, in
     shares = _count(option["qty"]) * (100 if right == "P" else -100)
     cash = -shares * Decimal(str(strike))
     group = option.get("group_id") or None
-    trades = [r for r in rows if r["activity_type"] == "OPTRD" and r.get("symbol") == "SPY"
+    trades = [r for r in rows if r["activity_type"] == "OPTRD" and r.get("symbol") == underlying
               and r.get("status") in _POSTED and _business_date(r) == _business_date(option)]
     stock = []
     for trade in trades:
@@ -200,7 +205,7 @@ def _stock_delivery(option: dict, rows: list[dict], used: set) -> tuple[dict, in
                 and (price is None or _number(price, "stock price") == Decimal(str(strike)))):
             stock.append(trade)
         elif same_id:
-            raise Ambiguous(f"Linked SPY delivery cash or shares disagree with {symbol}")
+            raise Ambiguous(f"Linked {underlying} delivery cash or shares disagree with {symbol}")
     linked = [r for r in stock if r["id"] == option["id"]]
     if linked:
         stock = linked
@@ -211,19 +216,20 @@ def _stock_delivery(option: dict, rows: list[dict], used: set) -> tuple[dict, in
                     or group and other.get("group_id") != group):
                 continue
             contract = parse_occ(other.get("symbol") or "")
-            if contract and contract[0] == "SPY" and contract[3] == strike:
+            if contract and contract[0] == underlying and contract[3] == strike:
                 other_shares = _count(other["qty"]) * (100 if contract[2] == "P" else -100)
                 if other_shares == shares:
-                    raise Ambiguous(f"Multiple option events could own the SPY delivery for {symbol}")
+                    raise Ambiguous(f"Multiple option events could own the {underlying} delivery for {symbol}")
     if not stock:
-        raise Pending(f"Waiting for matching SPY stock delivery for {symbol}")
+        raise Pending(f"Waiting for matching {underlying} stock delivery for {symbol}")
     if len(stock) != 1 or stock[0]["id"] in used:
-        raise Ambiguous(f"SPY stock delivery for {symbol} is not unique")
+        raise Ambiguous(f"{underlying} stock delivery for {symbol} is not unique")
     used.add(stock[0]["id"])
     return stock[0], shares, cash
 
 
-def _match_lifecycle(legs: dict, rows: list[dict], positions: list, day: date) -> dict:
+def _match_lifecycle(legs: dict, rows: list[dict], positions: list, day: date, *,
+                     underlying: str = "SPY") -> dict:
     # Collect publication gaps while validating every available record. A conflict
     # anywhere in the session must reach the operator even if another leg is delayed.
     gaps = []
@@ -262,7 +268,7 @@ def _match_lifecycle(legs: dict, rows: list[dict], positions: list, day: date) -
             quantity += abs(n)
             if kind in _DELIVERY:
                 try:
-                    stock, delta, amount = _stock_delivery(row, rows, used_stock)
+                    stock, delta, amount = _stock_delivery(row, rows, used_stock, underlying=underlying)
                 except Pending as exc:
                     gaps.append(str(exc))
                     continue
@@ -293,10 +299,23 @@ async def reconcile_spy_expiry(session: dict, *, now: datetime | None = None) ->
     A confirmed result can still carry SPY shares. It is not an equity exit or
     evidence of liquidation of those shares. Unconfirmed results book nothing.
     """
+    return await reconcile_expiry(session, underlying="SPY", owner="spy_iron_fly", now=now)
+
+
+async def reconcile_expiry(session: dict, *, underlying: str, owner: str,
+                           now: datetime | None = None) -> dict:
+    """``reconcile_spy_expiry`` for any physically settled underlying.
+
+    ``session`` carries ``ticker`` (== ``underlying``), ``mode``, ``session_date``,
+    ``close_time``, the remaining ``legs`` and the order ``fills`` that opened and
+    reduced them; every fill's order must carry the ``tsys-{owner}-`` tag. Only GET
+    requests are made. Returns status confirmed, pending or ambiguous; only a
+    confirmed result may change state.
+    """
     try:
-        if (session.get("ticker") != "SPY" or session.get("mode") != "alpaca_paper"
+        if (session.get("ticker") != underlying or session.get("mode") != "alpaca_paper"
                 or not ac.is_paper_url(ac.base_url())):
-            raise Ambiguous("SPY expiry reconciliation requires the Alpaca paper account")
+            raise Ambiguous(f"{underlying} expiry reconciliation requires the Alpaca paper account")
         day = date.fromisoformat(str(session["session_date"]))
         until = now or datetime.now(timezone.utc)
         close = session.get("close_time")
@@ -305,8 +324,8 @@ async def reconcile_spy_expiry(session: dict, *, now: datetime | None = None) ->
             if close.tzinfo is None:
                 close = close.replace(tzinfo=timezone.utc)  # SQLite stores UTC
         if until.astimezone(_ET).date() < day or (close and until < close):
-            raise Pending("The SPY session has not reached expiration")
-        legs = _session_legs(session, day)
+            raise Pending(f"The {underlying} session has not reached expiration")
+        legs = _session_legs(session, day, underlying=underlying)
         if not legs:
             raise Ambiguous("No remaining option contracts to reconcile")
         # Include records stamped at UTC midnight of their business date as well
@@ -314,8 +333,8 @@ async def reconcile_spy_expiry(session: dict, *, now: datetime | None = None) ->
         after = datetime.combine(day, time.min, timezone.utc) - timedelta(seconds=1)
         rows, positions = await asyncio.gather(_activities(after, until),
                                                ac.request("GET", "/v2/positions"))
-        fills_complete = await _check_fills(session, legs, rows)
-        result = _match_lifecycle(legs, rows, positions, day)
+        fills_complete = await _check_fills(session, legs, rows, owner=owner)
+        result = _match_lifecycle(legs, rows, positions, day, underlying=underlying)
         if not fills_complete:
             raise Pending("Waiting for the complete broker option fill record")
         return result

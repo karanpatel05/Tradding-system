@@ -50,16 +50,17 @@ async def run_recovery() -> bool:
     # Record only confirmed outcomes before comparing the overnight holdings.
     from app.strategies.iron_fly.spy_settlement import reconcile_pending_spy_expiries
     await reconcile_pending_spy_expiries()
-    from app.strategies.iron_fly.store import spy_settlement_versions
+    from app.strategies.qqq_credit_spread.expiry import reconcile_pending_qqq_expiries
+    await reconcile_pending_qqq_expiries()
     for _ in range(3):
-        before = await spy_settlement_versions()
+        before = await _settlement_versions()
         try:
             snap = await fetch_snapshot()
             issues = reconcile(snap["positions"], await local_open_positions()).discrepancies + snap["issues"]
             reason = "; ".join(issues)
         except BrokerUnavailable as exc:
             issues, reason = [f"broker unavailable: {exc}"], "broker unavailable: Alpaca"
-        if before != await spy_settlement_versions():
+        if before != await _settlement_versions():
             # A lifecycle or share fill committed during the separate broker and local reads.
             # Retry both sides, including account quantities and any prior lookup error.
             continue
@@ -74,6 +75,13 @@ async def run_recovery() -> bool:
     _schedule_backfill()
     await log_event("Recovery clean — READY", category="system")
     return True
+
+
+async def _settlement_versions() -> tuple:
+    """Revisions of every expiry booking that changes the app ledger (SPY and QQQ)."""
+    from app.strategies.iron_fly.store import spy_settlement_versions
+    from app.strategies.qqq_credit_spread.store import expiry_versions
+    return (await spy_settlement_versions(), await expiry_versions("qqq_credit_spread"))
 
 
 async def _report_discrepancies(reason: str, discrepancies: list[str]) -> None:
