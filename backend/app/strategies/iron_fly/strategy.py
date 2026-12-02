@@ -20,7 +20,11 @@ class SpyIronFlyStrategy(BaseStrategy):
         "Once per trading day, select the standard 100-share SPY options expiring that day.",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
         "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
-        "Buy back a short leg when its ask triggers the 1.5× entry-fill stop and passes the quote checks.",
+        "Each short's stop is 1.5× its entry fill. Right after entry, Alpaca holds a buy-to-close "
+        "stop-limit for it: trigger $0.10 below the stop, limit at the stop plus max($0.30, 10%).",
+        "If the stop is skipped (the ask at or over it on a clean, confirmed quote and the Alpaca "
+        "stop unfilled), cancel that stop and buy back with a market order. On a stubby quote, "
+        "pause the Alpaca stop and use the app's capped limit instead.",
         "Hold remaining contracts through the session close. Confirm expiration, exercise and "
         "assignment against Alpaca's records and track resulting SPY shares separately.",
         "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",

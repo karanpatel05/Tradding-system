@@ -60,6 +60,30 @@ class IronFlyParams:
     stop_held_alert_seconds: float = 30.0   # alert once when a stop is held back this long
     stop_held_near_fraction: float = 0.80   # stale-quote alert only if last price >= 80% of stop
     feed_quiet_max_move: float = 0.0025     # underlying move (fraction) since a quote = "not quiet"
+    # Broker-side stops: right after the entry fills, one Alpaca buy_to_close
+    # STOP-LIMIT DAY order per short leg, triggered broker_stop_offset below its stop
+    # level, limit at the stop level + max(stop_close_cap_abs, stop_close_cap_pct x level). The app's own stop stands down while it rests and takes over if it is
+    # rejected/cancelled/expired, or if the app's stop condition has held for
+    # broker_stop_backstop_seconds without the broker stop firing. Off by default here;
+    # the live strategy turns it on from settings (XSP_FLY_BROKER_STOPS).
+    broker_stops: bool = False
+    broker_stop_offset: float = 0.10        # $ below the stop level
+    broker_stop_poll_seconds: float = 5.0   # how often a resting stop is read back
+    # Extra wait beyond the app's own stop confirmation (stop_confirm_seconds) before
+    # the app takes over from a resting broker stop. 0 = the app acts exactly when it
+    # would without broker stops.
+    broker_stop_backstop_seconds: float = 0.0
+    # Stub-offer guard: a stub offer can trigger the stop-limit on a move that never
+    # happened (the limit stops it paying the stub, but the leg would close early).
+    # While the short's quote near the trigger is stubby (wide or one-sided), the broker
+    # stop is paused (cancelled) and the app's guarded stop handles the leg; it is
+    # re-placed once the quote has been healthy this long.
+    broker_stop_resume_seconds: float = 3.0
+    # A confirmed stop (the ask at/over the stop level on a fresh, two-sided, sane quote,
+    # with no broker-stop fill) closes with a MARKET buy_to_close instead of the capped
+    # limit. On a stubby quote it falls back to the capped limit (never pays a stub).
+    # Off by default here; live turns it on from settings (XSP_FLY_STOP_CLOSE_MARKET).
+    stop_close_market: bool = False
 
     def validate(self) -> list[str]:
         errs = []
@@ -80,6 +104,8 @@ class IronFlyParams:
             errs.append("max_daily_loss_per_contract must be > 0")
         if self.stop_trigger not in ("ask", "mark"):
             errs.append("stop_trigger must be 'ask' or 'mark'")
+        if self.broker_stop_offset < 0:
+            errs.append("broker_stop_offset must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):
             errs.append("mode must be 'alpaca_paper' (or 'live', which is refused)")
         return errs
@@ -91,7 +117,10 @@ class IronFlyParams:
         return replace(legacy, ticker="SPY", close_before_settlement=pre_expiry_close,
                        flatten_minutes_before_close=30.0,
                        stop_mult=legacy.stop_mult if pre_expiry_close else 1.5,
-                       stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask")
+                       stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask",
+                       # Archived replays have no broker to hold a resting stop.
+                       broker_stops=legacy.broker_stops and not pre_expiry_close,
+                       stop_close_market=legacy.stop_close_market and not pre_expiry_close)
 
     @classmethod
     def from_settings(cls, s=None) -> "IronFlyParams":
@@ -114,4 +143,7 @@ class IronFlyParams:
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,
             stop_trigger=s.xsp_fly_stop_trigger,
+            broker_stops=s.xsp_fly_broker_stops,
+            broker_stop_offset=s.xsp_fly_broker_stop_offset,
+            stop_close_market=s.xsp_fly_stop_close_market,
         )
