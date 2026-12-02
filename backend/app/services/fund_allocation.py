@@ -66,7 +66,7 @@ async def save_percents(percents: dict[str, float]) -> dict[str, float]:
             raise AllocationError(f"{key}: percentage must be between 0 and 100")
         clean[key] = round(float(value), 2)
     total = round(sum(clean.values()), 2)
-    if abs(total - 100.0) > 0.01:
+    if round(abs(total - 100.0), 2) > 0.01:
         raise AllocationError(f"Percentages must total 100.00 (currently {total:.2f})")
     now = datetime.now(timezone.utc)
     async with session_scope() as db:

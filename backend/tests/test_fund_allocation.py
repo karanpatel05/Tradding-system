@@ -77,3 +77,12 @@ def test_unlisted_saved_row_is_ignored(db):
         await fa.save_percents({SPY: 60, QQQ: 40})
         return await fa.get_percents()
     assert asyncio.run(go()) == ({SPY: 60.0, QQQ: 40.0}, True)
+
+
+@pytest.mark.parametrize("qqq,ok", [(49.99, True), (50.01, True), (49.98, False), (50.02, False)])
+def test_total_tolerance_boundary(db, qqq, ok):
+    if ok:
+        assert asyncio.run(fa.save_percents({SPY: 50, QQQ: qqq})) == {SPY: 50.0, QQQ: qqq}
+    else:
+        with pytest.raises(fa.AllocationError):
+            asyncio.run(fa.save_percents({SPY: 50, QQQ: qqq}))

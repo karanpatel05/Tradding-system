@@ -318,4 +318,4 @@ class FundSnapshot(Base):
     equity: Mapped[float] = mapped_column(Float)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     allocations: Mapped[dict] = mapped_column(JSON, default=dict)
-    source: Mapped[str] = mapped_column(String(16), default="auto")
+    source: Mapped[str] = mapped_column(String(16), default="on_demand")
