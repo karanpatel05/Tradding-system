@@ -10,8 +10,8 @@ The user wants to split the account between strategies by percentage (for exampl
 its fund and sizes its trades from that fund. In the user's words:
 
 - Total account equity = QQQ fund + SPY fund.
-- QQQ position = round(QQQ fund / 1000) spreads.
-- SPY position = round(SPY fund / 5000) flies.
+- QQQ position = floor(QQQ fund / 1000) spreads.
+- SPY position = floor(SPY fund / 5000) flies.
 - The position is decided every morning before taking a position.
 - The Strategies section displays the position size and the QQQ or SPY fund amount.
 
@@ -21,7 +21,8 @@ its fund and sizes its trades from that fund. In the user's words:
 2. Allocations are kept in **their own storage**, with a **new Allocation tab** (not
    `capital_allocation`, not `.env`).
 3. The funds add up to the whole account: **the percentages must total exactly 100%**.
-4. The sizing formulas are as above, with **round**.
+4. The sizing formulas are as above, rounded **down (floor)**: a strategy never sizes
+   past its fund.
 5. **QQQ's 1-contract testing cap is removed.**
 6. **One morning snapshot.** Equity is read once each trading morning, and both
    strategies trade that day's funds and sizes from it (chosen over each strategy
@@ -96,9 +97,9 @@ its fund and sizes its trades from that fund. In the user's words:
   (`source="on_demand"`).
 - **Formulas:**
   - fund = equity × percent / 100.
-  - QQQ position = round_half_up(fund / 1000); SPY position = round_half_up(fund /
-    5000).
-  - Rounding: halves round up (Python `round` is banker's rounding and is not used).
+  - QQQ position = floor(fund / 1000); SPY position = floor(fund / 5000).
+  - Floor is applied to the cent-rounded fund, with a 1e-9 tolerance so $5,000.00
+    gives exactly 1.
   - Store the fund to the cent.
 - **Equity unavailable** (Alpaca read fails or returns no equity): no row is
   written. The scheduled task retries every minute. A strategy that needs sizing
@@ -117,7 +118,7 @@ its fund and sizes its trades from that fund. In the user's words:
   - skip if max loss per fly > `max_daily_loss_per_contract` ($1,000);
   - cap at floor(fund / max loss), so flies are never more than the fund covers;
   - the daily-loss halt at $1,000 × flies.
-- A position of 0 skips the day ("fund too small: $X < $2,500").
+- A position of 0 skips the day ("fund too small: $X < $5,000").
 - **Builder note:** `size_flies` keeps its checks, and its by-equity count is replaced
   by the snapshot position.
 
@@ -125,7 +126,7 @@ its fund and sizes its trades from that fund. In the user's words:
 - Capital becomes the snapshot fund, replacing `capital_allocation` dollars.
 - Quantity becomes the snapshot position, replacing the $500 first-spread ladder.
 - The `max_contracts` cap is removed.
-- A position of 0 skips the day ("fund too small").
+- A position of 0 skips the day ("fund too small: $X < $1,000").
 
 **Both:**
 - Record in the day's session data: `{snapshot_date, equity, percent, fund,
@@ -168,8 +169,8 @@ its fund and sizes its trades from that fund. In the user's words:
 ## Tests
 
 - **Snapshot:**
-  - formulas and half-up rounding (e.g. $4,500 → 5 QQQ, $2,499.99 → 0 SPY,
-    $2,500 → 1);
+  - formulas and floor rounding (e.g. $4,999.99 → 4 QQQ, $4,999.99 → 0 SPY,
+    $5,000 → 1 SPY, $40,000 → 40 QQQ);
   - one row per day under concurrent get-or-create;
   - no row and a skip with an alert when equity fails;
   - holidays take no snapshot;
@@ -202,7 +203,6 @@ its fund and sizes its trades from that fund. In the user's words:
   100% state.
 - The snapshot is taken at 09:30 ET, and strategies get-or-create it, so a late job
   can't block trading.
-- Halves round up, so $4,500 gives 5 QQQ spreads and $2,500 gives 1 SPY fly.
 - SPY keeps its safety checks after the snapshot position: the $1,000 max loss per
   fly, the buying-power cap and the daily-loss halt. They can lower the traded size,
   never raise it.
