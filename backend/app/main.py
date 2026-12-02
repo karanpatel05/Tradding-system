@@ -61,13 +61,17 @@ async def lifespan(app: FastAPI):
     # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
     from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
     qqq_expiry_task = asyncio.create_task(monitor_qqq_expiries(), name="qqq-expiry-reconciliation")
+    from app.services.fund_allocation import run_snapshot_scheduler
+    fund_task = asyncio.create_task(run_snapshot_scheduler(), name="fund-snapshot")
     try:
         yield
     finally:
         archive_task.cancel()
         expiry_task.cancel()
         qqq_expiry_task.cancel()
-        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, return_exceptions=True)
+        fund_task.cancel()
+        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, fund_task,
+                             return_exceptions=True)
         logger.info("Shutting down")
 
 
