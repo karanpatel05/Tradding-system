@@ -569,14 +569,16 @@ async def test_replays_never_place_broker_stops(monkeypatch):
     (422, "rejected"),       # e.g. invalid price increment / order type not allowed
     (403, "rejected"),       # e.g. not permitted for index options
     (400, "rejected"),
-    (503, "unknown"),        # may have landed: the runner halts (fail closed)
+    (503, "unknown"),        # may have landed: looked up by its ref, never a halt
+    (None, "unknown"),       # transport error (no HTTP status)
 ])
 @pytest.mark.asyncio
 async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkeypatch, status, want):
     """Through the real order path (submit_option_order -> _transmit) a 4xx from Alpaca
     on the stop-limit POST is a plain rejection, which the executor reports as
     "rejected" (the runner alerts and its own stop keeps the leg). Only a 5xx / transport
-    error is "unknown" (the order may rest), which halts like SPY."""
+    error is "unknown" (the order may rest): it carries its client ref so the runner can
+    look it up, and never halts."""
     from app.broker.alpaca_client import AlpacaError
     from app.config import get_settings
     from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
@@ -590,6 +592,9 @@ async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkey
     async def request(method, path, **kw):
         if method == "POST":
             posts.append(kw["json"])
+            if status is None:
+                import httpx
+                raise httpx.ConnectError("connection reset")
             raise AlpacaError(status, "invalid stop order for XSP")
         raise AlpacaError(404, "not found")                  # by-ref lookups find nothing
 
@@ -616,6 +621,220 @@ async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkey
            "occ": fly_fakes.occ_for(D, "C", 600, "XSP"), "action": "SELL"}
     res = await ex.place_stop(leg, 10, 3.25, 3.70)
     assert res.status == want, res.detail
+    assert res.ref == ("ref1" if want == "unknown" else "")     # kept to look it up later
     (body,) = posts
     assert (body["type"], body["stop_price"], body["limit_price"]) == ("stop_limit", "3.25", "3.7")
     assert body["symbol"].startswith("XSP") and body["client_order_id"] == "tsys-ref1"
+
+
+# --- an unknown stop placement never halts -----------------------------------------
+def unknown_stops(alp, *, n=1, land=True, lag=0, detail="Alpaca HTTP 503 (Service "
+                  "Unavailable); order state unknown"):
+    """The first ``n`` stop POSTs come back unknown (5xx / transport error). ``land``:
+    the order really reached Alpaca. ``lag``: lookups by its client id that miss first
+    (an int, or "never")."""
+    real_submit, real_find = alp.submit, alp.find_by_ref
+    state = {"left": n, "refs": {}}
+
+    async def submit(body, intent, qty):
+        if body.get("type") in STOP_TYPES and state["left"] > 0:
+            state["left"] -= 1
+            if land:
+                ref = (await real_submit(body, intent, qty))["ref"]
+            else:
+                ref = f"lost{len(state['refs'])}"
+                alp.bodies.append(body)
+            state["refs"][ref] = lag
+            return {"transmitted": False, "unknown_state": True, "ref": ref, "detail": detail}
+        return await real_submit(body, intent, qty)
+
+    async def find(ref):
+        left = state["refs"].get(ref, 0)
+        if left == "never":
+            return "missing", None
+        if left > 0:
+            state["refs"][ref] = left - 1
+            return "missing", None
+        return await real_find(ref)
+    alp.submit, alp.find_by_ref = submit, find
+    return state
+
+
+async def _until_unknown(clock, task, st, limit):
+    """Run until the unknown stop POST has gone out (its ref is known)."""
+    while not st["refs"] and clock.now() < limit and not task.done():
+        await asyncio.sleep(0)
+    assert st["refs"], "no unknown stop placement happened"
+
+
+def _resting_stops(alp, symbol=None):
+    return [oid for oid, o in alp.orders.items() if o["body"].get("type") in STOP_TYPES
+            and o["status"] in ("new", "partially_filled")
+            and (symbol is None or o["body"]["symbol"] == symbol)]
+
+
+@pytest.mark.asyncio
+async def test_unknown_placement_that_landed_is_adopted_without_a_halt_or_duplicate(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag=2)
+    alerts = []
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex,
+                                      alerts=alerts).run_session(D))
+    await _run_to(clock, task, at(D, 10, 0))
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "open" and not await store.halt_reason(key=KEY)
+    (ref,) = st["refs"]
+    leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
+    bs = leg["broker_stop"]
+    assert bs["status"] == "working" and bs["order_id"] == ref and bs["adopted"]
+    assert (datetime.fromisoformat(bs["adopted"]) - datetime.fromisoformat(bs["placed_at"])
+            ).total_seconds() <= 10.0                   # found within the lookup window
+    assert len(_stops(alp)) == 2 and len(_resting_stops(alp)) == 2   # no duplicate
+    assert len(_resting_stops(alp, leg["occ"].replace(" ", ""))) == 1
+    assert sum(1 for k, _ in alerts if k == "xsp_fly_broker_stop") == 1
+    s = await task
+    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+
+
+@pytest.mark.parametrize("detail", [
+    "Alpaca HTTP 503 (Service Unavailable); order state unknown, ref x",
+    "Alpaca request failed (ConnectError); order state unknown, ref x",     # transport
+])
+@pytest.mark.asyncio
+async def test_unknown_placement_that_never_landed_is_re_placed_with_a_new_ref(monkeypatch, detail):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, land=False, detail=detail)
+    alerts = []
+    params = live_params(monkeypatch)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex,
+                                      alerts=alerts).run_session(D))
+    await _until_unknown(clock, task, st, at(D, 9, 50))
+    (ref,) = st["refs"]
+    while True:                         # the runner has recorded the unknown stop
+        mid = await store.get_session(KEY, D)
+        if any((l.get("broker_stop") or {}).get("ref") == ref for l in mid["legs"]):
+            break
+        await asyncio.sleep(0)
+    leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
+    role, sym = leg["role"], leg["occ"].replace(" ", "")
+    assert leg["broker_stop"]["status"] == "unresolved" and mid["status"] == "open"
+    assert _resting_stops(alp, sym) == []               # the app's own stop has the leg
+    await _run_to(clock, task, at(D, 10, 0))
+    mid = await store.get_session(KEY, D)
+    bs = _leg(mid, role)["broker_stop"]
+    assert mid["status"] == "open" and not await store.halt_reason(key=KEY)
+    assert bs["status"] == "working" and bs["order_id"] != ref       # a new client id
+    assert any(h.get("ref") == ref and h.get("status") == "unresolved" for h in bs["history"])
+    # Re-placed only after the retry wait (the unknown POST went out at the entry).
+    assert (datetime.fromisoformat(bs["placed_at"]) - mid["entry_time"]).total_seconds() \
+        >= params.broker_stop_retry_seconds - 1
+    assert _resting_stops(alp, sym) == [bs["order_id"]]             # exactly one
+    assert len(_resting_stops(alp)) == 2
+    assert sum(1 for k, _ in alerts if k == "xsp_fly_broker_stop") == 1
+    s = await task
+    assert s["status"] == "settled"
+
+
+@pytest.mark.asyncio
+async def test_unresolved_stop_hit_is_closed_by_the_app_after_sweeping_the_leg(monkeypatch):
+    """The stop POST landed but the ref lookup never finds it. The leg is never
+    without the app's stop: when it triggers, every app order resting on the short is
+    cancelled (confirmed) first, then the app closes it with its capped limit. No halt,
+    no second stop placed next to the hidden one, no double close."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag="never")
+    params = live_params(monkeypatch)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex).run_session(D))
+    await _run_to(clock, task, at(D, 10, 0))
+    mid = await store.get_session(KEY, D)
+    (ref,) = st["refs"]
+    leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
+    sym = leg["occ"].replace(" ", "")
+    assert leg["broker_stop"]["status"] == "unresolved"
+    assert leg["broker_stop"]["blocked_by"] == [ref]    # never a second stop beside it
+    assert _resting_stops(alp, sym) == [ref]
+    lvl = float(leg["stop_level"])
+    feed.overrides[leg["symbol"]] = lambda t: (round(lvl + 0.05, 2), round(lvl + 0.15, 2))
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert s["status"] != "error" and not await store.halt_reason(key=KEY)
+    assert leg["status"] == "stopped" and leg["broker_stop"]["status"] == "not_placed"
+    assert alp.orders[ref]["status"] == "canceled"
+    closes = [b for b in _app_closes(alp) if b["symbol"] == sym]
+    assert closes and all(b["type"] == "limit" for b in closes)
+    assert alp.bodies.index(closes[0]) > int(ref[1:]) - 1
+    fills = [f for f in s["fills"] if f["role"] == leg["role"] and f["kind"] == "stop"]
+    assert sum(f["qty"] for f in fills) == leg["qty"]
+
+
+@pytest.mark.asyncio
+async def test_two_working_orders_on_one_leg_halt(monkeypatch):
+    """The one case that still halts: the ref lookup finds the unknown stop while
+    another app order also rests on the same short."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag=4)       # the executor's lookup + a few runner lookups miss
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    await _until_unknown(clock, task, st, at(D, 9, 50))
+    (ref,) = st["refs"]
+    stray = alp.orders[ref]["body"]
+    await alp.submit(dict(stray), "stray", int(stray["qty"]))      # a second resting order
+    s = await task
+    assert s["status"] == "error" and "two working orders" in s["reason"]
+
+
+@pytest.mark.asyncio
+async def test_restart_adopts_an_unresolved_stop_that_alpaca_has(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    params = replace(live_params(monkeypatch), broker_stop_lookup_poll_seconds=3600.0)
+    st = unknown_stops(alp, lag=2)       # the executor's and the runner's first lookups miss
+    await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock, at(D, 9, 50))
+    (ref,) = st["refs"]
+    mid = await store.get_session(KEY, D)
+    assert next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref
+                )["broker_stop"]["status"] == "unresolved"
+    clock.t = at(D, 9, 55)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=TestExec(feed, clock))
+                                 .run_session(D))
+    await _run_to(clock, task, at(D, 9, 56))
+    s = await store.get_session(KEY, D)
+    assert s["status"] == "open", s.get("reason")
+    leg = next(l for l in s["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
+    assert leg["broker_stop"]["status"] == "working" and leg["broker_stop"]["order_id"] == ref
+    assert alp.orders[ref]["status"] == "new"           # kept, not swept
+    assert len(_stops(alp)) == 2 and len(_resting_stops(alp)) == 2
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_restart_re_places_an_unresolved_stop_that_never_landed(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    params = replace(live_params(monkeypatch), broker_stop_retry_seconds=3600.0)
+    st = unknown_stops(alp, land=False)
+    await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock, at(D, 9, 50))
+    (ref,) = st["refs"]
+    clock.t = at(D, 9, 55)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=TestExec(feed, clock))
+                                 .run_session(D))
+    await _run_to(clock, task, at(D, 9, 56))
+    s = await store.get_session(KEY, D)
+    assert s["status"] == "open", s.get("reason")
+    leg = next(l for l in s["legs"] if any(h.get("ref") == ref
+                                           for h in (l.get("broker_stop") or {}).get("history") or []))
+    assert leg["broker_stop"]["status"] == "working"
+    assert _resting_stops(alp, leg["occ"].replace(" ", "")) == [leg["broker_stop"]["order_id"]]
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass

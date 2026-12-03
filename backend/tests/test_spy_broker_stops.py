@@ -125,7 +125,10 @@ async def test_backstop_takes_over_when_the_broker_stop_never_fires():
 
 
 @pytest.mark.asyncio
-async def test_unknown_stop_placement_halts():
+async def test_unknown_stop_placement_does_not_halt():
+    """An unknown stop POST (the order may rest) never halts: the stop stays
+    "unresolved" while it is looked up by its client id (here every lookup fails), one
+    alert per leg, and the app's own stop keeps the leg."""
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
@@ -138,9 +141,45 @@ async def test_unknown_stop_placement_halts():
             return {"transmitted": False, "unknown_state": True, "ref": out.get("ref")}
         return out
     alp.submit = lost_stop
+    alerts = []
+    s = await _runner(clock, feed, alp, PB, alerts=alerts).run_session(D)
+    assert s["status"] != "error", s.get("reason")
+    assert not await store.halt_reason(key=KEY)
+    for role in ("short_call", "short_put"):
+        assert _leg(s, role)["broker_stop"]["status"] == "unresolved"
+    assert len(_stops(alp)) == 2                       # never re-placed blind
+    assert sum(1 for k, _ in alerts if k.endswith("_broker_stop")) == 2   # once per leg
+
+
+@pytest.mark.asyncio
+async def test_unknown_stop_placement_that_landed_is_adopted():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    real_submit, real_find = alp.submit, alp.find_by_ref
+    lag = {}
+
+    async def unknown_stop(body, intent, qty):
+        out = await real_submit(body, intent, qty)
+        if body.get("type") in STOP_TYPES and not lag:
+            lag[out["ref"]] = 2                        # two lookups miss, then found
+            return {"transmitted": False, "unknown_state": True, "ref": out["ref"],
+                    "detail": "Alpaca HTTP 503"}
+        return out
+
+    async def find(ref):
+        if lag.get(ref, 0) > 0:
+            lag[ref] -= 1
+            return "missing", None
+        return await real_find(ref)
+    alp.submit, alp.find_by_ref = unknown_stop, find
     s = await _runner(clock, feed, alp, PB).run_session(D)
-    assert s["status"] == "error" and "broker stop" in s["reason"]
-    assert await store.halt_reason(key=KEY)
+    assert s["status"] != "error", s.get("reason")
+    (ref,) = lag
+    adopted = [l for l in s["legs"] if (l.get("broker_stop") or {}).get("ref") == ref]
+    assert len(adopted) == 1 and adopted[0]["broker_stop"]["order_id"] == ref
+    assert adopted[0]["broker_stop"]["adopted"]
+    assert len(_stops(alp)) == 2                       # adopted, no duplicate
 
 
 @pytest.mark.asyncio

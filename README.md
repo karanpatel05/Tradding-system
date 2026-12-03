@@ -322,6 +322,13 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
     switch keep their limit orders.
   - **Restarts and halts:** a restart keeps the stops and books fills that landed while
     the app was down. A halt leaves them resting, except on the leg the halt involves.
+  - **Unknown placement never halts:** if the stop POST's result is unknown (a 5xx or
+    a transport error), the app's own stop keeps the leg. The stop is looked up by its
+    client id every 2 seconds and adopted if Alpaca has it. After 10 seconds without it,
+    it counts as not placed. From 30 seconds, a new stop is placed with a new client id,
+    but only while the lookup still finds nothing and no app order rests on the short.
+    It alerts once per leg. Before the app closes such a short, it cancels (confirmed)
+    every app order resting on it. Two working orders found on one short halt the fly.
 - Paper stops use executable quotes through the equity close. The daily backtest models
   stops from minute bars, including the minute after the close, and values survivors at intrinsic value.
 - At expiry, the runner waits for Alpaca to confirm which contracts expired, were

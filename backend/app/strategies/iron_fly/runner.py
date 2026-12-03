@@ -243,6 +243,18 @@ class IronFlyRunner:
         mismatch (e.g. a fill that landed after the crash) halts this strategy. True = ok."""
         if not hasattr(self.ex, "check_positions") or s.get("mode") != "alpaca_paper":
             return True
+        for leg in s.get("legs") or []:
+            # An unknown stop placement before the crash: if Alpaca has it, adopt it now
+            # so it is kept (and read back below) instead of swept.
+            bs = leg.get("broker_stop") or {}
+            if bs.get("status") == "unresolved" and bs.get("ref") and hasattr(self.ex, "find_order"):
+                kind, o = await self.ex.find_order(bs["ref"])
+                if kind == "found" and o and o.get("id"):
+                    bs["status"], bs["order_id"] = "working", str(o["id"])
+                    bs.update(recorded=0, notional=0.0, adopted=_iso(self.clock.now()))
+                    await store.save(s)
+                    await self._log(f"restart: broker stop for {leg['role']} found by its "
+                                    f"client id (ref {bs['ref']}): adopted order {o['id']}")
         keep = {l["broker_stop"]["order_id"] for l in s.get("legs") or []
                 if self._broker_stop_working(l)}
         n, problem = await self.ex.cancel_working_for(s.get("legs") or [], keep=keep)
@@ -306,8 +318,16 @@ class IronFlyRunner:
             # off, or a crash before the stop was saved: the restart check above has
             # already cancelled any unrecorded order on its symbol) gets one now. Legs
             # whose stop is working, paused, rejected or ended keep their state.
-            if s.get("close_time") and self.clock.now() < s["close_time"]:
+            if s.get("close_time") and self.clock.now() < s["close_time"] and self.p.broker_stops:
                 await self._place_broker_stops(s)
+                # The restart check swept the day's symbols (nothing unrecorded rests on
+                # them); an unresolved stop whose ref is confirmed absent is placed again.
+                for leg in self._legs_open(s):
+                    if s["status"] != "open":
+                        break
+                    if leg["action"] == "SELL" and leg["status"] == "open" and \
+                            (leg.get("broker_stop") or {}).get("status") == "unresolved":
+                        await self._resolve_broker_stop(s, leg, restart=True)
         return s
 
     async def _detect_killed(self, s: dict) -> None:
@@ -666,16 +686,19 @@ class IronFlyRunner:
 
     async def _place_broker_stop(self, s: dict, leg: dict) -> None:
         """Place (or, after a stub pause, re-place) one leg's broker stop. A rejection
-        leaves the app's own stop watching the leg (alerted); an unknown result halts
-        (it may be resting)."""
+        leaves the app's own stop watching the leg (alerted). An unknown result (5xx /
+        transport error: it may be resting) never halts: the stop is recorded
+        "unresolved" with its client ref, alerted once per leg, and looked up by that ref
+        (``_resolve_broker_stop``) while the app's own stop keeps watching the leg."""
         qty = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
         price, limit = self._broker_stop_prices(leg)
         if qty < 1 or price <= 0:
             return
         history = list((leg.get("broker_stop") or {}).get("history") or [])
-        if leg.get("broker_stop") and leg["broker_stop"].get("order_id"):
-            history.append({k: leg["broker_stop"].get(k) for k in
-                            ("order_id", "status", "recorded", "pause_reason")})
+        prev = leg.get("broker_stop") or {}
+        if prev.get("order_id") or prev.get("ref"):
+            history.append({k: prev.get(k) for k in
+                            ("order_id", "ref", "status", "recorded", "pause_reason")})
         res = await self.ex.place_stop(leg, qty, price, limit)
         if res.status == "placed":
             leg["broker_stop"] = {"order_id": res.order_id, "stop_price": price,
@@ -690,8 +713,19 @@ class IronFlyRunner:
                 f"+{limit - float(leg['stop_level']):.2f})", category="trade",
                 data={k: v for k, v in leg["broker_stop"].items() if k != "history"})
         elif res.status == "unknown":
-            await self._fatal(s, f"broker stop for {leg['role']} state unknown: {res.detail}",
-                              leg=leg)
+            leg["broker_stop"] = {"status": "unresolved", "ref": res.ref or None,
+                                  "stop_price": price, "limit_price": limit, "qty": qty,
+                                  "since": _iso(self.clock.now()), "detail": res.detail,
+                                  "history": history}
+            first = not leg.get("broker_stop_unknown_alerted")
+            leg["broker_stop_unknown_alerted"] = True
+            await store.save(s)
+            msg = (f"broker stop for {leg['role']} state unknown ({res.detail}); looking it "
+                   f"up by its client id (ref {res.ref or 'none'}); the app's own stop is "
+                   "watching this leg meanwhile")
+            await self._log(msg, level="error")
+            if first:
+                await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
         else:
             leg["broker_stop"] = {"status": "rejected", "detail": res.detail, "history": history}
             await store.save(s)
@@ -699,6 +733,82 @@ class IronFlyRunner:
                    "stop is watching this leg")
             await self._log(msg, level="error")
             await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
+
+    async def _resolve_broker_stop(self, s: dict, leg: dict, *, restart: bool = False) -> str:
+        """An "unresolved" broker stop (unknown placement): look it up by its client ref.
+        Found = adopted (then read back like any broker stop: a fill is booked, a terminal
+        state hands the leg to the app's stop). Not found = not placed; once
+        broker_stop_retry_seconds have passed since the unknown result (or on a restart,
+        whose check has already swept the leg's symbol), and only if no app order rests on
+        the leg, a new stop is placed with a new client id. Never two working stops on one
+        leg. Returns "adopted" | "missing" | "replaced" | "pending" | "error"."""
+        bs = leg.get("broker_stop") or {}
+        if bs.get("status") != "unresolved":
+            return "none"
+        kind, o = ("missing", None)
+        if bs.get("ref"):
+            kind, o = await self.ex.find_order(bs["ref"])
+        if kind == "error":
+            return "pending"                      # a failed lookup proves nothing
+        if kind == "found" and o and o.get("id"):
+            return await self._adopt_broker_stop(s, leg, o, check_duplicates=not restart)
+        now = self.clock.now()
+        since = datetime.fromisoformat(bs["since"]) if bs.get("since") else now
+        age = (now - since).total_seconds()
+        if age >= self.p.broker_stop_lookup_seconds - 1e-9 and not bs.get("not_found"):
+            bs["not_found"] = _iso(now)
+            await store.save(s)
+            await self._log(f"broker stop for {leg['role']} (ref {bs.get('ref')}) not found after "
+                            f"{age:.0f}s: treated as not placed; the app's own stop is in "
+                            "charge", level="warning")
+        if not restart and age < self.p.broker_stop_retry_seconds - 1e-9:
+            return "missing"
+        try:
+            resting = await self.ex.open_order_ids_for(leg)
+        except Exception as exc:  # noqa: BLE001 - can't confirm the leg is clear: wait
+            logger.warning("broker stop re-place for %s deferred: %r", leg["role"], exc)
+            return "pending"
+        if resting:
+            # Something of ours rests on this short that the ref lookup didn't match:
+            # never add a second stop next to it. The app's stop keeps the leg.
+            if not bs.get("blocked_by"):
+                bs["blocked_by"] = resting
+                await store.save(s)
+                await self._log(f"broker stop for {leg['role']} not re-placed: app order(s) "
+                                f"{resting} still rest on the leg", level="warning")
+            return "pending"
+        await self._place_broker_stop(s, leg)
+        return "replaced"
+
+    async def _adopt_broker_stop(self, s: dict, leg: dict, o: dict, *,
+                                 check_duplicates: bool = True) -> str:
+        """Adopt the order an unknown placement turned out to be as the leg's broker stop.
+        A second working app order on the same short is unsafe (two stops could close it
+        twice): that halts."""
+        bs = leg["broker_stop"]
+        oid = str(o["id"])
+        if check_duplicates:
+            try:
+                resting = await self.ex.open_order_ids_for(leg)
+            except Exception as exc:  # noqa: BLE001 - adopt once the leg can be checked
+                logger.warning("broker stop adoption for %s deferred: %r", leg["role"], exc)
+                return "pending"
+            others = [i for i in resting if i != oid]
+            if others:
+                await self._fatal(s, f"two working orders on {leg['role']}: adopted broker stop "
+                                     f"{oid} and {others}", leg=leg)
+                return "error"
+        leg["broker_stop"] = {"order_id": oid, "stop_price": bs.get("stop_price"),
+                              "limit_price": bs.get("limit_price"), "qty": bs.get("qty"),
+                              "recorded": 0, "notional": 0.0, "status": "working",
+                              "placed_at": bs.get("since"), "ref": bs.get("ref"),
+                              "adopted": _iso(self.clock.now()),
+                              "history": list(bs.get("history") or [])}
+        await store.save(s)
+        await self._log(f"broker stop for {leg['role']} found by its client id (ref "
+                        f"{bs.get('ref')}): adopted order {oid}", category="trade")
+        await self._sync_broker_stop(s, leg)
+        return "adopted"
 
     def _broker_stop_prices(self, leg: dict) -> tuple[float, float]:
         """(trigger, limit) for a short's broker stop. trigger = stop level -
@@ -807,7 +917,13 @@ class IronFlyRunner:
     async def _retire_broker_stop(self, s: dict, leg: dict, *, pause: str | None = None) -> bool:
         """Before the app closes a short itself: cancel its resting broker stop (confirmed)
         and book any fill that landed meanwhile, so the two can never both close it.
-        False (and halted) if the stop can't be confirmed gone."""
+        False (and halted) if the stop can't be confirmed gone. An "unresolved" stop
+        (unknown placement) is looked up first and adopted if found; otherwise every app
+        order resting on the leg's symbol is cancelled (confirmed), so a stop that landed
+        unseen can never close the leg a second time."""
+        if (leg.get("broker_stop") or {}).get("status") == "unresolved":
+            if not await self._settle_unresolved(s, leg):
+                return False
         if not self._broker_stop_working(leg):
             return True
         bs = leg["broker_stop"]
@@ -823,6 +939,30 @@ class IronFlyRunner:
         if pause and leg["status"] in ("open", "stopping") and bs.get("status") == "canceled":
             bs["status"], bs["pause_reason"] = "paused", pause
         await store.save(s)
+        return True
+
+    async def _settle_unresolved(self, s: dict, leg: dict) -> bool:
+        """Before the app closes a short whose broker stop is unresolved: adopt it if the
+        ref lookup finds it (the caller then cancels it like any working stop), else sweep
+        the leg's symbol. False (halted) only if a resting order can't be confirmed gone."""
+        bs = leg["broker_stop"]
+        kind, o = ("missing", None)
+        if bs.get("ref"):
+            kind, o = await self.ex.find_order(bs["ref"])
+        if kind == "found" and o and o.get("id"):
+            # A sibling order on the same short would be cancelled by the caller's
+            # close path anyway; adopt without the duplicate halt here.
+            await self._adopt_broker_stop(s, leg, o, check_duplicates=False)
+            return s["status"] != "error"
+        n, problem = await self.ex.cancel_working_for([leg])
+        if problem:
+            await self._fatal(s, f"unresolved broker stop for {leg['role']}: {problem}", leg=leg)
+            return False
+        bs["status"], bs["swept"] = "not_placed", n
+        await store.save(s)
+        if n:
+            await self._log(f"cancelled {n} app order(s) resting on {leg['role']} before the "
+                            "app's close (unresolved broker stop)", level="warning")
         return True
 
     def _leg(self, s: dict, role: str) -> dict:
@@ -1327,6 +1467,20 @@ class IronFlyRunner:
                         await self._maybe_resume_broker_stop(s, leg, q)
                         if self._broker_stop_working(leg) or s["status"] == "error":
                             continue
+                    elif (leg.get("broker_stop") or {}).get("status") == "unresolved":
+                        # Unknown placement: look it up by its client id every few
+                        # seconds; the app's own stop below keeps the leg meanwhile.
+                        rkey = key + ("resolve",)
+                        last = self._bs_polled.get(rkey)
+                        now_t = self.clock.now()
+                        if last is None or (now_t - last).total_seconds() >= \
+                                p.broker_stop_lookup_poll_seconds - 1e-9:
+                            self._bs_polled[rkey] = now_t
+                            await self._resolve_broker_stop(s, leg)
+                            if s["status"] == "error":
+                                return
+                            if self._broker_stop_working(leg) or leg["status"] != "open":
+                                continue
                     past = q is not None and L.stop_check(
                         q.bid, q.ask, q.age(self.clock.now()), leg["stop_level"],
                         p.stop_trigger, max_age=p.stop_max_quote_age,

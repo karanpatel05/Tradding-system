@@ -24,6 +24,7 @@ class OrderResult:
     mids: dict[str, float] = field(default_factory=dict)     # role -> mid at fill
     detail: str = ""
     order_id: str = ""                 # broker order id (recorded on each fill)
+    ref: str = ""                      # client ref (tsys-<ref>) of an order whose state is unknown
 
 
 class Executor(Protocol):

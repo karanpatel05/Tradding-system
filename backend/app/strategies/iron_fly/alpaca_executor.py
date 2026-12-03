@@ -197,30 +197,40 @@ class AlpacaFlyExecutor:
                       qty: int) -> tuple[str | None, str, bool]:
         """(order_id, why_not, unknown). ``unknown`` = the order may exist at Alpaca but
         couldn't be identified: the caller must fail closed (never resend)."""
+        oid, why, unknown, _ref = await self._submit_ref(body, intent, qty)
+        return oid, why, unknown
+
+    async def _submit_ref(self, body: dict, intent: str, qty: int, *,
+                          lookup_wait: float | None = None
+                          ) -> tuple[str | None, str, bool, str]:
+        """``_submit`` plus the order's client ref, so an unknown order can be looked up
+        again later. ``lookup_wait`` overrides how long an unknown POST is looked up
+        here (0 = one immediate lookup)."""
         out = await self.port.submit(body, intent, qty)
+        ref = str(out.get("ref") or "")
         if out.get("transmitted") and out.get("order_id"):
-            return str(out["order_id"]), "", False
+            return str(out["order_id"]), "", False, ref
         if out.get("unknown_state") or out.get("transmitted"):   # landed, id unknown
-            ref = out.get("ref")
             if not ref:
-                return None, f"order state unknown, no ref: {out.get('detail')}", True
+                return None, f"order state unknown, no ref: {out.get('detail')}", True, ""
             # The POST may have landed: look it up by its tagged id for a few seconds.
             # A 404 may just be lag; a failed lookup proves nothing. Either way, if it
             # stays unresolved the state is unknown, never "rejected".
-            deadline = self.clock.now().timestamp() + self.lookup_wait
+            wait = self.lookup_wait if lookup_wait is None else lookup_wait
+            deadline = self.clock.now().timestamp() + wait
             last = "lookup not attempted"
             while True:
                 kind, o = await self.port.find_by_ref(ref)
                 if kind == "found" and o:
-                    return str(o["id"]), "", False
+                    return str(o["id"]), "", False, ref
                 last = "not found" if kind == "missing" else "lookup failed"
                 if self.clock.now().timestamp() >= deadline:
                     break
                 await self.clock.sleep(self.step)
             why = "transmitted without an order id" if out.get("transmitted") else \
                 "order state unknown after POST"
-            return None, f"{why} ({last}; ref {ref})", True
-        return None, str(out.get("detail") or "not transmitted"), False
+            return None, f"{why} ({last}; ref {ref})", True, ref
+        return None, str(out.get("detail") or "not transmitted"), False, ref
 
     async def _settle_order(self, order_id: str) -> dict | None:
         """Poll until terminal or the window ends, then cancel and re-read the final
@@ -374,16 +384,35 @@ class AlpacaFlyExecutor:
         body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop_limit",
                 "stop_price": f"{stop_price:.2f}", "limit_price": f"{limit_price:.2f}",
                 "time_in_force": "day", "position_intent": "buy_to_close"}
-        oid, why, unknown = await self._submit(body, "leg_buy_to_close_stop", qty)
+        # One immediate lookup only: the runner keeps looking an unknown stop up by its
+        # ref (and its own stop keeps watching the leg) instead of blocking here.
+        oid, why, unknown, ref = await self._submit_ref(body, "leg_buy_to_close_stop", qty,
+                                                        lookup_wait=0.0)
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
-                               detail=f"stop not placed: {why}")
+                               detail=f"stop not placed: {why}", ref=ref if unknown else "")
         return OrderResult("placed", detail=f"alpaca stop-limit {oid} buy_to_close x{qty} "
                                             f"@ stop {stop_price:.2f} limit {limit_price:.2f}",
                            order_id=oid)
 
     async def read_order(self, order_id: str) -> dict | None:
         return await self.port.get_order(order_id)
+
+    async def find_order(self, ref: str) -> tuple[str, dict | None]:
+        """Look an order up by its client ref: ("found", order) | ("missing", None) |
+        ("error", None) (a failed lookup proves nothing)."""
+        return await self.port.find_by_ref(ref)
+
+    async def open_order_ids_for(self, leg: dict) -> list[str]:
+        """Ids of the app's open orders on this leg's symbol (raises on a read error)."""
+        sym = occ(leg)
+        out = []
+        for o in await self.port.open_orders():
+            touched = {ac.occ_unpadded(x.get("symbol") or "") for x in o.get("legs") or []}
+            touched.add(ac.occ_unpadded(o.get("symbol") or ""))
+            if sym in touched and o.get("id"):
+                out.append(str(o["id"]))
+        return out
 
     async def cancel_order_confirmed(self, order_id: str) -> dict | None:
         """Cancel and re-read until terminal (a fill can land during the cancel)."""

@@ -85,6 +85,15 @@ class IronFlyParams:
     # stop is paused (cancelled) and the app's guarded stop handles the leg; it is
     # re-placed once the quote has been healthy this long.
     broker_stop_resume_seconds: float = 3.0
+    # A stop POST whose result is unknown (5xx / transport error) never halts the fly:
+    # the app's own stop keeps the leg while the order is looked up by its client id
+    # every broker_stop_lookup_poll_seconds. Found = adopted; not found for
+    # broker_stop_lookup_seconds = treated as not placed; a new stop (new client id) is
+    # placed no sooner than broker_stop_retry_seconds after the unknown result, and only
+    # once the lookup says the old one doesn't exist and no app order rests on the leg.
+    broker_stop_lookup_seconds: float = 10.0
+    broker_stop_lookup_poll_seconds: float = 2.0
+    broker_stop_retry_seconds: float = 30.0
     # A confirmed stop (the ask at/over the stop level on a fresh, two-sided, sane quote,
     # with no broker-stop fill) closes with a MARKET buy_to_close instead of the capped
     # limit. On a stubby quote it falls back to the capped limit (never pays a stub).
