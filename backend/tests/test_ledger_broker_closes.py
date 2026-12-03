@@ -280,3 +280,13 @@ async def test_partly_filled_cancelled_entry_uses_its_last_update(monkeypatch):
     entry["updated_at"] = "2026-12-03T15:31:00Z"
     _orders(monkeypatch, [_broker_close(51), entry])
     assert await ledger.app_net_positions() == {}
+
+
+@pytest.mark.asyncio
+async def test_app_closes_the_rest_after_a_partial_liquidation(monkeypatch):
+    """CODE REVIEWER's case: entry x2, Alpaca closes 1 at 15:45:06, the app closes the
+    other 1 at 15:50:01. The account is flat, so the ledger must be too."""
+    _orders(monkeypatch, [_close_app("tsys-close", 1, "2026-12-03T20:50:01Z"),
+                          _broker_close(1), _entry("tsys-a", 2)])
+    assert await ledger.app_net_positions(include_expired=True) == {}
+    assert await ledger.app_net_positions() == {}
