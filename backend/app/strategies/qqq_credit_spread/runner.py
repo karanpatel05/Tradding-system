@@ -51,6 +51,7 @@ WATCH_ALERT_AFTER = 180.0
 CLOSE_REJECT_BACKOFF = (15.0, 30.0, 60.0, 60.0)
 CLOSE_MAX_REJECTS = 4
 CLOSED_OUTSIDE = "closed outside the app"
+BROKER_LIQUIDATION = "closed by Alpaca expiration liquidation"
 FLAT_CONFIRM_DELAY = 3.0       # a flat account must read flat twice, this far apart
 
 
@@ -103,8 +104,9 @@ class QqqSpreadRunner:
         except Exception:  # noqa: BLE001 - journaling never breaks trading
             logger.exception("journal write failed")
 
-    async def _alert(self, msg: str, data: dict | None = None) -> None:
-        await self._log(msg, level="error", category="system", data=data)
+    async def _alert(self, msg: str, data: dict | None = None, *, info: bool = False) -> None:
+        await self._log(msg, level="info" if info else "error",
+                        category="trade" if info else "system", data=data)
         try:
             await self.alert_fn("qqq_spread", msg, data or {})
         except Exception:  # noqa: BLE001
@@ -488,6 +490,8 @@ class QqqSpreadRunner:
         # the app may have closed some or all of it (the ledger cannot see that).
         sq, lq = min(lsq, asq), min(llq, alq)
         if (lsq or llq) and not (sq or lq):
+            if await self._book_broker_liquidation(sess, s, l):
+                return "broker_liquidation"
             await self._closed_outside(sess, lsq, llq)
             return "closed_outside"
         if (sq, lq) != (lsq, llq):
@@ -507,6 +511,10 @@ class QqqSpreadRunner:
                 await self._alert(f"QQQ residual leg (short {sq}, long {lq}) cannot be closed "
                                   f"as a spread - check the Alpaca paper account")
                 return "residual_leg"
+            # The ledger counts Alpaca's own expiration risk close: book it at Alpaca's
+            # fill prices instead of closing the records unpriced.
+            if await self._book_broker_liquidation(sess, s, l):
+                return "broker_liquidation"
             await self._mark_flat(sess, "already flat at Alpaca")
             return "nothing_open"
         # The rejected-close cap and backoff hold for EVERY submit, including a rerun
@@ -553,6 +561,8 @@ class QqqSpreadRunner:
             if first == (0, 0):
                 await self.clock.sleep(FLAT_CONFIRM_DELAY)
                 if await self._account_legs(s, l) == (0, 0):   # flat confirmed twice
+                    if await self._book_broker_liquidation(sess, s, l):
+                        return True
                     lsq, llq = await self.broker.leg_quantities(s, l)
                     await self._closed_outside(sess, lsq, llq)
                     return True
@@ -564,6 +574,68 @@ class QqqSpreadRunner:
             await self._alert(f"QQQ close rejected {self._close_rejects} times ({detail}); "
                               f"no more re-attempts today - close the spread by hand")
         return False
+
+    async def _book_broker_liquidation(self, sess: dict, s: str, l: str) -> bool:
+        """If Alpaca's own expiration risk close (origin "broker", broker_reason
+        "options_expiration", from 15:45 ET for QQQ when the account can't carry
+        assignment) flattened this spread, book the legs at Alpaca's per-leg fill
+        prices. True when it handled the session: booked, or a fill without a price
+        was alerted and left for hand booking (never closed unpriced). False when
+        there is no broker fill for these legs, so the caller's own path applies."""
+        data = sess["data"]
+        open_qty = int(data.get("open_qty") or 0)
+        if open_qty < 1:
+            return False
+        try:
+            fills = await self.broker.broker_expiration_fills({s, l})
+        except ValueError as exc:
+            if not str(sess.get("reason", "")).startswith(BROKER_LIQUIDATION):
+                sess["status"] = "error"
+                sess["reason"] = (f"{BROKER_LIQUIDATION}, but a fill has no price ({exc}); "
+                                  f"book the exit by hand")
+                await self.store.save(sess)
+                await self._alert(f"QQQ spread {sess['session_date']} was {BROKER_LIQUIDATION} "
+                                  f"but Alpaca's fill has no price ({exc}); the records are "
+                                  f"left open - book the exit by hand")
+            return True
+        fs, fl = fills.get(s), fills.get(l)
+        # Alpaca buys the short leg back (+) and sells the long leg (-).
+        if not fs or not fl or fs["qty"] <= 0 or fl["qty"] >= 0:
+            return False
+        qty = min(open_qty, int(fs["qty"]), -int(fl["qty"]))   # cap at the app's own
+        if qty < 1 or fs.get("price") is None or fl.get("price") is None:
+            return False
+        remaining = open_qty - qty
+        now = self.clock.now()
+        booked = await self.store.close_leg_trades(
+            data.get("trade_ids") or {}, {"sell": fs["price"], "buy": fl["price"]}, now,
+            remaining={"sell": remaining, "buy": remaining} if remaining else None)
+        sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
+        debit = round(float(fs["price"]) - float(fl["price"]), 4)
+        when = fs.get("filled_at") or fl.get("filled_at") or ""
+        try:
+            hhmm = datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(L.ET).strftime("%H:%M")
+        except ValueError:
+            hhmm = "?"
+        data["open_qty"] = remaining
+        data["broker_liquidation"] = {"qty": qty, "short_price": fs["price"],
+                                      "long_price": fl["price"], "debit": debit,
+                                      "filled_at": when,
+                                      "order_ids": sorted(set(fs.get("order_ids", []) +
+                                                              fl.get("order_ids", [])))}
+        if remaining == 0:
+            data["exit_debit"] = debit
+            sess["status"] = "closed"
+            sess["reason"] = (f"{BROKER_LIQUIDATION} at {hhmm} ET @ {debit:.2f} debit; "
+                              f"P&L ${sess['realized_pnl']:+,.2f}")
+        await self.store.save(sess)
+        await self._alert(f"QQQ spread {sess['session_date']}: {qty} spread(s) "
+                          f"{BROKER_LIQUIDATION} at {hhmm} ET @ {debit:.2f} debit "
+                          f"(short {fs['price']}, long {fl['price']}); booked, P&L "
+                          f"${sess['realized_pnl']:+,.2f}"
+                          + (f"; {remaining} still open" if remaining else ""),
+                          data["broker_liquidation"], info=True)
+        return True
 
     async def _closed_outside(self, sess: dict, lsq: int, llq: int) -> None:
         """The account is flat in both legs while the app's own orders still show the
@@ -709,6 +781,10 @@ class QqqSpreadRunner:
         s, l = self._syms(sess)
         sq, lq = await self.broker.leg_quantities(s, l)
         if min(sq, lq) < int(sess["data"].get("open_qty") or 0) or (sq == 0 and lq == 0):
+            # Alpaca's own expiration risk close (the ledger counts it): book it at
+            # Alpaca's fill prices, never at the runner's last limit.
+            if await self._book_broker_liquidation(sess, s, l):
+                return
             work = (sess["data"].get("closes") or [{}])[-1]
             oid = work.get("working_order_id")
             o = await self.broker.get_order(oid) if oid else None
@@ -749,6 +825,8 @@ class QqqSpreadRunner:
         s, l = self._syms(old)
         sq, lq = await self.broker.leg_quantities(s, l)
         if sq == 0 and lq == 0:
+            if await self._book_broker_liquidation(old, s, l):
+                return
             await self._mark_flat(old, "flat at Alpaca on a later start")
             return
         old["status"], old["reason"] = "error", f"legs still held after expiry day " \

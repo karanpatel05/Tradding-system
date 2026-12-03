@@ -179,6 +179,14 @@ class AlpacaSpreadBroker:
                 lq += signed
         return max(0, -sq), max(0, lq)
 
+    async def broker_expiration_fills(self, symbols: set[str]) -> dict[str, dict]:
+        """Alpaca's own expiration risk-close fills on these legs (``ledger`` helper):
+        {sym: {"qty": signed (buy +), "price", "filled_at", "order_ids"}}. The
+        quantities are the whole shared account's: the caller caps them at its own
+        position. Raises ValueError when a matched leg has no fill price."""
+        from app.broker.ledger import broker_expiration_fills
+        return await broker_expiration_fills(set(symbols))
+
     async def working_orders(self, symbols: set[str]) -> list[dict]:
         """App-owned open orders touching any of these option symbols."""
         from app.broker.ledger import app_open_orders
