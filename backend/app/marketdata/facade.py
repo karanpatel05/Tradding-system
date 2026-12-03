@@ -5,6 +5,7 @@ None/[], never an exception into a strategy loop."""
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from datetime import datetime, timezone
 
@@ -41,7 +42,9 @@ async def _note_source(op: str, source: str) -> None:
     category, _, instrument = op.partition(":")
     cooldown_key = f"{category}->{source}"
     now = time.monotonic()
-    if now - _journal_cooldown.get(cooldown_key, 0.0) <= _JOURNAL_COOLDOWN:
+    # Never journaled yet = -inf: time.monotonic() can be under the cooldown on a
+    # freshly booted machine, and a 0.0 default would then swallow the first change.
+    if now - _journal_cooldown.get(cooldown_key, -math.inf) <= _JOURNAL_COOLDOWN:
         return
     _journal_cooldown[cooldown_key] = now
     from app.services.journal import log_event
