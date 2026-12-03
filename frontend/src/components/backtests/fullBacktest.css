@@ -1,0 +1,61 @@
+/* XSP full-backtest overview. Shares the overview's tokens and table styles. */
+.fb-verdict {
+  margin: 4px 0 20px;
+  padding: 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.fb-verdict p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text); }
+.fb-verdict b { font-weight: 600; }
+.fb-verdict .fb-verdict-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.fb .pos { color: var(--pos); }
+.fb .neg { color: var(--neg); }
+
+.fb-figures { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px 24px; }
+@container (max-width: 44rem) { .fb-figures { grid-template-columns: minmax(0, 1fr); } }
+.strategy-detail .fb-figures h3 { margin: 4px 0 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.fb-figures .account-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (min-width: 38rem) { .fb-figures section:first-child .account-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.fb-figures small { color: var(--muted); font-size: 12px; font-weight: 400; }
+
+.fb-chart { margin: 0; }
+.fb-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.fb-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.fb-legend span.lead { color: var(--text); }
+.fb-legend i { width: 10px; height: 10px; border-radius: 2px; }
+
+.fb-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 18px 0 8px; }
+.strategy-detail .fb-section-head h3 { margin: 0; }
+.fb-section-head .sd-view-switch { margin: 0; }
+
+.fb-pivot th[scope="row"] { font-weight: 500; text-align: left; white-space: nowrap; }
+.fb-pivot td b { display: block; font-weight: 500; }
+.fb-pivot td small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.fb-pivot td.fb-headline { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
+
+.fb-panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 16px 24px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+.strategy-detail .fb-panel h3 { margin: 0 0 8px; }
+.fb-bars, .fb-worst { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fb-bars th, .fb-worst th { padding: 4px 8px 4px 0; text-align: left; font-weight: 500; font-size: 11px; color: var(--muted); }
+.fb-worst th.num, .fb-worst td.num { text-align: right; }
+.fb-bars tbody th { font-family: var(--num); font-weight: 400; color: var(--muted); white-space: nowrap; }
+.fb-bars td { width: 40%; padding: 4px 8px 4px 0; }
+.fb-bars td em { margin-left: 6px; font-style: normal; color: var(--text); }
+.fb-bar { display: inline-block; height: 8px; max-width: calc(100% - 32px); border-radius: 2px; background: var(--accent); vertical-align: middle; }
+.fb-bar.put { background: #7d8ca0; }
+.fb-worst td { padding: 6px 8px 6px 0; border-top: 1px solid var(--border-soft); }
+
+.fb-method { margin-top: 20px; }
+.fb-method p { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.fb-method .sd-kv > div { font-size: 12px; }
+.fb-method .sd-kv dd { max-width: 70%; }
+.fb-figures dd { white-space: nowrap; }
+.fb-figures .replay-metrics dd { font-size: 20px; }

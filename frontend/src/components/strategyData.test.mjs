@@ -10,6 +10,7 @@ import {
   positionText,
   scheduledMinutes,
   settlementPending,
+  withReplacements,
   unitsText,
   strategyStatus,
 } from "./strategyData.js";
@@ -88,4 +89,25 @@ test("fund lines pluralize the unit and show the basis", () => {
   assert.equal(fundLine({ ...spy.sizing, units: 2 }, usd), "Fund $6102.5 \u00b7 2 flies (today)");
   assert.equal(fundLine({ ...spy.sizing, amount: null, basis: null }, usd), null);
   assert.equal(unitsText(null, "fly"), "\u2014");
+});
+
+
+test("SPY shows as archived once XSP is live, unless SPY itself is still running", () => {
+  const xsp = { key: "xsp_iron_fly", name: "XSP 0DTE Iron Fly", ready: true, archived: false };
+  const spy = { key: "spy_iron_fly", name: "SPY 0DTE Iron Fly", ready: true, archived: false, running: false,
+    controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } };
+  const [s] = withReplacements([spy, xsp]);
+  assert.equal(s.archived, true);
+  assert.equal(s.replaced_by, "xsp_iron_fly");
+  assert.equal(s.controls.can_start, false);
+  assert.equal(s.controls.blocked_reason, "Replaced by XSP 0DTE Iron Fly");
+  // Still running (e.g. managing an open fly): keep the live row so it can be paused.
+  const running = { ...spy, running: true, controls: { ...spy.controls, running: true, can_pause: true } };
+  assert.equal(withReplacements([running, xsp])[0].archived, false);
+  // XSP not ready or archived, or missing: SPY stays as it is.
+  assert.equal(withReplacements([spy, { ...xsp, ready: false }])[0].archived, false);
+  assert.equal(withReplacements([spy])[0].archived, false);
+  // Already archived by the server: unchanged.
+  const archived = { ...spy, archived: true };
+  assert.equal(withReplacements([archived, xsp])[0], archived);
 });

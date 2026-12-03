@@ -43,14 +43,14 @@ function Costs({ t }) {
   return (
     <dl className="bt-trade-costs">
       <div><dt>Gross</dt><dd className={tone(t.gross_pnl)}>{signedUsd(t.gross_pnl)}</dd></div>
-      <div><dt>Commissions</dt><dd>{usd(t.commissions)}</dd></div>
+      {t.commissions != null && <div><dt>Commissions</dt><dd>{usd(t.commissions)}</dd></div>}
       <div><dt>Fees</dt><dd>{usd(t.fees)}</dd></div>
       <div><dt>Net</dt><dd className={tone(t.net_pnl)}><b>{signedUsd(t.net_pnl)}</b></dd></div>
     </dl>
   );
 }
 
-function SpyTrade({ t }) {
+function FlyTrade({ t, underlying }) {
   if (t.status !== "traded") return <p className="bt-trade-note">No fly was entered on this day.</p>;
   if (!t.legs) {
     return (
@@ -61,11 +61,17 @@ function SpyTrade({ t }) {
     );
   }
   const modeled = t.legs.some((leg) => leg.entry_source === "model");
+  const carried = t.legs.some((leg) => leg.entry_print_carried);
+  const short = t.legs.find((leg) => leg.role === "short_call");
+  const wing = t.legs.find((leg) => leg.role === "long_call");
+  const wings = t.wing_width ?? (short && wing ? wing.strike - short.strike : null);
+  const contracts = t.contracts ?? t.legs[0]?.qty ?? 1;
   return (
     <>
       <p className="bt-trade-summary">
-        Iron fly, {t.contracts} contract{t.contracts === 1 ? "" : "s"}, ${t.wing_width} wings ·
-        SPY {price(t.spot_entry)} at entry, {price(t.spot_close)} at close · net credit {price(netCredit(t.legs))} per share
+        Iron fly, {contracts} contract{contracts === 1 ? "" : "s"}{wings != null && `, $${wings} wings`} ·{" "}
+        {underlying} {price(t.spot_entry)} at entry, {price(t.spot_close)} at {underlying === "XSP" ? "settlement" : "close"} ·
+        net credit {price(netCredit(t.legs))} per share
       </p>
       <table className="bt-trade-legs">
         <thead>
@@ -80,18 +86,24 @@ function SpyTrade({ t }) {
         <tbody>
           {t.legs.map((leg) => (
             <tr key={leg.role}>
-              <td>{legLabel(leg)}{leg.entry_source === "model" && <sup title="Modeled price">*</sup>}</td>
+              <td>
+                {legLabel(leg)}
+                {leg.entry_source === "model" && <sup title="Modeled price">*</sup>}
+                {leg.entry_print_carried && <sup title="Entry print from before 09:45">†</sup>}
+              </td>
               <td className="num">{price(leg.entry)}</td>
               <td className="num">{price(leg.exit)}</td>
-              <td>{exitLabel(leg)}</td>
+              <td>{exitLabel(leg)}{leg.exit_method === "stop" && leg.exit_time ? ` ${leg.exit_time}` : ""}</td>
               <td className={"num " + tone(legPnl(leg))}>{signedUsd(legPnl(leg))}</td>
             </tr>
           ))}
         </tbody>
       </table>
       <p className="bt-trade-note">
-        Prices are per share; leg P&amp;L is per contract before costs. Shorts stop at {t.stop_multiple}× their entry.
+        Prices are per share; leg P&amp;L is per contract before costs.
+        {t.stop_multiple != null && ` Shorts stop at ${t.stop_multiple}× their entry.`}
         {modeled && " * No wing trade at entry, so its price is modeled."}
+        {carried && " † No trade at 09:45, so the entry uses that leg's last trade from up to 15 minutes earlier."}
       </p>
       <Costs t={t} />
     </>
@@ -120,19 +132,22 @@ function QqqTrade({ t }) {
   );
 }
 
-function TradeDetail({ date, kind, state }) {
+function TradeDetail({ date, kind, state, underlying, reason }) {
   let body;
-  if (state.error) body = <p className="bt-trade-note" role="alert">Could not load trade detail. {state.error}</p>;
+  if (reason) body = <p className="bt-trade-note">{reason}</p>;
+  else if (state.error) body = <p className="bt-trade-note" role="alert">Could not load trade detail. {state.error}</p>;
   else if (!state.trades) body = <p className="bt-trade-note" role="status">Loading trade…</p>;
   else {
     const t = state.trades[date];
     if (!t) body = <p className="bt-trade-note">No trade detail is recorded for this day.</p>;
-    else body = kind === "daily-backtest" ? <QqqTrade t={t} /> : <SpyTrade t={t} />;
+    else body = kind === "daily-backtest" ? <QqqTrade t={t} /> : <FlyTrade t={t} underlying={underlying} />;
   }
   return <div className="bt-trade" aria-label={`Trade on ${longDay.format(new Date(date + "T00:00:00Z"))}`}>{body}</div>;
 }
 
 export default function BacktestPnlTree({ strategyKey, report, years, months, firstYear, lastYear }) {
+  // The option root this strategy trades: "spy_iron_fly" → "SPY", "xsp_iron_fly" → "XSP".
+  const underlying = String(strategyKey || "").split("_")[0].toUpperCase();
   const [open, setOpen] = useState(() => new Set(years.length ? [`y${years[0].year}`] : []));
   const [trades, setTrades] = useState({ trades: null, error: "", requested: false });
 
@@ -228,7 +243,10 @@ export default function BacktestPnlTree({ strategyKey, report, years, months, fi
                             </tr>
                             {dOpen && (
                               <tr className="bt-tree-trade">
-                                <td colSpan={COLS}><TradeDetail date={d.date} kind={report.kind} state={trades} /></td>
+                                <td colSpan={COLS}>
+                                  <TradeDetail date={d.date} kind={report.kind} state={trades} underlying={underlying}
+                                    reason={d.status === "traded" ? null : report.skip_reasons?.[d.date] ?? null} />
+                                </td>
                               </tr>
                             )}
                           </Fragment>

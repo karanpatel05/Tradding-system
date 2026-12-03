@@ -123,16 +123,19 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     );
 
   const ov = detail.overview;
+  // A strategy another has replaced (SPY → XSP) opens as history only, like an archived one.
+  const replaced = Boolean(summary?.replaced_by);
+  const archived = Boolean(detail.archived || replaced);
   const s = {
     key: keyName,
     name: ov.name,
     ready: ov.ready,
     running: detail.running,
     status: detail.status,
-    archived: detail.archived,
+    archived,
     external_runner: detail.external_runner,
-    activation_blocked: detail.activation_blocked,
-    controls: detail.controls,
+    activation_blocked: replaced ? summary.activation_blocked : detail.activation_blocked,
+    controls: replaced ? summary.controls : detail.controls,
   };
   const overview = view === "overview";
   const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
@@ -187,7 +190,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
       ) : !overview ? (
         <BacktestResults keyName={keyName} strategyName={ov.name} />
       ) : (
-        <div className={detail.archived ? "sd-archive" : "sd-grid"}>
+        <div className={archived ? "sd-archive" : "sd-grid"}>
           <div className="sd-main">
             <section className="card sd-today" aria-label="Today">
               <div className="sd-card-head">
@@ -273,7 +276,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
             )}
           </div>
 
-          {!detail.archived && <aside className="sd-side">
+          {!archived && <aside className="sd-side">
             {detail.external_runner ? (
               <ExternalRunnerCard detail={detail} />
             ) : (
