@@ -25,6 +25,18 @@ SUMMARY = "summary.json"
 DAYS_CSV = "xsp_full_backtest_days.csv"
 TRADES_JSON = "xsp_full_backtest_trades.json"
 SCHEMA = 1
+INITIAL_EQUITY = 5000.0          # fixed basis, as QQQ's daily report: one fly on $5,000
+
+COST_MODEL = {
+    "schedule_date": "2026-11-17",
+    "source_url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
+    "description": (
+        "The backtest uses Alpaca's November 17, 2026 index option rates for every session: $0 "
+        "commission, a $0.50 index-option fee, $0.015 exchange regulatory fee and $0.025 clearing fee "
+        "per contract, $0 Cboe XSP fee under 10 contracts, and audit-trail and SEC fees under a cent, "
+        "about $0.55 per contract per fill. Cash settlement at expiration carries no fee."
+    ),
+}
 
 
 def _dir() -> Path:
@@ -69,6 +81,40 @@ def _max_drawdown_pct(curve: list[dict], start: float) -> float | None:
     return round(100 * worst, 2)
 
 
+def _fixed_basis(sessions: list[dict], start: float) -> dict:
+    """Performance on QQQ's basis: one fly per day on a fixed $5,000 account."""
+    equity = peak = start
+    worst_pct = 0.0
+    annual: dict[int, float] = {}
+    for s in sessions:
+        equity += s["pnl"]
+        peak = max(peak, equity)
+        if peak > 0:
+            worst_pct = min(worst_pct, (equity - peak) / peak)
+        year = int(s["date"][:4])
+        annual[year] = annual.get(year, 0.0) + s["pnl"]
+    last_year = int(sessions[-1]["date"][:4]) if sessions else None
+    return {
+        "initial_equity": start,
+        "ending_equity": round(equity, 2),
+        "total_return_pct": round(100 * (equity - start) / start, 2),
+        "max_drawdown_pct": round(100 * worst_pct, 2),
+        "ytd_year": last_year,
+        "ytd_pnl": round(annual.get(last_year, 0.0), 2) if last_year else None,
+    }
+
+
+def _method(summary: dict, start: str, end: str) -> str:
+    return (f"One XSP 0DTE iron fly per day from {start} to {end}: at 09:45 ET it sells the nearest "
+            "listed at-the-money call and put and buys wings 10 points away, entering at the mid. "
+            "Each short has its own stop at 1.5 times its entry fill on the ask; wings are never "
+            "stopped. Everything else is held to the 4:00 pm cash settlement at intrinsic against "
+            "the official XSP value (SPX/10). Option prices are Alpaca XSP 0DTE trade prints treated "
+            "as the mid, with a modeled bid–ask width of $0.05 per leg; index prices are 5-minute XSP "
+            "bars. Days without a usable print for every leg are listed as missing; half days are "
+            "skipped.")
+
+
 def read() -> dict | None:
     """The full backtest as a daily report, or None when it hasn't been written."""
     summary = _json(SUMMARY)
@@ -84,15 +130,25 @@ def read() -> dict | None:
                 for p in summary.get("per_fly_cumulative") or [] if "date" in p and "pnl" in p]
     wins = sum(1 for s in sessions if s["pnl"] > 0)
     eq = headline.get("equity_5k") or {}
+    curve = summary.get("equity_curve_5k") or []
     initial = eq.get("start")
-    ending = eq.get("end")
-    performance = {
-        "initial_equity": initial,
-        "ending_equity": ending,
-        "total_return_pct": eq.get("return_pct"),
-        "max_drawdown_pct": (_max_drawdown_pct(summary.get("equity_curve_5k") or [], initial)
+    lows = [p for p in curve if isinstance(p.get("equity"), (int, float))]
+    low = min(lows, key=lambda p: p["equity"]) if lows else None
+    # The compounding account (floor(equity/$5,000) flies) is a separate view, not `performance`.
+    account_5k = {
+        "start": initial, "end": eq.get("end"), "return_pct": eq.get("return_pct"),
+        "max_drawdown_pct": (_max_drawdown_pct(curve, initial)
                              if isinstance(initial, (int, float)) else None),
+        "min_equity": eq.get("min_equity"), "min_equity_date": low["date"] if low else None,
+        "equity_skipped_days": eq.get("equity_skipped_days"), "traded_days": eq.get("traded_days"),
+        "first_equity_skip": eq.get("first_equity_skip"),
     }
+    performance = _fixed_basis(sessions, INITIAL_EQUITY)
+    fees = headline.get("fees")
+    net = headline.get("total_pnl")
+    costs = ({"gross_pnl": round(net + fees, 2), "commissions": 0.0, "fees": round(fees, 2),
+              "net_pnl": round(net, 2)}
+             if isinstance(fees, (int, float)) and isinstance(net, (int, float)) else None)
     files = {**(summary.get("files") or {})}
     report = {
         **summary,
@@ -106,6 +162,10 @@ def read() -> dict | None:
         "missing_dates": [d for d in summary.get("missing_dates") or [] if start <= d <= end],
         "skipped_dates": [d for d in summary.get("skipped_dates") or [] if start <= d <= end],
         "performance": performance,
+        "account_5k": account_5k,
+        "costs": costs,
+        "cost_model": COST_MODEL,
+        "method": _method(summary, start, end),
         "summary": {
             "trades": len(sessions),
             "wins": wins,

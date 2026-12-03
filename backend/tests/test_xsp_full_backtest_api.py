@@ -21,8 +21,10 @@ def _summary(**extra):
         "schema": 1,
         "period": {"first": "2023-12-04", "last": "2026-12-02",
                    "first_traded": "2024-03-07", "last_traded": "2026-12-02"},
-        "headline": {"total_pnl": 87.0, "max_drawdown": -5408.7,
-                     "equity_5k": {"start": 5000.0, "end": 245.05, "return_pct": -95.1}},
+        "headline": {"total_pnl": 87.0, "max_drawdown": -5408.7, "fees": 1720.4,
+                     "equity_5k": {"start": 5000.0, "end": 245.05, "return_pct": -95.1,
+                                   "min_equity": 126.85, "equity_skipped_days": 296,
+                                   "traded_days": 298, "first_equity_skip": "2024-12-02"}},
         "per_fly_cumulative": [{"date": "2024-03-07", "pnl": 4.75, "cum": 4.75},
                                {"date": "2024-03-08", "pnl": -10.0, "cum": -5.25}],
         "equity_curve_5k": [{"date": "2024-03-07", "equity": 5004.75},
@@ -67,8 +69,19 @@ def test_listed_and_shaped_like_a_daily_report(cache):
     assert r["skipped_dates"] == ["2024-07-03"]
     assert r["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50.0,
                             "total_pnl": 87.0, "max_drawdown": -5408.7}
-    assert r["performance"] == {"initial_equity": 5000.0, "ending_equity": 245.05,
-                                "total_return_pct": -95.1, "max_drawdown_pct": -50.0}
+    # QQQ's basis: one fly on a fixed $5,000 account.
+    assert r["performance"] == {"initial_equity": 5000.0, "ending_equity": 4994.75,
+                                "total_return_pct": -0.1, "max_drawdown_pct": -0.2,
+                                "ytd_year": 2024, "ytd_pnl": -5.25}
+    # The compounding $5,000 account is its own view.
+    assert r["account_5k"] == {"start": 5000.0, "end": 245.05, "return_pct": -95.1,
+                               "max_drawdown_pct": -50.0, "min_equity": 126.85,
+                               "min_equity_date": "2024-03-08", "equity_skipped_days": 296,
+                               "traded_days": 298, "first_equity_skip": "2024-12-02"}
+    assert r["costs"] == {"gross_pnl": 1807.4, "commissions": 0.0, "fees": 1720.4, "net_pnl": 87.0}
+    assert r["cost_model"]["schedule_date"] == "2026-11-17"
+    assert set(r["cost_model"]) == {"schedule_date", "source_url", "description"}
+    assert r["method"].startswith("One XSP 0DTE iron fly per day from 2024-03-07 to 2026-12-02")
     assert r["matrix"] == [{"label": "x", "headline": True}]      # XSP panels pass through
     assert r["downloads"][0]["url"] == f"{BASE}/full-backtest/files/xsp_full_backtest_days.csv"
 
