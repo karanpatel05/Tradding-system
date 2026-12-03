@@ -47,7 +47,9 @@ If this phase fails closed, only settings saves are refused. It never affects tr
    holds:
    - `env_path() -> Path | None`. It reads `APP_ENV_FILE` from the **process
      environment**:
-     - set and non-empty: a path, resolved relative to `backend/`;
+     - set and non-empty: an absolute path, or a path relative to the **`backend/`
+       directory** (the directory that holds the app package), never to the current
+       working directory. `.env.preview` therefore means `backend/.env.preview`;
      - set and empty: load no file (`None`);
      - unset: `backend/.env`, today's behaviour.
 
@@ -65,11 +67,23 @@ If this phase fails closed, only settings saves are refused. It never affects tr
      settings file:
      - it raises `SettingsReadOnly(reason)` unless writes are allowed;
      - otherwise it writes atomically to **`os.path.realpath(env_path())`**: a temp file
-       in the target's directory, mode 0600, `fsync`, then `os.replace` onto the
-       realpath.
+       in the target's directory with the target's current mode (0600 if the target is
+       new), `fsync`, then `os.replace` onto the realpath.
      - It must never `os.replace` onto the live worktree's symlink. That would turn
        the symlink into a regular file, and the next `ln -sfn` in `run_live.sh` would
        silently throw away the saved settings.
+     - **Bind-mounted file (the hosted stack).** `docker-compose.yml` mounts the single
+       file `./backend/.env:/app/.env`, and `os.replace` onto a bind-mounted file fails
+       with `EBUSY` (or `EXDEV`). When the target is a mount point
+       (`os.path.ismount`), or `os.replace` raises `EBUSY` or `EXDEV`, `write_env`
+       falls back to an **in-place write**: open the target `r+`, write the full new
+       content, truncate to that length, `fsync`, and remove the temp file. This is
+       not atomic, but it is the only option for a single-file bind mount and keeps
+       the target's mode and owner. Mounting the directory instead is an alternative
+       that SYSTEM MAINTAINENCE can choose later; the fallback keeps today's compose
+       working.
+     - Saves within a process are serialized with a lock, so two quick saves can't
+       interleave.
 2. **Routes.**
    - Delete `_ENV_PATH` and `_upsert_env` from `auth/routes.py`.
    - Both routes call `write_env`, and the order is always:
@@ -92,9 +106,9 @@ If this phase fails closed, only settings saves are refused. It never affects tr
      `.env` is mounted read-write so that API-tab saves persist.
    - Nothing else sets it: not `run_web.sh`, not the preview, not tests.
 5. **Preview.**
-   - `.claude/launch.json` "backend" adds `APP_ENV_FILE=backend/.env.preview`. A
-     missing file means no file is loaded: pydantic-settings ignores a missing
-     `env_file`.
+   - `.claude/launch.json` "backend" adds `APP_ENV_FILE=.env.preview`, which
+     resolves to `backend/.env.preview` whatever the working directory is. A missing
+     file means no file is loaded: pydantic-settings ignores a missing `env_file`.
    - The preview therefore never loads the live `.env` and never holds the live OAuth
      pair.
    - Add `backend/.env.preview` to `backend/.gitignore`.
@@ -145,9 +159,13 @@ This phase carries no live risk.
 3. **SYSTEM MAINTAINENCE.** Update `launch.json` and `.gitignore` (preview
    `APP_ENV_FILE`). This can ship with step 2, in a PR SYSTEM MAINTAINENCE owns.
 4. **Phase 2b**, only if the user wants it. It goes in a separate PR, merged only after
-   at least one day on which `/health` showed `settings_writable: true` on the live
-   service. That proves the launcher exports the flag. Check `trader: true` after the
-   restart.
+   both of these:
+   - at least one day on which `/health` showed `settings_writable: true` on the live
+     service. That proves the launcher exports the flag;
+   - the #42 follow-up "alert when the service starts as an observer" is on main.
+     Without it, a live service that came up as an observer would fail silently.
+
+   Check `trader: true` after the restart.
 
 ## Consequences
 
@@ -159,20 +177,34 @@ This phase carries no live risk.
 - The preview has no Tastytrade data by default. A developer who needs data puts their
   own pair in `backend/.env.preview` in their worktree.
 - An observer can never write settings, even with the flag.
-- Non-atomic truncate-then-write goes away, so a crash mid-save can no longer leave an
-  empty `.env`.
+- Non-atomic truncate-then-write goes away on the Mac (the atomic replace), so a crash
+  mid-save can no longer leave an empty `.env`. The hosted single-file bind mount keeps
+  an in-place write, now with `fsync`.
+- The atomic write keeps the target's mode. The live `.env` is already 0600. A new file,
+  or one whose mode can't be read, is created at 0600, so the first save can tighten a
+  looser mode. That is intended, because the file holds secrets.
 
 ## Tests (QA pins them; BACKEND writes them with the change)
 
 - Without the flag, both routes return 409. The temp `.env` stays byte-identical and the
   in-memory `Settings` are unchanged. This covers `tt_save` **and** live-orders.
-- With the flag and in observer mode: 409, and nothing written.
+- With the flag and in observer mode: **503** (the #42 observer middleware refuses
+  non-GET requests before the route runs), and nothing written. A unit test of
+  `writes_allowed()` and `write_env()` in observer mode checks the refusal directly.
 - The flag written in the `.env` file (not in the process environment) is ignored.
 - The write goes through a symlink:
   - the target file is updated;
   - the symlink is still a symlink;
   - the mode stays 0600;
   - no temp file is left behind.
+- Bind-mount fallback: with `os.replace` patched to raise `EBUSY`, and separately with
+  `os.path.ismount` returning true:
+  - the target holds the new content;
+  - its mode and inode are unchanged (an in-place write);
+  - no temp file is left behind.
+- `APP_ENV_FILE=.env.preview` resolves to `backend/.env.preview` from at least two
+  different working directories (the repo root and `/`). An absolute path is used
+  as given.
 - `config.Settings` and `write_env` resolve the same path: default, `APP_ENV_FILE` set,
   and `APP_ENV_FILE=""`.
 - Exactly one settings writer exists in `backend/app`: an AST or grep test finds no
