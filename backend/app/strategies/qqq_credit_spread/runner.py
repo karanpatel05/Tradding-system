@@ -35,6 +35,7 @@ logger = logging.getLogger("trading.qqq_spread")
 SLICE = 30.0                   # max single sleep, so stop/cancel lands promptly
 ERROR_BACKOFF = 30.0
 BAR_WAIT_STEP = 5.0
+FUND_RETRY_STEP = 20.0         # seconds between fund-sizing retries inside the grace window
 BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 bar
 HOLDING = ("entering", "open", "closing")
 # After 15:55 the watcher reads Alpaca every few seconds. A dropped connection or a
@@ -200,7 +201,11 @@ class QqqSpreadRunner:
         data = sess["data"]
         if self.fund_fn is not None:
             # Live: the snapshot position, no max_contracts cap.
+            deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
             f = await self.fund_fn(plan.day)
+            while f is None and self.clock.now() + timedelta(seconds=FUND_RETRY_STEP) < deadline:
+                await self.clock.sleep(FUND_RETRY_STEP)     # retry within the entry grace window
+                f = await self.fund_fn(plan.day)
             if f is None:
                 alert = not data.get("fund_alerted")    # one alert per day
                 data["fund_alerted"] = True
@@ -334,11 +339,13 @@ class QqqSpreadRunner:
             if priced:
                 out["fill_price"] = round(sum(n * px for n, px in priced) /
                                           sum(n for n, _ in priced), 4)
-            legs: dict[str, float] = {}
-            for n, _, lp in fills:
+            num: dict[str, float] = {}
+            den: dict[str, int] = {}
+            for n, _, lp in fills:          # quantity-weight each leg across all fills
                 for sym, px in lp.items():
-                    legs[sym] = px          # one-lot strategy: last fill's legs
-            out["leg_prices"] = legs
+                    num[sym] = num.get(sym, 0.0) + n * px
+                    den[sym] = den.get(sym, 0) + n
+            out["leg_prices"] = {sym: round(num[sym] / den[sym], 4) for sym in num}
             if working:
                 out["working_order_id"] = working
             return out

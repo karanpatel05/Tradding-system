@@ -1,6 +1,6 @@
 """GET/PUT /api/allocation."""
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +10,7 @@ from sqlalchemy.pool import NullPool
 
 from app.db import base
 from app.db.base import init_db, session_scope
-from app.db.models import LogEntry, StrategyState
+from app.db.models import FundSnapshot, LogEntry, StrategyState
 from app.main import app
 from app.services import fund_allocation as fa
 from app.services import market
@@ -27,7 +27,9 @@ def db(tmp_path, monkeypatch):
     monkeypatch.setattr(market, "regular_session_close",
                         lambda d: datetime.combine(d, market.REGULAR_CLOSE, market.ET))
     asyncio.run(init_db())
+    fa.reset_equity_cache()
     yield
+    fa.reset_equity_cache()
     asyncio.run(engine.dispose())
 
 
@@ -118,6 +120,20 @@ def test_today_snapshot_in_get(db, monkeypatch):
     _equity(monkeypatch, 90000.0)
     body = _client().get("/api/allocation").json()
     assert body["today"]["equity"] == 100000.0
+
+
+def test_today_taken_at_carries_utc_offset(db, monkeypatch):
+    _equity(monkeypatch, 100000.0)
+    stored = datetime(2026, 12, 3, 0, 53, 16, tzinfo=timezone.utc)
+
+    async def add():
+        async with session_scope() as s:
+            s.add(FundSnapshot(session_date=today_et(), equity=1.0, allocations={},
+                               taken_at=stored, source="scheduled"))
+    asyncio.run(add())
+    raw = _client().get("/api/allocation").json()["today"]["taken_at"]
+    assert raw.endswith("+00:00") or raw.endswith("Z")
+    assert datetime.fromisoformat(raw.replace("Z", "+00:00")) == stored
 
 
 def test_get_never_creates_snapshot(db, monkeypatch):

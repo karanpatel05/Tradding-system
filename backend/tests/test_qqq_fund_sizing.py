@@ -184,3 +184,32 @@ async def test_build_runner_wires_fund_fn(monkeypatch):
     r = QqqCreditSpreadStrategy().build_runner()
     assert r.fund_fn is not None and await r.fund_fn(DAY) == "stub"
     assert calls == [(QKEY, DAY)]
+
+
+@pytest.mark.asyncio
+async def test_qqq_fund_retries_within_grace_then_trades():
+    calls = []
+
+    async def fund_fn(d):
+        calls.append(1)
+        return None if len(calls) < 3 else fs(2, 2000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert len(calls) == 3 and broker.submits[0]["qty"] == 2 and r.alerts == []
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_qqq_fund_never_available_retries_to_deadline_one_alert():
+    calls = []
+
+    async def fund_fn(d):
+        calls.append(clock.now())
+        return None
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    deadline = PLAN.entry + timedelta(minutes=r.p.grace_minutes)
+    assert len(calls) > 3 and max(calls) < deadline
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "fund snapshot unavailable" in sess["reason"]
+    assert broker.submits == [] and len(r.alerts) == 1

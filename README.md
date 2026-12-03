@@ -201,9 +201,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   10:40 it is cancelled.
 - **15:50 flat exit.** No model, stop or target: the whole spread closes at 15:50, walking
   the limit from mid to marketable, aiming to be flat by 15:55 (half days: 12:50 / 12:55).
-- **Sizing:** fixed at `QQQ_SPREAD_MAX_CONTRACTS` spreads per trade (1 while testing). It
-  never reads a capital allocation (there is none to set for QQQ), and QQQ is not counted in
-  the "Allocated capital" total.
+- **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
+  cap. If the snapshot is unavailable it retries within the 10-minute entry window, then skips.
+  `QQQ_SPREAD_MAX_CONTRACTS` no longer affects live sizing (only the no-fund fallback used by
+  tests and replays).
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
   open/closed decision reads what the app's own tagged orders filled. The day's session row
   is written before any order, so a restart never enters twice; a restart mid-entry cancels
@@ -230,7 +231,7 @@ options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and o
 The strategy sells the nearest at-the-money call and put at 09:45 ET and buys the wings
 nearest $10 away, all in one net-credit limit order. Each short has a 1.5× entry-fill stop.
 The size, risk, fee and quote settings retain their `XSP_FLY_*` environment
-names. SPY sizing uses its own starting equity and realized SPY paper P&L.
+names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, still bounded by the max-loss, buying-power and daily-loss checks); `XSP_FLY_STARTING_EQUITY` and `XSP_FLY_CAPITAL_PER_FLY` no longer affect live sizing.
 
 - Each short closes when its own stop triggers. The other legs remain open through
   expiration unless an operator or a separate risk control closes them. The default

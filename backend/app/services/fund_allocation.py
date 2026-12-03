@@ -33,7 +33,7 @@ class AllocationError(ValueError):
 
 
 def listed_keys() -> list[str]:
-    return [s.key for s in tracked(list_strategies())]
+    return [s.key for s in tracked(list_strategies()) if s.key in UNIT_CAPITAL]
 
 
 def position_for(fund: float, unit_capital: float) -> int:
@@ -116,7 +116,10 @@ async def read_equity() -> float | None:
 
 
 def _row_dict(row: FundSnapshot) -> dict:
-    return {"session_date": row.session_date, "equity": row.equity, "taken_at": row.taken_at,
+    taken_at = row.taken_at
+    if taken_at is not None and taken_at.tzinfo is None:    # SQLite returns naive UTC
+        taken_at = taken_at.replace(tzinfo=timezone.utc)
+    return {"session_date": row.session_date, "equity": row.equity, "taken_at": taken_at,
             "allocations": row.allocations, "source": row.source}
 
 
@@ -152,7 +155,10 @@ async def snapshot_for(day: date, *, source: str = "on_demand") -> dict | None:
     except IntegrityError:
         pass  # another caller won the race; read its row below
     row = await _existing(day)
-    return _row_dict(row) if row else None
+    if row is None:
+        logger.warning("fund allocation: snapshot for %s missing after an insert conflict", day)
+        return None
+    return _row_dict(row)
 
 
 _monotonic = _time.monotonic      # test hook for the preview cache clock

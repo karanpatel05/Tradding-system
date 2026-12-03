@@ -86,3 +86,13 @@ def test_total_tolerance_boundary(db, qqq, ok):
     else:
         with pytest.raises(fa.AllocationError):
             asyncio.run(fa.save_percents({SPY: 50, QQQ: qqq}))
+
+
+def test_listed_keys_only_those_with_unit_capital(db, monkeypatch):
+    class S:
+        def __init__(self, key):
+            self.key = key
+    monkeypatch.setattr(fa, "tracked", lambda strategies: [S(SPY), S(QQQ), S("third_ready")])
+    assert fa.listed_keys() == [SPY, QQQ]
+    percents, _ = asyncio.run(fa.get_percents())
+    assert set(fa.compute(100000.0, percents)) == {SPY, QQQ}

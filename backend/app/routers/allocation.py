@@ -33,7 +33,7 @@ def next_snapshot_at(now: datetime | None = None) -> str | None:
 
 async def _body() -> dict:
     percents, saved = await fa.get_percents()
-    equity = await fa.read_equity()
+    equity = await fa._preview_equity()
     sizing = fa.compute(equity, percents) if equity is not None else {}
     strategies = []
     for key, percent in percents.items():

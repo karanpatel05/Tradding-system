@@ -1,6 +1,6 @@
 """SPY 0DTE iron fly: the registry-facing strategy. The trading logic lives in
 ``runner.IronFlyRunner``; this class wires it to the live feed, the Alpaca paper executor,
-the strategy's own equity (starting equity + realized P&L) and alerts."""
+the 09:30 fund-snapshot sizing (floor(fund / $5,000) flies) and alerts."""
 from __future__ import annotations
 
 from app.strategies.base import BaseStrategy, Candidate
@@ -27,7 +27,7 @@ class SpyIronFlyStrategy(BaseStrategy):
         "pause the Alpaca stop and use the app's capped limit instead.",
         "Hold remaining contracts through the session close. Confirm expiration, exercise and "
         "assignment against Alpaca's records and track resulting SPY shares separately.",
-        "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",
+        "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, the per-fly loss limit and the daily-loss limit.",
     ]
     entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
     exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "

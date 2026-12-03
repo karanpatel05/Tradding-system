@@ -522,3 +522,49 @@ async def test_pin_alert_survives_a_refused_save():
     r.store = RefusingStore()
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
     assert len(alerts_with(r, "PIN RISK")) == 2      # one per checkpoint, no repeats
+
+
+class _SplitFillBroker:
+    """Order 1 fills 1 lot then is cancelled at a re-price; order 2 fills the other 2."""
+    def __init__(self):
+        self.submits = []
+        self.orders = {
+            "a": {"id": "a", "status": "partially_filled", "filled_qty": "1",
+                  "filled_avg_price": "-0.25",
+                  "legs": [{"symbol": SHORT, "filled_avg_price": "0.46"},
+                           {"symbol": LONG, "filled_avg_price": "0.21"}]},
+            "b": {"id": "b", "status": "filled", "filled_qty": "2", "filled_avg_price": "-0.22",
+                  "legs": [{"symbol": SHORT, "filled_avg_price": "0.40"},
+                           {"symbol": LONG, "filled_avg_price": "0.18"}]}}
+
+    async def submit_spread(self, s, l, qty, price, opening):
+        self.submits.append((qty, round(price, 2)))
+        return {"transmitted": True, "order_id": "a" if len(self.submits) == 1 else "b"}
+
+    async def get_order(self, oid):
+        return dict(self.orders[oid])
+
+    async def cancel_confirmed(self, oid, wait=6.0, step=0.25):
+        o = dict(self.orders[oid])
+        o["status"] = "canceled"
+        return o
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opening", [True, False])
+async def test_split_fill_leg_prices_are_quantity_weighted(opening):
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    r = make(clock, feed, FakeBroker(feed))
+    r.broker = _SplitFillBroker()
+    prices = iter([0.25, 0.22])
+
+    async def reprice():
+        return next(prices, 0.22)
+    work = await r._work_order(SHORT, LONG, 3, 0.25, opening,
+                               PLAN.entry + timedelta(minutes=10), reprice,
+                               cancel_at_deadline=True)
+    assert work["filled"] == 3 and len(work["order_ids"]) == 2
+    assert work["leg_prices"][SHORT] == pytest.approx((0.46 + 2 * 0.40) / 3, abs=1e-4)
+    assert work["leg_prices"][LONG] == pytest.approx((0.21 + 2 * 0.18) / 3, abs=1e-4)
+    assert work["fill_price"] == pytest.approx((0.25 + 2 * 0.22) / 3, abs=1e-4)
