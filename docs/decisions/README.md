@@ -17,8 +17,8 @@ Status values:
 | [0002](0002-safe-mode-removed.md) | App-wide SAFE_MODE removed | Accepted (c1d121a) |
 | [0003](0003-xsp-replaces-spy.md) | XSP (cash-settled) replaces SPY as the live iron fly | Accepted (#36) |
 | [0004](0004-fund-allocation-0930-snapshot.md) | Size live strategies from a 09:30 ET fund snapshot | Accepted (#35) |
-| [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted, pending PR #42 |
-| [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30); XSP pending PR #43 |
+| [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted (#42) |
+| [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30, XSP #43) |
 | [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
 
 Template:

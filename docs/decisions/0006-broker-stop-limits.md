@@ -1,7 +1,7 @@
 # ADR-0006: Broker-side stop-limits for iron fly short legs
 
-Status: Accepted for SPY (PR #30, merged 2026-12-02). For XSP: **accepted, pending PR #43**,
-approved by the user and not yet on `main`.
+Status: Accepted. SPY: PR #30, merged 2026-12-02. XSP: PR #43, merged 2026-12-03 as
+0886a5e, approved by the user.
 Source: PR #30, PR #43
 
 ## Context
@@ -39,7 +39,7 @@ at the broker protects the leg while the app is blind. Two risks come with it:
 - A skipped stop means the ask is at or over the stop on a fresh quote, confirmed 1 s
   later, while the broker stop has not filled.
 
-**XSP (#43, pending):**
+**XSP (#43):**
 
 - Uses the same machinery, with `XSP_FLY_BROKER_STOPS` on by default.
 - `stop_close_market` is **always False for XSP**, whatever the settings say. A skipped,
@@ -54,8 +54,9 @@ at the broker protects the leg while the app is blind. Two risks come with it:
 
 ## Consequences
 
-- On main today, XSP has **no** broker stops, only the app's guarded capped-limit stop.
-  That changes when #43 merges and the service restarts.
+- Before #43, XSP had no broker stops, only the app's guarded capped-limit stop. XSP
+  broker stops go live at the first 09:45 entry after the service restarts on a main
+  that includes 0886a5e.
 - An XSP gap past the cap can leave a leg open until the capped limit fills. The user
   accepted this rather than sending market orders on XSP.
 - The real-API path is unit-tested only. On the first live day, check that Alpaca
@@ -66,4 +67,4 @@ at the broker protects the leg while the app is blind. Two risks come with it:
 
 - `backend/app/strategies/iron_fly/runner.py` and `params.py`;
 - `broker/orders.py` (`submit_option_order` with `stop_limit` and `market`);
-- `tests/test_spy_broker_stops.py`; after #43, `tests/test_xsp_broker_stops.py`.
+- `tests/test_spy_broker_stops.py`, `tests/test_xsp_broker_stops.py`.
