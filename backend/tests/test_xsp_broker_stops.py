@@ -1147,12 +1147,14 @@ async def test_an_order_adopted_under_a_later_ref_is_never_cancelled_as_an_old_r
                                  .run_session(D))
     leg = None
     while clock.now() < at(D, 9, 50) and not task.done():
+        clock.hold_at(clock.now())      # the runner waits while the test reads the DB
         mid = await store.get_session(KEY, D)
         leg = next((l for l in (mid or {}).get("legs") or [] if st["first"]
                     and (l.get("broker_stop") or {}).get("order_id") == st["first"]
                     and (l.get("broker_stop") or {}).get("status") == "working"), None)
         if leg is not None:
-            break
+            break                       # still parked for the setup below
+        clock.release()
         await asyncio.sleep(0)
     assert leg is not None and leg["broker_stop"]["ref"] == "lostB"
     first = st["first"]

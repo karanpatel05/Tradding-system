@@ -62,15 +62,19 @@ class SimClock:
         self.t = start
         self._hold: datetime | None = None
         self._holder: asyncio.Task | None = None
+        self._gen = 0       # bumped by every hold/release: a parked sleep that sees it
+                            # change takes its step even if a new hold is already set
 
     def now(self) -> datetime:
         return self.t
 
     def hold_at(self, t: datetime) -> None:
         self._hold, self._holder = t, asyncio.current_task()
+        self._gen += 1
 
     def release(self) -> None:
         self._hold = self._holder = None
+        self._gen += 1
 
     def _held(self) -> bool:
         if self._hold is None or self.t < self._hold:
@@ -87,8 +91,8 @@ class SimClock:
     async def sleep(self, s: float) -> None:
         self.t = self.t + timedelta(seconds=max(0.0, s))
         await asyncio.sleep(0)
-        loop, started = asyncio.get_running_loop(), None
-        while self._held():
+        loop, started, gen = asyncio.get_running_loop(), None, self._gen
+        while self._gen == gen and self._held():
             started = loop.time() if started is None else started
             if loop.time() - started > self.HOLD_LIMIT:
                 raise AssertionError(f"SimClock held at {self._hold} for {self.HOLD_LIMIT:g}s "
