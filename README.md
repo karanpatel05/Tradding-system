@@ -5,7 +5,8 @@ code; live Alpaca is a deliberate future code change) and **Tastytrade for marke
 only** (quotes, option chains, history; OAuth personal grant). The Alpaca paper account
 may be shared with other tools: the app only touches orders it tagged (`tsys-`
 client_order_id). Includes a live engine, dashboard, journal and equity backtests.
-The Strategies tab lists the QQQ first-hour credit spread and SPY 0DTE iron fly. Runs as a local web app, a macOS
+The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron fly (the live
+fly, cash-settled); the SPY 0DTE iron fly stays listed for its history. Runs as a local web app, a macOS
 LaunchAgent service, or a hosted Docker stack.
 
 ## Architecture
@@ -51,7 +52,7 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Overview** | Market board, Alpaca paper account metrics, app-owned positions, strategy activity, allocation budgets, system health |
 | **Chart** | New charts fill the workspace with price and volume. **Indicators** adds studies, and **Watchlist** and **Positions** open the optional panels. Intraday charts show available saved candles while full history loads and live trades update the current candle. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and session date. |
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
-| **Allocation** | Split of the live Alpaca account equity between SPY and QQQ, with today's frozen fund and position |
+| **Allocation** | Split of the live Alpaca account equity between XSP, SPY and QQQ, with today's frozen fund and position |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
 
@@ -177,14 +178,18 @@ the service serves your frontend changes.
 
 ## Fund allocation
 
-SPY and QQQ size from a share of the live Alpaca account equity. Set the percentages on the
-**Allocation** tab (each 0-100, total 100%; the default before the first save is 50/50).
+XSP, SPY and QQQ size from a share of the live Alpaca account equity. Set the percentages on
+the **Allocation** tab (each 0-100, total 100%). Before the first save the default is an even
+split that totals exactly 100%: with three strategies, 33.33% / 33.33% / 33.34% (the last
+listed, XSP, takes the remainder), so a fresh database trades all three in thirds. A table
+saved before XSP was listed (SPY and QQQ only) keeps its values and gives XSP 0%, so it still
+totals 100% and XSP sizes 0 flies until you move a share to it.
 At 09:30 ET on each trading day the app freezes a snapshot of equity, each strategy's fund
-(`equity x percent`) and its whole-unit position (SPY: 1 fly per $5,000; QQQ: 1 spread per
-$1,000). Both strategies size from that snapshot all day. Changes you save apply from the next
+(`equity x percent`) and its whole-unit position (XSP and SPY: 1 fly per $5,000; QQQ: 1 spread
+per $1,000). The strategies size from that snapshot all day. Changes you save apply from the next
 trading morning's snapshot, never to a snapshot already taken. If Alpaca equity can't be read,
-no snapshot is written and the strategies skip with "fund snapshot unavailable". SPY still
-applies its max-loss, buying-power and daily-loss checks to the snapshot position.
+no snapshot is written and the strategies skip with "fund snapshot unavailable". Both flies still
+apply their max-loss, buying-power and daily-loss checks to the snapshot position.
 
 ## Strategies
 
@@ -226,8 +231,39 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   Mac, `python3 scripts/install_spy_backtest_refresh.py --strategy qqq` schedules a
   refresh one hour after each exchange close, including early closes, with catch-up at login or wake.
 
-**SPY 0DTE Iron Fly** (`spy_iron_fly`) trades standard, physically delivered SPY ETF
-options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and option quotes.
+**XSP 0DTE Iron Fly** (`xsp_iron_fly`) is the live fly. XSP (Mini-SPX) options are
+cash-settled, European and PM-settled, so there is **no assignment or share delivery**:
+whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_fly/`
+(shared with SPY; `XspIronFlyStrategy`).
+
+- Same rules as the SPY fly below: 09:45 ET at-the-money iron fly with 10-point wings as one
+  net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
+  half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
+  max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
+- Differences from SPY: no broker-side stops (the app's own guarded stop closes a short
+  with a limit capped near the mid, never a market order). Surviving legs are held to the
+  4:00 pm cash settlement and booked at intrinsic against the XSP settlement value, read
+  60 seconds after the close and retried for an hour. If it is still unavailable, the
+  session stays open and the next start books it. A long wing that nobody bids for during
+  an entry unwind is booked at $0 and left to expire (defined risk) instead of halting.
+  XSP prices trade in $0.01 below $3.00 and $0.05 from $3.00.
+- `GET /api/strategies/xsp_iron_fly/sessions` returns its sessions and halt state;
+  `POST /api/strategies/xsp_iron_fly/clear-halt` clears its own daily-loss flag
+  (`xsp_fly_halt`, separate from SPY's).
+- **Handover from SPY to XSP:**
+  1. **Pause SPY** on the Strategies tab. Any open SPY session stays under management until
+     Alpaca confirms its expiry and any delivered shares are closed.
+  2. On the **Allocation** tab, **move SPY's percentage to XSP** (for example SPY 0%,
+     XSP 50%, QQQ 50%) and save. It applies from the next 09:30 snapshot.
+  3. **Turn on XSP** on the Strategies tab. The first start after this update never
+     resumes XSP on its own: a status left from the retired XSP fly is reset to idle once.
+     A halt flag left from then (`xsp_fly_halt`) must be cleared before XSP enters, and an
+     unfinished XSP session left from then is resolved on XSP's first start (booked from its
+     settlement value, or marked killed if the kill switch closed its legs).
+
+**SPY 0DTE Iron Fly** (`spy_iron_fly`) is no longer the live fly: it stays listed so its
+history and any unfinished session remain manageable. It trades standard, physically
+delivered SPY ETF options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and option quotes.
 The strategy sells the nearest at-the-money call and put at 09:45 ET and buys the wings
 nearest $10 away, all in one net-credit limit order. Each short has a 1.5× entry-fill stop.
 The size, risk, fee and quote settings retain their `XSP_FLY_*` environment

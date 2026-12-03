@@ -17,6 +17,7 @@ from app.services.market import regular_session_close
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
 from app.strategies.iron_fly.logic import leg_gross_pnl, mid, option_premium_cash, quote_valid
+from app.strategies.iron_fly.store import FLY_KEYS
 
 
 def positions_as_of() -> datetime:
@@ -281,7 +282,9 @@ async def holdings(strat, today: date) -> dict:
                 realized = spread.realized_pnl
             if spread:
                 _spread_closes(closed, trades, spread)
-        elif strat.key == "spy_iron_fly":
+        elif strat.key in FLY_KEYS:
+            # SPY and XSP flies: session fills and closes (incl. unwind P&L and fees). Only
+            # SPY can have delivered shares (an XSP fly never has a SPY stock record).
             stock_trades = {t.id: t for t in trades if t.symbol == "SPY"}
             prior_stock_pnl = 0.0
             current = None

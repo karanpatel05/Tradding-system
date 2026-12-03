@@ -161,7 +161,8 @@ def test_qqq_size_is_fund_snapshot_whatever_allocation_is_stored(client, monkeyp
     asyncio.run(set_state(QQQ, capital_allocation=stored))
     sizing = directory(client)["strategies"][QQQ]["sizing"]
     assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
-    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 20
+    # Three listed strategies, nothing saved: QQQ's default share is 33.33%.
+    assert sizing["basis"] == "projected" and sizing["amount"] == 13332.0 and sizing["units"] == 13
     assert sizing["unit_label"] == "spread" and sizing["applies_to_allocated_capital"] is False
     assert sizing["budget"] is None
     assert "set_allocation" not in directory(client)["strategies"][QQQ]["controls"]["actions"]
@@ -179,7 +180,8 @@ def test_spy_sizing_is_read_only_fund_allocation(client, monkeypatch):
     monkeypatch.setattr(fa, "read_equity", live)
     sizing = directory(client)["strategies"][SPY]["sizing"]
     assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
-    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 4
+    # Three listed strategies, nothing saved: SPY's default share is 33.33%.
+    assert sizing["basis"] == "projected" and sizing["amount"] == 13332.0 and sizing["units"] == 2
     assert sizing["budget"] is None and not sizing["applies_to_allocated_capital"]
     refused = client.put(f"/api/strategies/{SPY}/allocation", json={"amount": 9000})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]

@@ -13,7 +13,9 @@ from app.db.base import session_scope
 from app.db.models import SystemFlag, TradeRecord, IronFlySession
 
 HALT_FLAG = "spy_fly_halt"
-_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG}
+_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG, "xsp_iron_fly": "xsp_fly_halt"}
+# Every iron fly strategy key (SPY: physically settled; XSP: cash-settled).
+FLY_KEYS = tuple(_HALT_FLAGS)
 _UNFINISHED = ("entering", "open", "error", "expiry_pending", "shares_open")
 
 _FIELDS = ("status", "reason", "mode", "ticker", "expiry", "close_time", "spot_at_entry",

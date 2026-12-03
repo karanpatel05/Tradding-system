@@ -808,10 +808,13 @@ async def _flatten_all_unlocked() -> str:
             raise RuntimeError(f"Flatten incomplete: Alpaca is not configured but the app "
                                f"has transmitted open trade(s): {_fmt(sent)} (broker "
                                f"unreadable; not flat)")
-        # An interrupted SPY entry can have a live combo before it has TradeRecords.
+        # An interrupted fly entry can have a live combo before it has TradeRecords.
         from app.strategies.iron_fly.store import has_unfinished
         if await has_unfinished("spy_iron_fly"):
             raise RuntimeError("Flatten incomplete: Alpaca is not configured and the SPY "
+                               "iron fly has an unresolved session")
+        if await has_unfinished("xsp_iron_fly"):
+            raise RuntimeError("Flatten incomplete: Alpaca is not configured and the XSP "
                                "iron fly has an unresolved session")
         return "No open positions."
     s = get_settings()

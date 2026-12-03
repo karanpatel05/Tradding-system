@@ -16,7 +16,7 @@ from app.services import fund_allocation as fa
 from app.services import market
 from app.services.strategy_summary import today_et
 
-SPY, QQQ = "spy_iron_fly", "qqq_credit_spread"
+SPY, XSP, QQQ = "spy_iron_fly", "xsp_iron_fly", "qqq_credit_spread"
 
 
 @pytest.fixture
@@ -55,10 +55,15 @@ def test_get_default(db, monkeypatch):
     assert body["saved"] is False and body["equity_available"] is True
     assert body["equity"] == 100000.0 and body["total_percent"] == 100.0
     s = _by_key(body)
-    assert s[SPY]["percent"] == 50.0 and s[QQQ]["percent"] == 50.0
-    assert s[SPY]["fund_now"] == 50000.0 and s[SPY]["position_now"] == 10
-    assert s[QQQ]["position_now"] == 50
+    # Three listed strategies, nothing saved: thirds that total exactly 100.
+    assert s[SPY]["percent"] == 33.33 and s[QQQ]["percent"] == 33.33
+    assert s[XSP]["percent"] == 33.34
+    assert s[SPY]["fund_now"] == 33330.0 and s[SPY]["position_now"] == 6
+    assert s[XSP]["fund_now"] == 33340.0 and s[XSP]["position_now"] == 6
+    assert s[QQQ]["position_now"] == 33
     assert s[SPY]["unit"] == "fly" and s[SPY]["per_unit"] == 5000.0
+    assert s[XSP]["unit"] == "fly" and s[XSP]["per_unit"] == 5000.0
+    assert s[XSP]["name"] == "XSP 0DTE Iron Fly"
     assert s[SPY]["name"] and body["today"] is None and body["next_snapshot_at"]
     assert body["as_of"]
 
@@ -69,26 +74,35 @@ def test_get_equity_down(db, monkeypatch):
     assert body["equity_available"] is False and body["equity"] is None
     for s in body["strategies"]:
         assert s["fund_now"] is None and s["position_now"] is None
-        assert s["percent"] == 50.0
+        assert s["percent"] in (33.33, 33.34)
+    assert body["total_percent"] == 100.0
 
 
 def test_put_validates(db, monkeypatch):
     _equity(monkeypatch, 100000.0)
     c = _client()
-    r = c.put("/api/allocation", json={"allocations": {SPY: 60, QQQ: 30}})
+    r = c.put("/api/allocation", json={"allocations": {SPY: 60, XSP: 0, QQQ: 30}})
     assert r.status_code == 422 and "90.00" in str(r.json()["detail"])
-    r = c.put("/api/allocation", json={"allocations": {SPY: 60, QQQ: 30, "nope": 10}})
+    r = c.put("/api/allocation", json={"allocations": {SPY: 60, XSP: 0, QQQ: 30, "nope": 10}})
     assert r.status_code == 422
     r = c.put("/api/allocation", json={"allocations": {SPY: 60, QQQ: 40}})
+    assert r.status_code == 422 and "xsp_iron_fly" in str(r.json()["detail"])
+    r = c.put("/api/allocation", json={"allocations": {SPY: 60, XSP: 0, QQQ: 40}})
     assert r.status_code == 200
     body = r.json()
     assert body["saved"] is True and body["applies_from"] == "next snapshot"
     assert _by_key(body)[SPY]["percent"] == 60.0
+    # The handover the operator makes: SPY 0%, XSP 50%, QQQ 50%.
+    r = c.put("/api/allocation", json={"allocations": {SPY: 0, XSP: 50, QQQ: 50}})
+    assert r.status_code == 200
+    s = _by_key(r.json())
+    assert (s[SPY]["position_now"], s[XSP]["position_now"], s[XSP]["fund_now"]) == (0, 10, 50000.0)
 
 
 def test_put_writes_journal(db, monkeypatch):
     _equity(monkeypatch, 100000.0)
-    assert _client().put("/api/allocation", json={"allocations": {SPY: 60, QQQ: 40}}).status_code == 200
+    assert _client().put("/api/allocation",
+                         json={"allocations": {SPY: 60, XSP: 0, QQQ: 40}}).status_code == 200
 
     async def logs():
         async with session_scope() as s:
@@ -109,7 +123,8 @@ def test_put_does_not_touch_capital_allocation(db, monkeypatch):
         async with session_scope() as s:
             return (await s.get(StrategyState, QQQ)).capital_allocation
     asyncio.run(seed())
-    assert _client().put("/api/allocation", json={"allocations": {SPY: 70, QQQ: 30}}).status_code == 200
+    assert _client().put("/api/allocation",
+                         json={"allocations": {SPY: 70, XSP: 0, QQQ: 30}}).status_code == 200
     assert asyncio.run(read()) == 1234.0
 
 

@@ -22,7 +22,7 @@ async def local_open_positions() -> dict[str, int]:
     TradeRecord closes when the strategy books the settlement)."""
     from app.broker.ledger import option_expired
     from app.strategies.iron_fly import store as fly_store
-    fly_keys = ("spy_iron_fly",)
+    fly_keys = fly_store.FLY_KEYS
     out: dict[str, int] = {}
     async with session_scope() as s:
         rows = (await s.execute(select(TradeRecord).where(

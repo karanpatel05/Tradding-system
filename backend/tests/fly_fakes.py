@@ -47,8 +47,9 @@ class FakeAlpaca:
 
     def _touch(self, occ_sym):
         """Resolve an OCC symbol to the fake feed's contract and return its (bid, ask)."""
+        root = getattr(self.feed, "root", "SPY")        # an XSP fake feed sets root="XSP"
         for sym, (r, k, e) in self.feed.meta.items():
-            if ac.occ_unpadded(occ_for(e, r, k)) == occ_sym:
+            if ac.occ_unpadded(occ_for(e, r, k, root)) == occ_sym:
                 q = self.feed.quote(sym)
                 return q.bid, q.ask
         raise KeyError(occ_sym)
