@@ -835,4 +835,7 @@
 .alloc-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 16px; }
 .alloc-total { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .alloc-card .banner { margin-top: 12px; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.alloc-table { min-width: 560px; }
+.alloc-table td:first-child { min-width: 150px; white-space: normal; }
+.alloc-table th, .alloc-table td { white-space: nowrap; }
+.alloc-table td:first-child { white-space: normal; }

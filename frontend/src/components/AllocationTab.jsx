@@ -101,6 +101,7 @@ export default function AllocationTab() {
           </div>
         </div>
 
+        <div className="table-scroll">
         <table className="table alloc-table">
           <thead>
             <tr>
@@ -147,6 +148,7 @@ export default function AllocationTab() {
             })}
           </tbody>
         </table>
+        </div>
 
         <div className="alloc-foot">
           <div className="alloc-total">
