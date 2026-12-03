@@ -737,37 +737,288 @@ async def test_unknown_placement_that_never_landed_is_re_placed_with_a_new_ref(m
     assert s["status"] == "settled"
 
 
+async def _finish(task):
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+def _stray(sym):
+    """A resting app buy on the short that is NOT its broker stop (far below market)."""
+    return {"symbol": sym, "qty": "1", "side": "buy", "type": "limit", "limit_price": "0.05",
+            "time_in_force": "day", "position_intent": "buy_to_close"}
+
+
+async def _unresolved_leg(clock, task, st):
+    await _until_unknown(clock, task, st, at(D, 9, 50))
+    (ref,) = st["refs"]
+    while True:
+        mid = await store.get_session(KEY, D)
+        leg = next((l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref), None)
+        if leg is not None:
+            return ref, leg
+        await asyncio.sleep(0)
+
+
+def _cross_stop_later(feed, leg, at_t):
+    """Quotes just under the stop level (over the broker trigger) until ``at_t``, then
+    over the stop level: a hidden broker stop can fill first, then the app's stop fires."""
+    lvl = float(leg["stop_level"])
+    feed.overrides[leg["symbol"]] = (lambda t: (round(lvl - 0.12, 2), round(lvl - 0.05, 2))
+                                     if t < at_t else (round(lvl + 0.05, 2), round(lvl + 0.15, 2)))
+
+
 @pytest.mark.asyncio
-async def test_unresolved_stop_hit_is_closed_by_the_app_after_sweeping_the_leg(monkeypatch):
-    """The stop POST landed but the ref lookup never finds it. The leg is never
-    without the app's stop: when it triggers, every app order resting on the short is
-    cancelled (confirmed) first, then the app closes it with its capped limit. No halt,
-    no second stop placed next to the hidden one, no double close."""
+async def test_hidden_stop_found_in_the_leg_orders_is_adopted_by_its_body(monkeypatch):
+    """The stop POST landed but its client id lookup never finds it: at the retry the
+    app's open orders on the short show exactly one order matching the stop's body, so
+    it is adopted by id (never a second stop). It then fills as the broker stop."""
     clock = SimClock(at(D, 9, 0))
     feed, ex, alp = _setup(clock, flat(600.2))
     st = unknown_stops(alp, lag="never")
-    params = live_params(monkeypatch)
-    task = asyncio.ensure_future(make(clock, feed, params, executor=ex).run_session(D))
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
     await _run_to(clock, task, at(D, 10, 0))
-    mid = await store.get_session(KEY, D)
-    (ref,) = st["refs"]
-    leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
+    leg = _leg(await store.get_session(KEY, D), leg["role"])
     sym = leg["occ"].replace(" ", "")
+    assert leg["broker_stop"]["status"] == "working" and leg["broker_stop"]["order_id"] == ref
+    assert _resting_stops(alp, sym) == [ref] and len(_stops(alp)) == 2
+    _cross_stop_later(feed, leg, at(D, 10, 10))
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert s["status"] == "settled" and s["reconciliation"]["ok"]
+    assert leg["status"] == "stopped" and leg["broker_stop"]["status"] == "filled"
+    assert [b for b in _app_closes(alp) if b["symbol"] == sym] == []
+    assert (await alp.positions()).get(sym, 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_hidden_stop_fills_first_and_the_app_never_closes_it_again(monkeypatch):
+    """Reviewer probe 1. The unknown stop landed, the lookup never finds it, and it
+    FILLS at Alpaca (its trigger sits under the stop level) while still unresolved. When
+    the app's own stop then fires, Alpaca's position shows the short already bought back:
+    the fill is booked from the leg's orders and no second close is sent."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag="never")
+    params = replace(live_params(monkeypatch), broker_stop_retry_seconds=3600.0)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex).run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    await _run_to(clock, task, at(D, 10, 0))
+    sym = leg["occ"].replace(" ", "")
+    assert _leg(await store.get_session(KEY, D), leg["role"])["broker_stop"]["status"] == "unresolved"
+    _cross_stop_later(feed, leg, at(D, 10, 10))
+    await _run_to(clock, task, at(D, 10, 2))
+    await alp.get_order(ref)                         # Alpaca triggers and fills it
+    assert alp.orders[ref]["status"] == "filled"
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert (await alp.positions()).get(sym, 0) == 0  # bought back exactly once
+    assert [b for b in _app_closes(alp) if b["symbol"] == sym] == []
+    assert s["status"] == "settled" and s["reconciliation"]["ok"], s.get("reason")
+    assert leg["status"] == "stopped"
+    fills = [f for f in s["fills"] if f["role"] == leg["role"] and f["kind"] == "stop"]
+    assert [(f["order_id"], f["qty"]) for f in fills] == [(ref, leg["qty"])]
+
+
+@pytest.mark.asyncio
+async def test_lookup_outage_hidden_stop_fills_first_and_is_never_doubled(monkeypatch):
+    """Reviewer probe 2: the same, but the client id lookup errors throughout."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag=0)
+    real_find = alp.find_by_ref
+
+    async def err(ref):
+        if ref in st["refs"]:
+            return "error", None
+        return await real_find(ref)
+    alp.find_by_ref = err
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    await _run_to(clock, task, at(D, 10, 0))
+    sym = leg["occ"].replace(" ", "")
+    assert _leg(await store.get_session(KEY, D), leg["role"])["broker_stop"]["status"] == "unresolved"
+    _cross_stop_later(feed, leg, at(D, 10, 10))
+    await _run_to(clock, task, at(D, 10, 2))
+    await alp.get_order(ref)
+    assert alp.orders[ref]["status"] == "filled"
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert (await alp.positions()).get(sym, 0) == 0
+    assert [b for b in _app_closes(alp) if b["symbol"] == sym] == []
+    assert s["status"] == "settled" and s["reconciliation"]["ok"], s.get("reason")
+    assert leg["status"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_order_on_the_leg_blocks_replacement_and_is_swept_before_the_close(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, land=False)
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    sym = leg["occ"].replace(" ", "")
+    stray = (await alp.submit(_stray(sym), "stray", 1))["order_id"]
+    await _run_to(clock, task, at(D, 10, 0))
+    leg = _leg(await store.get_session(KEY, D), leg["role"])
     assert leg["broker_stop"]["status"] == "unresolved"
-    assert leg["broker_stop"]["blocked_by"] == [ref]    # never a second stop beside it
-    assert _resting_stops(alp, sym) == [ref]
+    assert leg["broker_stop"]["blocked_by"] == [stray] and _resting_stops(alp, sym) == []
     lvl = float(leg["stop_level"])
     feed.overrides[leg["symbol"]] = lambda t: (round(lvl + 0.05, 2), round(lvl + 0.15, 2))
     s = await task
     leg = _leg(s, leg["role"])
     assert s["status"] != "error" and not await store.halt_reason(key=KEY)
-    assert leg["status"] == "stopped" and leg["broker_stop"]["status"] == "not_placed"
-    assert alp.orders[ref]["status"] == "canceled"
-    closes = [b for b in _app_closes(alp) if b["symbol"] == sym]
-    assert closes and all(b["type"] == "limit" for b in closes)
-    assert alp.bodies.index(closes[0]) > int(ref[1:]) - 1
+    assert alp.orders[stray]["status"] == "canceled"
+    closes = [b for b in _app_closes(alp) if b["symbol"] == sym and b is not alp.orders[stray]["body"]]
+    assert leg["status"] == "stopped" and closes and all(b["type"] == "limit" for b in closes)
+    assert alp.bodies.index(closes[0]) > int(stray[1:]) - 1
+    assert (await alp.positions()).get(sym, 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_adopting_at_close_time_cancels_a_sibling_order_first(monkeypatch):
+    """Finding 2: the app's stop fires while the stop is unresolved; the lookup now finds
+    it and it is adopted, and a sibling app order on the same short is cancelled
+    (confirmed) before the app closes it."""
+    from app.strategies.iron_fly.runner import IronFlyRunner
+
+    async def no_resolve(self, s, leg, **kw):
+        return "pending"
+    monkeypatch.setattr(IronFlyRunner, "_resolve_broker_stop", no_resolve)
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag="never")
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    sym = leg["occ"].replace(" ", "")
+    stray = (await alp.submit(_stray(sym), "stray", 1))["order_id"]
+    await _run_to(clock, task, at(D, 10, 0))
+    st["refs"][ref] = 0                                # the lookup finds it from now on
+    lvl = float(leg["stop_level"])
+    feed.overrides[leg["symbol"]] = lambda t: (round(lvl + 0.05, 2), round(lvl + 0.15, 2))
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert s["status"] != "error", s.get("reason")
+    assert leg["broker_stop"]["order_id"] == ref and leg["broker_stop"]["adopted"]
+    assert alp.orders[stray]["status"] == "canceled"
+    # The adopted stop is read back at once: here it had already triggered and fills as
+    # the broker stop (else it is cancelled before the app's close). Closed exactly once.
+    assert alp.orders[ref]["status"] in ("canceled", "filled")
+    assert leg["status"] == "stopped"
+    assert (await alp.positions()).get(sym, 0) == 0
     fills = [f for f in s["fills"] if f["role"] == leg["role"] and f["kind"] == "stop"]
     assert sum(f["qty"] for f in fills) == leg["qty"]
+
+
+@pytest.mark.asyncio
+async def test_an_old_unresolved_stop_that_turns_up_after_a_replacement_is_cancelled(monkeypatch):
+    """Finding 3: the old stop was hidden from every read, so a new one was placed. When
+    the old one turns up open, it is cancelled (confirmed): one working stop remains."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag="never")
+    hidden = {"on": True}
+    real_orders_on = alp.orders_on
+
+    async def orders_on(symbol, *, open_only):
+        rows = await real_orders_on(symbol, open_only=open_only)
+        return [o for o in rows if not (hidden["on"] and o["id"] in st["refs"])]
+    alp.orders_on = orders_on
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch), executor=ex)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    sym = leg["occ"].replace(" ", "")
+    await _run_to(clock, task, at(D, 9, 47))
+    leg = _leg(await store.get_session(KEY, D), leg["role"])
+    new_id = leg["broker_stop"]["order_id"]
+    assert leg["broker_stop"]["status"] == "working" and new_id != ref
+    assert sorted(_resting_stops(alp, sym)) == sorted([ref, new_id])     # the old one is live
+    hidden["on"], st["refs"][ref] = False, 0
+    await _run_to(clock, task, at(D, 9, 49))
+    s = await store.get_session(KEY, D)
+    leg = _leg(s, leg["role"])
+    assert s["status"] == "open", s.get("reason")
+    assert alp.orders[ref]["status"] == "canceled"
+    assert _resting_stops(alp, sym) == [new_id]
+    assert any(h.get("ref") == ref and h.get("settled") == "canceled"
+               for h in leg["broker_stop"]["history"])
+    await _finish(task)
+
+
+@pytest.mark.asyncio
+async def test_a_transient_order_read_error_at_close_retries_without_a_halt(monkeypatch):
+    """Finding 5: the leg's orders can't be listed when the app's stop fires: no halt,
+    no blind close; the leg stays "stopping" and closes once the read works."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, land=False)
+    alerts = []
+    params = replace(live_params(monkeypatch), broker_stop_retry_seconds=3600.0)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex, alerts=alerts)
+                                 .run_session(D))
+    ref, leg = await _unresolved_leg(clock, task, st)
+    sym = leg["occ"].replace(" ", "")
+    await _run_to(clock, task, at(D, 10, 0))
+    alp.list_error = True
+    lvl = float(leg["stop_level"])
+    feed.overrides[leg["symbol"]] = lambda t: (round(lvl + 0.05, 2), round(lvl + 0.15, 2))
+    await _run_to(clock, task, at(D, 10, 1))
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "open" and not await store.halt_reason(key=KEY)
+    assert _leg(mid, leg["role"])["status"] == "stopping"
+    assert [b for b in _app_closes(alp) if b["symbol"] == sym] == []
+    assert sum(1 for _, m in alerts if "can't list Alpaca orders" in m) == 1
+    alp.list_error = False
+    s = await task
+    leg = _leg(s, leg["role"])
+    assert leg["status"] == "stopped" and s["status"] != "error"
+    assert (await alp.positions()).get(sym, 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_restart_sweep_of_an_unadopted_stop_leads_to_a_fresh_stop(monkeypatch):
+    """Finding 7: on the restart the lookup errors, so the landed stop isn't adopted and
+    the restart sweep cancels it. Once the lookup works it reads "canceled" with no fill
+    (it never rested past the sweep), so a fresh stop is placed instead of the leg being
+    left to the app's stop for the rest of the day."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    st = unknown_stops(alp, lag="never")
+    mode = {"error": False}
+    inner = alp.find_by_ref
+
+    async def find(ref):
+        if mode["error"] and ref in st["refs"]:
+            return "error", None
+        return await inner(ref)
+    alp.find_by_ref = find
+    await _crash_at(make(clock, feed, replace(live_params(monkeypatch),
+                                              broker_stop_retry_seconds=3600.0),
+                         executor=ex).run_session(D), clock, at(D, 9, 50))
+    (ref,) = st["refs"]
+    mode["error"] = True
+    clock.t = at(D, 9, 55)
+    task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch),
+                                      executor=TestExec(feed, clock)).run_session(D))
+    await _run_to(clock, task, at(D, 9, 55, 30))
+    assert alp.orders[ref]["status"] == "canceled"     # swept by the restart check
+    mode["error"], st["refs"][ref] = False, 0
+    await _run_to(clock, task, at(D, 9, 57))
+    s = await store.get_session(KEY, D)
+    assert s["status"] == "open", s.get("reason")
+    leg = next(l for l in s["legs"] if l["action"] == "SELL" and
+               any(h.get("ref") == ref for h in (l.get("broker_stop") or {}).get("history") or []))
+    sym = leg["occ"].replace(" ", "")
+    assert leg["broker_stop"]["status"] == "working" and leg["broker_stop"]["order_id"] != ref
+    assert _resting_stops(alp, sym) == [leg["broker_stop"]["order_id"]]
+    await _finish(task)
 
 
 @pytest.mark.asyncio

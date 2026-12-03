@@ -161,6 +161,16 @@ class AlpacaPort:
         from app.broker.ledger import app_orders
         return [o for o in await app_orders("all") if status_of(o) not in TERMINAL]
 
+    async def orders_on(self, symbol: str, *, open_only: bool) -> list[dict]:
+        """App-owned single-leg orders on one OCC symbol: open only (Alpaca status=open,
+        a short list, polled), or all of them with their fills (full app history; read
+        only when a position check finds an unbooked fill). Filtered here by symbol, not
+        with Alpaca's ``symbols`` parameter. Raises on a read error."""
+        from app.broker.ledger import app_orders
+        rows = await app_orders("open" if open_only else "all")
+        rows = [o for o in rows if ac.occ_unpadded(o.get("symbol") or "") == symbol]
+        return [o for o in rows if status_of(o) not in TERMINAL] if open_only else rows
+
 
 def occ(leg: dict) -> str:
     return ac.occ_unpadded(leg.get("occ") or leg["symbol"])
@@ -403,16 +413,38 @@ class AlpacaFlyExecutor:
         ("error", None) (a failed lookup proves nothing)."""
         return await self.port.find_by_ref(ref)
 
-    async def open_order_ids_for(self, leg: dict) -> list[str]:
-        """Ids of the app's open orders on this leg's symbol (raises on a read error)."""
+    async def orders_on(self, leg: dict, *, open_only: bool) -> list[dict]:
+        """The app's orders on this leg's symbol (open only, or all with their fills).
+        Raises on a read error."""
         sym = occ(leg)
-        out = []
-        for o in await self.port.open_orders():
-            touched = {ac.occ_unpadded(x.get("symbol") or "") for x in o.get("legs") or []}
-            touched.add(ac.occ_unpadded(o.get("symbol") or ""))
-            if sym in touched and o.get("id"):
-                out.append(str(o["id"]))
-        return out
+        rows = await self.port.orders_on(sym, open_only=open_only)
+        return [o for o in rows if ac.occ_unpadded(o.get("symbol") or "") == sym and o.get("id")]
+
+    async def position_of(self, leg: dict) -> int:
+        """Alpaca's app-owned net quantity in this leg's contract (raises on a read error)."""
+        held = await self.port.positions(include_expired=True)
+        return int(held.get(occ(leg), 0))
+
+    async def sweep_leg(self, leg: dict, keep: set | frozenset = frozenset()
+                        ) -> tuple[list[dict], str | None, list[str]]:
+        """Cancel (confirmed) every app order resting on this leg's symbol except
+        ``keep``. Returns (final order states, list_error, stuck ids): the finals carry
+        any fill that landed before the cancel, so the caller can book it. A list_error
+        means nothing was checked (retry); stuck ids are cancels never confirmed."""
+        try:
+            resting = await self.orders_on(leg, open_only=True)
+        except Exception as exc:  # noqa: BLE001
+            return [], f"could not list open Alpaca orders: {type(exc).__name__}: {exc}", []
+        finals, stuck = [], []
+        for o in resting:
+            oid = str(o["id"])
+            if oid in keep:
+                continue
+            final = await self._cancel_confirmed(oid)
+            if final is None or status_of(final) not in TERMINAL:
+                stuck.append(oid)
+            finals.append(final or o)
+        return finals, None, stuck
 
     async def cancel_order_confirmed(self, order_id: str) -> dict | None:
         """Cancel and re-read until terminal (a fill can land during the cancel)."""

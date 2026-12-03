@@ -247,7 +247,10 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   is the stop plus max($0.30, 10% of the stop). It is read back every 5 seconds, paused
   on a stubby quote near the trigger and re-placed after 3 healthy seconds, re-adopted
   on a restart, and cancelled (confirmed) before any app close, flatten or kill-switch
-  close. A restart also places a stop for an open short that has none on record.
+  close. A restart also places a stop for an open short that has none on record (this
+  restart step is shared code, so it also applies to the archived SPY fly). An unknown
+  placement never halts XSP: see "Unknown placement never halts" under SPY below, which
+  XSP follows exactly.
   - **XSP price steps:** both prices sit on XSP's tick, each rounded on its own step
     ($0.01 under $3.00, $0.05 from $3.00). The trigger rounds down, so on a nickel it
     can sit up to $0.15 below the stop. A nickel limit rounds down, never above the cap;
@@ -323,12 +326,36 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   - **Restarts and halts:** a restart keeps the stops and books fills that landed while
     the app was down. A halt leaves them resting, except on the leg the halt involves.
   - **Unknown placement never halts:** if the stop POST's result is unknown (a 5xx or
-    a transport error), the app's own stop keeps the leg. The stop is looked up by its
-    client id every 2 seconds and adopted if Alpaca has it. After 10 seconds without it,
-    it counts as not placed. From 30 seconds, a new stop is placed with a new client id,
-    but only while the lookup still finds nothing and no app order rests on the short.
-    It alerts once per leg. Before the app closes such a short, it cancels (confirmed)
-    every app order resting on it. Two working orders found on one short halt the fly.
+    a transport error), the app's own stop keeps the leg. It alerts once per leg.
+    - The stop is looked up by its client id: every 2 seconds for the first 10, then
+      backing off to every 30 seconds. If Alpaca has it open, it is adopted; if it
+      already filled, the fill is booked.
+    - From 30 seconds after the unknown result, the app reads its open orders on that
+      short. If there are none, a new stop is placed with a new client id. If there is
+      exactly one, and it matches the stop (buy-to-close stop-limit, same quantity and
+      prices), it is adopted by id. Anything else is never joined by a second stop, and
+      two working orders on one short halt the fly.
+    - Earlier unknown placements stay on watch until the leg closes. One that turns up
+      open is cancelled (confirmed); a fill on it is booked, or the fly halts if it
+      can't be.
+    - **Before the app closes a short that has had a broker stop**, it cancels
+      (confirmed) every app order resting on the short and books any fill on them. It
+      then checks Alpaca's actual position in the contract. If the short is already
+      smaller than the session expects (for example a hidden stop filled first), it
+      never sends the close. It books the missing fill from the app's orders on that
+      contract, or halts if they don't account for it.
+    - If the orders or the position can't be read, nothing is sent that tick: the leg
+      stays "stopping" and is retried, with one alert. Only a cancel that can't be
+      confirmed halts.
+    - A halt leaves another short's unresolved stop in place.
+    - A restart adopts an unresolved stop that Alpaca has open (so it is kept, not
+      swept). After the restart sweep, a stop that was never adopted is placed again,
+      including one the sweep itself cancelled.
+    - The restart placement of missing stops is shared code, so it also applies to the
+      archived SPY fly.
+    - Not fully covered: an order Alpaca shows neither by client id nor in any listing
+      for 30 seconds or more. The position check before the app's first close attempt
+      catches a fill that landed before it, but not one that lands after that check.
 - Paper stops use executable quotes through the equity close. The daily backtest models
   stops from minute bars, including the minute after the close, and values survivors at intrinsic value.
 - At expiry, the runner waits for Alpaca to confirm which contracts expired, were
