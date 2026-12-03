@@ -47,33 +47,53 @@ class SimClock:
     """Simulated time: ``sleep`` advances it instantly.
 
     A runner task on this clock advances sim time as fast as the event loop lets it, and
-    it keeps going while the test awaits real I/O such as a DB read. ``hold_at(t)`` freezes
-    sim time at ``t``: a sleep that reaches ``t`` blocks until ``release()``. Use it when the
-    test must change something (quote overrides, fake-broker state) at a known sim time.
-    Without the hold, a slow machine (a CI runner) lets the runner run past a scripted
-    window before the test has set it up."""
+    it keeps going while the test awaits real I/O such as a DB read. On a slow machine (a
+    CI runner) it then gets past a window the test is still setting up (quote overrides,
+    fake-broker state). ``hold_at(t)`` stops that: a runner's sleep that reaches ``t``
+    waits. The hold ends at ``release()``, at the next ``hold_at``, or when the test task
+    that set it awaits the runner task (``await task``). The busy-wait helpers
+    (``_run_to`` and friends) set it, so a test sees the runner parked where the helper
+    stopped. A hold left in place for HOLD_LIMIT seconds of real time fails the runner
+    rather than hanging the suite."""
+
+    HOLD_LIMIT = 30.0
 
     def __init__(self, start: datetime) -> None:
         self.t = start
         self._hold: datetime | None = None
-        self._released: asyncio.Event | None = None
+        self._holder: asyncio.Task | None = None
 
     def now(self) -> datetime:
         return self.t
 
     def hold_at(self, t: datetime) -> None:
-        self._hold, self._released = t, asyncio.Event()
+        self._hold, self._holder = t, asyncio.current_task()
 
     def release(self) -> None:
-        if self._released is not None:
-            self._released.set()
-        self._hold = self._released = None
+        self._hold = self._holder = None
+
+    def _held(self) -> bool:
+        if self._hold is None or self.t < self._hold:
+            return False
+        me, holder = asyncio.current_task(), self._holder
+        # Never park the test itself (it may call runner methods directly), and let
+        # the runner go once the test is done or is waiting for this runner.
+        if holder is None or me is holder or holder.done() \
+                or getattr(holder, "_fut_waiter", None) is me:
+            self.release()
+            return False
+        return True
 
     async def sleep(self, s: float) -> None:
         self.t = self.t + timedelta(seconds=max(0.0, s))
         await asyncio.sleep(0)
-        while self._hold is not None and self.t >= self._hold:
-            await self._released.wait()
+        loop, started = asyncio.get_running_loop(), None
+        while self._held():
+            started = loop.time() if started is None else started
+            if loop.time() - started > self.HOLD_LIMIT:
+                raise AssertionError(f"SimClock held at {self._hold} for {self.HOLD_LIMIT:g}s "
+                                     "of real time: the test never released it")
+            await asyncio.sleep(0.002)          # real time: lets the test's I/O finish
 
 
 class FakeFeed:

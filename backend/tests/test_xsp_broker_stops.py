@@ -101,6 +101,10 @@ def _setup(clock, path):
 
 
 async def _run_to(clock, task, until):
+    """Run the session to ``until`` and park it there (SimClock.hold_at) until the test
+    awaits it or runs it on: the test may then set up quotes or broker state without the
+    runner racing past them during real I/O."""
+    clock.hold_at(until)
     while clock.now() < until and not task.done():
         await asyncio.sleep(0)
 
@@ -661,9 +665,12 @@ def unknown_stops(alp, *, n=1, land=True, lag=0, detail="Alpaca HTTP 503 (Servic
 
 
 async def _until_unknown(clock, task, st, limit):
-    """Run until the unknown stop POST has gone out (its ref is known)."""
+    """Run until the unknown stop POST has gone out (its ref is known), then park the
+    runner at its next sleep (SimClock.hold_at) until the test awaits it or runs it on."""
+    clock.hold_at(limit)
     while not st["refs"] and clock.now() < limit and not task.done():
         await asyncio.sleep(0)
+    clock.hold_at(clock.now())
     assert st["refs"], "no unknown stop placement happened"
 
 

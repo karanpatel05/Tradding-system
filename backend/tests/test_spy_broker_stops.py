@@ -371,7 +371,11 @@ def _step(t0, a, b):
 
 
 async def _run_to(clock, task, until):
+    """Run the session to ``until`` and park it there (SimClock.hold_at) until the test
+    awaits it or runs it on: the test may then set up quotes without the runner racing
+    past them during real I/O."""
     import asyncio
+    clock.hold_at(until)
     while clock.now() < until and not task.done():
         await asyncio.sleep(0)
 

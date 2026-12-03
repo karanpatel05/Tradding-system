@@ -87,12 +87,16 @@ cd frontend && npm ci && npm run build && node --test 'src/**/*.test.mjs'
   fixtures.
 - Settings writers (`system._ENV_PATH`, `auth_routes._ENV_PATH`) go to a temp file in
   every test. The autouse fixture in `conftest.py` sets this up.
-- A test that drives a runner on `SimClock` and changes something mid-run (quote
-  overrides, fake-broker state) at a set sim time must call `clock.hold_at(t)` before
-  starting the runner, and `clock.release()` once its setup is done. Otherwise the runner
-  keeps advancing sim time while the test awaits real I/O, and on a slow CI runner it gets
-  past the scripted window. Two `test_spy_broker_stops.py` tests failed in CI this way
-  while passing every time on the Mac.
+- A runner on `SimClock` advances sim time as fast as the event loop allows, including
+  while the test awaits real I/O (a DB read). On a slow CI runner it then gets past a
+  window the test is still setting up. Tests passed every time on the Mac but failed
+  every time in CI: two in `test_spy_broker_stops.py` and six in
+  `test_xsp_broker_stops.py`. The busy-wait helpers (`_run_to`, `_until_unknown`) now
+  park the runner where they stop (`SimClock.hold_at`). It stays parked until the test
+  awaits the runner task, calls the next helper, or calls `clock.release()`. A new
+  helper that waits for the runner and then lets the test change quotes or broker
+  state must call `clock.hold_at(...)` the same way. A hold left in place for 30 s of
+  real time fails the test rather than hanging.
 - A replay of a real quote sequence belongs in a fixture file (`tests/fixtures/`) or in
   the test itself, with the date and time it was recorded.
 
