@@ -43,6 +43,25 @@ def at(d: date, hh: int, mm: int = 0, ss: int = 0) -> datetime:
     return datetime.combine(d, time(hh, mm, ss), tzinfo=ET)
 
 
+def _awaits(fut, task, depth: int = 0) -> bool:
+    """True when ``fut`` (what a task is suspended on) is ``task``, or an
+    ``asyncio.gather`` that includes it.
+
+    ``Task._fut_waiter`` is a private CPython attribute (both the C and the Python Task
+    expose it). ``await task`` and ``await asyncio.wait_for(task, …)`` suspend on the task
+    itself; ``asyncio.gather`` suspends on a future whose ``_children`` are the gathered
+    tasks. Anything else (``asyncio.wait``, a future the runner resolves) isn't
+    recognised: then the hold is never lifted by that await, and SimClock.HOLD_LIMIT
+    fails the test loudly rather than letting it hang. The same happens if a future
+    Python drops ``_fut_waiter``: getattr gives None. tests/test_sim_clock.py pins all
+    of this."""
+    if fut is None or depth > 4:
+        return False
+    if fut is task:
+        return True
+    return any(_awaits(child, task, depth + 1) for child in getattr(fut, "_children", ()))
+
+
 class SimClock:
     """Simulated time: ``sleep`` advances it instantly.
 
@@ -83,7 +102,7 @@ class SimClock:
         # Never park the test itself (it may call runner methods directly), and let
         # the runner go once the test is done or is waiting for this runner.
         if holder is None or me is holder or holder.done() \
-                or getattr(holder, "_fut_waiter", None) is me:
+                or _awaits(getattr(holder, "_fut_waiter", None), me):
             self.release()
             return False
         return True
