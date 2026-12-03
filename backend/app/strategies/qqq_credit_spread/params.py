@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class QqqSpreadParams:
-    max_contracts: int = 1          # every trade's size; no capital allocation is read
+    max_contracts: int = 1          # fallback size for tests/replays when no fund source is injected
     min_credit: float = 0.02
     reprice_seconds: float = 15.0
     grace_minutes: int = 10

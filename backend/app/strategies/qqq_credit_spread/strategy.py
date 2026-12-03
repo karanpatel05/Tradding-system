@@ -199,8 +199,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
-                # Fixed size: max_contracts spreads per trade, no allocation read.
-                "sizing": {"max_contracts": p.max_contracts},
+                # Live size comes from the fund snapshot (see sizing()); the detail
+                # endpoint reports it, so no fixed-size key is returned here.
                 "sessions": sessions}
 
     # --- the external daemon (read-only) --------------------------------------

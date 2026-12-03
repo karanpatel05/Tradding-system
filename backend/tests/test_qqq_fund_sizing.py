@@ -83,6 +83,7 @@ async def test_qqq_fund_unavailable_skips_with_alert():
     assert sess["status"] == "skipped"
     assert sess["reason"] == "fund snapshot unavailable: Alpaca equity not readable"
     assert broker.submits == [] and len(r.alerts) == 1
+    assert "fund snapshot unavailable" in r.alerts[0]
 
 
 @pytest.mark.asyncio
@@ -162,7 +163,7 @@ async def test_preview_equity_read_is_cached_30s(monkeypatch):
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
     clock = [1000.0]
-    monkeypatch.setattr(fa._time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(fa, "_monotonic", lambda: clock[0])
     await fa.preview_sizing(QKEY, DAY)
     clock[0] += 29
     await fa.preview_sizing("spy_iron_fly", DAY)
@@ -170,3 +171,16 @@ async def test_preview_equity_read_is_cached_30s(monkeypatch):
     clock[0] += 2
     await fa.preview_sizing(QKEY, DAY)
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_build_runner_wires_fund_fn(monkeypatch):
+    calls = []
+
+    async def stub(key, day):
+        calls.append((key, day))
+        return "stub"
+    monkeypatch.setattr(fa, "fund_sizing", stub)
+    r = QqqCreditSpreadStrategy().build_runner()
+    assert r.fund_fn is not None and await r.fund_fn(DAY) == "stub"
+    assert calls == [(QKEY, DAY)]

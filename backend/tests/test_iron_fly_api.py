@@ -93,6 +93,22 @@ def test_build_runner_wires_alpaca_executor_and_live_feed():
     assert r.key == KEY and r.p.ticker == "SPY"
 
 
+def test_build_runner_wires_fund_fn(monkeypatch):
+    from app.services import fund_allocation
+    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly.params import IronFlyParams
+    calls = []
+
+    async def stub(key, day):
+        calls.append((key, day))
+        return "stub"
+    monkeypatch.setattr(fund_allocation, "fund_sizing", stub)
+    r = SpyIronFlyStrategy(IronFlyParams()).build_runner()
+    d = date(2026, 11, 20)
+    assert r.fund_fn is not None and asyncio.run(r.fund_fn(d)) == "stub"
+    assert calls == [(KEY, d)]
+
+
 def test_feed_lookups_time_out_instead_of_stalling(monkeypatch):
     """A slow option chain fetch must not stall the strategy loop: it is a miss,
     retried later, not a hang."""

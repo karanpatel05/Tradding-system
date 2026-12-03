@@ -155,6 +155,7 @@ async def snapshot_for(day: date, *, source: str = "on_demand") -> dict | None:
     return _row_dict(row) if row else None
 
 
+_monotonic = _time.monotonic      # test hook for the preview cache clock
 EQUITY_PREVIEW_TTL = 30.0
 _equity_cache: tuple[float, float | None] | None = None   # (monotonic stamp, equity)
 
@@ -167,13 +168,13 @@ def reset_equity_cache() -> None:
 async def _preview_equity() -> float | None:
     """read_equity() cached for EQUITY_PREVIEW_TTL seconds (previews only; sizing never uses it)."""
     global _equity_cache
-    now = _time.monotonic()
+    now = _monotonic()
     if _equity_cache is not None and now - _equity_cache[0] < EQUITY_PREVIEW_TTL:
         return _equity_cache[1]
     equity = await read_equity()
     # Only a good read is cached, so a recovery shows at once.
     if equity is not None:
-        _equity_cache = (_time.monotonic(), equity)
+        _equity_cache = (_monotonic(), equity)
     return equity
 
 
