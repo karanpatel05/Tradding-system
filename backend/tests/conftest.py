@@ -25,6 +25,15 @@ def _never_write_real_env(monkeypatch, tmp_path):
     monkeypatch.setattr(auth_routes, "_ENV_PATH", tmp_path / "auth.env")
 
 
+@pytest.fixture(autouse=True)
+def _reset_equity_preview_cache():
+    """The sizing preview caches Alpaca equity for 30 s; never carry it between tests."""
+    from app.services import fund_allocation
+    fund_allocation.reset_equity_cache()
+    yield
+    fund_allocation.reset_equity_cache()
+
+
 class _EmptyHistory:
     async def get_bars(self, *args, **kwargs):
         return []

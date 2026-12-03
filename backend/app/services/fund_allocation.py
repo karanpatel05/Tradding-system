@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time as _time
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -152,6 +153,51 @@ async def snapshot_for(day: date, *, source: str = "on_demand") -> dict | None:
         pass  # another caller won the race; read its row below
     row = await _existing(day)
     return _row_dict(row) if row else None
+
+
+EQUITY_PREVIEW_TTL = 30.0
+_equity_cache: tuple[float, float | None] | None = None   # (monotonic stamp, equity)
+
+
+def reset_equity_cache() -> None:
+    global _equity_cache
+    _equity_cache = None
+
+
+async def _preview_equity() -> float | None:
+    """read_equity() cached for EQUITY_PREVIEW_TTL seconds (previews only; sizing never uses it)."""
+    global _equity_cache
+    now = _time.monotonic()
+    if _equity_cache is not None and now - _equity_cache[0] < EQUITY_PREVIEW_TTL:
+        return _equity_cache[1]
+    equity = await read_equity()
+    # Only a good read is cached, so a recovery shows at once.
+    if equity is not None:
+        _equity_cache = (_time.monotonic(), equity)
+    return equity
+
+
+async def preview_sizing(key: str, day: date) -> dict:
+    """Read-only sizing preview for the Strategies screen. Never creates a snapshot.
+    Today's snapshot wins once it exists (even if it lacks ``key``); otherwise a live
+    preview from Alpaca equity (30 s cache) and the current percentages."""
+    snap = await today_snapshot(day)
+    if snap:
+        entry, equity, basis = snap["allocations"].get(key), snap["equity"], "today"
+    else:
+        entry, equity, basis = None, await _preview_equity(), None
+        if equity is not None:
+            basis = "projected"
+            percents, _saved = await get_percents()
+            if key in percents:
+                entry = compute(equity, percents)[key]
+    return {"basis": basis if equity is not None else None,
+            "amount": entry["fund"] if entry else None,
+            "units": entry["position"] if entry else None,
+            "unit_label": UNIT_LABEL[key],
+            "percent": entry["percent"] if entry else None,
+            "equity": equity if entry else None,
+            "snapshot_date": day.isoformat() if snap else None}
 
 
 async def fund_sizing(key: str, day: date) -> FundSizing | None:

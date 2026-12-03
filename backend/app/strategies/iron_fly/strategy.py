@@ -109,29 +109,17 @@ class SpyIronFlyStrategy(BaseStrategy):
         snapshot."""
         from app.services import fund_allocation as fa
         from app.services.strategy_summary import today_et
-        day = today_et()
-        entry, equity, basis = None, None, None
-        snap = await fa.today_snapshot(day)
-        if snap:
-            entry = snap["allocations"].get(self.key)
-            equity, basis = snap["equity"], "today"
-        if entry is None:
-            equity = await fa.read_equity()
-            if equity is not None:
-                percents, _saved = await fa.get_percents()
-                if self.key in percents:
-                    entry = fa.compute(equity, percents)[self.key]
-                    basis = "projected"
+        pv = await fa.preview_sizing(self.key, today_et())
         out = {"method": "fund_allocation", "editable": False,
-               "amount": entry["fund"] if entry else None, "budget": None,
+               "amount": pv["amount"], "budget": None,
                "applies_to_allocated_capital": False,
                "source": "daily fund snapshot (Alpaca net liquidation x allocation %)",
-               "basis": basis if entry else None,
-               "units": entry["position"] if entry else None, "unit_label": "fly",
+               "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
+               "units": pv["units"], "unit_label": pv["unit_label"],
                "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
                         "checks": "before the max-loss and buying-power checks"}}
-        if entry:
-            out.update(percent=entry["percent"], equity=equity)
+        if pv["amount"] is not None:
+            out.update(percent=pv["percent"], equity=pv["equity"])
         return out
 
     def activation_block_reason(self) -> str | None:

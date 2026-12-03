@@ -53,12 +53,17 @@ class RealClock:
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds))
 
+FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
+
 
 class QqqSpreadRunner:
     def __init__(self, key: str, params: QqqSpreadParams, feed, broker, clock, *,
                  store, alert_fn, log_fn,
-                 entry_guard_fn=None) -> None:
+                 entry_guard_fn=None, fund_fn=None) -> None:
         self.key, self.p = key, params
+        # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
+        # max_contracts size (tests and replays).
+        self.fund_fn = fund_fn
         self.entry_guard_fn = entry_guard_fn      # extra NEW-entry checks (daemon copy...)
         self.feed, self.broker, self.clock, self.store = feed, broker, clock, store
         self.alert_fn, self.log_fn = alert_fn, log_fn
@@ -192,14 +197,31 @@ class QqqSpreadRunner:
         if (why := self.entry_block()) is not None:
             await self._finish(sess, "skipped", why)
             return
-        # Fixed size: every trade is max_contracts spreads. It never reads a capital
-        # allocation, so no stored figure can shrink or skip an entry.
-        qty = int(self.p.max_contracts)
         data = sess["data"]
-        data.update(max_contracts=self.p.max_contracts)
-        if qty < 1:
-            await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
-            return
+        if self.fund_fn is not None:
+            # Live: the snapshot position, no max_contracts cap.
+            f = await self.fund_fn(plan.day)
+            if f is None:
+                alert = not data.get("fund_alerted")    # one alert per day
+                data["fund_alerted"] = True
+                await self._finish(sess, "skipped", FUND_UNAVAILABLE)
+                if alert:
+                    await self._alert(f"QQQ spread skipped: {FUND_UNAVAILABLE}")
+                return
+            data["fund"] = {"snapshot_date": f.snapshot_date.isoformat(), "equity": f.equity,
+                            "percent": f.percent, "fund": f.fund, "position": f.position}
+            qty = int(f.position)
+            if qty < 1:
+                await self._finish(sess, "skipped",
+                                   f"fund too small: ${f.fund:,.2f} < ${f.per_unit:,.0f}")
+                return
+        else:
+            # Fixed size: every trade is max_contracts spreads.
+            qty = int(self.p.max_contracts)
+            data.update(max_contracts=self.p.max_contracts)
+            if qty < 1:
+                await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
+                return
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)
         signal, reason = L.first_hour_signal(bars, plan)
