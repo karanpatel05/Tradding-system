@@ -111,7 +111,8 @@ def test_live_legs_and_pnl_follow_partial_fills_and_new_quotes(client, monkeypat
     assert response.status_code == 200
     body = response.json()
     assert body["session_date"] == today.isoformat()
-    assert set(body["strategies"]) == {QQQ, SPY}
+    assert set(body["strategies"]) == {QQQ, SPY, "xsp_iron_fly"}
+    assert body["strategies"]["xsp_iron_fly"]["positions"] == []
     spread, fly = body["strategies"][QQQ], body["strategies"][SPY]
     assert spread["realized_pnl"] == 20
     assert spread["unrealized_pnl"] == -20
@@ -179,7 +180,7 @@ def test_flat_strategies_show_zero_open_pnl(client):
     response = client.get(URL)
     assert response.status_code == 200
     by_key = response.json()["strategies"]
-    assert set(by_key) == {QQQ, SPY}
+    assert set(by_key) == {QQQ, SPY, "xsp_iron_fly"}
     for snapshot in by_key.values():
         assert snapshot["positions"] == []
         assert snapshot["closed_positions"] == []

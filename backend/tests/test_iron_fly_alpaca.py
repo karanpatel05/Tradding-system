@@ -382,14 +382,17 @@ async def test_app_net_positions_drops_expired_options(monkeypatch):
 # --- activation gating ------------------------------------------------------------
 def test_alpaca_mode_activation_requires_order_routing(monkeypatch):
     from app.config import get_settings
-    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy, XspIronFlyStrategy
     from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor as AFE
     from app.strategies.iron_fly.params import IronFlyParams
     s = get_settings()
     monkeypatch.setattr(s, "apca_api_key_id", "k")
     monkeypatch.setattr(s, "apca_api_secret_key", "s")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    strat = SpyIronFlyStrategy(IronFlyParams(mode="alpaca_paper"))
+    # SPY is archived (never activatable); the routing gate is the live XSP fly's.
+    assert (SpyIronFlyStrategy(IronFlyParams(mode="alpaca_paper")).activation_block_reason()
+            == "SPY is archived. The iron fly trades XSP.")
+    strat = XspIronFlyStrategy(IronFlyParams(ticker="XSP", mode="alpaca_paper"))
     monkeypatch.setattr(s, "enable_live_orders", False)
     assert "ENABLE_LIVE_ORDERS" in strat.activation_block_reason()
     monkeypatch.setattr(s, "enable_live_orders", True)

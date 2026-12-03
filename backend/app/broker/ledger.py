@@ -131,8 +131,8 @@ _REGULAR_CLOSE = time(16, 0)
 # position simply disappears (no closing order). Equity/ETF options are NOT here: they
 # are physically settled into shares, so an expired equity leg must stay visible (the
 # shares are untagged and the app ledger would otherwise go quietly "flat").
-# XSP stays listed: the shared paper account still has expired XSP fills from the
-# retired XSP fly, and they must keep netting out as cash-settled.
+# XSP is the live (cash-settled) iron fly: its expired legs drop out here, and the
+# runner books them at intrinsic against the settlement value.
 CASH_SETTLED_ROOTS = frozenset({"XSP", "SPX", "SPXW", "NDX", "NDXP", "RUT", "RUTW",
                                 "VIX", "VIXW", "DJX", "XND", "MRUT"})
 

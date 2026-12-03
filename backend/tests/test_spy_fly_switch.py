@@ -31,13 +31,18 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def test_spy_book_is_listed_and_the_xsp_archive_is_gone(client):
+def test_xsp_is_live_and_spy_is_archived(client):
     rows = {r["key"]: r for r in client.get("/api/strategies").json()["strategies"]}
     assert rows["spy_iron_fly"]["universe"] == ["SPY"]
-    assert not rows["spy_iron_fly"]["archived"]
-    assert "xsp_iron_fly" not in rows
-    assert client.get("/api/strategies/xsp_iron_fly/sessions").status_code in (404, 405)
+    assert rows["spy_iron_fly"]["archived"]
+    assert rows["spy_iron_fly"]["name"] == "SPY 0DTE Iron Fly (archived)"
+    assert rows["xsp_iron_fly"]["universe"] == ["XSP"]
+    assert not rows["xsp_iron_fly"]["archived"]
+    assert client.get("/api/strategies/xsp_iron_fly/sessions").status_code == 200
     assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 200
+    xsp = get_strategy("xsp_iron_fly").build_runner()
+    assert xsp.p.ticker == "XSP" and xsp.key == "xsp_iron_fly" and not xsp.physical_delivery
+    assert not xsp.p.close_before_settlement and not xsp.p.broker_stops
     spy = get_strategy("spy_iron_fly").build_runner()
     assert spy.p.ticker == "SPY" and spy.key == "spy_iron_fly"
     assert not spy.p.close_before_settlement

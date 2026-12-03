@@ -215,6 +215,7 @@ def test_default_params_are_spec_values_and_valid():
                                                               5000.0, False)
     assert p.validate() == []
     assert IronFlyParams(stop_trigger="bid").validate()
-    assert IronFlyParams(ticker="XSP").validate() == ["unsupported iron fly underlying (SPY only)"]
+    assert IronFlyParams(ticker="XSP").validate() == []
+    assert IronFlyParams(ticker="QQQ").validate() == ["unsupported iron fly underlying (SPY or XSP only)"]
     assert IronFlyParams(close_before_settlement=True).validate()     # 2 min is too short
     assert IronFlyParams(close_before_settlement=True, flatten_minutes_before_close=30).validate() == []

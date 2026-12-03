@@ -13,7 +13,9 @@ from app.db.base import session_scope
 from app.db.models import SystemFlag, TradeRecord, IronFlySession
 
 HALT_FLAG = "spy_fly_halt"
-_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG}
+_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG, "xsp_iron_fly": "xsp_fly_halt"}
+# Every iron fly strategy key (SPY: physically settled; XSP: cash-settled).
+FLY_KEYS = tuple(_HALT_FLAGS)
 _UNFINISHED = ("entering", "open", "error", "expiry_pending", "shares_open")
 
 _FIELDS = ("status", "reason", "mode", "ticker", "expiry", "close_time", "spot_at_entry",
@@ -183,7 +185,12 @@ async def broker_expected_positions(key: str) -> dict[str, int]:
     """What the app should hold at Alpaca for the fly right now: the order-fill net of every
     alpaca_paper session not yet settled (entering/open/error). Used by engine startup
     recovery instead of the fly's TradeRecords, which don't exist mid-entry and don't track
-    a partial stop."""
+    a partial stop.
+
+    Known gap (accepted): skipped/failed sessions are not read, so an XSP long wing
+    abandoned at 0 during an entry unwind (still held at Alpaca until it expires) is not
+    counted. A same-day restart after such an unwind reports "broker 1 vs local 0" for that
+    wing; it clears at expiry. Restarts are not done 09:30-16:00 ET, so this is rare."""
     out: dict[str, int] = {}
     async with session_scope() as s:
         rows = (await s.execute(select(IronFlySession).where(

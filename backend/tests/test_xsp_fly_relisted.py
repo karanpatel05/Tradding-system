@@ -1,8 +1,10 @@
-"""The retired XSP fly is gone: no registry entry, no routes, and leftover XSP rows in an
-existing database (strategy_state, xsp_fly_sessions, trades) are tolerated by the
-Strategies endpoints and the startup resume loop. No broker or order calls.
+"""The XSP fly is listed again (it was retired in PR #26). An existing database still
+holds rows from before its removal (strategy_state, xsp_fly_sessions, trades). They are
+XSP's history again, never the SPY fly's, and the first boot of this code never
+auto-starts XSP from a persisted status: the operator turns it on. No broker or order
+calls.
 
-Run: DATABASE_URL=sqlite+aiosqlite:///./_t_noxsp.db ../.venv/bin/python -m pytest tests/test_iron_fly_no_xsp.py
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_relist.db ../.venv/bin/python -m pytest tests/test_xsp_fly_relisted.py
 """
 import asyncio
 from datetime import date, datetime, timezone
@@ -14,7 +16,7 @@ from sqlalchemy.pool import NullPool
 
 from app.db import base
 from app.db.base import init_db, session_scope
-from app.db.models import IronFlySession, StrategyState, TradeRecord
+from app.db.models import IronFlySession, StrategyState, SystemFlag, TradeRecord
 from app.engine.manager import engine_manager
 from app.main import _resume_active_workers, app
 from app.strategies import registry
@@ -26,7 +28,7 @@ ORPHAN_DAY = date(2026, 11, 20)
 
 
 async def _orphans():
-    """What the live database still holds from the retired XSP fly."""
+    """What the live database may still hold from the retired XSP fly."""
     async with session_scope() as db:
         db.add(StrategyState(key=XSP, name="XSP 0DTE Iron Fly", ready=True, status="scanning"))
         db.add(IronFlySession(strategy_key=XSP, session_date=ORPHAN_DAY, status="open",
@@ -44,16 +46,17 @@ async def _orphans():
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    """A private database, so the orphan rows never reach other tests."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/noxsp.db", poolclass=NullPool)
+    """A private database, so the orphan rows never reach other tests. The orphans are
+    there BEFORE the first boot of this code (as in the live database)."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/relist.db", poolclass=NullPool)
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
 
     async def setup():
         await init_db()
-        await registry.seed_strategy_state()
         await _orphans()
-        await registry.seed_strategy_state()      # a re-seed at boot tolerates them too
+        await registry.seed_strategy_state()      # the first boot with XSP listed again
+        await registry.seed_strategy_state()      # a re-seed at a later boot is harmless
     asyncio.run(setup())
     client = TestClient(app)     # no lifespan: no recovery/refresher tasks, no network
     try:
@@ -63,33 +66,35 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def test_registry_has_the_spy_fly_and_no_xsp_fly():
+def test_registry_lists_the_spy_and_xsp_flies():
     keys = {s.key for s in registry.list_strategies()}
-    assert SPY in keys and XSP not in keys
-    assert registry.get_strategy(XSP) is None
+    assert {SPY, XSP} <= keys
     assert registry.get_strategy(SPY).params.ticker == "SPY"
+    assert registry.get_strategy(XSP).params.ticker == "XSP"
 
 
-def test_xsp_routes_are_gone(client):
-    assert client.get(f"/api/strategies/{XSP}/sessions").status_code in (404, 405)
-    assert client.post(f"/api/strategies/{XSP}/clear-halt").status_code in (404, 405)
-    assert client.get(f"/api/strategies/{XSP}").status_code == 404
-    for path in ("/record", "/pnl"):
-        assert client.get(f"/api/strategies/{XSP}{path}").status_code == 404
+def test_xsp_routes_exist(client):
+    r = client.get(f"/api/strategies/{XSP}/sessions")
+    assert r.status_code == 200, r.text
+    assert [s["session_date"] for s in r.json()["sessions"]] == [ORPHAN_DAY.isoformat()]
+    assert client.post(f"/api/strategies/{XSP}/clear-halt").json() == {"cleared": False}
+    for path in ("", "/record", "/pnl", "/positions", "/position", "/risk"):
+        r = client.get(f"/api/strategies/{XSP}{path}")
+        assert r.status_code == 200, (path, r.text)
 
 
-def test_strategy_endpoints_tolerate_orphan_xsp_rows(client):
+def test_strategy_endpoints_keep_the_old_xsp_rows_off_the_spy_fly(client):
     r = client.get("/api/strategies")
     assert r.status_code == 200, r.text
     rows = {s["key"]: s for s in r.json()["strategies"]}
-    assert XSP not in rows and SPY in rows
-    assert rows[SPY]["session_pnl"] == 0.0            # the XSP trade is not the fly's
+    assert XSP in rows and SPY in rows
+    assert rows[SPY]["session_pnl"] == 0.0            # the XSP trade is not the SPY fly's
 
     r = client.get("/api/strategies/live-positions")
     assert r.status_code == 200, r.text
     snapshots = r.json()["strategies"]
-    assert XSP not in snapshots
     assert snapshots[SPY]["positions"] == [] and snapshots[SPY]["closed_positions"] == []
+    assert snapshots[XSP]["positions"] == []          # the 2026-11-20 leg is past expiry
 
     r = client.get(f"/api/strategies/{SPY}/sessions")
     assert r.status_code == 200, r.text
@@ -103,7 +108,7 @@ def test_strategy_endpoints_tolerate_orphan_xsp_rows(client):
 
 
 @pytest.mark.asyncio
-async def test_startup_resume_ignores_the_orphan_xsp_state(client, monkeypatch):
+async def test_first_boot_never_auto_starts_xsp_from_an_old_status(client, monkeypatch):
     started = []
 
     async def capture(key, coroutine):
@@ -113,9 +118,30 @@ async def test_startup_resume_ignores_the_orphan_xsp_state(client, monkeypatch):
     await _resume_active_workers()                 # what boot does; must not raise
     assert started == []
     async with session_scope() as db:
-        assert (await db.get(StrategyState, XSP)).status == "scanning"     # untouched
+        assert (await db.get(StrategyState, XSP)).status == "idle"     # was "scanning"
         assert (await db.get(StrategyState, SPY)).status == "idle"
-    # The orphan open XSP session never blocks or feeds the SPY fly.
+        flag = await db.get(SystemFlag, registry.XSP_RELIST_FLAG)
+        assert flag is not None and "'scanning'" in flag.reason
+    # The old open XSP session never blocks or feeds the SPY fly.
     assert not await store.has_unfinished(SPY)
     assert await store.unfinished_before(SPY, date(2026, 12, 1)) == []
     assert await store.recent_sessions(SPY) == []
+    assert await store.has_unfinished(XSP)        # XSP books it once the operator starts XSP
+
+
+@pytest.mark.asyncio
+async def test_the_reset_runs_once_then_xsp_resumes_like_any_strategy(client, monkeypatch):
+    """Once the operator has turned XSP on, later boots resume it normally."""
+    started = []
+
+    async def capture(key, coroutine):
+        started.append(key)
+        coroutine.close()
+    monkeypatch.setattr(engine_manager, "start_worker", capture)
+    async with session_scope() as db:
+        (await db.get(StrategyState, XSP)).status = "scanning"        # operator: start XSP
+    await registry.seed_strategy_state()                               # a later boot
+    await _resume_active_workers()
+    assert started == [XSP]
+    async with session_scope() as db:
+        assert (await db.get(StrategyState, XSP)).status == "scanning"

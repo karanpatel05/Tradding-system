@@ -13,7 +13,8 @@ from app.db.models import FundSnapshot
 from app.services import fund_allocation as fa
 from app.services import market
 
-SPY, QQQ = "spy_iron_fly", "qqq_credit_spread"
+# XSP is archived: the listed strategies are XSP and QQQ.
+XSP, QQQ = "xsp_iron_fly", "qqq_credit_spread"
 ET = market.ET
 DAY = date(2026, 12, 2)  # a Wednesday
 TOMORROW = DAY + timedelta(days=1)
@@ -55,7 +56,7 @@ def test_snapshot_created_once(db, monkeypatch):
         b = await fa.snapshot_for(DAY)
         return a, b
     a, b = asyncio.run(go())
-    assert a["allocations"][SPY]["fund"] == 50000.0 and a["allocations"][SPY]["position"] == 10
+    assert a["allocations"][XSP]["fund"] == 50000.0 and a["allocations"][XSP]["position"] == 10
     assert a["allocations"][QQQ]["fund"] == 50000.0 and a["allocations"][QQQ]["position"] == 50
     assert a["source"] == "on_demand"
     assert b["taken_at"] == a["taken_at"] and len(calls) == 1
@@ -86,15 +87,15 @@ def test_allocation_change_after_snapshot_keeps_today(db, monkeypatch):
 
     async def go():
         first = await fa.snapshot_for(DAY)
-        await fa.save_percents({SPY: 80, QQQ: 20})
+        await fa.save_percents({XSP: 80, QQQ: 20})
         again = await fa.snapshot_for(DAY)
         nxt = await fa.snapshot_for(TOMORROW)
         return first, again, nxt
     first, again, nxt = asyncio.run(go())
     assert again == first
-    assert first["allocations"][SPY]["percent"] == 50.0
-    assert nxt["allocations"][SPY]["percent"] == 80.0
-    assert nxt["allocations"][SPY]["fund"] == 80000.0
+    assert first["allocations"][XSP]["percent"] == 50.0
+    assert nxt["allocations"][XSP]["percent"] == 80.0
+    assert nxt["allocations"][XSP]["fund"] == 80000.0
 
 
 def test_equity_unavailable_writes_nothing(db, monkeypatch):
@@ -153,11 +154,11 @@ def test_today_snapshot_is_read_only(db, monkeypatch):
 
 def test_fund_sizing_for_key(db, monkeypatch):
     _equity(monkeypatch, 100000.0)
-    s = asyncio.run(fa.fund_sizing(SPY, DAY))
+    s = asyncio.run(fa.fund_sizing(XSP, DAY))
     assert s == fa.FundSizing(snapshot_date=DAY, equity=100000.0, percent=50.0,
                               fund=50000.0, position=10, unit="fly", per_unit=5000.0)
     _equity(monkeypatch, None)
-    assert asyncio.run(fa.fund_sizing(SPY, TOMORROW)) is None
+    assert asyncio.run(fa.fund_sizing(XSP, TOMORROW)) is None
 
 
 def test_scheduler_takes_at_0930_and_retries(db, monkeypatch):

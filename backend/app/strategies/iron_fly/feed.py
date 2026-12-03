@@ -1,4 +1,4 @@
-"""Iron fly market data: 0DTE contracts, raw NBBO and the underlying spot.
+"""Iron fly market data: 0DTE contracts, raw NBBO, underlying spot and XSP settlement.
 
 The runner only talks to the ``Feed`` protocol, so tests drive it with a scripted fake
 and a simulated clock. ``TastytradeFeed`` is the live implementation.
@@ -61,6 +61,10 @@ class Feed(Protocol):
     def spot(self, ticker: str) -> Spot | None: ...
 
     def quote(self, symbol: str) -> Quote | None: ...
+
+    async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
+                               now: datetime) -> float | None:
+        """Cash settlement value for XSP after the close; None for physical delivery (SPY)."""
 
     def data_ready(self) -> bool: ...
 
@@ -146,3 +150,28 @@ class TastytradeFeed:
         if not q:
             return None
         return Quote(bid=q.get("bid"), ask=q.get("ask"), ts=_utc(ts))
+
+    async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
+                               now: datetime) -> float | None:
+        # A SPY close is a stock price. Only the cash-settled index uses this path.
+        if ticker != "XSP" or now < close_dt:
+            return None
+        s = self.spot(ticker)
+        # An index print received after the close is the closing value.
+        if s is not None and s.ts is not None and s.ts >= close_dt and d == now.date():
+            return s.price
+        try:
+            from app.marketdata import facade
+            bars = await asyncio.wait_for(facade.bars(ticker, "1d", datetime.combine(
+                d, datetime.min.time(), tzinfo=timezone.utc)), LOOKUP_TIMEOUT)
+        except Exception:  # noqa: BLE001 - incl. TimeoutError: a miss, retried later
+            return None
+        for b in bars or []:
+            # Date daily bars in one fixed zone (UTC, as the app's other daily-bar readers
+            # do), never close_dt's zone: with an ET close_dt a bar stamped at UTC
+            # midnight of d+1 would date to d. UTC dates a bar stamped at either UTC or ET
+            # midnight to its own day.
+            t = datetime.fromtimestamp(int(b["time"]) / 1000, tz=timezone.utc)
+            if t.date() == d and b.get("close"):
+                return float(b["close"])
+        return None

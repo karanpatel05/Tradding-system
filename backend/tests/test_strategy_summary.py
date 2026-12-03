@@ -101,7 +101,8 @@ def test_list_exposes_category_universe_execution_and_session_pnl(client, monkey
     body = client.get("/api/strategies").json()
     by = {s["key"]: s for s in body["strategies"]}
     assert body["session_date"] == ss.today_et().isoformat()
-    assert "xsp_iron_fly" not in by
+    assert by["xsp_iron_fly"]["universe"] == ["XSP"]                  # listed again
+    assert by["xsp_iron_fly"]["execution"] == "Alpaca paper"
     fly, qqq = by["spy_iron_fly"], by["qqq_credit_spread"]
     assert fly["category"].startswith("Options") and fly["universe"] == ["SPY"]
     assert fly["execution"] == "Alpaca paper"
@@ -122,7 +123,7 @@ def test_record_endpoint_sources(client, monkeypatch):
     assert client.get("/api/strategies/nope/record").status_code == 404
     fly = client.get("/api/strategies/spy_iron_fly/record").json()
     assert fly["source"] in ("none", "paper")
-    assert client.get("/api/strategies/xsp_iron_fly/record").status_code == 404
+    assert client.get("/api/strategies/xsp_iron_fly/record").json()["source"] in ("none", "paper")
 
 
 def test_session_record_uses_session_status_not_ledger_rows():

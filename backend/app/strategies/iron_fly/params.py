@@ -1,5 +1,5 @@
-"""SPY 0DTE iron fly parameters (env-driven via Settings; the env names keep their
-original ``XSP_FLY_`` prefix so existing backend/.env overrides still apply).
+"""SPY and XSP 0DTE iron fly parameters (env-driven via Settings, prefix ``XSP_FLY_``;
+both flies read the same settings).
 
 The strategy rules (entry time, wing width, 1.5x per-leg stop, hold to settlement) are
 fixed by the spec; everything else here is execution hygiene or a risk limit.
@@ -60,6 +60,10 @@ class IronFlyParams:
     stop_held_alert_seconds: float = 30.0   # alert once when a stop is held back this long
     stop_held_near_fraction: float = 0.80   # stale-quote alert only if last price >= 80% of stop
     feed_quiet_max_move: float = 0.0025     # underlying move (fraction) since a quote = "not quiet"
+    # XSP cash settlement: wait this long after the close before reading the settlement
+    # value, and keep retrying it until the timeout (then a later start settles it).
+    settlement_delay_seconds: float = 60.0
+    settlement_timeout_minutes: float = 60.0
     # Broker-side stops: right after the entry fills, one Alpaca buy_to_close
     # STOP-LIMIT DAY order per short leg, triggered broker_stop_offset below its stop
     # level, limit at the stop level + max(stop_close_cap_abs, stop_close_cap_pct x level). The app's own stop stands down while it rests and takes over if it is
@@ -87,9 +91,9 @@ class IronFlyParams:
 
     def validate(self) -> list[str]:
         errs = []
-        if self.ticker != "SPY":
-            errs.append("unsupported iron fly underlying (SPY only)")
-        if (self.close_before_settlement
+        if self.ticker not in ("SPY", "XSP"):
+            errs.append("unsupported iron fly underlying (SPY or XSP only)")
+        if (self.ticker == "SPY" and self.close_before_settlement
                 and not 30 <= self.flatten_minutes_before_close < self.min_minutes_to_close):
             errs.append("SPY pre-close mode requires at least 30 minutes to exit")
         if self.wing_width <= 0:
@@ -121,6 +125,17 @@ class IronFlyParams:
                        # Archived replays have no broker to hold a resting stop.
                        broker_stops=legacy.broker_stops and not pre_expiry_close,
                        stop_close_market=legacy.stop_close_market and not pre_expiry_close)
+
+    @classmethod
+    def for_xsp(cls, settings=None):
+        """Live XSP (cash-settled, European, PM-settled): hold surviving legs to the 4:00 pm
+        cash settlement at intrinsic. Same 1.5x ask stop with the stub-quote guard; no
+        broker-side stops; a confirmed stop closes with the capped, stepped limit (never a
+        market order)."""
+        legacy = cls.from_settings(settings)
+        return replace(legacy, ticker="XSP", close_before_settlement=False,
+                       stop_mult=1.5, stop_trigger="ask", broker_stops=False,
+                       stop_close_market=False)
 
     @classmethod
     def from_settings(cls, s=None) -> "IronFlyParams":

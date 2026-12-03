@@ -21,7 +21,8 @@ export const signedPercent = (value) => value == null ? "—"
 export const tone = (n) => (n == null ? "" : n > 0 ? "pos" : n < 0 ? "neg" : "");
 export const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 export const isOptions = (s) => /^options/i.test(s?.category || "");
-export const hasPerformanceOverview = (key) => key === "spy_iron_fly" || key === "qqq_credit_spread";
+export const hasPerformanceOverview = (key) =>
+  key === "spy_iron_fly" || key === "xsp_iron_fly" || key === "qqq_credit_spread";
 
 export function StatusMark({ s }) {
   const st = strategyStatus(s);

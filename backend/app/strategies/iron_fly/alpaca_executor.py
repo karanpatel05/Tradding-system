@@ -1,4 +1,4 @@
-"""Alpaca PAPER executor for the SPY iron fly: real orders, real fills.
+"""Alpaca PAPER executor for the SPY and XSP iron flies: real orders, real fills.
 
 Every order goes through the app's own Alpaca path (``broker.orders._transmit``):
 ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
@@ -33,7 +33,10 @@ logger = logging.getLogger("trading.iron_fly.alpaca")
 TERMINAL = frozenset({"filled", "canceled", "expired", "rejected", "done_for_day",
                       "replaced"})
 def option_tick(price: float, underlying: str = "SPY") -> float:
-    """SPY options trade in pennies at all premiums."""
+    """SPY options trade in pennies at all premiums. XSP: $0.01 under $3.00, $0.05 from
+    $3.00 (index option increments)."""
+    if underlying.strip().upper() == "XSP":
+        return 0.01 if price < 3.0 - 1e-9 else 0.05
     return 0.01
 
 
@@ -80,14 +83,15 @@ class AlpacaPort:
             return {"transmitted": False, "detail": f"blocked: {why}"}
         expected_root = self.key.split("_", 1)[0].upper()
         deadline = None
-        if self.key == "spy_iron_fly":
-            from app.strategies.iron_fly import store
+        from app.strategies.iron_fly import store
+        if self.key in store.FLY_KEYS:
             first = (body.get("legs") or [body])[0]
             contract = orders.parse_occ(first.get("symbol") or "")
             session = await store.get_session(self.key, contract[1]) if contract else None
             deadline = session.get("close_time") if session else None
             if deadline is None:
-                return {"transmitted": False, "detail": "SPY session cutoff unavailable"}
+                return {"transmitted": False,
+                        "detail": f"{expected_root} session cutoff unavailable"}
         if body.get("order_class") == "mleg":
             legs, root = [], None
             for x in body["legs"]:
@@ -255,6 +259,10 @@ class AlpacaFlyExecutor:
             return OrderResult("unfilled", detail=mids)
         if limit_credit <= 0:
             return OrderResult("rejected", detail=f"non-positive credit limit {limit_credit}")
+        # Multi-leg limits are sent in pennies for SPY AND XSP by design (no $0.05 rounding
+        # for XSP above $3): Alpaca paper accepted and filled a real XSP 4-leg combo at a
+        # penny limit on 2026-11-25 ("combo fill 1/1 at limit credit 5.87", after 5.94).
+        # Rounding a credit to a nickel would only give up credit.
         body = {"order_class": "mleg", "qty": str(int(qty)), "type": "limit",
                 "time_in_force": "day",
                 "limit_price": f"{-round(abs(limit_credit), 2):.2f}",   # negative = credit

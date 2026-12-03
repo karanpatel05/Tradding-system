@@ -24,8 +24,10 @@ RETRY_SECONDS = 60
 MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
-UNIT_CAPITAL: dict[str, float] = {"spy_iron_fly": 5000.0, "qqq_credit_spread": 1000.0}
-UNIT_LABEL: dict[str, str] = {"spy_iron_fly": "fly", "qqq_credit_spread": "spread"}
+UNIT_CAPITAL: dict[str, float] = {"spy_iron_fly": 5000.0, "xsp_iron_fly": 5000.0,
+                                  "qqq_credit_spread": 1000.0}
+UNIT_LABEL: dict[str, str] = {"spy_iron_fly": "fly", "xsp_iron_fly": "fly",
+                              "qqq_credit_spread": "spread"}
 
 
 class AllocationError(ValueError):
@@ -33,7 +35,10 @@ class AllocationError(ValueError):
 
 
 def listed_keys() -> list[str]:
-    return [s.key for s in tracked(list_strategies()) if s.key in UNIT_CAPITAL]
+    """Strategies that take a share of the fund: tracked, with a unit size, and not
+    archived (an archived strategy never opens a new position)."""
+    return [s.key for s in tracked(list_strategies())
+            if s.key in UNIT_CAPITAL and not getattr(s, "archived", False)]
 
 
 def position_for(fund: float, unit_capital: float) -> int:
@@ -50,13 +55,28 @@ def compute(equity: float, percents: dict[str, float]) -> dict[str, dict]:
     return out
 
 
+def default_percents(keys: list[str]) -> dict[str, float]:
+    """An even split over ``keys`` that totals exactly 100.00: each gets 100/n rounded
+    down to the cent and the last listed key takes the remainder (three strategies:
+    33.33 / 33.33 / 33.34)."""
+    if not keys:
+        return {}
+    share = math.floor(10000 / len(keys)) / 100
+    out = {k: share for k in keys}
+    out[keys[-1]] = round(100.0 - share * (len(keys) - 1), 2)
+    return out
+
+
 async def get_percents() -> tuple[dict[str, float], bool]:
+    """(percent per listed strategy, saved?). Nothing saved for any listed key: the even
+    default split. Otherwise the saved values; a listed key with no saved row (a newly
+    listed strategy) gets 0%, so a saved table that totalled 100% still does."""
     keys = listed_keys()
     async with session_scope() as db:
         rows = {r.strategy_key: r.percent
                 for r in (await db.execute(select(FundAllocation))).scalars()}
     if not any(k in rows for k in keys):
-        return {k: round(100.0 / len(keys), 2) for k in keys}, False
+        return default_percents(keys), False
     return {k: round(float(rows.get(k, 0.0)), 2) for k in keys}, True
 
 

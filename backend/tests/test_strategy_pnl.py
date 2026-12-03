@@ -132,6 +132,6 @@ def test_pnl_route_gates(client):
     assert client.get("/api/strategies/nope/pnl").status_code == 404
     assert client.get("/api/strategies/strategy_2/pnl").status_code == 409
     assert client.get("/api/strategies/spy_iron_fly/pnl?year=1999").status_code == 422
-    assert client.get("/api/strategies/xsp_iron_fly/pnl").status_code == 404
+    assert client.get("/api/strategies/xsp_iron_fly/pnl").status_code == 200     # listed again
     placeholder = next(s for s in client.get("/api/strategies").json()["strategies"] if not s["ready"])
     assert placeholder["month_pnl"] is None and placeholder["year_pnl"] is None

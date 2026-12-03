@@ -10,7 +10,8 @@ from app.db.base import init_db, session_scope
 from app.db.models import FundAllocation
 from app.services import fund_allocation as fa
 
-SPY, QQQ = "spy_iron_fly", "qqq_credit_spread"
+# XSP is archived: the listed strategies are XSP and QQQ.
+XSP, QQQ = "xsp_iron_fly", "qqq_credit_spread"
 
 
 @pytest.fixture
@@ -32,30 +33,30 @@ def test_position_floors():
 
 
 def test_compute_60_40():
-    out = fa.compute(100000, {SPY: 60, QQQ: 40})
-    assert out[SPY] == {"percent": 60, "fund": 60000.0, "position": 12,
+    out = fa.compute(100000, {XSP: 60, QQQ: 40})
+    assert out[XSP] == {"percent": 60, "fund": 60000.0, "position": 12,
                         "unit": "fly", "per_unit": 5000.0}
     assert out[QQQ]["fund"] == 40000.0 and out[QQQ]["position"] == 40
 
 
 def test_default_is_even_split_unsaved(db):
-    assert asyncio.run(fa.get_percents()) == ({SPY: 50.0, QQQ: 50.0}, False)
+    assert asyncio.run(fa.get_percents()) == ({XSP: 50.0, QQQ: 50.0}, False)
 
 
 def test_save_requires_exactly_100(db):
     with pytest.raises(fa.AllocationError, match="90.00"):
-        asyncio.run(fa.save_percents({SPY: 60, QQQ: 30}))
+        asyncio.run(fa.save_percents({XSP: 60, QQQ: 30}))
 
 
 @pytest.mark.parametrize("bad", [
-    {SPY: 100},
-    {SPY: 50, QQQ: 50, "strategy_2": 0},
-    {SPY: 101, QQQ: -1},
-    {SPY: -1, QQQ: 101},
-    {SPY: 0, QQQ: 100.5},
-    {SPY: float("nan"), QQQ: 50},
-    {SPY: "50", QQQ: 50},
-    {SPY: True, QQQ: 99},
+    {XSP: 100},
+    {XSP: 50, QQQ: 50, "strategy_2": 0},
+    {XSP: 101, QQQ: -1},
+    {XSP: -1, QQQ: 101},
+    {XSP: 0, QQQ: 100.5},
+    {XSP: float("nan"), QQQ: 50},
+    {XSP: "50", QQQ: 50},
+    {XSP: True, QQQ: 99},
 ])
 def test_save_rejects_missing_unknown_and_out_of_range(db, bad):
     with pytest.raises(fa.AllocationError):
@@ -64,35 +65,64 @@ def test_save_rejects_missing_unknown_and_out_of_range(db, bad):
 
 
 def test_save_then_get(db):
-    assert asyncio.run(fa.save_percents({SPY: 70, QQQ: 30})) == {SPY: 70.0, QQQ: 30.0}
-    assert asyncio.run(fa.get_percents()) == ({SPY: 70.0, QQQ: 30.0}, True)
-    asyncio.run(fa.save_percents({SPY: 33.333, QQQ: 66.667}))
-    assert asyncio.run(fa.get_percents()) == ({SPY: 33.33, QQQ: 66.67}, True)
+    assert asyncio.run(fa.save_percents({XSP: 70, QQQ: 30})) == {XSP: 70.0, QQQ: 30.0}
+    assert asyncio.run(fa.get_percents()) == ({XSP: 70.0, QQQ: 30.0}, True)
+    asyncio.run(fa.save_percents({XSP: 33.333, QQQ: 66.667}))
+    assert asyncio.run(fa.get_percents()) == ({XSP: 33.33, QQQ: 66.67}, True)
 
 
 def test_unlisted_saved_row_is_ignored(db):
     async def go():
         async with session_scope() as s:
-            s.add(FundAllocation(strategy_key="xsp_iron_fly", percent=50.0))
-        await fa.save_percents({SPY: 60, QQQ: 40})
+            s.add(FundAllocation(strategy_key="spy_iron_fly", percent=50.0))   # archived
+        await fa.save_percents({XSP: 60, QQQ: 40})
         return await fa.get_percents()
-    assert asyncio.run(go()) == ({SPY: 60.0, QQQ: 40.0}, True)
+    assert asyncio.run(go()) == ({XSP: 60.0, QQQ: 40.0}, True)
 
 
 @pytest.mark.parametrize("qqq,ok", [(49.99, True), (50.01, True), (49.98, False), (50.02, False)])
 def test_total_tolerance_boundary(db, qqq, ok):
     if ok:
-        assert asyncio.run(fa.save_percents({SPY: 50, QQQ: qqq})) == {SPY: 50.0, QQQ: qqq}
+        assert asyncio.run(fa.save_percents({XSP: 50, QQQ: qqq})) == {XSP: 50.0, QQQ: qqq}
     else:
         with pytest.raises(fa.AllocationError):
-            asyncio.run(fa.save_percents({SPY: 50, QQQ: qqq}))
+            asyncio.run(fa.save_percents({XSP: 50, QQQ: qqq}))
 
 
 def test_listed_keys_only_those_with_unit_capital(db, monkeypatch):
     class S:
         def __init__(self, key):
             self.key = key
-    monkeypatch.setattr(fa, "tracked", lambda strategies: [S(SPY), S(QQQ), S("third_ready")])
-    assert fa.listed_keys() == [SPY, QQQ]
+    monkeypatch.setattr(fa, "tracked", lambda strategies: [S(XSP), S(QQQ), S("third_ready")])
+    assert fa.listed_keys() == [XSP, QQQ]
     percents, _ = asyncio.run(fa.get_percents())
-    assert set(fa.compute(100000.0, percents)) == {SPY, QQQ}
+    assert set(fa.compute(100000.0, percents)) == {XSP, QQQ}
+
+
+def test_default_percents_total_exactly_100():
+    assert fa.default_percents([XSP, QQQ]) == {XSP: 50.0, QQQ: 50.0}
+    assert fa.default_percents(["a", "b", "c"]) == {"a": 33.33, "b": 33.33, "c": 33.34}
+    assert fa.default_percents([]) == {}
+
+
+def test_archived_spy_is_not_listed(db):
+    assert fa.listed_keys() == [QQQ, XSP]
+    with pytest.raises(fa.AllocationError, match="Unknown strategy: spy_iron_fly"):
+        asyncio.run(fa.save_percents({XSP: 50, QQQ: 50, "spy_iron_fly": 0}))
+
+
+def test_table_saved_before_the_switch_gives_xsp_zero(db):
+    """A SPY 50 / QQQ 50 table saved before SPY was archived: the SPY row is ignored,
+    QQQ keeps its 50% and XSP gets 0% (no strategy sizes up on its own). It totals 50%
+    until the operator saves XSP's share."""
+    async def go():
+        async with session_scope() as s:
+            s.add(FundAllocation(strategy_key="spy_iron_fly", percent=50.0))
+            s.add(FundAllocation(strategy_key=QQQ, percent=50.0))
+        before = await fa.get_percents()
+        await fa.save_percents({XSP: 50, QQQ: 50})
+        return before, await fa.get_percents()
+    before, after = asyncio.run(go())
+    assert before == ({XSP: 0.0, QQQ: 50.0}, True)
+    assert fa.compute(100000.0, before[0])[XSP]["position"] == 0
+    assert after == ({XSP: 50.0, QQQ: 50.0}, True)
