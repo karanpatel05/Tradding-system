@@ -942,3 +942,52 @@ async def test_partial_liquidation_books_its_part_and_closes_the_rest_at_1550():
     own = sess["data"]["exit_debit"]
     assert sess["realized_pnl"] == pytest.approx(17.0 + (0.25 - own) * 100, abs=0.02)
     assert [t.status for t in await trades()] == ["closed", "closed"]
+
+
+
+# --- CODE REVIEWER probe on #51 (pr51-probe.md, verbatim) ----------------------------
+@pytest.mark.asyncio
+async def test_partial_liquidation_then_app_close_books_each_part_at_its_own_price():
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
+    broker.net = {SHORT: -1, LONG: 1}                    # Alpaca liquidates 1 of 2
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]},
+        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]}}
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert [(o["qty"]) for o in closing_submits(broker)] == [1]          # holds today
+    assert sess["data"].get("broker_liquidation", {}).get("qty") == 1    # FAILS today: None
+    assert sess["realized_pnl"] == pytest.approx(17.0 + 0.0, abs=0.01)   # FAILS today: 0.0
+    assert len(alerts_with(r, "expiration liquidation")) == 1            # FAILS today: 0
+
+
+@pytest.mark.asyncio
+async def test_watcher_partial_liquidation_and_late_own_fill_book_each_once_same_pass():
+    """Suspected double booking (CODE REVIEWER): while watching, Alpaca liquidates 1 of
+    2 and the app's resting close for the other 1 fills. One pass books Alpaca's 1 at
+    its prices and settles the app's 1 at its own fill; nothing is booked twice."""
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    feed.quotes = dict(ITM_QUOTES)                       # the 15:50 close (qty 2) rests
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=1))
+    resting = [o for o in broker.orders.values() if o["status"] == "new" and not o["opening"]]
+    assert len(resting) == 1 and resting[0]["qty"] == 2
+    # Alpaca liquidates 1 (cancelling and the app re-sending isn't modelled): the resting
+    # order is treated as having filled the OTHER 1 at its 1.00 limit.
+    o = resting[0]
+    o.update(status="filled", qty=1, filled_qty="1", filled_avg_price="1.0",
+             legs=[{"symbol": SHORT, "filled_avg_price": "1.60"},
+                   {"symbol": LONG, "filled_avg_price": "0.60"}])
+    broker.net = {SHORT: 0, LONG: 0}
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 1.20, "filled_at": "2026-11-23T20:56:00Z", "order_ids": ["liq-2"]},
+        LONG: {"qty": -1, "price": 0.15, "filled_at": "2026-11-23T20:56:00Z", "order_ids": ["liq-2"]}}
+    sess = await store.get_session(KEY, DAY)
+    await r._watch_once(PLAN, sess, clock.now())         # ONE pass
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["open_qty"] == 0
+    assert sess["data"]["broker_liquidation"]["qty"] == 1
+    # Alpaca's lot: (0.25 - 1.05) x 100 = -80; the app's lot: (0.25 - 1.00) x 100 = -75.
+    assert sess["realized_pnl"] == pytest.approx(-155.0, abs=0.01)
+    await r._watch_once(PLAN, sess, clock.now())         # a later pass changes nothing
+    assert (await store.get_session(KEY, DAY))["realized_pnl"] == pytest.approx(-155.0, abs=0.01)

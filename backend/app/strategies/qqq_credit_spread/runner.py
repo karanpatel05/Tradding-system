@@ -795,10 +795,14 @@ class QqqSpreadRunner:
         s, l = self._syms(sess)
         sq, lq = await self.broker.leg_quantities(s, l)
         if min(sq, lq) < int(sess["data"].get("open_qty") or 0) or (sq == 0 and lq == 0):
-            # Alpaca's own expiration risk close (the ledger counts it): book it at
-            # Alpaca's fill prices, never at the runner's last limit.
+            # Alpaca's own expiration risk close (the ledger counts it): book ITS part at
+            # Alpaca's fill prices first, never at the runner's last limit ...
             if await self._book_broker_liquidation(sess, s, l, ledger_open=min(sq, lq)):
-                return
+                if sess["status"] not in HOLDING:
+                    return                       # fully booked, or unpriced: alerted
+                if min(sq, lq) >= int(sess["data"].get("open_qty") or 0):
+                    return                       # the whole ledger drop was Alpaca's
+            # ... then settle the app's OWN close fill for whatever drop remains.
             work = (sess["data"].get("closes") or [{}])[-1]
             oid = work.get("working_order_id")
             o = await self.broker.get_order(oid) if oid else None
