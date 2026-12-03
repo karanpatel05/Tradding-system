@@ -31,10 +31,11 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def test_spy_and_xsp_books_are_both_listed(client):
+def test_xsp_is_live_and_spy_is_archived(client):
     rows = {r["key"]: r for r in client.get("/api/strategies").json()["strategies"]}
     assert rows["spy_iron_fly"]["universe"] == ["SPY"]
-    assert not rows["spy_iron_fly"]["archived"]
+    assert rows["spy_iron_fly"]["archived"]
+    assert rows["spy_iron_fly"]["name"] == "SPY 0DTE Iron Fly (archived)"
     assert rows["xsp_iron_fly"]["universe"] == ["XSP"]
     assert not rows["xsp_iron_fly"]["archived"]
     assert client.get("/api/strategies/xsp_iron_fly/sessions").status_code == 200

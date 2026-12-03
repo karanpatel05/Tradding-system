@@ -329,8 +329,11 @@ async def holdings(strat, today: date) -> dict:
 
 
 def tracked(strategies) -> list:
-    """Strategies whose holdings this app records: ready, current and run in-app."""
-    return [s for s in strategies if s.ready and not s.archived and not s.external_runner]
+    """Strategies whose holdings this app records: ready and run in-app. An archived
+    managed-exit strategy (the archived SPY fly) stays tracked: it still finishes its
+    leftover sessions (expiry, delivered shares), and those must stay visible."""
+    return [s for s in strategies if s.ready and not s.external_runner
+            and (not s.archived or s.managed_exit)]
 
 
 def settlement_pending(snapshot: dict | None) -> bool:

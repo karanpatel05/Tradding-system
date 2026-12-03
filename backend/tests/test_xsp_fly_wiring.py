@@ -157,7 +157,7 @@ def test_strategy_sizing_previews_floor_fund_over_5000(db, monkeypatch):
     async def live():
         return 60000.0
     monkeypatch.setattr(fa, "read_equity", live)
-    asyncio.run(fa.save_percents({"spy_iron_fly": 0, KEY: 50, "qqq_credit_spread": 50}))
+    asyncio.run(fa.save_percents({KEY: 50, "qqq_credit_spread": 50}))
     sz = asyncio.run(XspIronFlyStrategy(IronFlyParams(ticker="XSP")).sizing(None))
     assert sz["method"] == "fund_allocation" and sz["editable"] is False
     assert sz["basis"] == "projected" and sz["amount"] == 30000.0 and sz["units"] == 6

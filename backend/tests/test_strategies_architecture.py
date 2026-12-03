@@ -19,7 +19,8 @@ from app.strategies.registry import get_strategy, seed_strategy_state
 from tests.test_strategy_live_positions import open_strategies
 
 QQQ = "qqq_credit_spread"
-SPY = "spy_iron_fly"
+SPY = "spy_iron_fly"            # archived: finishes leftovers, never opens a fly
+XSP = "xsp_iron_fly"            # the live fly
 LEDGER = "/api/strategies/live-positions"
 DAY = date(2026, 11, 30)
 
@@ -161,8 +162,7 @@ def test_qqq_size_is_fund_snapshot_whatever_allocation_is_stored(client, monkeyp
     asyncio.run(set_state(QQQ, capital_allocation=stored))
     sizing = directory(client)["strategies"][QQQ]["sizing"]
     assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
-    # Three listed strategies, nothing saved: QQQ's default share is 33.33%.
-    assert sizing["basis"] == "projected" and sizing["amount"] == 13332.0 and sizing["units"] == 13
+    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 20
     assert sizing["unit_label"] == "spread" and sizing["applies_to_allocated_capital"] is False
     assert sizing["budget"] is None
     assert "set_allocation" not in directory(client)["strategies"][QQQ]["controls"]["actions"]
@@ -172,52 +172,78 @@ def test_qqq_size_is_fund_snapshot_whatever_allocation_is_stored(client, monkeyp
     assert detail["capital_allocation"] == stored and detail["sizing"]["method"] == "fund_allocation"
 
 
-def test_spy_sizing_is_read_only_fund_allocation(client, monkeypatch):
+def test_fly_sizing_is_read_only_fund_allocation(client, monkeypatch):
     from app.services import fund_allocation as fa
 
     async def live():
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
-    sizing = directory(client)["strategies"][SPY]["sizing"]
+    sizing = directory(client)["strategies"][XSP]["sizing"]
     assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
-    # Three listed strategies, nothing saved: SPY's default share is 33.33%.
-    assert sizing["basis"] == "projected" and sizing["amount"] == 13332.0 and sizing["units"] == 2
+    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 4
     assert sizing["budget"] is None and not sizing["applies_to_allocated_capital"]
-    refused = client.put(f"/api/strategies/{SPY}/allocation", json={"amount": 9000})
+    refused = client.put(f"/api/strategies/{XSP}/allocation", json={"amount": 9000})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]
-    assert "set_allocation" not in directory(client)["strategies"][SPY]["controls"]["actions"]
+    assert "set_allocation" not in directory(client)["strategies"][XSP]["controls"]["actions"]
+
+
+def test_archived_spy_has_no_fund_share_and_only_history(client, monkeypatch):
+    from app.services import fund_allocation as fa
+
+    async def live():
+        return 40000.0
+    monkeypatch.setattr(fa, "read_equity", live)
+    row = directory(client)["strategies"][SPY]
+    assert row["archived"] and row["sizing"]["amount"] is None and row["sizing"]["units"] is None
+    assert row["controls"]["state"] == "archived" and row["controls"]["actions"] == ["view_history"]
+    assert row["controls"]["blocked_reason"] == "SPY is archived. The iron fly trades XSP."
+    assert row["holdings"]["available"] is True          # leftovers stay visible
+    for refused in (client.put(f"/api/strategies/{SPY}/allocation", json={"amount": 9000}),
+                    client.post(f"/api/strategies/{SPY}/activate"),
+                    client.post(f"/api/strategies/{SPY}/stop")):
+        assert refused.status_code == 409
+        assert refused.json()["detail"] == "SPY is archived. The iron fly trades XSP."
 
 
 def test_allocated_capital_sums_only_dollar_budgets_of_running_strategies(client, monkeypatch):
     asyncio.run(set_state(QQQ, capital_allocation=1000.0))
-    asyncio.run(set_state(SPY, capital_allocation=5000.0))   # stored, but SPY never reads it
-    monkeypatch.setattr(engine_manager, "is_running", lambda key: key in (QQQ, SPY))
+    asyncio.run(set_state(XSP, capital_allocation=5000.0))   # stored, but XSP never reads it
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key in (QQQ, XSP))
     totals = directory(client)["totals"]
-    # QQQ is a fixed size and SPY sizes from its own equity: neither is a dollar budget.
+    # Both size from the fund snapshot: neither is a dollar budget.
     assert totals["running"] == 2 and totals["allocated_capital"] == 0.0
     assert client.get("/api/strategies").json()["totals"] == totals
-    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == XSP)
     assert directory(client)["totals"]["allocated_capital"] == 0.0
 
 
 # --- controls ----------------------------------------------------------------------
 def test_paused_and_managing_exits_stay_distinct(client, monkeypatch):
-    strat = get_strategy(SPY)
+    strat = get_strategy(XSP)
     monkeypatch.setattr(strat, "activation_block_reason", lambda: None)
-    asyncio.run(set_state(SPY, status="stopped"))
-    paused = directory(client)["strategies"][SPY]["controls"]
+    asyncio.run(set_state(XSP, status="stopped"))
+    paused = directory(client)["strategies"][XSP]["controls"]
     assert paused["state"] == "paused" and paused["can_start"] and not paused["can_pause"]
     assert paused["actions"] == ["start"] and paused["blocked_reason"] is None
 
-    asyncio.run(set_state(SPY, status="exiting"))
-    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
-    exiting = client.get(f"/api/strategies/{SPY}").json()
+    asyncio.run(set_state(XSP, status="exiting"))
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == XSP)
+    exiting = client.get(f"/api/strategies/{XSP}").json()
     assert exiting["controls"]["state"] == "managing_exits" and exiting["controls"]["label"] == "Managing exits"
     assert not exiting["controls"]["can_start"] and not exiting["controls"]["can_pause"]
     assert exiting["session"]["phase"] == "managing_exits"
-    refused = client.post(f"/api/strategies/{SPY}/activate")
+    refused = client.post(f"/api/strategies/{XSP}/activate")
     assert refused.status_code == 409
-    assert refused.json()["detail"] == exiting["controls"]["blocked_reason"] == "Finishing the existing SPY session"
+    assert refused.json()["detail"] == exiting["controls"]["blocked_reason"] == "Finishing the existing XSP session"
+
+
+def test_archived_spy_winding_down_shows_managing_exits(client, monkeypatch):
+    asyncio.run(set_state(SPY, status="exiting"))
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
+    exiting = client.get(f"/api/strategies/{SPY}").json()
+    assert exiting["controls"]["state"] == "managing_exits"
+    assert not exiting["controls"]["can_start"] and not exiting["controls"]["can_pause"]
+    assert "view_history" in exiting["controls"]["actions"]
 
 
 def test_blocked_and_coming_soon_controls_carry_their_reasons(client, monkeypatch):

@@ -217,11 +217,18 @@ class IronFlyStrategy(BaseStrategy):
 
 
 class SpyIronFlyStrategy(IronFlyStrategy):
+    """Archived: XSP (cash-settled) replaced it. Kept for its history and backtest reports,
+    and to finish sessions opened before the switch (broker-confirmed expiry, delivered
+    shares). It never opens a new SPY fly."""
+
+    archived = True
     key = "spy_iron_fly"
-    name = "SPY 0DTE Iron Fly"
+    name = "SPY 0DTE Iron Fly (archived)"
     universe = ("SPY",)
-    description = ("Sells a same-day iron fly on SPY at 09:45 ET with a separate stop on each "
-                   "short option. Holds surviving contracts to expiration on Alpaca paper.")
+    description = ("Historical SPY iron fly sessions and replays. New iron fly entries use "
+                   "XSP (cash-settled). Sold a same-day iron fly on SPY at 09:45 ET with a "
+                   "separate stop on each short option and held surviving contracts to "
+                   "expiration on Alpaca paper.")
     rules = [
         "Once per trading day, select the standard 100-share SPY options expiring that day.",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
@@ -245,6 +252,18 @@ class SpyIronFlyStrategy(IronFlyStrategy):
     @staticmethod
     def _default_params() -> IronFlyParams:
         return IronFlyParams.for_spy()
+
+    ARCHIVED_REASON = "SPY is archived. The iron fly trades XSP."
+
+    def activation_block_reason(self) -> str:
+        return self.ARCHIVED_REASON
+
+    async def run_live(self) -> None:
+        """Archived: only finish existing sessions, never enter."""
+        await self.manage_existing()
+
+    async def _entries_paused(self) -> bool:
+        return True          # belt and braces: the runner can never open a SPY fly
 
 
 class XspIronFlyStrategy(IronFlyStrategy):

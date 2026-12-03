@@ -627,7 +627,7 @@ async def test_multi_session_paper_week_over_thanksgiving(monkeypatch):
 def test_registered_alpaca_only_and_refused_live(monkeypatch):
     from app.config import get_settings
     from app.strategies import registry
-    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly import SpyIronFlyStrategy, XspIronFlyStrategy
     st = get_settings()
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
@@ -636,9 +636,12 @@ def test_registered_alpaca_only_and_refused_live(monkeypatch):
     s = registry.get_strategy(KEY)
     assert isinstance(s, SpyIronFlyStrategy) and s.ready and not s.external_runner
     assert IronFlyParams().mode == "alpaca_paper"
-    assert SpyIronFlyStrategy(IronFlyParams()).activation_block_reason() is None
+    # SPY is archived: never activatable. The routing and live-refusal gate is XSP's.
+    assert SpyIronFlyStrategy(IronFlyParams()).activation_block_reason() == (
+        "SPY is archived. The iron fly trades XSP.")
+    assert XspIronFlyStrategy(IronFlyParams(ticker="XSP")).activation_block_reason() is None
     assert IronFlyParams(mode="sim").validate()            # there is no simulated mode
-    reason = SpyIronFlyStrategy(IronFlyParams(mode="live")).activation_block_reason()
+    reason = XspIronFlyStrategy(IronFlyParams(ticker="XSP", mode="live")).activation_block_reason()
     assert reason and "never sends orders to Tastytrade" in reason
 
 

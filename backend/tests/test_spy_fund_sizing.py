@@ -153,8 +153,8 @@ async def test_strategy_sizing_reports_fund(monkeypatch):
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
     sz = await strat.sizing(None)
-    # Three listed strategies (SPY, XSP, QQQ), nothing saved: SPY's default share is 33.33%.
-    assert sz["basis"] == "projected" and sz["amount"] == 13332.0 and sz["units"] == 2
+    # SPY is archived: it has no share of the fund any more (no projected position).
+    assert sz["basis"] == "projected" and sz["amount"] is None and sz["units"] is None
     async with session_scope() as db:      # a GET never created a snapshot
         from sqlalchemy import select
         assert (await db.execute(select(FundSnapshot))).first() is None

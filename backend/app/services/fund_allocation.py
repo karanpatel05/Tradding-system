@@ -35,7 +35,10 @@ class AllocationError(ValueError):
 
 
 def listed_keys() -> list[str]:
-    return [s.key for s in tracked(list_strategies()) if s.key in UNIT_CAPITAL]
+    """Strategies that take a share of the fund: tracked, with a unit size, and not
+    archived (an archived strategy never opens a new position)."""
+    return [s.key for s in tracked(list_strategies())
+            if s.key in UNIT_CAPITAL and not getattr(s, "archived", False)]
 
 
 def position_for(fund: float, unit_capital: float) -> int:

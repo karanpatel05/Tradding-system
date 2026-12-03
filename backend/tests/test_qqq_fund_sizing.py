@@ -105,8 +105,7 @@ async def test_qqq_sizing_reports_fund(monkeypatch):
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
     sz = await strat.sizing(None)
-    # Three listed strategies, nothing saved: QQQ's default share is 33.33%.
-    assert sz["basis"] == "projected" and sz["amount"] == 13332.0 and sz["units"] == 13
+    assert sz["basis"] == "projected" and sz["amount"] == 20000.0 and sz["units"] == 20
     assert sz["unit_label"] == "spread"
     await _add_snapshot(DAY, 100000.0)
     sz = await strat.sizing(None)
@@ -148,8 +147,8 @@ async def test_preview_unavailable_and_projected(monkeypatch):
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
     pv = await fa.preview_sizing(QKEY, DAY)
-    assert pv == {"basis": "projected", "amount": 13332.0, "units": 13, "unit_label": "spread",
-                  "percent": 33.33, "equity": 40000.0, "snapshot_date": None}
+    assert pv == {"basis": "projected", "amount": 20000.0, "units": 20, "unit_label": "spread",
+                  "percent": 50.0, "equity": 40000.0, "snapshot_date": None}
     async with session_scope() as db:      # a preview never creates a snapshot
         from sqlalchemy import select
         assert (await db.execute(select(FundSnapshot))).first() is None
