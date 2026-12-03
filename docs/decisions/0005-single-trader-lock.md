@@ -38,10 +38,11 @@ stops a second process from trading against the same database.
   `env_file`). Its order-routing switch (`PUT /api/system/live-orders`) and its
   Tastytrade-credential save write that same file (`_ENV_PATH`). Toggling routing in
   the preview therefore changes the live service's `ENABLE_LIVE_ORDERS` at its next
-  restart, the same class of incident as 2026-11-24. This is a follow-up; until it is
+  restart, the same class of incident as 2026-11-24. This is a follow-up (design: ADR-0008); until it is
   fixed, never use those controls in a preview.
-- The preview still shares `.session_store.json` with the live service. That is a
-  follow-up.
+- (Corrected 2026-12-03.) No code reads or writes `.session_store.json`. Each process
+  holds its own in-memory Tastytrade session. What is shared is the OAuth pair in the
+  real `.env`; see ADR-0009.
 - The lock is a backstop. The team rule still applies: never run a backend on the real
   `.env` or DB.
 
