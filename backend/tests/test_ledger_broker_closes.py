@@ -144,7 +144,9 @@ async def test_app_orders_and_open_orders_never_include_a_broker_close(monkeypat
 @pytest.mark.asyncio
 async def test_broker_close_is_applied_after_a_confirmed_expiry(monkeypatch):
     """Short liquidated by Alpaca, long expired (confirmed): the expiry proof retires the
-    long first, then the broker close retires the short; nothing raises."""
+    long first, then the broker close retires the short; nothing raises. (Today the QQQ
+    expiry evidence turns Ambiguous on any broker fill, so this proof can't yet arrive;
+    the test pins the ordering for when it can.)"""
     close = _broker_close(51)
     close["legs"] = [_leg(SHORT, "buy", 51)]
     _orders(monkeypatch, [close, _entry("tsys-a", 51)])
@@ -189,3 +191,52 @@ async def test_broker_expiration_fills_give_per_leg_prices(monkeypatch):
     assert fills == {SHORT: {"qty": 51, "price": 0.14, "filled_at": AT, "order_ids": ["4604fa14"]},
                      LONG: {"qty": -51, "price": 0.06, "filled_at": AT, "order_ids": ["4604fa14"]}}
     assert await ledger.broker_expiration_fills({"QQQ261204P00669000"}) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_tagged_fill_after_the_broker_close_skips_it(monkeypatch):
+    """Entry x51 at 10:30, Alpaca's close x51 at 15:45, then (hypothetically) another app
+    fill x20 on the same legs at 15:50: the cap against the summed tagged net can't be
+    trusted, so the broker close is not applied and the position stays visible."""
+    def entry(coid, qty, at):
+        o = _entry(coid, qty, at=at)
+        for leg in o["legs"]:
+            leg["filled_at"] = at
+        return o
+    _orders(monkeypatch, [entry("tsys-late", 20, "2026-12-03T20:50:00Z"), _broker_close(51),
+                          entry("tsys-a", 51, "2026-12-03T15:30:29Z")])
+    assert await ledger.app_net_positions() == {SHORT: -71, LONG: 71}
+
+
+@pytest.mark.asyncio
+async def test_tagged_fills_before_the_broker_close_still_apply(monkeypatch):
+    def entry(coid, qty, at):
+        o = _entry(coid, qty, at=at)
+        for leg in o["legs"]:
+            leg["filled_at"] = at
+        return o
+    _orders(monkeypatch, [_broker_close(51), entry("tsys-b", 1, "2026-12-03T15:30:39Z"),
+                          entry("tsys-a", 50, "2026-12-03T15:30:29Z")])
+    assert await ledger.app_net_positions() == {}
+
+
+@pytest.mark.parametrize("price", [None, "", "0", "0.00"])
+@pytest.mark.asyncio
+async def test_broker_fill_without_a_price_raises(monkeypatch, price):
+    close = _broker_close(51)
+    close["legs"][1]["filled_avg_price"] = price
+    close["legs"][0]["filled_avg_price"] = "0.06"
+    _orders(monkeypatch, [close])
+    with pytest.raises(ValueError):
+        await ledger.broker_expiration_fills({SHORT})
+
+
+@pytest.mark.asyncio
+async def test_broker_buy_and_sell_on_one_symbol_raise(monkeypatch):
+    a = _broker_close(5, oid="b1")
+    a["legs"] = [dict(_leg(SHORT, "buy", 5), filled_avg_price="0.14")]
+    b = _broker_close(2, oid="b2")
+    b["legs"] = [dict(_leg(SHORT, "sell", 2), filled_avg_price="0.10")]
+    _orders(monkeypatch, [a, b])
+    with pytest.raises(ValueError):
+        await ledger.broker_expiration_fills({SHORT})
