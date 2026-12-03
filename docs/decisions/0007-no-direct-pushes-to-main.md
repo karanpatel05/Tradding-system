@@ -1,0 +1,46 @@
+# ADR-0007: Changes reach `main` only by pull request
+
+Status: Accepted as a **team convention**. GitHub does not enforce it: `main` has no branch protection.
+Date: 2026-11-25 (team rule) · Source: PM rules of 2026-11-25; PR #5 (the service serves `origin/main`)
+
+## Context
+
+The live service serves `origin/main` on every restart (`scripts/run_live.sh`, PR #5).
+Whatever lands on `main` is what trades at the next restart.
+
+Some changes went straight to `main` with no PR. The last one was on 2026-12-01.
+Examples:
+
+- 1285647, tokenless LAN;
+- c1d121a, SAFE_MODE removed;
+- 6a9cb1e, SPY held to expiry;
+- 36bbb57, Options builder removed;
+- a03d7e7, console restyle.
+
+The user confirmed that some of these were their own deliberate changes. They got no
+independent review before deploy.
+
+## Decision
+
+- Every change reaches `main` through a PR from a feature branch:
+  - engineering sessions open the PR;
+  - review comes from VERSION CONTROL, with CODE REVIEWER where needed;
+  - **VERSION CONTROL merges with the user's approval**.
+- Sessions never push to `main` and never run `gh pr merge` themselves.
+- Work happens in a git worktree with a private `.env` copy and a scratch DB, never the
+  real `backend/.env` or `trading.db`.
+- A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, outside
+  09:30–16:00 ET and with the user's approval.
+
+## Consequences
+
+- A direct push is still technically possible. When one appears, report it to the user
+  through the PM, and don't treat it as unauthorized. The user may have made it on
+  purpose.
+- Optional, and the user's decision: turn on GitHub branch protection for `main`
+  (require a PR, block force-push) to make this convention a rule.
+
+## Where
+
+- `scripts/run_live.sh`: serves `origin/main`;
+- `docs/architecture/ownership.md`: who may change what.
