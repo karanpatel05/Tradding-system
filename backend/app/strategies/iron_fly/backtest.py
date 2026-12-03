@@ -335,26 +335,22 @@ async def replay(days: list[dict], spot: BarSeries, params, *, minutes: int,
     async def eq():
         return capital
 
-    async def no_safe_mode():
-        return False
-
     out = []
     for day in days:
         d = date.fromisoformat(day["date"])
-        await store.clear_halt()
+        await store.clear_halt(key=key)
         clock = SimClock(datetime.combine(d, time(9, 0), tzinfo=ET))
         feed = TradePrintFeed(clock, spot, day, minutes, width)
         ex = AlpacaFlyExecutor(BacktestPort(feed), feed, clock, window=2.0, step=0.5,
                                cancel_wait=2.0, lookup_wait=1.0)
-        runner = IronFlyRunner(key, params, feed, ex, clock, equity_fn=eq,
-                               safe_mode_fn=no_safe_mode)
+        runner = IronFlyRunner(key, params, feed, ex, clock, equity_fn=eq)
         s = await runner.run_session(d)
         if s is not None:
             row = summarize(s)
             row["data_gap"] = row["status"] == "skipped" and (
                 "no valid quote" in row["reason"] or "no quote" in row["reason"])
             out.append(row)
-    await store.clear_halt()
+    await store.clear_halt(key=key)
     return out
 
 

@@ -219,7 +219,7 @@ async def run(data: Path, bars: int, widths: list[float], params_kw: dict,
     from sqlalchemy import delete
 
     from app.db.base import init_db, session_scope
-    from app.db.models import TradeRecord, XspFlySession
+    from app.db.models import TradeRecord, IronFlySession
     from app.strategies.iron_fly.backtest import BarSeries, aggregate, replay
     from app.strategies.iron_fly.params import IronFlyParams
     from app.strategies.iron_fly.runner import _params_dict
@@ -230,11 +230,11 @@ async def run(data: Path, bars: int, widths: list[float], params_kw: dict,
     if (data / "days").is_dir():
         raw_spot = _parity_corrected(raw_spot, days, bars)
     spot = BarSeries(raw_spot, bars)
-    params = IronFlyParams(**params_kw)
+    params = IronFlyParams(ticker="XSP", **params_kw)
     results = {}
     for w in widths:
         async with session_scope() as s:       # each run starts from an empty store
-            await s.execute(delete(XspFlySession))
+            await s.execute(delete(IronFlySession))
             await s.execute(delete(TradeRecord))
         rows = await replay(days, spot, params, minutes=bars, width=w)
         results[str(w)] = {"aggregate": aggregate(rows), "sessions": rows}
