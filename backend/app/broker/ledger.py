@@ -27,8 +27,20 @@ class LedgerIncomplete(AlpacaError):
         super().__init__(0, message)
 
 
-async def _order_history(status: str, *, account_symbol: str | None = None) -> list[dict]:
-    """App-tagged parents, or all parents for an explicit shared-account symbol audit."""
+def is_broker_expiration_close(o: dict) -> bool:
+    """An order Alpaca placed itself to close expiring options it judged the account
+    could not carry through exercise/assignment (its 0DTE risk close, from 15:45 ET for
+    broad-based ETFs such as QQQ). It has an untagged client id, so without this the app
+    ledger would keep showing the closed legs forever (2026-12-03: 51 QQQ spreads)."""
+    return o.get("origin") == "broker" and o.get("broker_reason") == "options_expiration"
+
+
+async def _order_history(status: str, *, account_symbol: str | None = None,
+                         broker_closes: list[dict] | None = None) -> list[dict]:
+    """App-tagged parents, or all parents for an explicit shared-account symbol audit.
+
+    ``broker_closes``, when given, collects Alpaca's own expiration risk closes seen in
+    the same pass (never returned as app orders: the app must not cancel or adopt them)."""
     out: list[dict] = []
     seen: set[str] = set()
     until: str | None = None
@@ -44,6 +56,8 @@ async def _order_history(status: str, *, account_symbol: str | None = None) -> l
             seen.add(o.get("id"))
             if account_symbol or is_app_owned(o.get("client_order_id")):
                 out.append(o)
+            elif broker_closes is not None and is_broker_expiration_close(o):
+                broker_closes.append(o)
         if len(page) < _PAGE:
             break
         until = page[-1].get("submitted_at") or page[-1].get("created_at")
@@ -59,9 +73,10 @@ async def _order_history(status: str, *, account_symbol: str | None = None) -> l
     return out
 
 
-async def app_orders(status: str = "all") -> list[dict]:
-    """App-owned parent orders (children nested), newest first, paged by `until`."""
-    return await _order_history(status)
+async def app_orders(status: str = "all", *, broker_closes: list[dict] | None = None) -> list[dict]:
+    """App-owned parent orders (children nested), newest first, paged by `until`.
+    ``broker_closes``: see ``_order_history`` (only the position ledger uses it)."""
+    return await _order_history(status, broker_closes=broker_closes)
 
 
 # Still on the book. pending_cancel included: Alpaca's DELETE is async and the order can
@@ -184,13 +199,168 @@ def _apply_expiry(net: dict[str, float], underlying: str, retired: dict[str, int
     net[underlying] = net.get(underlying, 0) + shares
 
 
+def _parse_ts(ts: str | None) -> datetime | None:
+    """An Alpaca RFC 3339 timestamp (nanoseconds allowed) as an aware datetime."""
+    if not ts:
+        return None
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})", ts)
+    if not m:
+        return None
+    frac = f".{m.group(2)[:6]}" if m.group(2) else ""
+    tz = "+00:00" if m.group(3) == "Z" else m.group(3)
+    try:
+        return datetime.fromisoformat(m.group(1) + frac + tz)
+    except ValueError:
+        return None
+
+
+def _fill_date_et(ts: str | None) -> date | None:
+    """ET calendar date of an Alpaca RFC 3339 timestamp."""
+    at = _parse_ts(ts)
+    return at.astimezone(_ET).date() if at else None
+
+
+def _tagged_fill_events(orders: list[dict],
+                        out: dict[str, list] | None = None) -> dict[str, list[tuple]]:
+    """(fill time or None, signed qty) per (unpadded) symbol for the app's own tagged
+    fills, walked exactly like ``_accumulate``."""
+    out = {} if out is None else out
+    for o in orders:
+        legs = o.get("legs") or []
+        nodes = legs if o.get("order_class") == "mleg" else [o]
+        for n in nodes:
+            sym = occ_unpadded(n.get("symbol") or "")
+            qty = _qty(n.get("filled_qty"))
+            if sym and qty:
+                # A partly filled then cancelled order may have no filled_at: its last
+                # update is an upper bound on when it filled.
+                at = _parse_ts(n.get("filled_at") or o.get("filled_at")
+                               or n.get("updated_at") or o.get("updated_at"))
+                out.setdefault(sym, []).append((at, qty if n.get("side") == "buy" else -qty))
+        if o.get("order_class") != "mleg" and legs:
+            _tagged_fill_events(legs, out)
+    return out
+
+
+def _broker_close_legs(o: dict) -> list[tuple[str, float, dict]]:
+    """(unpadded symbol, signed filled qty, the leg) for each option leg of a broker
+    close that filled on that contract's own expiration day (ET)."""
+    legs = (o.get("legs") or []) if o.get("order_class") == "mleg" else [o, *(o.get("legs") or [])]
+    out = []
+    for leg in legs:
+        sym = occ_unpadded(leg.get("symbol") or "")
+        qty = _qty(leg.get("filled_qty"))
+        m = _OCC.fullmatch(sym) if sym else None
+        if not m or not isfinite(qty) or qty <= 0:
+            continue
+        if leg.get("asset_class") not in (None, "", "us_option"):
+            continue
+        yy, mm, dd = (int(g) for g in m.groups()[1:])
+        try:
+            expiry = date(2000 + yy, mm, dd)
+        except ValueError:
+            continue
+        if _fill_date_et(leg.get("filled_at") or o.get("filled_at")) != expiry:
+            continue
+        out.append((sym, qty if leg.get("side") == "buy" else -qty, leg))
+    return out
+
+
+def _apply_broker_closes(net: dict[str, float], closes: list[dict],
+                         tagged_events: dict[str, list[tuple]]) -> None:
+    """Reduce the app's own positions by Alpaca's expiration risk closes.
+
+    Per symbol, the app's tagged fills and Alpaca's close legs are replayed in fill-time
+    order. A broker leg is reduce-only and capped at the app's position AT THAT MOMENT:
+    a buy only shrinks an app short toward 0, a sell only an app long; it never opens or
+    flips one (the account is shared; the rest belongs to someone else), and a broker
+    leg before the app's first fill is not ours. The replay's total reduction is added
+    to the net, which already has confirmed expiry proofs applied (checked first against
+    the tagged fills). A tagged fill with no fill time makes the order unknowable: that
+    symbol's broker closes are not applied (the position stays visible to
+    reconciliation)."""
+    broker: dict[str, list[tuple]] = {}
+    for o in closes:
+        for sym, fill, leg in _broker_close_legs(o):
+            broker.setdefault(sym, []).append(
+                (_parse_ts(leg.get("filled_at") or o.get("filled_at")), fill, o.get("id")))
+    for sym, legs in broker.items():
+        tagged = tagged_events.get(sym, [])
+        if any(at is None for at, _ in tagged):
+            logger.warning("Ledger: an app fill on %s has no fill time; Alpaca expiration "
+                           "close(s) %s not applied (left for reconciliation)", sym,
+                           [oid for _, _, oid in legs])
+            continue
+        events = sorted([(at, 0, q, None) for at, q in tagged] +
+                        [(at, 1, q, oid) for at, q, oid in legs],
+                        key=lambda e: (e[0], e[1]))   # same instant: the app's fill first
+        pos = reduction = 0.0
+        for _, kind, q, oid in events:
+            if kind == 0:
+                pos += q
+            elif pos * q < 0:
+                cut = min(abs(q), abs(pos)) * (1 if q > 0 else -1)
+                pos += cut
+                reduction += cut
+                logger.info("Ledger: Alpaca expiration close %s retires %g of app-owned %s",
+                            oid, abs(cut), sym)
+        if not reduction:
+            continue
+        # ``net`` already carries confirmed expiry proofs (checked against the tagged
+        # fills alone). Evidence of both an expiry and a broker close for the same
+        # contracts must never turn into a position the replay doesn't show.
+        tagged_sum = sum(q for _, q in tagged)
+        replayed = tagged_sum + reduction
+        result = net.get(sym, 0.0) + reduction
+        if replayed * result < 0 or (replayed == 0 and result != 0):
+            logger.warning("Ledger: expiry proof and Alpaca expiration close overlap on %s "
+                           "(replayed %g, would be %g); holding it at 0", sym, replayed, result)
+            result = 0.0
+        net[sym] = result
+
+
+async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
+    """Alpaca's own expiration risk-close fills on these option symbols, per symbol:
+    ``{"qty": signed contracts (buy +), "price": qty-weighted avg fill price,
+    "filled_at": latest fill time, "order_ids": [...]}``. For booking a position the
+    ledger shows closed by Alpaca (the fill prices are on its order). The quantities are
+    the broker's whole fill on the shared account: cap them at the app's own position."""
+    want = {occ_unpadded(s) for s in symbols}
+    closes: list[dict] = []
+    await app_orders("all", broker_closes=closes)
+    out: dict[str, dict] = {}
+    for o in closes:
+        for sym, fill, leg in _broker_close_legs(o):
+            if sym not in want:
+                continue
+            raw = leg.get("filled_avg_price")
+            price = _qty(raw)
+            if raw in (None, "") or not isfinite(price) or price <= 0:
+                raise ValueError(f"broker close {o.get('id')} {sym} has no fill price")
+            row = out.setdefault(sym, {"qty": 0.0, "notional": 0.0, "filled_at": "",
+                                       "order_ids": []})
+            if row["qty"] * fill < 0:
+                raise ValueError(f"broker closes on {sym} both bought and sold; no single "
+                                 f"fill price")
+            row["qty"] += fill
+            row["notional"] += abs(fill) * price
+            row["filled_at"] = max(row["filled_at"], leg.get("filled_at") or o.get("filled_at") or "")
+            row["order_ids"].append(o.get("id"))
+    return {sym: {"qty": int(round(r["qty"])),
+                  "price": round(r["notional"] / abs(r["qty"]), 4) if r["qty"] else None,
+                  "filled_at": r["filled_at"], "order_ids": r["order_ids"]}
+            for sym, r in out.items()}
+
+
 async def app_net_positions(*, include_expired: bool = False,
                             now: datetime | None = None) -> dict[str, int]:
     """App-owned net quantity per symbol from its tagged order fills. Options past
     expiry are dropped unless ``include_expired`` (used to check a day's own fills
     after the close)."""
     net: dict[str, float] = {}
-    for o in await app_orders("all"):
+    broker_closes: list[dict] = []
+    tagged = await app_orders("all", broker_closes=broker_closes)
+    for o in tagged:
         _accumulate(o, net)
     if not include_expired:
         # A physical expiration has no sell/buy order. Consume only the shares and
@@ -210,6 +380,8 @@ async def app_net_positions(*, include_expired: bool = False,
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
             _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
+    if broker_closes:
+        _apply_broker_closes(net, broker_closes, _tagged_fill_events(tagged))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}
 
