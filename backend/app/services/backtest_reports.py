@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.config import get_settings
 from app.services import qqq_backtest_report as qqq
 from app.services import spy_research_report as research
+from app.services import xsp_full_backtest as xsp_full
 
 logger = logging.getLogger("trading.backtest_reports")
 
@@ -109,6 +110,8 @@ def has_reports(key: str) -> bool:
         return qqq.read() is not None
     if key == research.KEY and (research.read_period() or research.read()):
         return True
+    if key == xsp_full.KEY and xsp_full.read() is not None:
+        return True
     return any(_read(key, path) is not None for _, path in _CATALOG.get(key, {}).values())
 
 
@@ -117,6 +120,8 @@ def list_reports(key: str) -> list[dict]:
         source = qqq.read()
         return [_daily_metadata(source)] if source is not None else []
     reports = []
+    if key == xsp_full.KEY and (full := xsp_full.read()) is not None:
+        reports.append(xsp_full.metadata(full))
     if key == research.KEY:
         for source in (research.read_period(), research.read()):
             if source is not None:
@@ -136,6 +141,8 @@ def get_report(key: str, report_id: str) -> dict | None:
     if key == research.KEY and report_id == research.REPORT_ID:
         source = research.read()
         return {**source, "downloads": research.downloads()} if source is not None else None
+    if key == xsp_full.KEY and report_id == xsp_full.REPORT_ID:
+        return xsp_full.read()
     catalog = _CATALOG.get(key, {})
     if report_id not in catalog:
         return None
@@ -152,6 +159,8 @@ def report_trades(key: str, report_id: str) -> dict[str, dict] | None:
         return qqq.trades()
     if key == research.KEY and report_id == research.PERIOD_ID:
         return research.trades()
+    if key == xsp_full.KEY and report_id == xsp_full.REPORT_ID:
+        return xsp_full.trades()
     return None
 
 
@@ -162,4 +171,6 @@ def report_file(key: str, report_id: str, filename: str) -> Path | None:
         return research.period_csv()
     if key == research.KEY and report_id == research.REPORT_ID and research.read() is not None:
         return research.file_path(filename)
+    if key == xsp_full.KEY and report_id == xsp_full.REPORT_ID:
+        return xsp_full.file_path(filename)
     return None

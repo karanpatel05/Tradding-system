@@ -1,4 +1,4 @@
-"""Read-only serving of the saved full XSP backtest (data_cache/xsp_full_bt)."""
+"""The saved full XSP backtest served through the shared backtest-report endpoints."""
 import json
 
 import pytest
@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.main import app
 
-ROOT = "/api/strategies/xsp_iron_fly/full-backtest"
+BASE = "/api/strategies/xsp_iron_fly/backtest/reports"
 
 
 @pytest.fixture
@@ -16,41 +16,83 @@ def cache(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _write(cache, summary: dict, csv: str | None = "date,pnl\n2026-12-01,10\n"):
+def _summary(**extra):
+    return {
+        "schema": 1,
+        "period": {"first": "2023-12-04", "last": "2026-12-02",
+                   "first_traded": "2024-03-07", "last_traded": "2026-12-02"},
+        "headline": {"total_pnl": 87.0, "max_drawdown": -5408.7,
+                     "equity_5k": {"start": 5000.0, "end": 245.05, "return_pct": -95.1}},
+        "per_fly_cumulative": [{"date": "2024-03-07", "pnl": 4.75, "cum": 4.75},
+                               {"date": "2024-03-08", "pnl": -10.0, "cum": -5.25}],
+        "equity_curve_5k": [{"date": "2024-03-07", "equity": 5004.75},
+                            {"date": "2024-03-08", "equity": 2502.375}],
+        "missing_dates": ["2023-12-04", "2024-03-15"],
+        "skipped_dates": ["2024-07-03"],
+        "matrix": [{"label": "x", "headline": True}],
+        "files": {"days_csv": "xsp_full_backtest_days.csv",
+                  "trades_json": "xsp_full_backtest_trades.json"},
+        **extra,
+    }
+
+
+def _write(cache, summary=None, trades=None, csv="date,pnl\n2024-03-07,4.75\n"):
     d = cache / "xsp_full_bt"
     d.mkdir()
-    (d / "summary.json").write_text(json.dumps(summary))
+    (d / "summary.json").write_text(json.dumps(summary or _summary()))
+    if trades is not None:
+        (d / "xsp_full_backtest_trades.json").write_text(json.dumps(trades))
     if csv is not None:
         (d / "xsp_full_backtest_days.csv").write_text(csv)
 
 
-def test_missing_backtest_is_404(cache):
+def test_absent_folder_lists_nothing(cache):
     client = TestClient(app)
-    assert client.get(ROOT).status_code == 404
-    assert client.get(f"{ROOT}/days.csv").status_code == 404
+    assert client.get(BASE).json()["reports"] == []
+    assert client.get(f"{BASE}/full-backtest").status_code == 404
+    assert client.get(f"{BASE}/full-backtest/trades").status_code == 404
 
 
-def test_summary_served_as_is_with_csv_link(cache):
-    summary = {"schema": 1, "headline": {"total_pnl": 87.0}, "per_year_by_spread": {"0.05": {}},
-               "files": {"days_csv": "xsp_full_backtest_days.csv"}}
-    _write(cache, summary)
+def test_listed_and_shaped_like_a_daily_report(cache):
+    _write(cache)
     client = TestClient(app)
-    body = client.get(ROOT).json()
-    assert body["headline"] == {"total_pnl": 87.0}
-    assert body["per_year_by_spread"] == {"0.05": {}}
-    assert body["files"]["days_csv_url"] == f"{ROOT}/days.csv"
-    r = client.get(f"{ROOT}/days.csv")
-    assert r.status_code == 200
-    assert r.headers["content-type"].startswith("text/csv")
-    assert r.text.startswith("date,pnl")
+    assert client.get(BASE).json()["reports"] == [{
+        "id": "full-backtest", "kind": "full-backtest",
+        "label": "Full backtest · Alpaca XSP option data (2024-03-07 to 2026-12-02)",
+        "start": "2024-03-07", "end": "2026-12-02"}]
+    r = client.get(f"{BASE}/full-backtest").json()
+    assert (r["start"], r["end"]) == ("2024-03-07", "2026-12-02")
+    assert r["sessions"] == [{"date": "2024-03-07", "pnl": 4.75}, {"date": "2024-03-08", "pnl": -10.0}]
+    assert r["missing_dates"] == ["2024-03-15"]          # the pre-first-trade gap stays out
+    assert r["skipped_dates"] == ["2024-07-03"]
+    assert r["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50.0,
+                            "total_pnl": 87.0, "max_drawdown": -5408.7}
+    assert r["performance"] == {"initial_equity": 5000.0, "ending_equity": 245.05,
+                                "total_return_pct": -95.1, "max_drawdown_pct": -50.0}
+    assert r["matrix"] == [{"label": "x", "headline": True}]      # XSP panels pass through
+    assert r["downloads"][0]["url"] == f"{BASE}/full-backtest/files/xsp_full_backtest_days.csv"
 
 
-def test_unknown_schema_or_bad_json_is_refused(cache):
-    _write(cache, {"schema": 2})
-    assert TestClient(app).get(ROOT).status_code == 422
-    (cache / "xsp_full_bt" / "summary.json").write_text("{not json")
-    assert TestClient(app).get(ROOT).status_code == 422
+def test_trades_and_csv_download(cache):
+    legs = [{"role": "short_call", "action": "sell", "right": "C", "strike": 513.0, "qty": 1,
+             "entry": 1.235, "exit": 1.945, "exit_method": "stop", "entry_source": "market"}]
+    _write(cache, trades={"2024-03-07": {"spot_entry": 513.37, "spot_close": 515.736,
+                                         "gross_pnl": 7.5, "fees": 2.75, "net_pnl": 4.75, "legs": legs}})
+    client = TestClient(app)
+    day = client.get(f"{BASE}/full-backtest/trades").json()["trades"]["2024-03-07"]
+    assert (day["status"], day["contracts"], day["net_pnl"]) == ("traded", 1, 4.75)
+    assert day["legs"] == legs
+    csv = client.get(f"{BASE}/full-backtest/files/xsp_full_backtest_days.csv")
+    assert csv.status_code == 200 and csv.text.startswith("date,pnl")
+    assert client.get(f"{BASE}/full-backtest/files/summary.json").status_code == 404
 
 
-def test_only_xsp_has_the_route(cache):
-    assert TestClient(app).get("/api/strategies/spy_iron_fly/full-backtest").status_code == 404
+def test_unknown_schema_is_not_listed(cache):
+    _write(cache, summary=_summary(schema=2))
+    assert TestClient(app).get(BASE).json()["reports"] == []
+
+
+def test_spy_does_not_get_the_xsp_report(cache):
+    _write(cache)
+    ids = [r["id"] for r in TestClient(app).get("/api/strategies/spy_iron_fly/backtest/reports").json()["reports"]]
+    assert "full-backtest" not in ids
