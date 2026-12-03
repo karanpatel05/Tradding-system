@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import MarketStatus from "./MarketStatus.jsx";
 import MarketOverview from "./MarketOverview.jsx";
-import StrategyCard, { ComingSoonCard, realizedTodayOf } from "./StrategyCard.jsx";
+import StrategyCard, { ComingSoonCard, todayOf } from "./StrategyCard.jsx";
+import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { fundSizing, fundTotals, withReplacements } from "./strategyData.js";
 
 const money = (n) =>
@@ -70,6 +71,9 @@ export default function Dashboard({
   const cards = listed.filter((s) => s.ready && !s.archived);
   const comingSoon = listed.filter((s) => !s.ready);
   const funds = fundTotals(listed);
+  // Live P&L for the cards: the same live-positions poll as the Strategies page.
+  const live = useLiveStrategyPositions(cards.some((s) => !s.external_runner), directory.data?.session_date);
+  const liveRow = (key) => (live.error ? undefined : live.snapshot?.strategies?.[key]);
   const fundRows = cards
     .map((s) => ({ key: s.key, name: s.name, f: fundSizing(s) }))
     .filter((r) => r.f);
@@ -175,7 +179,7 @@ export default function Dashboard({
         ) : (
           <div className="strat-cards">
             {cards.map((s) => (
-              <StrategyCard key={s.key} s={s} realizedToday={realizedTodayOf(s)}>
+              <StrategyCard key={s.key} s={s} today={todayOf(s, liveRow(s.key))}>
                 <button className="strat-report-link" onClick={() => onOpenStrategy(s.key)}>
                   Open strategy <span aria-hidden="true">→</span>
                 </button>

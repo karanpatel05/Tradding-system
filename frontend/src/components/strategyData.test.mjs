@@ -12,6 +12,7 @@ import {
   scheduledMinutes,
   settlementPending,
   strategyStatus,
+  todayPnl,
   unitsText,
   withReplacements,
 } from "./strategyData.js";
@@ -121,4 +122,25 @@ test("fund totals add today's funds and list each share", () => {
     parts: [{ key: "qqq", label: "QQQ", percent: 40 }, { key: "spy", label: "SPY", percent: 60 }] });
   assert.equal(fundTotals([fund("qqq", "QQQ", null, null, null), fund("spy", "SPY", 1, 60)]).amount, null);
   assert.equal(fundTotals([{ key: "x", ready: true, sizing: { method: "allocation" } }]), null);
+});
+
+test("today is realized plus open P&L from the live row", () => {
+  // XSP: a stopped call booked -1040; the open put side is up 320 at mid.
+  const xsp = todayPnl({ realized_pnl: -1040, unrealized_pnl: 320, positions: [{}] });
+  assert.deepEqual(xsp, { value: -720, realized: -1040, open: 320, live: true, approximate: false, reason: null, pending: false });
+  // QQQ: 50 spreads open, nothing closed yet: today is all open P&L.
+  assert.equal(todayPnl({ realized_pnl: 0, unrealized_pnl: -275.5 }).value, -275.5);
+  // A leg with no usable quote: open P&L unknown, so today is unknown, realized still shown.
+  const noQuote = todayPnl({ realized_pnl: -12, unrealized_pnl: null });
+  assert.equal(noQuote.value, null);
+  assert.equal(noQuote.realized, -12);
+  // The server's approximate flag (an unquoted long wing) and its reason carry through.
+  const approx = todayPnl({ realized_pnl: 0, unrealized_pnl: 60, approximate: true, approximate_reason: "No current quote for long leg(s) X" });
+  assert.equal(approx.approximate, true);
+  assert.equal(approx.reason, "No current quote for long leg(s) X");
+  assert.equal(todayPnl({ realized_pnl: 0, unrealized_pnl: null, approximate: true }).approximate, false);
+  // Contracts awaiting their expiration outcome.
+  assert.equal(todayPnl({ realized_pnl: -59, unrealized_pnl: 0, expiry_unconfirmed: true }).pending, true);
+  // No live row: realized only, marked as not live.
+  assert.deepEqual(todayPnl(undefined, 75), { value: 75, realized: 75, open: null, live: false, approximate: false, reason: null, pending: false });
 });

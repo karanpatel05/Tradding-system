@@ -17,7 +17,7 @@ import {
   scheduleOf,
 } from "./strategyUi.jsx";
 import { allocatedCapital, allocationBudget, fundTotals, withReplacements } from "./strategyData.js";
-import StrategyCard, { ComingSoonCard, cardSizing, realizedTodayOf } from "./StrategyCard.jsx";
+import StrategyCard, { ComingSoonCard, cardSizing, todayOf } from "./StrategyCard.jsx";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -286,7 +286,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
               <StrategyCard
                 key={s.key}
                 s={s}
-                realizedToday={realizedTodayOf(s, live.snapshot?.strategies?.[s.key])}
+                today={todayOf(s, live.error ? undefined : live.snapshot?.strategies?.[s.key])}
                 selected={s.key === selectedKey}
                 onSelect={setSelectedKey}
               >
