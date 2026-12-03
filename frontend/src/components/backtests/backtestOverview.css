@@ -18,3 +18,15 @@
 .bt-overview .table .num { text-align: right; }
 .bt-overview .table strong { font-weight: 600; }
 .bt-overview .table small { display: block; margin-top: 2px; color: var(--muted); }
+/* One strategy-specific note under the metrics (e.g. XSP's compounding account). */
+.bt-overview-note {
+  margin: 12px 0 0;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.bt-overview-note b { font-weight: 600; }
+.bt-overview-note .neg { color: var(--neg); }
