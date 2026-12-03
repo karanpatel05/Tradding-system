@@ -1,6 +1,8 @@
 """Facade ordering: TT ok -> TT serves; TT miss -> None (Tastytrade is the sole
 data source; there is no IBKR fallback). Sanity guard wired into option_mid.
 All sources faked - no network."""
+import types
+
 import pytest
 
 from app.marketdata import facade
@@ -107,6 +109,28 @@ async def test_transition_journaling_is_per_instrument_and_cooldown(monkeypatch)
 
     await facade._note_source("stock_quote:A", "other")
     assert calls and "now served by other" in calls[0]
+
+
+@pytest.mark.asyncio
+async def test_first_transition_is_journaled_soon_after_boot(monkeypatch):
+    """time.monotonic() counts from boot, so it can be under the 300 s cooldown on a
+    freshly booted machine. The first source change must still be journaled."""
+    _reset()
+    calls = []
+    async def fake_log_event(message, **kwargs):
+        calls.append(message)
+    monkeypatch.setattr("app.services.journal.log_event", fake_log_event)
+    # Patch the module's own reference only: a global time.monotonic patch would
+    # also freeze the asyncio loop's clock.
+    monkeypatch.setattr(facade, "time", types.SimpleNamespace(monotonic=lambda: 42.0))
+
+    await facade._note_source("stock_quote:A", "tastytrade")
+    await facade._note_source("stock_quote:A", "other")
+    assert len(calls) == 1 and "now served by other" in calls[0]
+    await facade._note_source("stock_quote:A", "tastytrade")
+    await facade._note_source("stock_quote:A", "other")
+    assert len(calls) == 2              # tastytrade then other again: other is in cooldown
+    assert "now served by tastytrade" in calls[1]
 
 
 @pytest.mark.asyncio
