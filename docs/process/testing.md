@@ -9,7 +9,9 @@ incident has no such test, it goes in the catalog as **unpinned** until one is a
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request, on every push to `main`, and by
-hand (`workflow_dispatch`). It has two jobs, and both must be green to merge:
+hand (`workflow_dispatch`). It has two jobs. Team rule: both must be green before a
+PR merges. GitHub only enforces this once branch protection on `main` requires these
+checks (only the repo owner can turn that on):
 
 | Check name (exact) | What it runs | Typical time |
 |---|---|---|
@@ -36,7 +38,7 @@ Other workflow behaviour:
 ## Running the tests locally
 
 Run tests from a **git worktree**, never from the main checkout
-(`/Users/karanpatel/Tradding-system`). That checkout holds the real `backend/.env`
+(the repository folder the live service runs from). That checkout holds the real `backend/.env`
 (Alpaca keys, order routing) and the real `backend/trading.db`. The guards in
 `backend/tests/__init__.py` and `backend/tests/_env_guard.py` refuse to run if any of
 these hold:
@@ -54,7 +56,7 @@ credential anyway. If you need a `.env` in a worktree, for example to run the ap
 From the worktree root:
 
 ```bash
-cd backend && DATABASE_URL="sqlite+aiosqlite:///$PWD/_t_local.db" /Users/karanpatel/Tradding-system/.venv/bin/python -m pytest -q
+cd backend && DATABASE_URL="sqlite+aiosqlite:///$PWD/_t_local.db" "$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python" -m pytest -q
 ```
 
 The command above borrows the main checkout's venv, which already has pytest. To make
@@ -80,17 +82,25 @@ cd frontend && npm ci && npm run build && node --test 'src/**/*.test.mjs'
 
 ### Rules for tests
 
-- No test may reach a real broker or data feed. Fakes live in `tests/xsp_fakes.py`,
+- No test may reach a real broker or data feed. Fakes live in `tests/fly_fakes.py`,
   `tests/test_iron_fly_sim.py` (`FakeFeed`, `SimClock`) and the per-file `broker`
   fixtures.
 - Settings writers (`system._ENV_PATH`, `auth_routes._ENV_PATH`) go to a temp file in
   every test. The autouse fixture in `conftest.py` sets this up.
+- A test that drives a runner on `SimClock` and changes something mid-run (quote
+  overrides, fake-broker state) at a set sim time must call `clock.hold_at(t)` before
+  starting the runner, and `clock.release()` once its setup is done. Otherwise the runner
+  keeps advancing sim time while the test awaits real I/O, and on a slow CI runner it gets
+  past the scripted window. Two `test_spy_broker_stops.py` tests failed in CI this way
+  while passing every time on the Mac.
+- Don't compare `time.monotonic()` against a `0.0` default. It counts from boot, so a
+  CI runner that has been up for minutes reads "within the cooldown".
 - A replay of a real quote sequence belongs in a fixture file (`tests/fixtures/`) or in
   the test itself, with the date and time it was recorded.
 
 ## What each suite covers
 
-The backend has ~140 test files and 987 tests on `main` as of 2026-12-03:
+The backend has ~140 test files and 988 tests on `main` with this PR (2026-12-03):
 
 | Area | Files | Covers |
 |---|---|---|

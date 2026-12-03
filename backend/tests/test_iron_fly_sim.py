@@ -44,15 +44,36 @@ def at(d: date, hh: int, mm: int = 0, ss: int = 0) -> datetime:
 
 
 class SimClock:
+    """Simulated time: ``sleep`` advances it instantly.
+
+    A runner task on this clock advances sim time as fast as the event loop lets it, and
+    it keeps going while the test awaits real I/O such as a DB read. ``hold_at(t)`` freezes
+    sim time at ``t``: a sleep that reaches ``t`` blocks until ``release()``. Use it when the
+    test must change something (quote overrides, fake-broker state) at a known sim time.
+    Without the hold, a slow machine (a CI runner) lets the runner run past a scripted
+    window before the test has set it up."""
+
     def __init__(self, start: datetime) -> None:
         self.t = start
+        self._hold: datetime | None = None
+        self._released: asyncio.Event | None = None
 
     def now(self) -> datetime:
         return self.t
 
+    def hold_at(self, t: datetime) -> None:
+        self._hold, self._released = t, asyncio.Event()
+
+    def release(self) -> None:
+        if self._released is not None:
+            self._released.set()
+        self._hold = self._released = None
+
     async def sleep(self, s: float) -> None:
         self.t = self.t + timedelta(seconds=max(0.0, s))
         await asyncio.sleep(0)
+        while self._hold is not None and self.t >= self._hold:
+            await self._released.wait()
 
 
 class FakeFeed:

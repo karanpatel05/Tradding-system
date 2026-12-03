@@ -37,8 +37,10 @@ jobs:
       ENABLE_LIVE_ORDERS: "false"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"   # matches the production venv
           cache: pip
@@ -47,8 +49,8 @@ jobs:
             backend/requirements-dev.txt
       - name: Install
         run: python -m pip install -r requirements-dev.txt
-      - name: Guard - no backend/.env in CI
-        run: test ! -e .env
+      - name: Guard - no backend/.env in CI (not even a dangling symlink)
+        run: test ! -e .env && test ! -L .env
       - name: pytest
         run: python -m pytest -q -p no:cacheprovider --durations=10
 
@@ -60,8 +62,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: "26"   # matches the node that builds frontend/dist in production
           cache: npm

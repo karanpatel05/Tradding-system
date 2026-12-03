@@ -249,6 +249,7 @@ async def test_stubby_quote_near_the_trigger_pauses_then_resumes_the_stop():
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
     runner = _runner(clock, feed, alp, PB)
+    clock.hold_at(at(D, 9, 50))       # sim time waits while the test sets the stub up
     task = __import__("asyncio").ensure_future(runner.run_session(D))
     while clock.now() < at(D, 9, 50) and not task.done():
         await __import__("asyncio").sleep(0)
@@ -260,6 +261,7 @@ async def test_stubby_quote_near_the_trigger_pauses_then_resumes_the_stop():
     stub_from, stub_to = at(D, 10, 0), at(D, 10, 5)
     # One-sided book just under the trigger for five minutes, then normal again.
     feed.overrides[sym] = lambda t: (0.0, round(trigger * 0.95, 2)) if stub_from <= t < stub_to else None
+    clock.release()
     s = await task
     sc = _leg(s, "short_call")
     assert alp.orders[first_id]["status"] == "canceled"            # paused, never filled
@@ -412,6 +414,7 @@ async def test_without_the_stub_guard_a_stub_triggers_the_stop_but_never_fills_a
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
+    clock.hold_at(at(D, 9, 50))       # sim time waits while the test sets the stub up
     task = __import__("asyncio").ensure_future(_runner(clock, feed, alp, PB).run_session(D))
     await _run_to(clock, task, at(D, 9, 50))
     sc = _leg(await store.get_session(KEY, D), "short_call")
@@ -419,6 +422,7 @@ async def test_without_the_stub_guard_a_stub_triggers_the_stop_but_never_fills_a
     oid = sc["broker_stop"]["order_id"]
     feed.overrides[sc["symbol"]] = (lambda t: (0.0, stub)
                                     if at(D, 10, 0) <= t < at(D, 10, 5) else None)
+    clock.release()
     s = await task
     sc = _leg(s, "short_call")
     assert alp.orders[oid].get("triggered") is True
