@@ -1,0 +1,148 @@
+"""Open P&L with an unquoted leg (approximate for a long, unknown for a short) and the
+duplicate-record warning on the QQQ ledger."""
+import asyncio
+from datetime import date, datetime, time, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.db import base
+from app.db.models import TradeRecord
+from app.services import strategy_positions
+from app.services.strategy_summary import ET
+from app.strategies.qqq_credit_spread import store as spread_store
+
+QQQ = "qqq_credit_spread"
+URL = "/api/strategies/live-positions"
+TODAY = date(2026, 11, 30)
+SHORT = f"QQQ{TODAY:%y%m%d}P00640000"
+LONG = f"QQQ{TODAY:%y%m%d}P00639000"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(strategy_positions, "positions_as_of",
+                        lambda: datetime.combine(TODAY, time(11, 0), ET))
+    monkeypatch.setattr(strategy_positions, "_last_marks", {})
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/approx.db", poolclass=NullPool)
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    asyncio.run(base.init_db())
+    client = TestClient(app)  # No lifespan: engine workers stay stopped.
+    try:
+        yield client
+    finally:
+        client.close()
+        asyncio.run(engine.dispose())
+
+
+def _quotes(monkeypatch, prices: dict):
+    async def marks(symbols):
+        return {s: prices[s] for s in symbols if prices.get(s) is not None}
+    monkeypatch.setattr(strategy_positions, "_marks", marks)
+
+
+async def _open_spread(qty=2, short_px=1.30, long_px=0.90):
+    opened = datetime.combine(TODAY, time(15), timezone.utc)
+    ids = await spread_store.open_leg_trades(QQQ, SHORT, LONG, qty, short_px, long_px, opened)
+    await spread_store.create_session(QQQ, TODAY, status="open", data={
+        "trade_ids": ids, "entry_quantity": qty, "open_qty": qty, "filled_credit": .40})
+    return ids
+
+
+def _qqq(client):
+    return client.get(URL).json()["strategies"][QQQ]
+
+
+def _leg(snapshot, symbol):
+    return next(p for p in snapshot["positions"] if p["symbol"] == symbol)
+
+
+def test_all_quoted_is_exact(client, monkeypatch):
+    asyncio.run(_open_spread())
+    _quotes(monkeypatch, {SHORT: 1.00, LONG: 0.70})
+    snap = _qqq(client)
+    # short: (1.30 - 1.00) * 2 * 100 = 60; long: (0.70 - 0.90) * 2 * 100 = -40
+    assert snap["unrealized_pnl"] == 20.0
+    assert snap["approximate"] is False
+    assert "approximate_reason" not in snap
+    assert "inconsistent" not in snap
+
+
+def test_unquoted_long_wing_is_approximate_at_zero(client, monkeypatch):
+    asyncio.run(_open_spread())
+    _quotes(monkeypatch, {SHORT: 1.00})
+    snap = _qqq(client)
+    # long valued at $0: (0 - 0.90) * 2 * 100 = -180; short +60
+    assert snap["unrealized_pnl"] == -120.0
+    assert snap["approximate"] is True
+    assert LONG in snap["approximate_reason"] and "$0" in snap["approximate_reason"]
+    long = _leg(snap, LONG)
+    assert long["mark"] is None                     # the UI still sees it unquoted
+    assert long["approximate"] is True and long["unrealized_pnl"] == -180.0
+    assert _leg(snap, SHORT)["mark"] == 1.00
+
+
+def test_unquoted_long_uses_its_last_mark_this_session(client, monkeypatch):
+    asyncio.run(_open_spread())
+    _quotes(monkeypatch, {SHORT: 1.00, LONG: 0.60})
+    assert _qqq(client)["approximate"] is False
+    _quotes(monkeypatch, {SHORT: 1.00})
+    snap = _qqq(client)
+    # long at its last mark 0.60: (0.60 - 0.90) * 200 = -60; short +60
+    assert snap["unrealized_pnl"] == 0.0
+    assert snap["approximate"] is True
+    assert "0.60" in snap["approximate_reason"]
+    assert _leg(snap, LONG)["mark"] is None
+
+
+def test_last_mark_from_an_earlier_session_is_not_used(client, monkeypatch):
+    asyncio.run(_open_spread())
+    strategy_positions._last_marks[LONG] = (date(2026, 11, 27), 0.60)
+    _quotes(monkeypatch, {SHORT: 1.00})
+    assert _qqq(client)["unrealized_pnl"] == -120.0     # long at $0, not 0.60
+
+
+def test_unquoted_short_leaves_open_pnl_unknown(client, monkeypatch):
+    asyncio.run(_open_spread())
+    _quotes(monkeypatch, {LONG: 0.70})
+    snap = _qqq(client)
+    assert snap["unrealized_pnl"] is None
+    assert snap["approximate"] is False
+    assert _leg(snap, SHORT)["mark"] is None and _leg(snap, SHORT)["unrealized_pnl"] is None
+
+
+def test_unquoted_long_stock_without_a_last_mark_stays_unknown(client, monkeypatch):
+    async def stock():
+        async with base.session_scope() as db:
+            db.add(TradeRecord(strategy_key="spy_iron_fly", symbol="SPY", side="buy",
+                               quantity=100, status="open", entry_price=600.0))
+    asyncio.run(stock())
+    _quotes(monkeypatch, {})
+    snap = client.get(URL).json()["strategies"]["spy_iron_fly"]
+    assert snap["unrealized_pnl"] is None and snap["approximate"] is False
+
+
+def test_duplicate_open_records_are_flagged_without_changing_numbers(client, monkeypatch):
+    """Records outside today's session (e.g. written by a second backend) make the local
+    open quantity exceed the session's: flag it, change nothing."""
+    asyncio.run(_open_spread(qty=51, short_px=2.14, long_px=1.75))
+
+    async def stray():
+        async with base.session_scope() as db:
+            for sym, side, px in ((SHORT, "sell", 2.19), (LONG, "buy", 1.79)):
+                db.add(TradeRecord(strategy_key=QQQ, symbol=sym, side=side, quantity=50,
+                                   status="open", entry_price=px, transmitted=True))
+    asyncio.run(stray())
+    _quotes(monkeypatch, {SHORT: 0.395, LONG: 0.295})
+    snap = _qqq(client)
+    assert snap["inconsistent"] is True
+    assert "101" in snap["inconsistent_reason"] and "51" in snap["inconsistent_reason"]
+    assert sorted(p["quantity"] for p in snap["positions"]) == [50, 50, 51, 51]
+    expected = round((2.14 - .395) * 5100 + (.295 - 1.75) * 5100
+                     + (2.19 - .395) * 5000 + (.295 - 1.79) * 5000, 2)
+    assert snap["unrealized_pnl"] == expected
