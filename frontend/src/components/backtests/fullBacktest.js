@@ -8,7 +8,8 @@ const isoMonthYear = (iso) => monthYear.format(new Date(iso + "T12:00:00Z"));
 // The facts behind the verdict banner: one fly's result and what a $5,000 account did.
 export function verdictFacts(report) {
   const h = report.headline || {};
-  const eq = h.equity_5k || {};
+  // The compounding $5,000 account; `performance` is the fixed-equity, one-fly basis.
+  const eq = report.account_5k || h.equity_5k || {};
   const curve = report.equity_curve_5k || [];
   const low = curve.reduce((min, row) => (min == null || row.equity < min.equity ? row : min), null);
   return {
@@ -24,6 +25,8 @@ export function verdictFacts(report) {
     accountLowWhen: eq.min_equity_date ? isoMonthYear(eq.min_equity_date) : low ? isoMonthYear(low.date) : null,
     sitOutDays: eq.equity_skipped_days ?? null,
     returnPct: eq.return_pct ?? null,
+    accountMaxDrawdownPct: eq.max_drawdown_pct ?? null,
+    flyMaxDrawdown: report.summary?.max_drawdown ?? h.max_drawdown ?? null,
   };
 }
 
@@ -59,7 +62,7 @@ export function matrixPivot(matrix = [], fee) {
 // Cumulative curves for the chart: one fly, or the $5,000 account with its sit-out days.
 export function curveRows(report, mode) {
   if (mode === "account") {
-    const start = report.headline?.equity_5k?.start ?? 5000;
+    const start = report.account_5k?.start ?? report.headline?.equity_5k?.start ?? 5000;
     return {
       initialEquity: start,
       rows: (report.equity_curve_5k || []).map((r) => ({ date: r.date, traded: !r.skipped, cumulative: r.equity - start })),

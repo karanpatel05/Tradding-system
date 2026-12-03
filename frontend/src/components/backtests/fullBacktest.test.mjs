@@ -27,6 +27,14 @@ test("verdict facts name one fly's result and the account's low and sit-out", ()
   // The report's own date for the low wins over the curve when it has one.
   const dated = { ...report, headline: { ...report.headline, equity_5k: { ...report.headline.equity_5k, min_equity_date: "2025-03-04" } } };
   assert.equal(verdictFacts(dated).accountLowWhen, "Mar 2025");
+  // account_5k (the compounding account) wins over headline.equity_5k; the one-fly
+  // drawdown comes from the fixed-equity summary.
+  const moved = { ...report, summary: { max_drawdown: -5408.7 },
+    account_5k: { start: 5000, end: 245.05, min_equity: 126.85, min_equity_date: "2025-03-04", equity_skipped_days: 296 } };
+  const m = verdictFacts(moved);
+  assert.equal(m.accountLowWhen, "Mar 2025");
+  assert.equal(m.accountEnd, 245.05);
+  assert.equal(m.flyMaxDrawdown, -5408.7);
 });
 
 test("year bars group each year's P&L by modeled spread", () => {
