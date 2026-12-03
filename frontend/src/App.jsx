@@ -4,6 +4,7 @@ import { useSnapshot } from "./hooks/useWebSocket.js";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
+import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
@@ -16,6 +17,7 @@ const Icon = ({ name }) => {
     Chart: "M3 3h2v16h16v2H3V3zm4 11 4-5 4 2 5-7 2 1-6 9-4-2-4 5z",
     Dashboard: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z",
     Strategies: "M13 2L3 14h7l-1 8 10-12h-7l1-8z",
+    Allocation: "M11 2v9H2a10 10 0 0 1 9-9zm2 0a10 10 0 0 1 9 9h-9V2zM2 13h9v9a10 10 0 0 1-9-9zm11 0h9a10 10 0 0 1-9 9v-9z",
     Journal: "M7 2h10a2 2 0 012 2v16l-7-3-7 3V4a2 2 0 012-2z",
     API: "M12.65 10A6 6 0 1 0 7 14h.65l4.35 4.35V21h3v-3h3v-3h2v-5h-7.35zM7 12a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
   };
@@ -36,6 +38,7 @@ const NAV_LABELS = {
   Dashboard: "Overview",
   Chart: "Chart",
   Strategies: "Strategies",
+  Allocation: "Allocation",
   Journal: "Journal",
   API: "Connections",
 };
@@ -298,8 +301,10 @@ export default function App() {
               <StrategiesTab
                 focus={strategyFocus}
                 onFocusHandled={() => setStrategyFocus(null)}
+                onOpenAllocation={() => setTab("Allocation")}
               />
             )}
+            {tab === "Allocation" && <AllocationTab />}
             {tab === "Journal" && <CalendarTab />}
             {tab === "API" && <ApiTab onChange={refresh} />}
             {!chartOpen && <footer className="operator-footer">

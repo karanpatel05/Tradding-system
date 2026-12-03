@@ -51,6 +51,7 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Overview** | Market board, Alpaca paper account metrics, app-owned positions, strategy activity, allocation budgets, system health |
 | **Chart** | New charts fill the workspace with price and volume. **Indicators** adds studies, and **Watchlist** and **Positions** open the optional panels. Intraday charts show available saved candles while full history loads and live trades update the current candle. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and session date. |
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
+| **Allocation** | Split of the live Alpaca account equity between SPY and QQQ, with today's frozen fund and position |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
 
@@ -173,6 +174,17 @@ Logs go to `~/Library/Logs/trading-system.{out,err}.log`. The plist doesn't set
 keys are set). Re-run the install script
 after moving the repo. Rebuild the UI (`cd frontend && npm run build`) before restarting so
 the service serves your frontend changes.
+
+## Fund allocation
+
+SPY and QQQ size from a share of the live Alpaca account equity. Set the percentages on the
+**Allocation** tab (each 0-100, total 100%; the default before the first save is 50/50).
+At 09:30 ET on each trading day the app freezes a snapshot of equity, each strategy's fund
+(`equity x percent`) and its whole-unit position (SPY: 1 fly per $5,000; QQQ: 1 spread per
+$1,000). Both strategies size from that snapshot all day. Changes you save apply from the next
+trading morning's snapshot, never to a snapshot already taken. If Alpaca equity can't be read,
+no snapshot is written and the strategies skip with "fund snapshot unavailable". SPY still
+applies its max-loss, buying-power and daily-loss checks to the snapshot position.
 
 ## Strategies
 

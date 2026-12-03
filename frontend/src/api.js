@@ -57,6 +57,10 @@ export const api = {
   positions: () => request("/api/positions"),
   kill: () => request("/api/kill", { method: "POST" }),
 
+  allocation: () => request("/api/allocation"),
+  saveAllocation: (allocations) =>
+    request("/api/allocation", { method: "PUT", body: JSON.stringify({ allocations }) }),
+
   strategies: () => request("/api/strategies"),
   liveStrategyPositions: (signal, key) =>
     request(`/api/strategies/live-positions${key ? `?strategy=${encodeURIComponent(key)}` : ""}`, { signal, cache: "no-store" }),

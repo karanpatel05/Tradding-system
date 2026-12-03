@@ -1,0 +1,168 @@
+import { useEffect, useState } from "react";
+import { api } from "../api.js";
+import { unitsText } from "./strategyData.js";
+import { usd } from "./strategyUi.jsx";
+
+const ET = "America/New_York";
+const etTime = (iso) =>
+  iso ? new Date(iso).toLocaleTimeString("en-US", { timeZone: ET, hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+const etWhen = (iso) =>
+  iso
+    ? new Date(iso).toLocaleString("en-US", {
+        timeZone: ET, weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+      }) + " ET"
+    : "";
+
+// Same arithmetic as the server: fund rounded to cents, whole units that fit.
+const fundFor = (equity, percent) => Math.round(equity * percent) / 100;
+const positionFor = (fund, perUnit) => Math.floor(Math.round(fund * 100) / 100 / perUnit + 1e-9);
+
+export default function AllocationTab() {
+  const [data, setData] = useState(null);
+  const [draft, setDraft] = useState({}); // key -> text in the percent field
+  const [error, setError] = useState(null);
+  const [saveError, setSaveError] = useState(null);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const load = () =>
+    api
+      .allocation()
+      .then((d) => {
+        setData(d);
+        setDraft(Object.fromEntries(d.strategies.map((s) => [s.key, String(s.percent)])));
+        setError(null);
+      })
+      .catch((e) => setError(e.message));
+  useEffect(() => {
+    load();
+  }, []);
+
+  if (!data) {
+    return (
+      <div className="strategies-tab">
+        <header className="strat-head"><div><h1>Allocation</h1></div></header>
+        {error ? <p className="banner error" role="alert">{error}</p> : <p className="muted">Loading…</p>}
+      </div>
+    );
+  }
+
+  const rows = data.strategies;
+  const percentOf = (key) => (draft[key] === "" || draft[key] === undefined ? NaN : Number(draft[key]));
+  const total = rows.reduce((sum, s) => sum + (Number.isFinite(percentOf(s.key)) ? percentOf(s.key) : 0), 0);
+  const inRange = rows.every((s) => percentOf(s.key) >= 0 && percentOf(s.key) <= 100);
+  const totalOk = inRange && Math.abs(total - 100) <= 0.01;
+  const today = data.today;
+  const dirty = rows.some((s) => percentOf(s.key) !== s.percent);
+
+  async function save() {
+    setBusy(true);
+    setSaveError(null);
+    setSaved(false);
+    try {
+      await api.saveAllocation(Object.fromEntries(rows.map((s) => [s.key, percentOf(s.key)])));
+      await load();
+      setSaved(true);
+    } catch (e) {
+      setSaveError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="strategies-tab alloc-tab">
+      <header className="strat-head">
+        <div>
+          <h1>Allocation</h1>
+          <p className="strat-lede">How the account equity is split between strategies</p>
+        </div>
+      </header>
+
+      <section className="card alloc-card" aria-label="Fund allocation">
+        <div className="alloc-summary">
+          <div>
+            <span className="alloc-label">Account equity</span>
+            {data.equity_available ? (
+              <b className="alloc-big">{usd(data.equity)} <span className="muted small">(live)</span></b>
+            ) : (
+              <>
+                <b className="alloc-big">{"—"}</b>
+                <span className="muted small"> Alpaca equity unavailable</span>
+              </>
+            )}
+          </div>
+          <div className="alloc-snap">
+            {today ? (
+              <span>Today's snapshot {etTime(today.taken_at)} ET · equity {usd(today.equity)}</span>
+            ) : (
+              <span>Next snapshot {etWhen(data.next_snapshot_at) || "—"}</span>
+            )}
+          </div>
+        </div>
+
+        <table className="table alloc-table">
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th className="num">Percent</th>
+              <th className="num">Fund now</th>
+              <th className="num">Position now</th>
+              {today && <th className="num">Today's fund</th>}
+              {today && <th className="num">Today's position</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((s) => {
+              const pct = percentOf(s.key);
+              const fund = data.equity_available && Number.isFinite(pct) ? fundFor(data.equity, pct) : null;
+              const frozen = today?.allocations?.[s.key];
+              return (
+                <tr key={s.key}>
+                  <td>{s.name}</td>
+                  <td className="num">
+                    <label className="alloc-input">
+                      <span className="sr-only">{s.name} percent</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={draft[s.key] ?? ""}
+                        onChange={(e) => {
+                          setSaved(false);
+                          setDraft({ ...draft, [s.key]: e.target.value });
+                        }}
+                      />
+                      <span aria-hidden="true">%</span>
+                    </label>
+                  </td>
+                  <td className="num">{fund != null ? usd(fund) : "—"}</td>
+                  <td className="num">{fund != null ? unitsText(positionFor(fund, s.per_unit), s.unit) : "—"}</td>
+                  {today && <td className="num">{frozen ? usd(frozen.fund) : "—"}</td>}
+                  {today && <td className="num">{frozen ? unitsText(frozen.position, frozen.unit) : "—"}</td>}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+
+        <div className="alloc-foot">
+          <div className="alloc-total">
+            <b className={"num" + (totalOk ? "" : " neg")}>Total {Math.round(total * 100) / 100}%</b>
+            {!totalOk && <span className="neg small" role="alert">Must total 100%</span>}
+            {!data.saved && <span className="pill idle">Default 50/50 {"—"} not saved yet</span>}
+          </div>
+          <button className={"btn" + (totalOk && (dirty || !data.saved) ? " primary" : "")} disabled={!totalOk || busy} onClick={save}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+        {saveError && <p className="banner error" role="alert">{saveError}</p>}
+        {saved && <p className="muted small" role="status">Saved. Applies from the next snapshot.</p>}
+        {error && <p className="banner error" role="alert">{error}</p>}
+        <p className="strat-caption">Changes apply from the next trading morning's 09:30 snapshot.</p>
+      </section>
+    </div>
+  );
+}

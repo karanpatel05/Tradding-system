@@ -89,26 +89,30 @@ export function settlementPending(fromLedger, detail, todaySession) {
   return todaySession?.status === "expiry_pending";
 }
 
-// Fixed per-trade size for fixed-size strategies (QQQ): spreads per trade, independent
-// of any allocation, or null when the strategy sizes another way. ``fallback`` is the
-// older sessions-view sizing.
-export function fixedSizing(detail, fallback = null) {
+const plural = (n, unit) => (unit === "fly" ? (n === 1 ? "fly" : "flies") : n === 1 ? unit : `${unit}s`);
+
+// The daily fund-allocation sizing (SPY, QQQ), or null for any other sizing method.
+// ``basis`` is "today" (frozen snapshot), "projected" (live preview) or null (no equity).
+export function fundSizing(detail) {
   const sizing = detail?.sizing;
-  if (!sizing) return fallback;
-  if (sizing.method !== "fixed_size") return null;
-  return { max_contracts: sizing.units ?? sizing.rule?.max_units };
+  if (sizing?.method !== "fund_allocation") return null;
+  return {
+    amount: sizing.amount ?? null,
+    units: sizing.units ?? null,
+    unit: sizing.unit_label || "unit",
+    basis: sizing.basis ?? null,
+    percent: sizing.percent ?? null,
+  };
 }
 
-// Read-only sizing equity for equity-sized strategies, or null when the strategy
-// runs on an editable allocation. ``fallback`` is the older sessions-view equity.
-export function sizingEquity(detail, fallback = null) {
-  const sizing = detail?.sizing;
-  if (!sizing) return fallback;
-  if (sizing.editable || sizing.method !== "strategy_equity") return null;
-  return {
-    equity: sizing.amount,
-    starting: sizing.starting_equity,
-    perFly: sizing.rule?.capital_per_unit,
-    units: sizing.units,
-  };
+// "N flies" / "1 spread", or an em dash when the position is unknown.
+export function unitsText(n, unit) {
+  return Number.isFinite(n) ? `${n} ${plural(n, unit)}` : "\u2014";
+}
+
+// "Fund $X \u00b7 N flies (today)" for the Strategies list; null when nothing is known.
+export function fundLine(sizing, fmtUsd) {
+  const f = fundSizing({ sizing });
+  if (!f || f.amount == null) return null;
+  return `Fund ${fmtUsd(f.amount)} \u00b7 ${unitsText(f.units, f.unit)}${f.basis ? ` (${f.basis})` : ""}`;
 }

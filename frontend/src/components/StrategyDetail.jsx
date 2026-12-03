@@ -17,7 +17,7 @@ import {
   scheduleOf,
   ChevronLeft,
 } from "./strategyUi.jsx";
-import { fixedSizing, positionText, settlementPending, sizingEquity } from "./strategyData.js";
+import { fundSizing, positionText, settlementPending, unitsText } from "./strategyData.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -38,13 +38,11 @@ function BackLink({ onBack }) {
   );
 }
 
-export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement }) {
+export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement, onOpenAllocation }) {
   const [detail, setDetail] = useState(null);
   const performanceOverview = hasPerformanceOverview(keyName);
   const [view, setView] = useState(performanceOverview ? "overview" : initialView);
   const [sessions, setSessions] = useState(null);
-  const [equity, setEquity] = useState(null); // strategies that size from their own equity (SPY)
-  const [fixedSize, setFixedSize] = useState(null); // strategies pinned to a fixed size (QQQ)
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -92,8 +90,6 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
         .then((d) => {
           if (!alive) return;
           setSessions(d?.sessions || []);
-          setEquity(Number.isFinite(d?.equity) ? { equity: d.equity, starting: d.starting_equity, perFly: d.capital_per_fly } : null);
-          setFixedSize(d?.sizing?.max_contracts > 0 ? { max_contracts: d.sizing.max_contracts } : null);
         })
         .catch(() => alive && setSessions([]));
     }
@@ -284,8 +280,8 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
               <SizingCard
                 detail={detail}
                 summary={summary}
-                equity={sizingEquity(detail, equity)}
-                fixedSize={fixedSizing(detail, fixedSize)}
+                fund={fundSizing(detail)}
+                onOpenAllocation={onOpenAllocation}
                 alloc={alloc}
                 setAlloc={setAlloc}
                 busy={busy}
@@ -299,42 +295,30 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   );
 }
 
-// How the strategy sizes its positions. Most size from the allocation set here;
-// equity-sized strategies (SPY) size from starting equity plus realized P&L, so
-// they show that equity and offer no allocation to set.
-function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy, onSet }) {
+// How the strategy sizes its positions. SPY and QQQ size from their share of the
+// daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
+// allocation set here.
+function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet }) {
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
-  const flies = Number.isFinite(equity?.units) ? equity.units
-    : equity?.perFly > 0 ? Math.max(1, Math.floor(equity.equity / equity.perFly + 1e-9)) : null;
   return (
     <section className="card sd-controls sd-sizing" aria-label="Position sizing">
       <h2>Sizing</h2>
-      {fixedSize ? (
+      {fund ? (
         <>
           <div className="sd-size-figure">
-            <span>Size per trade</span>
-            <b>
-              {fixedSize.max_contracts} spread{fixedSize.max_contracts === 1 ? "" : "s"}
-            </b>
-            <p>Fixed size. It doesn&apos;t depend on any capital allocation.</p>
-          </div>
-        </>
-      ) : equity ? (
-        <>
-          <div className="sd-size-figure">
-            <span>Sizing equity</span>
-            <b>{usd(equity.equity)}</b>
+            <span>Fund{fund.percent != null ? ` (${fund.percent}% of equity)` : ""}</span>
+            <b>{fund.amount != null ? usd(fund.amount) : "\u2014"}</b>
             <p>
-              {usd(equity.starting)} starting, {signedUsd(equity.equity - equity.starting)} realized
+              Position {unitsText(fund.units, fund.unit)}
+              {fund.basis ? ` (${fund.basis})` : ""}
             </p>
           </div>
-          {flies != null && (
-            <p className="sd-size-rule">
-              1 fly per {usd(equity.perFly)} of equity: <b>{flies} {flies === 1 ? "fly" : "flies"}</b> at this equity,
-              before the max-loss check
-            </p>
+          {onOpenAllocation && (
+            <button type="button" className="btn" onClick={onOpenAllocation}>
+              Set percentages on the Allocation tab
+            </button>
           )}
         </>
       ) : (
@@ -372,7 +356,7 @@ function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy,
       )}
       <dl className="sd-kv">
         <div><dt>Execution</dt><dd>{summary?.execution || "—"}</dd></div>
-        {!equity && !fixedSize && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
+        {!fund && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
         <div>
           <dt>Broker</dt>
           <dd>
@@ -382,8 +366,7 @@ function SizingCard({ detail, summary, equity, fixedSize, alloc, setAlloc, busy,
           </dd>
         </div>
       </dl>
-      {equity && <p className="strat-caption">This strategy sizes from its own equity, so there is no allocation to set.</p>}
-      {fixedSize && <p className="strat-caption">This strategy trades a fixed size, so there is no allocation to set.</p>}
+      {fund && <p className="strat-caption">This strategy sizes from the daily fund snapshot, so there is no per-strategy dollar allocation to set.</p>}
       {summary && !isOptions(summary) && (
         <p className="strat-caption">
           Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
