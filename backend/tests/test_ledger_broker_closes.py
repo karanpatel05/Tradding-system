@@ -50,9 +50,9 @@ def _leg(sym, side, filled, *, filled_at=AT, origin="broker", reason="options_ex
 def _entry(coid, qty, at="2026-12-03T15:30:29Z"):
     """The app's tagged credit-spread entry: sell the short, buy the long."""
     return {"id": coid, "client_order_id": coid, "order_class": "mleg", "symbol": "",
-            "status": "filled", "filled_qty": str(qty), "submitted_at": at,
-            "legs": [{"symbol": SHORT, "side": "sell", "filled_qty": str(qty)},
-                     {"symbol": LONG, "side": "buy", "filled_qty": str(qty)}],
+            "status": "filled", "filled_qty": str(qty), "submitted_at": at, "filled_at": at,
+            "legs": [{"symbol": SHORT, "side": "sell", "filled_qty": str(qty), "filled_at": at},
+                     {"symbol": LONG, "side": "buy", "filled_qty": str(qty), "filled_at": at}],
             "origin": "client", "source": "access_key"}
 
 
@@ -193,31 +193,46 @@ async def test_broker_expiration_fills_give_per_leg_prices(monkeypatch):
     assert await ledger.broker_expiration_fills({"QQQ261204P00669000"}) == {}
 
 
+def _close_app(coid, qty, at):
+    """A tagged buy-back of the spread (buy the short, sell the long)."""
+    o = _entry(coid, qty, at=at)
+    o["legs"] = [{"symbol": SHORT, "side": "buy", "filled_qty": str(qty), "filled_at": at},
+                 {"symbol": LONG, "side": "sell", "filled_qty": str(qty), "filled_at": at}]
+    return o
+
+
+@pytest.mark.parametrize("q,short", [(51, 51), (60, 60), (20, 20)])
 @pytest.mark.asyncio
-async def test_a_tagged_fill_after_the_broker_close_skips_it(monkeypatch):
-    """Entry x51 at 10:30, Alpaca's close x51 at 15:45, then (hypothetically) another app
-    fill x20 on the same legs at 15:50: the cap against the summed tagged net can't be
-    trusted, so the broker close is not applied and the position stays visible."""
-    def entry(coid, qty, at):
-        o = _entry(coid, qty, at=at)
-        for leg in o["legs"]:
-            leg["filled_at"] = at
-        return o
-    _orders(monkeypatch, [entry("tsys-late", 20, "2026-12-03T20:50:00Z"), _broker_close(51),
-                          entry("tsys-a", 51, "2026-12-03T15:30:29Z")])
-    assert await ledger.app_net_positions() == {SHORT: -71, LONG: 71}
+async def test_tagged_close_after_the_broker_close_is_replayed_in_order(monkeypatch, q, short):
+    """Entry x51 at 10:30, Alpaca's close x51 at 15:45, then a tagged buy-back of q at
+    15:50 (would really open a reversed position): the ledger matches the account."""
+    _orders(monkeypatch, [_close_app("tsys-late", q, "2026-12-03T20:50:00Z"),
+                          _broker_close(51), _entry("tsys-a", 51)])
+    assert await ledger.app_net_positions() == {SHORT: short, LONG: -short}
 
 
 @pytest.mark.asyncio
-async def test_tagged_fills_before_the_broker_close_still_apply(monkeypatch):
-    def entry(coid, qty, at):
-        o = _entry(coid, qty, at=at)
-        for leg in o["legs"]:
-            leg["filled_at"] = at
-        return o
-    _orders(monkeypatch, [_broker_close(51), entry("tsys-b", 1, "2026-12-03T15:30:39Z"),
-                          entry("tsys-a", 50, "2026-12-03T15:30:29Z")])
-    assert await ledger.app_net_positions() == {}
+async def test_tagged_open_after_the_broker_close_is_replayed_in_order(monkeypatch):
+    _orders(monkeypatch, [_entry("tsys-late", 20, at="2026-12-03T20:50:00Z"),
+                          _broker_close(51), _entry("tsys-a", 51)])
+    assert await ledger.app_net_positions() == {SHORT: -20, LONG: 20}
+
+
+@pytest.mark.asyncio
+async def test_broker_close_before_the_app_opened_is_not_ours(monkeypatch):
+    early = _broker_close(10, filled_at="2026-12-03T14:00:00Z")
+    _orders(monkeypatch, [_entry("tsys-a", 51, at="2026-12-03T15:30:29Z"), early])
+    assert await ledger.app_net_positions() == {SHORT: -51, LONG: 51}
+
+
+@pytest.mark.asyncio
+async def test_tagged_fill_without_a_time_leaves_the_position_visible(monkeypatch):
+    entry = _entry("tsys-a", 51)
+    entry.pop("filled_at")
+    for leg in entry["legs"]:
+        leg.pop("filled_at")
+    _orders(monkeypatch, [_broker_close(51), entry])
+    assert await ledger.app_net_positions() == {SHORT: -51, LONG: 51}
 
 
 @pytest.mark.parametrize("price", [None, "", "0", "0.00"])
