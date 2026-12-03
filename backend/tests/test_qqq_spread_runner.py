@@ -661,4 +661,7 @@ async def test_close_never_exceeds_what_the_account_holds():
     broker.account = (1, 1)                     # 1 of the 2 closed outside the app
     await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
     assert [o["qty"] for o in closing_submits(broker)][:1] == [1]
-    assert any("closing only what the account holds" in m for m in r.journal)
+    # One alert (not just a log line), even if the close is re-attempted.
+    assert len(alerts_with(r, "closing only what the account holds")) == 1
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    assert len(alerts_with(r, "closing only what the account holds")) == 1

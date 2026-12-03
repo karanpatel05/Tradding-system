@@ -83,6 +83,7 @@ class QqqSpreadRunner:
         self._close_rejects = 0
         self._close_retry_at: datetime | None = None
         self._close_cap_alerted = False
+        self._partial_alerted: set[str] = set()           # days alerted for a partial
 
     # ------------------------------------------------------------------ helpers
     def plan(self, d: date) -> L.SessionPlan | None:
@@ -459,9 +460,16 @@ class QqqSpreadRunner:
             await self._closed_outside(sess, lsq, llq)
             return "closed_outside"
         if (sq, lq) != (lsq, llq):
-            await self._log(f"QQQ account holds short {asq}/long {alq}, the app's orders "
-                            f"short {lsq}/long {llq}: closing only what the account holds",
-                            level="warning")
+            msg = (f"QQQ account holds short {asq}/long {alq}, the app's orders short "
+                   f"{lsq}/long {llq}: closing only what the account holds")
+            day = str(sess["session_date"])
+            if day in self._partial_alerted:
+                await self._log(msg, level="warning")
+            else:
+                # An unexplained partial external close: the user must see it (once).
+                self._partial_alerted.add(day)
+                await self._alert(f"{msg} - part of the spread was closed outside the app; "
+                                  f"book that part by hand (Alpaca paper)")
         qty = min(sq, lq)
         if qty < 1:
             if sq or lq:
