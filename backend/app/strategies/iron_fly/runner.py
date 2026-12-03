@@ -759,7 +759,7 @@ class IronFlyRunner:
             if status_of(o) not in TERMINAL:
                 return await self._adopt_broker_stop(s, leg, o, check_duplicates=not restart)
             if filled_qty(o):
-                return "booked" if await self._book_unseen_fill(s, leg, o, "broker stop") else "error"
+                return "booked" if await self._settle_terminal_stop(s, leg, o) else "error"
             bs["ended"] = status_of(o)            # never rested: treat as not placed
         now = self.clock.now()
         since = datetime.fromisoformat(bs["since"]) if bs.get("since") else now
@@ -795,6 +795,52 @@ class IronFlyRunner:
             return "pending"
         await self._place_broker_stop(s, leg)
         return "replaced"
+
+    async def _settle_terminal_stop(self, s: dict, leg: dict, o: dict) -> bool:
+        """An unresolved stop found terminal WITH a fill (whole or partial): book the
+        fill and record the stop as that ended order, so it is never looked up or booked
+        again. Any remainder stays with the app's own stop (not re-placed)."""
+        from app.strategies.iron_fly.alpaca_executor import _f, filled_qty, status_of
+        if not await self._book_unseen_fill(s, leg, o, "broker stop"):
+            return False
+        bs = leg.get("broker_stop") or {}
+        n = filled_qty(o)
+        leg["broker_stop"] = {"order_id": str(o["id"]), "stop_price": bs.get("stop_price"),
+                              "limit_price": bs.get("limit_price"), "qty": bs.get("qty"),
+                              "recorded": n, "notional": abs(_f(o.get("filled_avg_price")) or 0) * n,
+                              "status": status_of(o), "ref": bs.get("ref"),
+                              "resolved": _iso(self.clock.now()),
+                              "history": list(bs.get("history") or [])}
+        await store.save(s)
+        return True
+
+    async def _sweep_old_refs(self, s: dict, leg: dict) -> bool:
+        """A short whose stop history still has unsettled old placements: cancel
+        (confirmed) every app order on the contract except the current working stop and
+        book any fill on them, so a stale buy-to-close can't outlive the leg. False =
+        not done (orders unreadable: retry; or halted on an unconfirmed cancel)."""
+        if not self._old_stop_refs(leg):
+            return True
+        bs = leg.get("broker_stop") or {}
+        keep = {str(bs["order_id"])} if self._broker_stop_working(leg) else set()
+        finals, list_error, stuck = await self.ex.sweep_leg(leg, keep=keep)
+        if list_error:
+            await self._log(f"{leg['role']}: can't list Alpaca orders to clear old broker "
+                            f"stops ({list_error}); retrying", level="error")
+            return False
+        if stuck:
+            await self._fatal(s, f"old orders on {leg['role']} still working after cancel: {stuck}",
+                              leg=leg)
+            return False
+        if not await self._book_finals(s, leg, finals, "old broker stop"):
+            return False
+        for h in bs.get("history") or []:
+            if h.get("ref") and h.get("status") == "unresolved" and not h.get("settled"):
+                h["settled"] = "swept"
+        await store.save(s)
+        if finals:
+            await self._log(f"cancelled {len(finals)} old order(s) on {leg['role']}", level="warning")
+        return True
 
     @staticmethod
     def _matches_stop(o: dict, bs: dict) -> bool:
@@ -904,6 +950,8 @@ class IronFlyRunner:
         read sends nothing this tick (retried next tick, alerted once). True = safe."""
         if not leg.get("broker_stop") or not hasattr(self.ex, "position_of"):
             return True
+        if not await self._sweep_old_refs(s, leg):
+            return False                          # retried next tick (or halted)
         key = (s.get("session_date"), leg["role"], "position")
         want = -(int(leg["qty"]) - int(leg.get("exit_qty") or 0))
         try:
@@ -957,6 +1005,11 @@ class IronFlyRunner:
                 continue
             kind, o = await self.ex.find_order(h["ref"])
             if kind != "found" or not o or not o.get("id"):
+                continue
+            if str(o["id"]) == str(bs.get("order_id") or ""):
+                # Adopted by its body under a later ref: it IS the current broker stop.
+                h["settled"] = "adopted"
+                await store.save(s)
                 continue
             if status_of(o) not in TERMINAL:
                 o = await self.ex.cancel_order_confirmed(str(o["id"])) or o
@@ -1065,6 +1118,9 @@ class IronFlyRunner:
                 "legs unchanged.", category="trade",
                 data={"role": leg["role"], "fill": px, "stop_level": leg["stop_level"],
                       "broker_stop": dict(bs), "pnl": leg["pnl"]})
+            # Old unresolved placements of this stop must not outlive the leg.
+            if self._old_stop_refs(leg):
+                await self._sweep_old_refs(s, leg)
         elif st in TERMINAL and st != "filled" and not bs.get("retiring"):
             msg = (f"broker stop for {leg['role']} ended {st} with "
                    f"{int(leg['qty']) - int(leg.get('exit_qty') or 0)} still open; the app's "
@@ -1109,7 +1165,7 @@ class IronFlyRunner:
         landed unseen can never close the leg a second time. Returns False to retry next
         tick when the orders can't be listed (transient, no halt); halts only when a
         cancel can't be confirmed."""
-        from app.strategies.iron_fly.alpaca_executor import TERMINAL, status_of
+        from app.strategies.iron_fly.alpaca_executor import TERMINAL, filled_qty, status_of
         bs = leg["broker_stop"]
         kind, o = ("missing", None)
         if bs.get("ref"):
@@ -1120,7 +1176,7 @@ class IronFlyRunner:
                 if await self._adopt_broker_stop(s, leg, o, check_duplicates=False) != "adopted":
                     return False
                 keep = {str(o["id"])}
-            elif not await self._book_unseen_fill(s, leg, o, "broker stop"):
+            elif filled_qty(o) and not await self._settle_terminal_stop(s, leg, o):
                 return False
         finals, list_error, stuck = await self.ex.sweep_leg(leg, keep=keep)
         if list_error:

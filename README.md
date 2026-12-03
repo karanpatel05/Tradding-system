@@ -338,9 +338,13 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
     - Earlier unknown placements stay on watch until the leg closes. One that turns up
       open is cancelled (confirmed); a fill on it is booked, or the fly halts if it
       can't be.
-    - **Before the app closes a short that has had a broker stop**, it cancels
-      (confirmed) every app order resting on the short and books any fill on them. It
-      then checks Alpaca's actual position in the contract. If the short is already
+    - **Before the app closes a short that has had a broker stop**, it cancels its
+      working broker stop (confirmed), and only that order. The wider sweep runs in two
+      cases: when the stop is still unresolved, or when earlier unknown placements are
+      still unsettled. That sweep cancels (confirmed) every other app order resting on
+      the short and books any fill on them; the old-placement sweep also runs when the
+      broker stop's own fill closes the leg. The app then checks Alpaca's actual
+      position in the contract. If the short is already
       smaller than the session expects (for example a hidden stop filled first), it
       never sends the close. It books the missing fill from the app's orders on that
       contract, or halts if they don't account for it.
