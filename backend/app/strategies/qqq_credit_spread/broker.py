@@ -157,6 +157,28 @@ class AlpacaSpreadBroker:
         net = await app_net_positions()
         return max(0, -int(net.get(short_occ, 0))), max(0, int(net.get(long_occ, 0)))
 
+    async def account_leg_quantities(self, short_occ: str, long_occ: str) -> tuple[int, int]:
+        """(short qty, long qty) the whole shared paper ACCOUNT holds in these legs
+        (GET /v2/positions). Unlike ``leg_quantities`` this sees fills from untagged
+        orders placed outside the app, so the runner never tries to close more than
+        the account actually holds. Raises on an unreadable account, and on any reply
+        that is not a list: an empty 200 must never read as "flat"."""
+        rows = await ac.request("GET", "/v2/positions")
+        if not isinstance(rows, list):
+            raise ValueError(f"/v2/positions returned {type(rows).__name__}, not a list")
+        sq = lq = 0
+        for p in rows:
+            sym = ac.occ_unpadded(p.get("symbol") or "")
+            if sym not in (short_occ, long_occ):
+                continue
+            qty = abs(int(float(p.get("qty") or 0)))
+            signed = -qty if (p.get("side") == "short" or float(p.get("qty") or 0) < 0) else qty
+            if sym == short_occ:
+                sq += signed
+            else:
+                lq += signed
+        return max(0, -sq), max(0, lq)
+
     async def working_orders(self, symbols: set[str]) -> list[dict]:
         """App-owned open orders touching any of these option symbols."""
         from app.broker.ledger import app_open_orders
