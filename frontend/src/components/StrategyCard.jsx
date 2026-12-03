@@ -1,6 +1,6 @@
 // One strategy as a card: status, today/month/year P&L, fund and position. Shared by
 // the Strategies list (with Start/Pause) and the Overview (read-only, with a link).
-import { allocationBudget, fundSizing, unitsText } from "./strategyData.js";
+import { allocationBudget, fundSizing, todayPnl, unitsText } from "./strategyData.js";
 import { StatusMark, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -18,12 +18,23 @@ export function cardSizing(s) {
   };
 }
 
-// Realized P&L today: the live ledger's figure when the caller has it, else the
-// directory's holdings snapshot, else the legacy session figure.
-export const realizedTodayOf = (s, liveRow) =>
-  liveRow ? liveRow.realized_pnl : s.session?.realized_pnl ?? s.session_pnl;
+// Today's P&L for a card: live (realized + open, from the live-positions row) when the
+// caller has that row, else the directory's realized figure.
+export const todayOf = (s, liveRow) => todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl);
 
-export default function StrategyCard({ s, realizedToday, selected = false, onSelect, children }) {
+function todayTitle(today, s) {
+  if (!today.live) {
+    return s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L today; live open P&L not loaded yet";
+  }
+  const parts = ["Realized today plus open P&L marked to the current mid"];
+  if (today.value == null && today.open == null) parts.push("Open P&L is unavailable until every open leg has a quote");
+  if (today.reason) parts.push(today.reason);
+  if (today.pending) parts.push("Excludes contracts awaiting their expiration outcome");
+  return parts.join(". ");
+}
+
+export default function StrategyCard({ s, today, selected = false, onSelect, children }) {
+  today = today || todayOf(s);
   const size = cardSizing(s);
   const select = onSelect ? () => onSelect(s.key) : undefined;
   return (
@@ -53,17 +64,25 @@ export default function StrategyCard({ s, realizedToday, selected = false, onSel
         <StatusMark s={s} />
       </div>
       <dl className="strat-card-pnl">
-        <div>
-          <dt>Today</dt>
-          <dd
-            className={tone(realizedToday)}
-            title={realizedToday == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L unavailable") : undefined}
-          >
-            {signedUsd(realizedToday)}
+        <div className="strat-card-today" title={todayTitle(today, s)}>
+          <dt>{today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
+          <dd className={tone(today.value)}>
+            {signedUsd(today.value)}
+            {today.approximate && <small className="strat-approx"> approx.</small>}
           </dd>
+          {today.live && (
+            <p className="strat-card-breakdown">
+              Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>
+              {" · "}Open <span className={tone(today.open)}>{signedUsd(today.open)}</span>
+            </p>
+          )}
         </div>
-        <div><dt>Month</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd></div>
-        <div><dt>Year</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd></div>
+        <div title="Realized P&L this month (New York dates)">
+          <dt>Realized MTD</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd>
+        </div>
+        <div title="Realized P&L this year (New York dates)">
+          <dt>Realized YTD</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd>
+        </div>
       </dl>
       <dl className="strat-card-size">
         {size ? (
