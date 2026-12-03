@@ -46,6 +46,11 @@ export function pnlAwaitingExpiry(strategy) {
   return Boolean(strategy?.expiry_unconfirmed || strategy?.expiry?.status === "expiry_pending");
 }
 
+// Open P&L values an unquoted long leg at its last mark (or $0); the backend flags it.
+export function pnlApproximate(strategy) {
+  return Boolean(strategy?.approximate && Number.isFinite(strategy?.unrealized_pnl));
+}
+
 export function liveSessionPnl(strategy) {
   if (!Number.isFinite(strategy?.realized_pnl) || !Number.isFinite(strategy?.unrealized_pnl)) return null;
   return strategy.realized_pnl + strategy.unrealized_pnl;
@@ -63,8 +68,13 @@ function Contract({ symbol }) {
   );
 }
 
-function PnlFigure({ label, value, title }) {
-  return <div><dt title={title}>{label}</dt><dd className={tone(value)}>{signedUsd(value)}</dd></div>;
+function PnlFigure({ label, value, title, approx = false }) {
+  return (
+    <div>
+      <dt title={title}>{label}</dt>
+      <dd className={tone(value)}>{signedUsd(value)}{approx && <small className="strat-approx"> approx.</small>}</dd>
+    </div>
+  );
 }
 
 function PositionLegs({ name, legs, closed = false }) {
@@ -101,7 +111,10 @@ function PositionLegs({ name, legs, closed = false }) {
                       {nyTime.format(exitTime)}
                     </time>}
                   </td>
-                  <td className={"num " + tone(pnl)}>{signedUsd(pnl)}</td>
+                  <td className={"num " + tone(pnl)}
+                    title={!closed && leg.approximate ? "No current quote: valued at its last mark this session, or $0" : undefined}>
+                    {signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
+                  </td>
                 </tr>
               );
             })}
@@ -115,15 +128,21 @@ function PositionLegs({ name, legs, closed = false }) {
 }
 
 function PositionCard({ strategy, data, loading }) {
+  const approx = pnlApproximate(data);
   return (
     <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
       <h3>{strategy.name}</h3>
       <dl className="strat-live-metrics">
-        <PnlFigure label={pnlAwaitingExpiry(data) ? "P&L so far" : "Live P&L"} value={liveSessionPnl(data)} />
+        <PnlFigure label={pnlAwaitingExpiry(data) ? "P&L so far" : "Live P&L"} value={liveSessionPnl(data)}
+          approx={approx} title={approx ? data.approximate_reason : undefined} />
         <PnlFigure label="Realized today" value={data?.realized_pnl}
           title="Includes fees already booked for this strategy, including on open legs." />
-        <PnlFigure label="Open P&L" value={data?.unrealized_pnl} />
+        <PnlFigure label="Open P&L" value={data?.unrealized_pnl}
+          approx={approx} title={approx ? data.approximate_reason : undefined} />
       </dl>
+      {data?.inconsistent && <p className="strat-expiry-note" role="status">
+        Ledger check: {data.inconsistent_reason}
+      </p>}
       {data?.expiry && <p className="strat-expiry-note">
         {data.expiry.status === "shares_open"
           ? `The ${data.expiry.date} session received a ${data.expiry.shares > 0 ? "long" : "short"} position of ${Math.abs(data.expiry.shares)} SPY shares. Final session P&L awaits the closing fill.`

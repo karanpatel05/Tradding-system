@@ -194,9 +194,9 @@ def test_working_entry_and_skipped_session(client):
     asyncio.run(fly_store.create_session(SPY, today, status="skipped"))
     snapshots = client.get(URL).json()["strategies"]
     assert snapshots[QQQ] == {"positions": None, "closed_positions": [],
-                              "unrealized_pnl": None, "realized_pnl": 0}
+                              "unrealized_pnl": None, "realized_pnl": 0, "approximate": False}
     assert snapshots[SPY] == {"positions": [], "closed_positions": [],
-                              "unrealized_pnl": 0, "realized_pnl": 0}
+                              "unrealized_pnl": 0, "realized_pnl": 0, "approximate": False}
 
 
 def test_position_source_failure_keeps_the_other_strategy_visible(client, monkeypatch):

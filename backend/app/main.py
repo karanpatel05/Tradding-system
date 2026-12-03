@@ -41,6 +41,31 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.environment)
+    from app.engine import trader_lock
+    # First: only one backend per database may trade. A second one is an observer.
+    await trader_lock.acquire(settings.database_url)
+    try:
+        if trader_lock.is_observer():
+            # Read-only: no migrations, seeding, recovery, workers or background writers
+            # on the database another backend is trading from.
+            logger.error("Observer mode: no strategy workers, no orders, read-only API")
+            yield
+            return
+        async with _trader_services():
+            yield
+    finally:
+        if not trader_lock.is_observer():
+            # Stop the strategy workers while this process still holds the lock, so a
+            # successor can never trade alongside them in the moment between release
+            # and event-loop teardown.
+            from app.engine.manager import engine_manager
+            for worker_id in engine_manager.running_workers():
+                await engine_manager.stop_worker(worker_id)
+        trader_lock.release()
+
+
+@asynccontextmanager
+async def _trader_services():
     await init_db()
     await seed_strategy_state()
     logger.info("Database initialized")
@@ -142,6 +167,17 @@ async def check_browser_origin(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def observer_read_only(request: Request, call_next):
+    # A backend that lost the single-trader lock serves reads only: every write would
+    # land in the database (or settings) the trading backend owns.
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        from app.engine import trader_lock
+        if trader_lock.is_observer():
+            return JSONResponse({"detail": trader_lock.OBSERVER_DETAIL}, status_code=503)
+    return await call_next(request)
+
+
 # Added last = runs first: refuse unknown Host names (DNS rebinding) before CORS, the
 # origin check or any route. The origin check alone trusts Origin == Host, which a
 # rebinding page satisfies under its own name.
@@ -162,12 +198,15 @@ app.include_router(allocation_router)
 
 @app.get("/health", tags=["system"])
 async def health() -> dict:
-    """Ungated liveness probe."""
+    """Ungated liveness probe. ``trader`` is false when another backend holds the
+    single-trader lock for this database (``trader_reason`` says which)."""
+    from app.engine import trader_lock
     return {
         "status": "ok",
         "app": settings.app_name,
         "broker": "alpaca-paper",
         "live_orders_enabled": settings.enable_live_orders,
+        **trader_lock.health(),
     }
 
 
