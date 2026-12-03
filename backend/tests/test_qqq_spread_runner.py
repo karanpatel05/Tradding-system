@@ -59,8 +59,13 @@ class FakeFeed:
         self.quotes = {SHORT: {"bid": .44, "ask": .48, "mid": .46},
                        LONG: {"bid": .20, "ask": .22, "mid": .21}}
 
+        self.spot_price = 652.0           # QQQ; outside the 649/650 strikes by default
+
     async def option_quotes(self, occs, expiry, max_age=30):
         return {o: dict(self.quotes[o]) for o in occs if o in self.quotes}
+
+    async def spot(self, max_age=60.0):
+        return self.spot_price
 
     async def minute_bars(self, start, end):
         lo, hi = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
@@ -80,6 +85,7 @@ class FakeBroker:
         self.cancels: list[str] = []
         self.on_submit = None          # test hook: called after each submit
         self.fail_leg_q = 0            # make the next N ledger reads raise
+        self.transient_fails = 0       # next N ledger reads raise httpx.ConnectTimeout
 
     def routing_block(self):
         return self.routing
@@ -128,6 +134,10 @@ class FakeBroker:
         return dict(o)
 
     async def leg_quantities(self, s, l):
+        if self.transient_fails:
+            self.transient_fails -= 1
+            import httpx
+            raise httpx.ConnectTimeout("Alpaca connect timed out")
         if self.fail_leg_q:
             self.fail_leg_q -= 1
             raise RuntimeError("Alpaca ledger read timed out")
@@ -418,3 +428,97 @@ async def test_entry_guard_blocks_new_entries_only():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and "--alpaca-paper" in sess["reason"]
     assert broker.submits == []
+
+
+# --- after the 15:55 deadline: transient retries and the pin-risk alert ---------------
+ITM_QUOTES = {SHORT: {"bid": 1.55, "ask": 1.65, "mid": 1.60},    # spread mid 1.15 > the
+              LONG: {"bid": .40, "ask": .50, "mid": .45}}          # $1.00 cap: never fills
+
+
+async def open_spread_into_the_watcher(max_steps=400):
+    """A day whose 15:50 close cannot fill: at 15:55 the runner is in the watcher."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    feed.quotes = dict(ITM_QUOTES)
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=1), max_steps)
+    assert (await store.get_session(KEY, DAY))["data"]["final_close"]["done"]
+    return clock, feed, broker, r
+
+
+def alerts_with(r, text):
+    return [a for a in r.alerts if text in a]
+
+
+@pytest.mark.asyncio
+async def test_watcher_timeout_then_recovery_does_not_alert():
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    broker.transient_fails = 3                       # ~35 s of ConnectTimeouts, then fine
+    await run_until(r, clock, PLAN.close)            # raises if anything escapes the step
+    assert alerts_with(r, "cannot reach Alpaca") == []
+    assert alerts_with(r, "step failed") == []
+    assert any("reached Alpaca again after 3" in m for m in r.journal)
+    assert sum("Alpaca read failed (ConnectTimeout)" in m for m in r.journal) == 3
+
+
+@pytest.mark.asyncio
+async def test_sustained_watcher_failure_alerts_once():
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    broker.transient_fails = 10_000                  # Alpaca unreachable to the bell
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    assert len(alerts_with(r, "cannot reach Alpaca")) == 1
+    assert alerts_with(r, "step failed") == []
+
+
+@pytest.mark.asyncio
+async def test_a_genuine_ledger_error_is_not_swallowed():
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    broker.fail_leg_q = 1                            # RuntimeError: not a network blip
+    with pytest.raises(RuntimeError):
+        await run_until(r, clock, PLAN.close)
+
+
+@pytest.mark.asyncio
+async def test_pin_between_strikes_alerts_once_per_checkpoint():
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    feed.spot_price = 649.40                         # strictly between 649 and 650
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    pins = alerts_with(r, "PIN RISK")
+    assert len(pins) == 2, pins
+    assert "at 15:55 ET" in pins[0] and "at 15:59 ET" in pins[1]
+    assert "649.40" in pins[0] and "650/649" in pins[0] and "1 spread" in pins[0]
+    sess = await store.get_session(KEY, DAY)
+    assert set(sess["data"]["pin_alerts"]) == {"15:55", "15:59"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("price", [652.0, 649.0, 650.0, 640.0])
+async def test_no_pin_alert_outside_or_on_the_strikes(price):
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    feed.spot_price = price
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    assert alerts_with(r, "PIN RISK") == []
+
+
+@pytest.mark.asyncio
+async def test_pin_alert_survives_a_refused_save():
+    """BACKEND's store refuses to overwrite settled/shares_open rows (#32): a refused
+    flag write must neither break the watcher nor repeat the alert."""
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    feed.spot_price = 649.40
+    real_save = store.save
+
+    class RefusingStore:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        async def save(self, sess):
+            if "pin_alerts" in sess["data"]:
+                raise ValueError("session is settled: refusing to overwrite")
+            await real_save(sess)
+    r.store = RefusingStore()
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    assert len(alerts_with(r, "PIN RISK")) == 2      # one per checkpoint, no repeats

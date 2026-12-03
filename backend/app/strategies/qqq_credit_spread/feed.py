@@ -76,6 +76,24 @@ class TastytradeSpreadFeed:
                         "mid": round((float(bid) + float(ask)) / 2, 4)}
         return out
 
+    async def spot(self, max_age: float = 60.0) -> float | None:
+        """Latest QQQ price (last trade, else the quote mid), or None when nothing fresh
+        within ``max_age`` seconds. Used by the pin-risk check near the close."""
+        st = self._streamer()
+        try:
+            await st.trade_price(self.ticker, timeout=3.0)      # subscribes on first use
+        except Exception:  # noqa: BLE001 - a missing price is reported as None
+            logger.warning("QQQ spot read failed", exc_info=True)
+        price, ts = st.cached_trade(self.ticker)
+        if price and price > 0 and ts is not None and time.time() - ts <= max_age:
+            return float(price)
+        q, qts = st.cached_quote(self.ticker)
+        if q and qts is not None and time.time() - qts <= max_age:
+            bid, ask = q.get("bid"), q.get("ask")
+            if bid and ask and 0 < bid <= ask:
+                return round((float(bid) + float(ask)) / 2, 4)
+        return None
+
     async def minute_bars(self, start: datetime, end: datetime) -> list[dict]:
         from app.marketdata.facade import bars
         return await bars(self.ticker, "1m", start=start, end=end)
