@@ -75,7 +75,15 @@ class EngineManager:
         """Register and launch a worker coroutine as a tracked task.
 
         Replaces any existing task for the same id (cancelling the old one first).
+        Refused (logged, coroutine closed) while another backend holds the single-trader
+        lock: an observer never runs a strategy.
         """
+        from app.engine import trader_lock
+        if trader_lock.is_observer():
+            if hasattr(coro, "close"):
+                coro.close()
+            logger.error("Worker %s NOT started: %s", worker_id, trader_lock.OBSERVER_DETAIL)
+            return
         async with self._lock:
             existing = self._tasks.get(worker_id)
             if existing and not existing.done():

@@ -62,9 +62,22 @@ async def _mid(symbol: str) -> float | None:
 
 
 # --- Alpaca transmit plumbing -------------------------------------------------
+def _observer_blocked() -> dict | None:
+    """The blocked dict while another backend holds the single-trader lock: this process
+    is an observer and refuses every order path, simulated fills included."""
+    from app.engine import trader_lock
+    if trader_lock.is_observer():
+        logger.error("Order refused: %s", trader_lock.OBSERVER_DETAIL)
+        return {"transmitted": False, "detail": trader_lock.OBSERVER_DETAIL}
+    return None
+
+
 def _paper_lock_blocked() -> dict | None:
-    """The blocked dict when routing can't go to Alpaca paper: no paper keys configured
-    (refused before any request), or the configured host is not the paper host."""
+    """The blocked dict when routing can't go to Alpaca paper: another backend holds the
+    trader lock, no paper keys configured (refused before any request), or the
+    configured host is not the paper host."""
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     if not ac.configured():
         logger.error("Order refused: Alpaca paper keys are not configured")
         return {"transmitted": False, "detail": NO_KEYS_DETAIL}
@@ -134,6 +147,8 @@ async def _transmit(body: dict, ref: str, what: str) -> dict:
     the same `ref` so the client_order_id is identical; a duplicate-id rejection is then
     resolved to the existing order."""
     from app.engine.order_store import mark_perm_id
+    if (blocked := _observer_blocked()) is not None:
+        return {**blocked, "ref": ref}
     body = {**body, "client_order_id": ac.tag(ref)}
     try:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
@@ -172,6 +187,8 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     the client_order_id is identical and Alpaca refuses a duplicate."""
     if quantity <= 0:
         return {"transmitted": False, "detail": f"skipped: quantity {quantity}"}
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     action = intent_to_action(intent)
     s = get_settings()
     if not s.enable_live_orders:
@@ -206,6 +223,8 @@ async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
     q = abs(int(shares))
     if q < 1:
         return {"transmitted": False, "detail": "no delivered shares to close"}
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     if not get_settings().enable_live_orders:
         return {"transmitted": False,
                 "detail": "blocked: order routing is off (ENABLE_LIVE_ORDERS); shares not sold"}
@@ -233,6 +252,8 @@ async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_pric
         return {"transmitted": False, "detail": f"skipped: quantity {quantity}"}
     if side not in ("long", "short"):
         raise ValueError(f"Unknown side: {side!r}")
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     s = get_settings()
     if not s.enable_live_orders:
         logger.warning("[PAPER] BRACKET %s %s x%d entry~%.2f stop %.2f target %.2f (%s)",
@@ -301,6 +322,8 @@ async def cancel_symbol_orders(symbol: str) -> dict:
     """Cancel app-owned open orders for `symbol` (incl. resting bracket legs), then wait
     until they leave the book — Alpaca reserves shares for open bracket legs, so the exit
     that follows would otherwise reject."""
+    if (blocked := _observer_blocked()) is not None:
+        return {"cancelled": 0, "detail": blocked["detail"]}
     s = get_settings()
     if not s.enable_live_orders:
         return {"cancelled": 0, "paper": True}
@@ -390,6 +413,8 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
             or order_type == "stop_limit" and side == "buy" and limit_price < stop_price \
             or order_type == "stop_limit" and side == "sell" and limit_price > stop_price:
         return {"transmitted": False, "detail": f"bad {order_type} order price"}
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     if not get_settings().enable_live_orders:
         return {"transmitted": False, "detail": "blocked: order routing is off "
                                                 "(ENABLE_LIVE_ORDERS)"}
@@ -425,6 +450,8 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
         return {"transmitted": False,
                 "detail": f"rejected: Alpaca multi-leg orders allow at most "
                           f"{MAX_COMBO_LEGS} legs (got {len(legs)}); not split"}
+    if (blocked := _observer_blocked()) is not None:
+        return blocked
     s = get_settings()
     if not s.enable_live_orders:
         logger.warning("[PAPER] COMBO %s %s x%d legs net~%s (%s)",
@@ -802,6 +829,9 @@ async def _flatten_all_unlocked() -> str:
     configured broker cannot be read, so the kill switch never reports flat on a guess."""
     from app.broker.ledger import (account_positions, app_net_positions, app_open_orders,
                                    reconcile_spy_share_close)
+    if (blocked := _observer_blocked()) is not None:
+        # Not flat as far as this process can tell: the trading backend owns the orders.
+        raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
     if not ac.configured():
         sent = await transmitted_open_trades()
         if sent:

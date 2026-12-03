@@ -84,6 +84,9 @@ def controls(strat, state: StrategyState | None, running: bool, sizing: dict | N
 def start_refusal(strat, state: StrategyState | None, running: bool) -> str | None:
     """Why ``POST /activate`` must refuse (409), or None. The Coming-Soon gate is
     checked by the route first, because it answers before any state lookup."""
+    from app.engine import trader_lock
+    if (reason := trader_lock.observer_reason()):
+        return reason
     if (reason := strat.activation_block_reason()):
         return reason
     if strat.external_runner:

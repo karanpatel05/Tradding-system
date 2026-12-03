@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 data_cache/
 *.db
+*.trader.lock
 *.db.bak-*
 .session_store.json
 .env
