@@ -199,8 +199,8 @@ def _apply_expiry(net: dict[str, float], underlying: str, retired: dict[str, int
     net[underlying] = net.get(underlying, 0) + shares
 
 
-def _fill_date_et(ts: str | None) -> date | None:
-    """ET calendar date of an Alpaca RFC 3339 timestamp (nanoseconds allowed)."""
+def _parse_ts(ts: str | None) -> datetime | None:
+    """An Alpaca RFC 3339 timestamp (nanoseconds allowed) as an aware datetime."""
     if not ts:
         return None
     m = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})", ts)
@@ -209,9 +209,31 @@ def _fill_date_et(ts: str | None) -> date | None:
     frac = f".{m.group(2)[:6]}" if m.group(2) else ""
     tz = "+00:00" if m.group(3) == "Z" else m.group(3)
     try:
-        return datetime.fromisoformat(m.group(1) + frac + tz).astimezone(_ET).date()
+        return datetime.fromisoformat(m.group(1) + frac + tz)
     except ValueError:
         return None
+
+
+def _fill_date_et(ts: str | None) -> date | None:
+    """ET calendar date of an Alpaca RFC 3339 timestamp."""
+    at = _parse_ts(ts)
+    return at.astimezone(_ET).date() if at else None
+
+
+def _tagged_fill_times(orders: list[dict], out: dict[str, datetime] | None = None) -> dict[str, datetime]:
+    """Latest fill time per (unpadded) symbol across the app's own tagged orders."""
+    out = {} if out is None else out
+    for o in orders:
+        legs = o.get("legs") or []
+        nodes = legs if o.get("order_class") == "mleg" else [o]
+        for n in nodes:
+            sym = occ_unpadded(n.get("symbol") or "")
+            at = _parse_ts(n.get("filled_at") or o.get("filled_at"))
+            if sym and at and _qty(n.get("filled_qty")) > 0 and (sym not in out or at > out[sym]):
+                out[sym] = at
+        if o.get("order_class") != "mleg" and legs:
+            _tagged_fill_times(legs, out)
+    return out
 
 
 def _broker_close_legs(o: dict) -> list[tuple[str, float, dict]]:
@@ -238,17 +260,30 @@ def _broker_close_legs(o: dict) -> list[tuple[str, float, dict]]:
     return out
 
 
-def _apply_broker_closes(net: dict[str, float], closes: list[dict]) -> None:
+def _apply_broker_closes(net: dict[str, float], closes: list[dict],
+                         last_tagged: dict[str, datetime] | None = None) -> None:
     """Reduce the app's own positions by Alpaca's expiration risk closes. Reduce-only and
     capped: a broker buy can only shrink an app short toward 0, a sell only an app long,
     never open or flip one (the account is shared; the rest of a broker close belongs to
-    someone else). Applied after tagged fills and confirmed expiries, so a later expiry
-    proof can never exceed what is left."""
+    someone else). Runs last: confirmed expiry proofs are checked against the tagged net
+    first, and broker closes then only reduce what remains.
+
+    The cap is taken against the net of ALL tagged fills, so it is only right when the
+    broker close came after them. A tagged fill on the same symbol AFTER the broker close
+    (not expected: opens are blocked near expiry) skips that leg, leaving the position
+    visible to reconciliation instead of guessing."""
+    last_tagged = last_tagged or {}
     for o in closes:
-        for sym, fill, _ in _broker_close_legs(o):
+        for sym, fill, leg in _broker_close_legs(o):
             held = net.get(sym, 0.0)
             if held * fill >= 0:
                 continue                      # not reducing an app position: not ours
+            at = _parse_ts(leg.get("filled_at") or o.get("filled_at"))
+            if sym in last_tagged and (at is None or last_tagged[sym] > at):
+                logger.warning("Ledger: Alpaca expiration close %s on %s is older than an "
+                               "app fill on it; not applied (left for reconciliation)",
+                               o.get("id"), sym)
+                continue
             cut = min(abs(fill), abs(held))
             net[sym] = held + (cut if fill > 0 else -cut)
             logger.info("Ledger: Alpaca expiration close %s retires %g of app-owned %s "
@@ -269,11 +304,15 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
         for sym, fill, leg in _broker_close_legs(o):
             if sym not in want:
                 continue
-            price = _qty(leg.get("filled_avg_price"))
-            if not isfinite(price) or price < 0:
+            raw = leg.get("filled_avg_price")
+            price = _qty(raw)
+            if raw in (None, "") or not isfinite(price) or price <= 0:
                 raise ValueError(f"broker close {o.get('id')} {sym} has no fill price")
             row = out.setdefault(sym, {"qty": 0.0, "notional": 0.0, "filled_at": "",
                                        "order_ids": []})
+            if row["qty"] * fill < 0:
+                raise ValueError(f"broker closes on {sym} both bought and sold; no single "
+                                 f"fill price")
             row["qty"] += fill
             row["notional"] += abs(fill) * price
             row["filled_at"] = max(row["filled_at"], leg.get("filled_at") or o.get("filled_at") or "")
@@ -291,7 +330,8 @@ async def app_net_positions(*, include_expired: bool = False,
     after the close)."""
     net: dict[str, float] = {}
     broker_closes: list[dict] = []
-    for o in await app_orders("all", broker_closes=broker_closes):
+    tagged = await app_orders("all", broker_closes=broker_closes)
+    for o in tagged:
         _accumulate(o, net)
     if not include_expired:
         # A physical expiration has no sell/buy order. Consume only the shares and
@@ -311,7 +351,8 @@ async def app_net_positions(*, include_expired: bool = False,
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
             _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
-    _apply_broker_closes(net, broker_closes)
+    if broker_closes:
+        _apply_broker_closes(net, broker_closes, _tagged_fill_times(tagged))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}
 
