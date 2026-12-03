@@ -45,6 +45,13 @@ HOLDING = ("entering", "open", "closing")
 TRANSIENT_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
 WATCH_BACKOFF = (5.0, 10.0, 20.0, 30.0)
 WATCH_ALERT_AFTER = 180.0
+# A rejected close is re-attempted at most CLOSE_MAX_REJECTS times, waiting
+# CLOSE_REJECT_BACKOFF between tries (2026-12-03: an untagged external close made the
+# watcher resubmit 267 rejected closes in 9.5 min and hit Alpaca 429s).
+CLOSE_REJECT_BACKOFF = (15.0, 30.0, 60.0, 60.0)
+CLOSE_MAX_REJECTS = 4
+CLOSED_OUTSIDE = "closed outside the app"
+FLAT_CONFIRM_DELAY = 3.0       # a flat account must read flat twice, this far apart
 
 
 class RealClock:
@@ -73,6 +80,15 @@ class QqqSpreadRunner:
         self._watch_fails = 0
         self._watch_alerted = False
         self._pin_alerted: set[tuple[str, str]] = set()   # (day, checkpoint) alerted
+        # Rejected close attempts for ONE session day (in memory): backoff and cap.
+        # Reset when a new session day starts (the runner lives across days). Being
+        # in memory, a worker or service restart also resets them: acceptable, a
+        # restart is itself rate-limited and re-reads the account before any close.
+        self._close_day: date | None = None
+        self._close_rejects = 0
+        self._close_retry_at: datetime | None = None
+        self._close_cap_alerted = False
+        self._partial_alerted: set[str] = set()           # days alerted for a partial
 
     # ------------------------------------------------------------------ helpers
     def plan(self, d: date) -> L.SessionPlan | None:
@@ -141,6 +157,8 @@ class QqqSpreadRunner:
     async def step(self) -> None:
         now = self.clock.now()
         plan = self.plan(now.date())
+        if plan is not None and plan.day != self._close_day:
+            self._new_close_day(plan.day)
         if plan is None or now >= plan.close + timedelta(minutes=5):
             await self._after_close(plan)
             await self._sleep_until(self._next_morning(now))
@@ -169,6 +187,24 @@ class QqqSpreadRunner:
             await self.do_final_close(plan, sess)    # retried after an error until it ran
             return
         await self._watch_after_deadline(plan, sess)
+
+    def _new_close_day(self, day: date) -> None:
+        """A new session day: yesterday's rejected-close backoff and cap don't carry."""
+        self._close_day = day
+        self._close_rejects, self._close_retry_at, self._close_cap_alerted = 0, None, False
+
+    async def _account_legs(self, s: str, l: str) -> tuple[int, int] | None:
+        """The account's (short, long) in these legs, or None when it can't be read.
+        A failed read must never block a close: the caller falls back to the ledger,
+        and Alpaca's explicit *_to_close intents already refuse anything that would
+        open a position."""
+        try:
+            return await self.broker.account_leg_quantities(s, l)
+        except Exception as exc:  # noqa: BLE001 - fall back to the ledger, never block
+            await self._log(f"QQQ account positions unreadable ({type(exc).__name__}: "
+                            f"{exc}); using the app's own orders for the close",
+                            level="warning")
+            return None
 
     def _next_morning(self, now: datetime) -> datetime:
         return datetime.combine(now.date() + timedelta(days=1), time(9, 0), tzinfo=L.ET)
@@ -423,10 +459,16 @@ class QqqSpreadRunner:
         # Marked done only once the close actually ran; an exception retries it.
         sess["data"]["final_close"] = {"done": True, "status": result, "at": started}
         await self.store.save(sess)
-        if sess["status"] in HOLDING:
-            await self._alert(f"QQQ spread NOT flat at {plan.close_deadline:%H:%M} ET "
-                              f"(Alpaca paper): the close order is left working - check "
-                              f"the account")
+        if sess["status"] in HOLDING and result not in ("capped", "backoff"):
+            if str(result).startswith("rejected"):
+                last = (sess["data"].get("closes") or [{}])[-1]
+                await self._alert(f"QQQ spread close REJECTED by Alpaca at "
+                                  f"{self.clock.now():%H:%M} ET: {last.get('detail', '')} "
+                                  f"- the spread is still open; re-attempts back off")
+            else:
+                await self._alert(f"QQQ spread NOT flat at {plan.close_deadline:%H:%M} ET "
+                                  f"(Alpaca paper): the close order is left working - "
+                                  f"check the account")
 
     async def _close(self, plan: L.SessionPlan, sess: dict, *,
                      deadline: datetime, cancel_at_deadline: bool) -> str:
@@ -434,7 +476,31 @@ class QqqSpreadRunner:
         s, l = self._syms(sess)
         for o in await self.broker.working_orders({s, l}):     # never two closes at once
             await self.broker.cancel_confirmed(o["id"])
-        sq, lq = await self.broker.leg_quantities(s, l)
+        lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
+        acct = await self._account_legs(s, l)                   # what the account holds
+        if (lsq or llq) and acct == (0, 0):
+            # Flat is irreversible here ("closed outside", no close sent): confirm it
+            # with a second read before believing it.
+            await self.clock.sleep(FLAT_CONFIRM_DELAY)
+            acct = await self._account_legs(s, l)
+        asq, alq = acct if acct is not None else (lsq, llq)
+        # Never close more than the account holds: an untagged order placed outside
+        # the app may have closed some or all of it (the ledger cannot see that).
+        sq, lq = min(lsq, asq), min(llq, alq)
+        if (lsq or llq) and not (sq or lq):
+            await self._closed_outside(sess, lsq, llq)
+            return "closed_outside"
+        if (sq, lq) != (lsq, llq):
+            msg = (f"QQQ account holds short {asq}/long {alq}, the app's orders short "
+                   f"{lsq}/long {llq}: closing only what the account holds")
+            day = str(sess["session_date"])
+            if day in self._partial_alerted:
+                await self._log(msg, level="warning")
+            else:
+                # An unexplained partial external close: the user must see it (once).
+                self._partial_alerted.add(day)
+                await self._alert(f"{msg} - part of the spread was closed outside the app; "
+                                  f"book that part by hand (Alpaca paper)")
         qty = min(sq, lq)
         if qty < 1:
             if sq or lq:
@@ -443,6 +509,12 @@ class QqqSpreadRunner:
                 return "residual_leg"
             await self._mark_flat(sess, "already flat at Alpaca")
             return "nothing_open"
+        # The rejected-close cap and backoff hold for EVERY submit, including a rerun
+        # of the 15:50 close after an error, not only the watcher's re-attempts.
+        if self._close_rejects >= CLOSE_MAX_REJECTS:
+            return "capped"
+        if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
+            return "backoff"
         width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
 
         async def limit():
@@ -460,7 +532,57 @@ class QqqSpreadRunner:
         work = await self._work_order(s, l, qty, price, False, deadline, limit,
                                       cancel_at_deadline=cancel_at_deadline)
         data.setdefault("closes", []).append({"stage": label, **work})
+        if str(work.get("status", "")).startswith("rejected"):
+            if await self._rejected_close(sess, work, s, l):
+                return "closed_outside"
         return await self._settle_close(sess, work, label)
+
+    async def _rejected_close(self, sess: dict, work: dict, s: str, l: str) -> bool:
+        """A close Alpaca refused. "position intent mismatch ... inferred *_to_open"
+        means the account no longer holds the position: confirm with the account and
+        stop for good. Any other rejection backs off and is capped. True when the
+        spread turned out to be closed outside the app."""
+        detail = str(work.get("detail") or "")
+        # Count it and set the backoff FIRST: nothing after this (an account re-check
+        # that times out or hits a 429) may skip the cap.
+        self._close_rejects += 1
+        wait = CLOSE_REJECT_BACKOFF[min(self._close_rejects, len(CLOSE_REJECT_BACKOFF)) - 1]
+        self._close_retry_at = self.clock.now() + timedelta(seconds=wait)
+        if "intent mismatch" in detail and "_to_open" in detail:
+            first = await self._account_legs(s, l)
+            if first == (0, 0):
+                await self.clock.sleep(FLAT_CONFIRM_DELAY)
+                if await self._account_legs(s, l) == (0, 0):   # flat confirmed twice
+                    lsq, llq = await self.broker.leg_quantities(s, l)
+                    await self._closed_outside(sess, lsq, llq)
+                    return True
+            # Unreadable or not flat: "flat not confirmed", so the backoff applies.
+        await self._log(f"QQQ close rejected ({self._close_rejects}/{CLOSE_MAX_REJECTS}): "
+                        f"{detail}; next try in {wait:.0f} s", level="warning")
+        if self._close_rejects >= CLOSE_MAX_REJECTS and not self._close_cap_alerted:
+            self._close_cap_alerted = True
+            await self._alert(f"QQQ close rejected {self._close_rejects} times ({detail}); "
+                              f"no more re-attempts today - close the spread by hand")
+        return False
+
+    async def _closed_outside(self, sess: dict, lsq: int, llq: int) -> None:
+        """The account is flat in both legs while the app's own orders still show the
+        spread open: it was closed by an order placed outside the app (untagged, so
+        the ledger cannot see it). Stop - never resubmit - and alert once. The exit
+        price is unknown here, so the leg records are left for booking by hand.
+        Expiry: ``store.expiry_candidates`` returns every "error" row, but
+        ``expiry.eligible`` only books an "error" row whose reason is the
+        after-close or stale-leg reason, so this one is skipped (tested)."""
+        if sess["status"] == "error" and str(sess.get("reason", "")).startswith(CLOSED_OUTSIDE):
+            return
+        sess["status"] = "error"
+        sess["reason"] = (f"{CLOSED_OUTSIDE}: Alpaca shows both legs flat while the app's "
+                          f"orders show short {lsq}/long {llq}; book the exit by hand")
+        await self.store.save(sess)
+        await self._alert(f"QQQ spread {sess['session_date']} was {CLOSED_OUTSIDE} "
+                          f"(Alpaca paper shows both legs flat; the app's orders show "
+                          f"short {lsq}/long {llq}). No close was sent; book the exit and "
+                          f"its P&L by hand.")
 
     async def _settle_close(self, sess: dict, work: dict, label: str) -> str:
         data = sess["data"]
@@ -594,6 +716,8 @@ class QqqSpreadRunner:
                                             "leg_prices": leg_fill_prices(o)}, "final")
             return
         if (min(sq, lq) > 0 and now < plan.close - timedelta(seconds=30)
+                and self._close_rejects < CLOSE_MAX_REJECTS
+                and (self._close_retry_at is None or now >= self._close_retry_at)
                 and not await self.broker.working_orders({s, l})):
             # Still open and nothing working (the last attempt was rejected or failed):
             # try again at the marketable price until the bell.

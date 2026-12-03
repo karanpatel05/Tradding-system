@@ -104,3 +104,30 @@ async def test_leg_quantities_use_the_app_ledger_signs(monkeypatch):
         return {S: -1, L: 1, "SPY": 10}
     monkeypatch.setattr(ledger, "app_net_positions", net)
     assert await B.AlpacaSpreadBroker("k").leg_quantities(S, L) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_account_leg_quantities_read_the_whole_account(monkeypatch):
+    """The account view sees untagged fills too (unlike the tagged-order ledger)."""
+    async def positions(method, path, **kw):
+        return [{"symbol": S, "qty": "-51", "side": "short"},
+                {"symbol": L, "qty": "51", "side": "long"},
+                {"symbol": "SPY", "qty": "3", "side": "long"}]
+    monkeypatch.setattr(ac, "request", positions)
+    assert await B.AlpacaSpreadBroker("k").account_leg_quantities(S, L) == (51, 51)
+
+    async def flat(method, path, **kw):
+        return []
+    monkeypatch.setattr(ac, "request", flat)
+    assert await B.AlpacaSpreadBroker("k").account_leg_quantities(S, L) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [None, {}, "oops"])
+async def test_a_non_list_positions_reply_is_never_read_as_flat(monkeypatch, reply):
+    """An empty 200 makes request() return None: that must raise, not mean flat."""
+    async def odd(method, path, **kw):
+        return reply
+    monkeypatch.setattr(ac, "request", odd)
+    with pytest.raises(ValueError):
+        await B.AlpacaSpreadBroker("k").account_leg_quantities(S, L)
