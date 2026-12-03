@@ -24,6 +24,9 @@ test("verdict facts name one fly's result and the account's low and sit-out", ()
   assert.equal(f.accountLowWhen, "Nov 2024");
   assert.equal(f.sitOutDays, 296);
   assert.equal(f.gapShare, 0.1995);
+  // The report's own date for the low wins over the curve when it has one.
+  const dated = { ...report, headline: { ...report.headline, equity_5k: { ...report.headline.equity_5k, min_equity_date: "2025-03-04" } } };
+  assert.equal(verdictFacts(dated).accountLowWhen, "Mar 2025");
 });
 
 test("year bars group each year's P&L by modeled spread", () => {

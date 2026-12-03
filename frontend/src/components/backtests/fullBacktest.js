@@ -21,7 +21,7 @@ export function verdictFacts(report) {
     accountStart: eq.start ?? null,
     accountEnd: eq.end ?? null,
     accountLow: eq.min_equity ?? low?.equity ?? null,
-    accountLowWhen: low ? isoMonthYear(low.date) : null,
+    accountLowWhen: eq.min_equity_date ? isoMonthYear(eq.min_equity_date) : low ? isoMonthYear(low.date) : null,
     sitOutDays: eq.equity_skipped_days ?? null,
     returnPct: eq.return_pct ?? null,
   };
