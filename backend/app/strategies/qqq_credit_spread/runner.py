@@ -476,9 +476,21 @@ class QqqSpreadRunner:
                      deadline: datetime, cancel_at_deadline: bool) -> str:
         data = sess["data"]
         s, l = self._syms(sess)
+        # The rejected-close cap and backoff hold for EVERY submit, including a rerun
+        # of the 15:50 close after an error, not only the watcher's re-attempts. Checked
+        # FIRST, so a capped or backed-off call can never cancel a resting close and
+        # then send nothing.
+        if self._close_rejects >= CLOSE_MAX_REJECTS:
+            return "capped"
+        if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
+            return "backoff"
         for o in await self.broker.working_orders({s, l}):     # never two closes at once
             await self.broker.cancel_confirmed(o["id"])
         lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
+        if 0 < min(lsq, llq) < int(data.get("open_qty") or 0):
+            # Alpaca liquidated part of it (the ledger counts its close): book that part
+            # at Alpaca's prices first, so the app's own close books only the rest.
+            await self._book_broker_liquidation(sess, s, l, ledger_open=min(lsq, llq))
         acct = await self._account_legs(s, l)                   # what the account holds
         if (lsq or llq) and acct == (0, 0):
             # Flat is irreversible here ("closed outside", no close sent): confirm it
@@ -517,12 +529,6 @@ class QqqSpreadRunner:
                 return "broker_liquidation"
             await self._mark_flat(sess, "already flat at Alpaca")
             return "nothing_open"
-        # The rejected-close cap and backoff hold for EVERY submit, including a rerun
-        # of the 15:50 close after an error, not only the watcher's re-attempts.
-        if self._close_rejects >= CLOSE_MAX_REJECTS:
-            return "capped"
-        if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
-            return "backoff"
         width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
 
         async def limit():
@@ -575,16 +581,21 @@ class QqqSpreadRunner:
                               f"no more re-attempts today - close the spread by hand")
         return False
 
-    async def _book_broker_liquidation(self, sess: dict, s: str, l: str) -> bool:
+    async def _book_broker_liquidation(self, sess: dict, s: str, l: str,
+                                       ledger_open: int = 0) -> bool:
         """If Alpaca's own expiration risk close (origin "broker", broker_reason
         "options_expiration", from 15:45 ET for QQQ when the account can't carry
         assignment) flattened this spread, book the legs at Alpaca's per-leg fill
         prices. True when it handled the session: booked, or a fill without a price
         was alerted and left for hand booking (never closed unpriced). False when
-        there is no broker fill for these legs, so the caller's own path applies."""
+        there is no (new) broker fill for these legs, so the caller's own path applies.
+
+        Books at most what the ledger says Alpaca removed (``open_qty - ledger_open``)
+        and never the same broker fill twice (``broker_liquidation.qty`` accumulates),
+        so the app's own later close is never mistaken for a liquidation."""
         data = sess["data"]
         open_qty = int(data.get("open_qty") or 0)
-        if open_qty < 1:
+        if open_qty - max(0, ledger_open) < 1:
             return False
         try:
             fills = await self.broker.broker_expiration_fills({s, l})
@@ -602,7 +613,9 @@ class QqqSpreadRunner:
         # Alpaca buys the short leg back (+) and sells the long leg (-).
         if not fs or not fl or fs["qty"] <= 0 or fl["qty"] >= 0:
             return False
-        qty = min(open_qty, int(fs["qty"]), -int(fl["qty"]))   # cap at the app's own
+        prior = data.get("broker_liquidation") or {}
+        unbooked = min(int(fs["qty"]), -int(fl["qty"])) - int(prior.get("qty") or 0)
+        qty = min(open_qty - max(0, ledger_open), unbooked)   # cap at the app's own
         if qty < 1 or fs.get("price") is None or fl.get("price") is None:
             return False
         remaining = open_qty - qty
@@ -618,7 +631,8 @@ class QqqSpreadRunner:
         except ValueError:
             hhmm = "?"
         data["open_qty"] = remaining
-        data["broker_liquidation"] = {"qty": qty, "short_price": fs["price"],
+        data["broker_liquidation"] = {"qty": int(prior.get("qty") or 0) + qty,
+                                      "short_price": fs["price"],
                                       "long_price": fl["price"], "debit": debit,
                                       "filled_at": when,
                                       "order_ids": sorted(set(fs.get("order_ids", []) +
@@ -783,7 +797,7 @@ class QqqSpreadRunner:
         if min(sq, lq) < int(sess["data"].get("open_qty") or 0) or (sq == 0 and lq == 0):
             # Alpaca's own expiration risk close (the ledger counts it): book it at
             # Alpaca's fill prices, never at the runner's last limit.
-            if await self._book_broker_liquidation(sess, s, l):
+            if await self._book_broker_liquidation(sess, s, l, ledger_open=min(sq, lq)):
                 return
             work = (sess["data"].get("closes") or [{}])[-1]
             oid = work.get("working_order_id")

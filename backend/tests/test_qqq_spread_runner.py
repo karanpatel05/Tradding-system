@@ -163,10 +163,11 @@ class FakeBroker:
             raise self.broker_fills
         return {k: dict(v) for k, v in self.broker_fills.items() if k in symbols}
 
-    def liquidate(self, qty=1, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06Z"):
-        """Alpaca's expiration risk close: the ledger (and account) go flat, and the
-        broker-origin fills appear with their prices."""
-        self.net = {SHORT: 0, LONG: 0}
+    def liquidate(self, qty=1, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06Z",
+                  remaining=0):
+        """Alpaca's expiration risk close: the ledger (and account) drop by ``qty``
+        (to ``remaining``), and the broker-origin fills appear with their prices."""
+        self.net = {SHORT: -remaining, LONG: remaining}
         self.account = None
         self.broker_fills = {SHORT: {"qty": qty, "price": short_px, "filled_at": at,
                                      "order_ids": ["liq-1"]},
@@ -870,3 +871,74 @@ async def test_a_whole_account_liquidation_is_capped_at_the_apps_own_position():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "closed" and sess["data"]["broker_liquidation"]["qty"] == 1
     assert sess["realized_pnl"] == pytest.approx(17.0, abs=0.01)
+
+
+
+@pytest.mark.asyncio
+async def test_a_capped_or_backed_off_close_never_cancels_a_resting_order():
+    """CODE REVIEWER nit on #50: the gate runs before the cancel loop."""
+    from app.strategies.qqq_credit_spread.runner import CLOSE_MAX_REJECTS
+    clock, feed, broker, r = await open_spread_before_the_close()
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1))
+    sess = await store.get_session(KEY, DAY)
+    await broker.submit_spread(SHORT, LONG, 1, 0.99, False)   # a resting close
+    resting = [o for o in broker.orders.values() if o["status"] == "new"]
+    r._close_day, r._close_rejects = PLAN.day, CLOSE_MAX_REJECTS
+    assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
+                          cancel_at_deadline=False) == "capped"
+    r._close_rejects, r._close_retry_at = 1, clock.now() + timedelta(seconds=30)
+    assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
+                          cancel_at_deadline=False) == "backoff"
+    assert all(o["status"] == "new" for o in resting) and broker.cancels == []
+
+
+
+@pytest.mark.asyncio
+async def test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exactly():
+    """Today: 51 x 669/668P sold at 0.40 (2.19 / 1.79), Alpaca closed all 51 at 15:45:06
+    buying the short at 0.14 and selling the long at 0.06 (0.08 debit)."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {SHORT: {"bid": 2.18, "ask": 2.20, "mid": 2.19},
+                   LONG: {"bid": 1.78, "ask": 1.80, "mid": 1.79}}
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, max_contracts=51)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and sess["data"]["open_qty"] == 51
+    assert sess["data"]["filled_credit"] == 0.40
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
+    broker.liquidate(qty=51, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06.781Z")
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed"
+    assert sess["reason"] == ("closed by Alpaca expiration liquidation at 15:45 ET @ 0.08 "
+                              "debit; P&L $+1,632.00")
+    assert sess["realized_pnl"] == 1632.00                  # 51 x (0.40 - 0.08) x 100
+    tr = await trades()
+    assert [(t.side, t.quantity, t.entry_price, t.exit_price, t.pnl, t.status) for t in tr] == [
+        ("sell", 51.0, 2.19, 0.14, 10455.0, "closed"),     # 51 x (2.19 - 0.14) x 100
+        ("buy", 51.0, 1.79, 0.06, -8823.0, "closed")]       # 51 x (0.06 - 1.79) x 100
+    assert closing_submits(broker) == [] and len(alerts_with(r, LIQ)) == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_liquidation_books_its_part_and_closes_the_rest_at_1550():
+    """Alpaca closes 1 of 2 at 15:45 (its fill stays in the order history). At 15:50 the
+    runner books that 1 at Alpaca's prices and closes only the other 1 itself; the
+    broker fill is never booked twice."""
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
+    broker.liquidate(qty=1, remaining=1)                     # Alpaca closes 1 of the 2
+    feed.quotes = {SHORT: {"bid": .05, "ask": .07, "mid": .06},
+                   LONG: {"bid": .01, "ask": .03, "mid": .02}}
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["open_qty"] == 0
+    assert sess["data"]["broker_liquidation"]["qty"] == 1     # booked once, not twice
+    assert [o["qty"] for o in closing_submits(broker)] == [1] # the app closed only 1
+    assert len(alerts_with(r, "1 still open")) == 1
+    # 1 lot: (0.25 - 0.08) x 100 = 17; the other: (0.25 - its own close debit) x 100.
+    own = sess["data"]["exit_debit"]
+    assert sess["realized_pnl"] == pytest.approx(17.0 + (0.25 - own) * 100, abs=0.02)
+    assert [t.status for t in await trades()] == ["closed", "closed"]
