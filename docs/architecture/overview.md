@@ -1,13 +1,11 @@
 # Architecture overview
 
-Status: current as of `origin/main` 90acfae (PR #41), 2026-12-03.
+Status: current as of `origin/main` 91b8cbd (PR #45), 2026-12-03.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
-Two decisions the user has approved are **not on main yet**. Where they change what is
-written here, the text is marked **[pending #42]** or **[pending #43]**:
-
-- #42: single-trader lock and safe preview;
-- #43: XSP broker stops.
+#42 (single-trader lock and safe preview) and #43 (XSP broker stops) merged on
+2026-12-03. Like any merge, they reach the live service only after SYSTEM MAINTAINENCE
+restarts it.
 
 ## 1. What the system is
 
@@ -126,7 +124,7 @@ strategy executor
         OFF: no order is sent; simulated or refused
    -> paper lock: alpaca_client.trading_base()
         refuses any host other than paper-api.alpaca.markets, and refuses when keys are missing
-   -> [pending #42] trader-lock check: refuse in observer mode
+   -> trader-lock check (#42): refuse in observer mode
    -> order_store.record_intent: a durable row, written before the request
    -> POST /v2/orders with client_order_id = "tsys-<ref>"
    -> mark_perm_id(ref, alpaca_id)
@@ -174,10 +172,12 @@ open legs.
   the 4-leg net-credit combo at the money with 10-point wings.
 - **Intraday:** each short leg has its own 1.5× stop on the ask, with the stub-quote
   guard (#17). Wings are never stopped. There is no profit target.
-- **XSP stops on main:** the app's guarded stop closes with a limit, capped near the mid
-  and stepped on the XSP tick, never a market order (`stop_close_market=False`).
-  **[pending #43]** adds an Alpaca stop-limit for each short, with the same capped-limit
-  take-over. See ADR-0006.
+- **XSP stops (#43):** each short gets an Alpaca stop-limit `buy_to_close` as soon as
+  the entry fills (`XSP_FLY_BROKER_STOPS`, on by default). The trigger is the stop
+  minus $0.10, and the limit never exceeds the app's capped close; both are on the XSP
+  tick. A skipped, rejected or gapped stop is taken over by the app's guarded stop,
+  which closes with a limit capped near the mid and stepped on the XSP tick, never a
+  market order: `stop_close_market` is always False for XSP. See ADR-0006.
 - **XSP close:** the runner settles the surviving legs at intrinsic value against the
   XSP settlement value, read 60 s after the close and retried for 60 min. An unsettled
   day is booked on the next start. There is no assignment and no share delivery.
@@ -185,7 +185,7 @@ open legs.
 - **SPY (archived):** it never opens a fly. On boot an active SPY becomes `exiting`. It
   only finishes its unfinished sessions, from broker expiry evidence and the
   delivered-share sale, then stops. The broker stop-limit machinery from #30 lives here
-  and is shared with XSP once #43 merges.
+  and is shared with XSP since #43.
 
 ### 4.2 QQQ credit spread (`qqq_credit_spread/`)
 
@@ -257,7 +257,7 @@ evidence**, never from intrinsic value:
    otherwise.
 4. The background tasks listed in §2.
 
-**[pending #42] Single-trader lock** (ADR-0005). Before any of the steps above, the
+**Single-trader lock** (#42, ADR-0005). Before any of the steps above, the
 backend takes an exclusive `flock` on `<sqlite db>.trader.lock`.
 
 - If another live process holds it, this backend starts as an **observer**:
@@ -268,8 +268,8 @@ backend takes an exclusive `flock` on `<sqlite db>.trader.lock`.
 - The lock is skipped for non-sqlite databases and fails open on an OS error.
 - Tests opt out with `TRADER_LOCK=off`.
 
-Until #42 merges, nothing stops a second backend on the same `.env` and `trading.db`
-from trading. On 2026-12-03 a preview did exactly that.
+It was added after a preview on the same `.env` and `trading.db` traded next to the
+live service on 2026-12-03. An observer never promotes itself to trader.
 
 ## 8. Security model
 
@@ -313,8 +313,8 @@ Operational rules, which are team rules rather than code:
 
 - Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
 - Never restart during 09:30–16:00 ET, and never in 09:45–09:50 ET.
-- After a restart, check `/health`: `live_orders_enabled`, and **[pending #42]**
-  `"trader": true`.
+- After a restart, check `/health`: `live_orders_enabled`, and `"trader": true`.
+  `false` means the live server came up as a read-only observer and places no orders.
 - The installed plist (branch, host) can differ from the repo defaults. SYSTEM
   MAINTAINENCE checks the installed state; this document describes the scripts.
 
@@ -335,11 +335,10 @@ Operational rules, which are team rules rather than code:
   A worktree created some other way (for example by the app) is moved onto
   `origin/main` before any work starts.
 - **Never start a backend preview from the main checkout.** Never point a dev or
-  preview backend at the real `backend/.env` or `trading.db`. On main, the
-  `.claude/launch.json` "backend" preview still uses the main checkout's `.env` and
-  DB. **[pending #42]** moves it to a scratch DB with routing off and blank keys.
-  Until then, run a backend only from your own worktree, with a private `.env` copy, a
-  scratch DB and routing off.
+  preview backend at the real `backend/.env` or `trading.db`. Since #42 the
+  `.claude/launch.json` "backend" preview uses a scratch DB (`backend/_preview.db`),
+  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. Still run a backend only from your
+  own worktree, with a private `.env` copy, a scratch DB and routing off.
 - Changes reach main only by PR (ADR-0007).
 
 ## 11. Data stores
