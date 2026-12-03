@@ -125,7 +125,8 @@ class Settings(BaseSettings):
 
     # --- 0DTE iron flies: XSP (xsp_iron_fly, the live fly) and SPY (spy_iron_fly). Both
     # read these XSP_FLY_* settings, except that IronFlyParams.for_xsp always holds XSP to
-    # cash settlement with the 1.5x ask stop, no broker stops and no market stop close. ---
+    # cash settlement with the 1.5x ask stop and never closes a stop with a market order
+    # (XSP_FLY_STOP_CLOSE_MARKET applies to SPY only). XSP_FLY_BROKER_STOPS applies to both. ---
     # "alpaca_paper" (the only trading mode): REAL orders and fills on the Alpaca paper
     # account through the app's tagged order path; activation needs ENABLE_LIVE_ORDERS on.
     # "live" is refused. There is no simulated mode.
@@ -151,7 +152,8 @@ class Settings(BaseSettings):
     # the stop level + max($0.30, 10%); the app's own stop is the backstop.
     xsp_fly_broker_stops: bool = True
     xsp_fly_broker_stop_offset: float = 0.10
-    # A confirmed (skipped) stop closes with a market order on a sane quote.
+    # SPY only: a confirmed (skipped) stop closes with a market order on a sane quote.
+    # XSP ignores it and always closes with the capped, stepped limit.
     xsp_fly_stop_close_market: bool = True
 
     # --- 9/15 EMA Scalping strategy (strategy_1) ---

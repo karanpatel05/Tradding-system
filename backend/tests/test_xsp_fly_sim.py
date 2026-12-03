@@ -357,7 +357,7 @@ def test_xsp_broker_stop_prices_use_xsp_ticks():
     clock = SimClock(at(D, 10, 0))
     runner = make(clock, XspFeed(clock, flat()), replace(P, broker_stops=True))
     trigger, limit = runner._broker_stop_prices({"stop_level": 4.12})
-    assert (trigger, limit) == (4.00, 4.55)          # 4.02 down / 4.532 up to $0.05
+    assert (trigger, limit) == (4.00, 4.50)          # 4.02 down / 4.532 down to $0.05 (<= cap)
     trigger, limit = runner._broker_stop_prices({"stop_level": 2.40})
     assert (trigger, limit) == (2.30, 2.70)          # under $3: pennies
 

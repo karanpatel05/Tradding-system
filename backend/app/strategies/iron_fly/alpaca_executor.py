@@ -161,6 +161,16 @@ class AlpacaPort:
         from app.broker.ledger import app_orders
         return [o for o in await app_orders("all") if status_of(o) not in TERMINAL]
 
+    async def orders_on(self, symbol: str, *, open_only: bool) -> list[dict]:
+        """App-owned single-leg orders on one OCC symbol: open only (Alpaca status=open,
+        a short list, polled), or all of them with their fills (full app history; read
+        only when a position check finds an unbooked fill). Filtered here by symbol, not
+        with Alpaca's ``symbols`` parameter. Raises on a read error."""
+        from app.broker.ledger import app_orders
+        rows = await app_orders("open" if open_only else "all")
+        rows = [o for o in rows if ac.occ_unpadded(o.get("symbol") or "") == symbol]
+        return [o for o in rows if status_of(o) not in TERMINAL] if open_only else rows
+
 
 def occ(leg: dict) -> str:
     return ac.occ_unpadded(leg.get("occ") or leg["symbol"])
@@ -197,30 +207,40 @@ class AlpacaFlyExecutor:
                       qty: int) -> tuple[str | None, str, bool]:
         """(order_id, why_not, unknown). ``unknown`` = the order may exist at Alpaca but
         couldn't be identified: the caller must fail closed (never resend)."""
+        oid, why, unknown, _ref = await self._submit_ref(body, intent, qty)
+        return oid, why, unknown
+
+    async def _submit_ref(self, body: dict, intent: str, qty: int, *,
+                          lookup_wait: float | None = None
+                          ) -> tuple[str | None, str, bool, str]:
+        """``_submit`` plus the order's client ref, so an unknown order can be looked up
+        again later. ``lookup_wait`` overrides how long an unknown POST is looked up
+        here (0 = one immediate lookup)."""
         out = await self.port.submit(body, intent, qty)
+        ref = str(out.get("ref") or "")
         if out.get("transmitted") and out.get("order_id"):
-            return str(out["order_id"]), "", False
+            return str(out["order_id"]), "", False, ref
         if out.get("unknown_state") or out.get("transmitted"):   # landed, id unknown
-            ref = out.get("ref")
             if not ref:
-                return None, f"order state unknown, no ref: {out.get('detail')}", True
+                return None, f"order state unknown, no ref: {out.get('detail')}", True, ""
             # The POST may have landed: look it up by its tagged id for a few seconds.
             # A 404 may just be lag; a failed lookup proves nothing. Either way, if it
             # stays unresolved the state is unknown, never "rejected".
-            deadline = self.clock.now().timestamp() + self.lookup_wait
+            wait = self.lookup_wait if lookup_wait is None else lookup_wait
+            deadline = self.clock.now().timestamp() + wait
             last = "lookup not attempted"
             while True:
                 kind, o = await self.port.find_by_ref(ref)
                 if kind == "found" and o:
-                    return str(o["id"]), "", False
+                    return str(o["id"]), "", False, ref
                 last = "not found" if kind == "missing" else "lookup failed"
                 if self.clock.now().timestamp() >= deadline:
                     break
                 await self.clock.sleep(self.step)
             why = "transmitted without an order id" if out.get("transmitted") else \
                 "order state unknown after POST"
-            return None, f"{why} ({last}; ref {ref})", True
-        return None, str(out.get("detail") or "not transmitted"), False
+            return None, f"{why} ({last}; ref {ref})", True, ref
+        return None, str(out.get("detail") or "not transmitted"), False, ref
 
     async def _settle_order(self, order_id: str) -> dict | None:
         """Poll until terminal or the window ends, then cancel and re-read the final
@@ -362,20 +382,69 @@ class AlpacaFlyExecutor:
         """A resting buy_to_close STOP-LIMIT DAY order for a short leg: triggers at
         ``stop_price``, then buys at ``limit_price`` or better (never chases a stub offer
         past it). Not added to ``_working``: ``cancel_all`` after each close must never
-        cancel it."""
+        cancel it. A price off the contract's option tick (XSP: $0.05 from $3.00) is
+        never sent, since Alpaca would refuse it: the result is "rejected", so the runner
+        alerts and its own stop keeps watching the leg."""
+        root = occ(leg)[:-15]
+        for name, px in (("stop", stop_price), ("limit", limit_price)):
+            tick = option_tick(px, root)
+            if px <= 0 or abs(round(px / tick) * tick - px) > 1e-6:
+                return OrderResult("rejected", detail=f"stop not placed: {name} price "
+                                                      f"{px} is off the {root} tick {tick:.2f}")
         body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop_limit",
                 "stop_price": f"{stop_price:.2f}", "limit_price": f"{limit_price:.2f}",
                 "time_in_force": "day", "position_intent": "buy_to_close"}
-        oid, why, unknown = await self._submit(body, "leg_buy_to_close_stop", qty)
+        # One immediate lookup only: the runner keeps looking an unknown stop up by its
+        # ref (and its own stop keeps watching the leg) instead of blocking here.
+        oid, why, unknown, ref = await self._submit_ref(body, "leg_buy_to_close_stop", qty,
+                                                        lookup_wait=0.0)
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
-                               detail=f"stop not placed: {why}")
+                               detail=f"stop not placed: {why}", ref=ref if unknown else "")
         return OrderResult("placed", detail=f"alpaca stop-limit {oid} buy_to_close x{qty} "
                                             f"@ stop {stop_price:.2f} limit {limit_price:.2f}",
                            order_id=oid)
 
     async def read_order(self, order_id: str) -> dict | None:
         return await self.port.get_order(order_id)
+
+    async def find_order(self, ref: str) -> tuple[str, dict | None]:
+        """Look an order up by its client ref: ("found", order) | ("missing", None) |
+        ("error", None) (a failed lookup proves nothing)."""
+        return await self.port.find_by_ref(ref)
+
+    async def orders_on(self, leg: dict, *, open_only: bool) -> list[dict]:
+        """The app's orders on this leg's symbol (open only, or all with their fills).
+        Raises on a read error."""
+        sym = occ(leg)
+        rows = await self.port.orders_on(sym, open_only=open_only)
+        return [o for o in rows if ac.occ_unpadded(o.get("symbol") or "") == sym and o.get("id")]
+
+    async def position_of(self, leg: dict) -> int:
+        """Alpaca's app-owned net quantity in this leg's contract (raises on a read error)."""
+        held = await self.port.positions(include_expired=True)
+        return int(held.get(occ(leg), 0))
+
+    async def sweep_leg(self, leg: dict, keep: set | frozenset = frozenset()
+                        ) -> tuple[list[dict], str | None, list[str]]:
+        """Cancel (confirmed) every app order resting on this leg's symbol except
+        ``keep``. Returns (final order states, list_error, stuck ids): the finals carry
+        any fill that landed before the cancel, so the caller can book it. A list_error
+        means nothing was checked (retry); stuck ids are cancels never confirmed."""
+        try:
+            resting = await self.orders_on(leg, open_only=True)
+        except Exception as exc:  # noqa: BLE001
+            return [], f"could not list open Alpaca orders: {type(exc).__name__}: {exc}", []
+        finals, stuck = [], []
+        for o in resting:
+            oid = str(o["id"])
+            if oid in keep:
+                continue
+            final = await self._cancel_confirmed(oid)
+            if final is None or status_of(final) not in TERMINAL:
+                stuck.append(oid)
+            finals.append(final or o)
+        return finals, None, stuck
 
     async def cancel_order_confirmed(self, order_id: str) -> dict | None:
         """Cancel and re-read until terminal (a fill can land during the cancel)."""
