@@ -104,3 +104,19 @@ async def test_leg_quantities_use_the_app_ledger_signs(monkeypatch):
         return {S: -1, L: 1, "SPY": 10}
     monkeypatch.setattr(ledger, "app_net_positions", net)
     assert await B.AlpacaSpreadBroker("k").leg_quantities(S, L) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_account_leg_quantities_read_the_whole_account(monkeypatch):
+    """The account view sees untagged fills too (unlike the tagged-order ledger)."""
+    from app.broker import ledger
+
+    async def positions():
+        return {S: {"qty": -51}, L: {"qty": 51}, "SPY": {"qty": 3}}
+    monkeypatch.setattr(ledger, "account_positions", positions)
+    assert await B.AlpacaSpreadBroker("k").account_leg_quantities(S, L) == (51, 51)
+
+    async def flat():
+        return {}
+    monkeypatch.setattr(ledger, "account_positions", flat)
+    assert await B.AlpacaSpreadBroker("k").account_leg_quantities(S, L) == (0, 0)
