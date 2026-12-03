@@ -79,7 +79,9 @@ class QqqSpreadRunner:
         self._watch_fails = 0
         self._watch_alerted = False
         self._pin_alerted: set[tuple[str, str]] = set()   # (day, checkpoint) alerted
-        # Rejected close attempts this session (in memory): backoff and cap.
+        # Rejected close attempts for ONE session day (in memory): backoff and cap.
+        # Reset when a new session day starts (the runner lives across days).
+        self._close_day: date | None = None
         self._close_rejects = 0
         self._close_retry_at: datetime | None = None
         self._close_cap_alerted = False
@@ -152,6 +154,8 @@ class QqqSpreadRunner:
     async def step(self) -> None:
         now = self.clock.now()
         plan = self.plan(now.date())
+        if plan is not None and plan.day != self._close_day:
+            self._new_close_day(plan.day)
         if plan is None or now >= plan.close + timedelta(minutes=5):
             await self._after_close(plan)
             await self._sleep_until(self._next_morning(now))
@@ -180,6 +184,24 @@ class QqqSpreadRunner:
             await self.do_final_close(plan, sess)    # retried after an error until it ran
             return
         await self._watch_after_deadline(plan, sess)
+
+    def _new_close_day(self, day: date) -> None:
+        """A new session day: yesterday's rejected-close backoff and cap don't carry."""
+        self._close_day = day
+        self._close_rejects, self._close_retry_at, self._close_cap_alerted = 0, None, False
+
+    async def _account_legs(self, s: str, l: str) -> tuple[int, int] | None:
+        """The account's (short, long) in these legs, or None when it can't be read.
+        A failed read must never block a close: the caller falls back to the ledger,
+        and Alpaca's explicit *_to_close intents already refuse anything that would
+        open a position."""
+        try:
+            return await self.broker.account_leg_quantities(s, l)
+        except Exception as exc:  # noqa: BLE001 - fall back to the ledger, never block
+            await self._log(f"QQQ account positions unreadable ({type(exc).__name__}: "
+                            f"{exc}); using the app's own orders for the close",
+                            level="warning")
+            return None
 
     def _next_morning(self, now: datetime) -> datetime:
         return datetime.combine(now.date() + timedelta(days=1), time(9, 0), tzinfo=L.ET)
@@ -452,7 +474,8 @@ class QqqSpreadRunner:
         for o in await self.broker.working_orders({s, l}):     # never two closes at once
             await self.broker.cancel_confirmed(o["id"])
         lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
-        asq, alq = await self.broker.account_leg_quantities(s, l)   # what the account holds
+        acct = await self._account_legs(s, l)                   # what the account holds
+        asq, alq = acct if acct is not None else (lsq, llq)
         # Never close more than the account holds: an untagged order placed outside
         # the app may have closed some or all of it (the ledger cannot see that).
         sq, lq = min(lsq, asq), min(llq, alq)
@@ -507,8 +530,8 @@ class QqqSpreadRunner:
         spread turned out to be closed outside the app."""
         detail = str(work.get("detail") or "")
         if "intent mismatch" in detail and "_to_open" in detail:
-            asq, alq = await self.broker.account_leg_quantities(s, l)
-            if asq == 0 and alq == 0:
+            acct = await self._account_legs(s, l)
+            if acct == (0, 0):
                 lsq, llq = await self.broker.leg_quantities(s, l)
                 await self._closed_outside(sess, lsq, llq)
                 return True
@@ -527,8 +550,10 @@ class QqqSpreadRunner:
         """The account is flat in both legs while the app's own orders still show the
         spread open: it was closed by an order placed outside the app (untagged, so
         the ledger cannot see it). Stop - never resubmit - and alert once. The exit
-        price is unknown here, so the leg records are left for booking by hand; the
-        "error" status with this reason keeps it out of the expiry reconciler."""
+        price is unknown here, so the leg records are left for booking by hand.
+        Expiry: ``store.expiry_candidates`` returns every "error" row, but
+        ``expiry.eligible`` only books an "error" row whose reason is the
+        after-close or stale-leg reason, so this one is skipped (tested)."""
         if sess["status"] == "error" and str(sess.get("reason", "")).startswith(CLOSED_OUTSIDE):
             return
         sess["status"] = "error"

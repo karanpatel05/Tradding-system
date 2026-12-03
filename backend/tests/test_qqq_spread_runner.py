@@ -617,9 +617,9 @@ async def test_external_close_is_detected_and_nothing_is_resubmitted():
     assert sess["status"] == "error" and sess["reason"].startswith("closed outside the app")
     assert len(alerts_with(r, "closed outside the app")) == 1
     assert alerts_with(r, "REJECTED") == [] and alerts_with(r, "NOT flat") == []
-    # Not an expiry candidate: the reconciler won't fight it.
-    from app.strategies.qqq_credit_spread.expiry import AFTER_CLOSE_REASON, STALE_REASON_PREFIX
-    assert sess["reason"] != AFTER_CLOSE_REASON and not sess["reason"].startswith(STALE_REASON_PREFIX)
+    # Not booked by the expiry reconciler: eligible() skips this "error" reason.
+    from app.strategies.qqq_credit_spread import expiry
+    assert expiry.eligible(sess, PLAN.close + timedelta(hours=20)) is False
 
 
 @pytest.mark.asyncio
@@ -665,3 +665,33 @@ async def test_close_never_exceeds_what_the_account_holds():
     assert len(alerts_with(r, "closing only what the account holds")) == 1
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
     assert len(alerts_with(r, "closing only what the account holds")) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_reject_backoff_and_cap_reset_on_the_next_session_day():
+    """The runner lives across days: yesterday's 4 rejects must not block today."""
+    from app.strategies.qqq_credit_spread.runner import CLOSE_MAX_REJECTS
+    clock, feed, broker, r = await open_spread_before_the_close()
+    broker.reject_closes = "insufficient options buying power"
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    assert r._close_rejects == CLOSE_MAX_REJECTS and r._close_cap_alerted
+    # Same runner instance, next trading day (Tue 2026-11-24) before its entry.
+    nxt = L.session_plan(date(2026, 11, 24))
+    clock.t = nxt.open
+    await r.step()                          # sleeps until 10:30, after the reset
+    assert r._close_day == nxt.day
+    assert r._close_rejects == 0 and r._close_retry_at is None and not r._close_cap_alerted
+
+
+@pytest.mark.asyncio
+async def test_unreadable_account_falls_back_to_the_ledger_and_still_closes():
+    clock, feed, broker, r = await open_spread_before_the_close()
+
+    async def account_down(s, l):
+        import httpx
+        raise httpx.ConnectTimeout("positions read timed out")
+    broker.account_leg_quantities = account_down
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
+    assert [o["qty"] for o in closing_submits(broker)][:1] == [1]   # sent on the ledger
+    assert any("account positions unreadable" in m for m in r.journal)
