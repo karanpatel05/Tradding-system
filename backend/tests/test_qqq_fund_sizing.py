@@ -213,3 +213,38 @@ async def test_qqq_fund_never_available_retries_to_deadline_one_alert():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and "fund snapshot unavailable" in sess["reason"]
     assert broker.submits == [] and len(r.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_qqq_slow_fund_read_past_deadline_sends_no_order():
+    calls = []
+
+    async def fund_fn(d):
+        calls.append(1)
+        if len(calls) < 3:
+            return None
+        clock.t = PLAN.entry + timedelta(minutes=r.p.grace_minutes, seconds=3)   # slow read
+        return fs(2, 2000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped"
+    assert sess["reason"] == "entry window closed while waiting for the fund snapshot"
+    assert broker.submits == [] and r.alerts == []
+
+
+@pytest.mark.asyncio
+async def test_qqq_entry_block_during_retries_skips_after_success():
+    calls = []
+
+    async def fund_fn(d):
+        calls.append(1)
+        if len(calls) < 3:
+            return None
+        r.entry_guard_fn = lambda: "guard now blocking"
+        return fs(2, 2000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and sess["reason"] == "guard now blocking"
+    assert broker.submits == []

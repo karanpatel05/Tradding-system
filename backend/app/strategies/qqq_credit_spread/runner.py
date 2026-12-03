@@ -203,9 +203,20 @@ class QqqSpreadRunner:
             # Live: the snapshot position, no max_contracts cap.
             deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
             f = await self.fund_fn(plan.day)
+            retried = False
             while f is None and self.clock.now() + timedelta(seconds=FUND_RETRY_STEP) < deadline:
                 await self.clock.sleep(FUND_RETRY_STEP)     # retry within the entry grace window
                 f = await self.fund_fn(plan.day)
+                retried = True
+            if f is not None:
+                # The read itself can be slow: never send an order at the edge of the window.
+                if self.clock.now() >= deadline - timedelta(seconds=self.p.reprice_seconds):
+                    await self._finish(sess, "skipped",
+                                       "entry window closed while waiting for the fund snapshot")
+                    return
+                if retried and (why := self.entry_block()) is not None:
+                    await self._finish(sess, "skipped", why)
+                    return
             if f is None:
                 alert = not data.get("fund_alerted")    # one alert per day
                 data["fund_alerted"] = True
