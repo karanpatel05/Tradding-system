@@ -89,6 +89,7 @@ class FakeBroker:
         self.account = None            # (short, long) the ACCOUNT holds; None = ledger
         self.reject_closes = None      # detail string: Alpaca rejects every close
         self.close_flips_account_flat = False   # an external close lands at submit
+        self.broker_fills = {}         # Alpaca's own expiration-close fills (or an error)
 
     def routing_block(self):
         return self.routing
@@ -156,6 +157,22 @@ class FakeBroker:
             self.fail_leg_q -= 1
             raise RuntimeError("Alpaca ledger read timed out")
         return max(0, -self.net.get(s, 0)), max(0, self.net.get(l, 0))
+
+    async def broker_expiration_fills(self, symbols):
+        if isinstance(self.broker_fills, Exception):
+            raise self.broker_fills
+        return {k: dict(v) for k, v in self.broker_fills.items() if k in symbols}
+
+    def liquidate(self, qty=1, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06Z",
+                  remaining=0):
+        """Alpaca's expiration risk close: the ledger (and account) drop by ``qty``
+        (to ``remaining``), and the broker-origin fills appear with their prices."""
+        self.net = {SHORT: -remaining, LONG: remaining}
+        self.account = None
+        self.broker_fills = {SHORT: {"qty": qty, "price": short_px, "filled_at": at,
+                                     "order_ids": ["liq-1"]},
+                             LONG: {"qty": -qty, "price": long_px, "filled_at": at,
+                                    "order_ids": ["liq-1"]}}
 
     async def account_leg_quantities(self, s, l):
         if self.account is not None:
@@ -807,3 +824,193 @@ async def test_the_cap_and_backoff_gate_every_submit_inside_close():
     assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
                           cancel_at_deadline=False) == "backoff"
     assert closing_submits(broker) == []
+
+
+
+# --- Alpaca's own expiration risk close (origin broker / options_expiration) ---------
+LIQ = "closed by Alpaca expiration liquidation"
+
+
+@pytest.mark.asyncio
+async def test_liquidation_before_the_close_is_booked_at_alpacas_fill_prices():
+    clock, feed, broker, r = await open_spread_before_the_close()
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
+    broker.liquidate()                                   # Alpaca closes at 15:45:06
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["reason"].startswith(LIQ + " at 15:45 ET @ 0.08")
+    assert sess["data"]["exit_debit"] == 0.08
+    # Sold for 0.25 (0.46 / 0.21), bought back 0.14 / sold 0.06: (0.25 - 0.08) x 100.
+    assert sess["realized_pnl"] == pytest.approx(17.0, abs=0.01)
+    tr = await trades()
+    assert [(t.status, t.exit_price) for t in tr] == [("closed", 0.14), ("closed", 0.06)]
+    assert closing_submits(broker) == []
+    assert len(alerts_with(r, LIQ)) == 1
+    assert alerts_with(r, "closed outside") == [] and alerts_with(r, "NOT flat") == []
+
+
+@pytest.mark.asyncio
+async def test_liquidation_while_watching_is_booked_not_at_the_last_limit():
+    clock, feed, broker, r = await open_spread_into_the_watcher()      # close at $1.00 cap
+    broker.liquidate(short_px=1.20, long_px=0.15, at="2026-11-23T20:57:00Z")
+    for o in broker.orders.values():                     # Alpaca cancels our resting close
+        if o["status"] == "new":
+            o["status"] = "canceled"
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["reason"].startswith(LIQ + " at 15:57 ET @ 1.05")
+    tr = await trades()
+    assert [t.exit_price for t in tr] == [1.20, 0.15]    # Alpaca's prices, not 1.00
+    assert len(alerts_with(r, LIQ)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_liquidation_fill_without_a_price_is_alerted_and_never_closed_unpriced():
+    clock, feed, broker, r = await open_spread_before_the_close()
+    broker.liquidate()
+    broker.broker_fills = ValueError("broker close liq-1 QQQ...P00650000 has no fill price")
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and sess["reason"].startswith(LIQ + ", but a fill has no price")
+    assert [t.status for t in await trades()] == ["open", "open"]     # left for hand booking
+    assert len(alerts_with(r, "has no price")) == 1 and closing_submits(broker) == []
+
+
+@pytest.mark.asyncio
+async def test_flat_ledger_without_a_broker_fill_keeps_the_old_flat_path():
+    clock, feed, broker, r = await open_spread_before_the_close()
+    broker.net = {SHORT: 0, LONG: 0}                     # e.g. the kill switch flattened it
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["reason"] == "already flat at Alpaca"
+    assert alerts_with(r, LIQ) == []
+
+
+@pytest.mark.asyncio
+async def test_a_whole_account_liquidation_is_capped_at_the_apps_own_position():
+    clock, feed, broker, r = await open_spread_before_the_close()      # the app holds 1
+    broker.liquidate(qty=51)                             # Alpaca closed 51 on the account
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["broker_liquidation"]["qty"] == 1
+    assert sess["realized_pnl"] == pytest.approx(17.0, abs=0.01)
+
+
+
+@pytest.mark.asyncio
+async def test_a_capped_or_backed_off_close_never_cancels_a_resting_order():
+    """CODE REVIEWER nit on #50: the gate runs before the cancel loop."""
+    from app.strategies.qqq_credit_spread.runner import CLOSE_MAX_REJECTS
+    clock, feed, broker, r = await open_spread_before_the_close()
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1))
+    sess = await store.get_session(KEY, DAY)
+    await broker.submit_spread(SHORT, LONG, 1, 0.99, False)   # a resting close
+    resting = [o for o in broker.orders.values() if o["status"] == "new"]
+    r._close_day, r._close_rejects = PLAN.day, CLOSE_MAX_REJECTS
+    assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
+                          cancel_at_deadline=False) == "capped"
+    r._close_rejects, r._close_retry_at = 1, clock.now() + timedelta(seconds=30)
+    assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
+                          cancel_at_deadline=False) == "backoff"
+    assert all(o["status"] == "new" for o in resting) and broker.cancels == []
+
+
+
+@pytest.mark.asyncio
+async def test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exactly():
+    """Today: 51 x 669/668P sold at 0.40 (2.19 / 1.79), Alpaca closed all 51 at 15:45:06
+    buying the short at 0.14 and selling the long at 0.06 (0.08 debit)."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {SHORT: {"bid": 2.18, "ask": 2.20, "mid": 2.19},
+                   LONG: {"bid": 1.78, "ask": 1.80, "mid": 1.79}}
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, max_contracts=51)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and sess["data"]["open_qty"] == 51
+    assert sess["data"]["filled_credit"] == 0.40
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
+    broker.liquidate(qty=51, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06.781Z")
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed"
+    assert sess["reason"] == ("closed by Alpaca expiration liquidation at 15:45 ET @ 0.08 "
+                              "debit; P&L $+1,632.00")
+    assert sess["realized_pnl"] == 1632.00                  # 51 x (0.40 - 0.08) x 100
+    tr = await trades()
+    assert [(t.side, t.quantity, t.entry_price, t.exit_price, t.pnl, t.status) for t in tr] == [
+        ("sell", 51.0, 2.19, 0.14, 10455.0, "closed"),     # 51 x (2.19 - 0.14) x 100
+        ("buy", 51.0, 1.79, 0.06, -8823.0, "closed")]       # 51 x (0.06 - 1.79) x 100
+    assert closing_submits(broker) == [] and len(alerts_with(r, LIQ)) == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_liquidation_books_its_part_and_closes_the_rest_at_1550():
+    """Alpaca closes 1 of 2 at 15:45 (its fill stays in the order history). At 15:50 the
+    runner books that 1 at Alpaca's prices and closes only the other 1 itself; the
+    broker fill is never booked twice."""
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
+    broker.liquidate(qty=1, remaining=1)                     # Alpaca closes 1 of the 2
+    feed.quotes = {SHORT: {"bid": .05, "ask": .07, "mid": .06},
+                   LONG: {"bid": .01, "ask": .03, "mid": .02}}
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["open_qty"] == 0
+    assert sess["data"]["broker_liquidation"]["qty"] == 1     # booked once, not twice
+    assert [o["qty"] for o in closing_submits(broker)] == [1] # the app closed only 1
+    assert len(alerts_with(r, "1 still open")) == 1
+    # 1 lot: (0.25 - 0.08) x 100 = 17; the other: (0.25 - its own close debit) x 100.
+    own = sess["data"]["exit_debit"]
+    assert sess["realized_pnl"] == pytest.approx(17.0 + (0.25 - own) * 100, abs=0.02)
+    assert [t.status for t in await trades()] == ["closed", "closed"]
+
+
+
+# --- CODE REVIEWER probe on #51 (pr51-probe.md, verbatim) ----------------------------
+@pytest.mark.asyncio
+async def test_partial_liquidation_then_app_close_books_each_part_at_its_own_price():
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
+    broker.net = {SHORT: -1, LONG: 1}                    # Alpaca liquidates 1 of 2
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]},
+        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]}}
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert [(o["qty"]) for o in closing_submits(broker)] == [1]          # holds today
+    assert sess["data"].get("broker_liquidation", {}).get("qty") == 1    # FAILS today: None
+    assert sess["realized_pnl"] == pytest.approx(17.0 + 0.0, abs=0.01)   # FAILS today: 0.0
+    assert len(alerts_with(r, "expiration liquidation")) == 1            # FAILS today: 0
+
+
+@pytest.mark.asyncio
+async def test_watcher_partial_liquidation_and_late_own_fill_book_each_once_same_pass():
+    """Suspected double booking (CODE REVIEWER): while watching, Alpaca liquidates 1 of
+    2 and the app's resting close for the other 1 fills. One pass books Alpaca's 1 at
+    its prices and settles the app's 1 at its own fill; nothing is booked twice."""
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=2)
+    feed.quotes = dict(ITM_QUOTES)                       # the 15:50 close (qty 2) rests
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=1))
+    resting = [o for o in broker.orders.values() if o["status"] == "new" and not o["opening"]]
+    assert len(resting) == 1 and resting[0]["qty"] == 2
+    # Alpaca liquidates 1 (cancelling and the app re-sending isn't modelled): the resting
+    # order is treated as having filled the OTHER 1 at its 1.00 limit.
+    o = resting[0]
+    o.update(status="filled", qty=1, filled_qty="1", filled_avg_price="1.0",
+             legs=[{"symbol": SHORT, "filled_avg_price": "1.60"},
+                   {"symbol": LONG, "filled_avg_price": "0.60"}])
+    broker.net = {SHORT: 0, LONG: 0}
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 1.20, "filled_at": "2026-11-23T20:56:00Z", "order_ids": ["liq-2"]},
+        LONG: {"qty": -1, "price": 0.15, "filled_at": "2026-11-23T20:56:00Z", "order_ids": ["liq-2"]}}
+    sess = await store.get_session(KEY, DAY)
+    await r._watch_once(PLAN, sess, clock.now())         # ONE pass
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["open_qty"] == 0
+    assert sess["data"]["broker_liquidation"]["qty"] == 1
+    # Alpaca's lot: (0.25 - 1.05) x 100 = -80; the app's lot: (0.25 - 1.00) x 100 = -75.
+    assert sess["realized_pnl"] == pytest.approx(-155.0, abs=0.01)
+    await r._watch_once(PLAN, sess, clock.now())         # a later pass changes nothing
+    assert (await store.get_session(KEY, DAY))["realized_pnl"] == pytest.approx(-155.0, abs=0.01)

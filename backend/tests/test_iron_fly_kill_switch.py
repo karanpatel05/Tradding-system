@@ -424,7 +424,7 @@ async def test_pending_cancel_counts_as_open_and_holds_the_symbol(monkeypatch):
     pend = {"id": "p1", "client_order_id": "tsys-p1", "status": "pending_cancel",
             "symbol": SC, "order_class": "simple", "legs": []}
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return [pend]
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     orders_open, ids = await ledger.app_open_orders()

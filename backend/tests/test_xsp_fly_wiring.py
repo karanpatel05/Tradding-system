@@ -200,7 +200,7 @@ def test_ledger_drops_expired_xsp_legs(monkeypatch):
         {"symbol": call, "side": "sell", "filled_qty": "1"},
         {"symbol": put, "side": "buy", "filled_qty": "1"}]}
 
-    async def orders(status="all"):
+    async def orders(status="all", **_):
         return [entry]
     monkeypatch.setattr(ledger, "app_orders", orders)
     before = datetime(2026, 11, 23, 20, 59, tzinfo=timezone.utc)       # 15:59 ET
