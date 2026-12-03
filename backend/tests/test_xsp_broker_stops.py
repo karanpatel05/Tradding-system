@@ -362,7 +362,7 @@ async def test_kill_switch_cancels_a_resting_xsp_broker_stop_before_any_close(br
             "order_class": "simple", "type": "stop_limit", "side": "buy", "legs": []}
     events = []
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return [stop]
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     inner_request, inner_submit = ac.request, orders.submit_option_order
@@ -391,7 +391,7 @@ async def test_kill_switch_holds_a_short_whose_xsp_stop_will_not_cancel(broker, 
     stop = {"id": "bs1", "client_order_id": "tsys-bs1", "status": "new", "symbol": SC,
             "order_class": "simple", "type": "stop_limit", "side": "buy", "legs": []}
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return [stop]
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     inner_request = ac.request

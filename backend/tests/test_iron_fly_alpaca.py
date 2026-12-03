@@ -368,7 +368,7 @@ async def test_app_net_positions_drops_expired_options(monkeypatch):
         {"symbol": "XSP261123C00610000", "side": "buy", "filled_qty": "1"}]},
         {"client_order_id": "tsys-b", "symbol": "SPY", "side": "buy", "filled_qty": "5"}]
 
-    async def fake_orders(status="all"):
+    async def fake_orders(status="all", **_):
         return orders
     monkeypatch.setattr(ledger, "app_orders", fake_orders)
     before = datetime.combine(D, time(15, 0), tzinfo=ET)
@@ -466,7 +466,7 @@ async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close
              "legs": [{"symbol": k, "side": side, "filled_qty": "1"}
                       for k, (side, _) in syms.items()]}
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return [order]
 
     async def account_positions():
@@ -748,7 +748,7 @@ async def test_engine_recovery_mid_entry_counts_session_fills_not_trade_records(
              "legs": [{"symbol": k, "side": "sell" if q < 0 else "buy", "filled_qty": "1"}
                       for k, q in held.items()]}
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return [order]
 
     async def account_positions():
@@ -851,7 +851,7 @@ async def test_real_port_open_orders_uses_the_terminal_filter(monkeypatch):
         ["new", "filled", "pending_cancel", "canceled", "stopped", "suspended", "",
          "rejected", "partially_filled"])]
 
-    async def app_orders(status="all"):
+    async def app_orders(status="all", **_):
         return rows
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     got = [o["status"] for o in await AlpacaPort(KEY).open_orders()]
