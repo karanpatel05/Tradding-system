@@ -1,0 +1,248 @@
+"""Fund allocation: split the live account equity between the listed strategies by
+percentage, and turn each share into a position size."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time as _time
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.db.base import session_scope
+from app.db.models import FundAllocation, FundSnapshot
+from app.services.strategy_positions import tracked
+from app.strategies.registry import list_strategies
+
+logger = logging.getLogger("trading.fund_allocation")
+
+SNAPSHOT_TIME = time(9, 30)
+RETRY_SECONDS = 60
+MAX_SLEEP_SECONDS = 3600
+
+# Capital one unit needs, per strategy (literal; not the per-unit env settings).
+UNIT_CAPITAL: dict[str, float] = {"spy_iron_fly": 5000.0, "qqq_credit_spread": 1000.0}
+UNIT_LABEL: dict[str, str] = {"spy_iron_fly": "fly", "qqq_credit_spread": "spread"}
+
+
+class AllocationError(ValueError):
+    pass
+
+
+def listed_keys() -> list[str]:
+    return [s.key for s in tracked(list_strategies()) if s.key in UNIT_CAPITAL]
+
+
+def position_for(fund: float, unit_capital: float) -> int:
+    return int(math.floor(round(fund, 2) / unit_capital + 1e-9))
+
+
+def compute(equity: float, percents: dict[str, float]) -> dict[str, dict]:
+    out = {}
+    for key, percent in percents.items():
+        fund = round(equity * percent / 100, 2)
+        out[key] = {"percent": percent, "fund": fund,
+                    "position": position_for(fund, UNIT_CAPITAL[key]),
+                    "unit": UNIT_LABEL[key], "per_unit": UNIT_CAPITAL[key]}
+    return out
+
+
+async def get_percents() -> tuple[dict[str, float], bool]:
+    keys = listed_keys()
+    async with session_scope() as db:
+        rows = {r.strategy_key: r.percent
+                for r in (await db.execute(select(FundAllocation))).scalars()}
+    if not any(k in rows for k in keys):
+        return {k: round(100.0 / len(keys), 2) for k in keys}, False
+    return {k: round(float(rows.get(k, 0.0)), 2) for k in keys}, True
+
+
+async def save_percents(percents: dict[str, float]) -> dict[str, float]:
+    keys = listed_keys()
+    missing = [k for k in keys if k not in percents]
+    if missing:
+        raise AllocationError(f"Missing percentage for: {', '.join(missing)}")
+    unknown = [k for k in percents if k not in keys]
+    if unknown:
+        raise AllocationError(f"Unknown strategy: {', '.join(map(str, unknown))}")
+    clean: dict[str, float] = {}
+    for key in keys:
+        value = percents[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise AllocationError(f"{key}: percentage must be a number")
+        if not 0 <= value <= 100:
+            raise AllocationError(f"{key}: percentage must be between 0 and 100")
+        clean[key] = round(float(value), 2)
+    total = round(sum(clean.values()), 2)
+    if round(abs(total - 100.0), 2) > 0.01:
+        raise AllocationError(f"Percentages must total 100.00 (currently {total:.2f})")
+    now = datetime.now(timezone.utc)
+    async with session_scope() as db:
+        for key, value in clean.items():
+            row = await db.get(FundAllocation, key)
+            if row is None:
+                db.add(FundAllocation(strategy_key=key, percent=value, updated_at=now))
+            else:
+                row.percent, row.updated_at = value, now
+    return clean
+
+
+@dataclass(frozen=True)
+class FundSizing:
+    snapshot_date: date
+    equity: float
+    percent: float
+    fund: float
+    position: int
+    unit: str
+    per_unit: float
+
+
+async def read_equity() -> float | None:
+    """Alpaca net liquidation, or None when it is missing, not a positive number, or the read fails."""
+    try:
+        from app.broker import account
+        value = (await account.balances()).get("net_liquidation")
+    except Exception:
+        logger.warning("fund allocation: equity read failed", exc_info=True)
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _row_dict(row: FundSnapshot) -> dict:
+    taken_at = row.taken_at
+    if taken_at is not None and taken_at.tzinfo is None:    # SQLite returns naive UTC
+        taken_at = taken_at.replace(tzinfo=timezone.utc)
+    return {"session_date": row.session_date, "equity": row.equity, "taken_at": taken_at,
+            "allocations": row.allocations, "source": row.source}
+
+
+async def _existing(day: date) -> FundSnapshot | None:
+    async with session_scope() as db:
+        return (await db.execute(
+            select(FundSnapshot).where(FundSnapshot.session_date == day))).scalar_one_or_none()
+
+
+async def today_snapshot(day: date) -> dict | None:
+    """The day's snapshot if one exists. Never creates one."""
+    row = await _existing(day)
+    return _row_dict(row) if row else None
+
+
+async def snapshot_for(day: date, *, source: str = "on_demand") -> dict | None:
+    """Get or create the day's snapshot. None when the market is closed that day or equity is unavailable."""
+    row = await _existing(day)
+    if row:
+        return _row_dict(row)
+    from app.services import market
+    if market.regular_session_close(day) is None:
+        return None
+    equity = await read_equity()
+    if equity is None:
+        return None
+    percents, _saved = await get_percents()
+    allocations = compute(equity, percents)
+    try:
+        async with session_scope() as db:
+            db.add(FundSnapshot(session_date=day, equity=equity, allocations=allocations,
+                                taken_at=datetime.now(timezone.utc), source=source))
+    except IntegrityError:
+        pass  # another caller won the race; read its row below
+    row = await _existing(day)
+    if row is None:
+        logger.warning("fund allocation: snapshot for %s missing after an insert conflict", day)
+        return None
+    return _row_dict(row)
+
+
+_monotonic = _time.monotonic      # test hook for the preview cache clock
+EQUITY_PREVIEW_TTL = 30.0
+_equity_cache: tuple[float, float | None] | None = None   # (monotonic stamp, equity)
+
+
+def reset_equity_cache() -> None:
+    global _equity_cache
+    _equity_cache = None
+
+
+async def _preview_equity() -> float | None:
+    """read_equity() cached for EQUITY_PREVIEW_TTL seconds (previews only; sizing never uses it)."""
+    global _equity_cache
+    now = _monotonic()
+    if _equity_cache is not None and now - _equity_cache[0] < EQUITY_PREVIEW_TTL:
+        return _equity_cache[1]
+    equity = await read_equity()
+    # Only a good read is cached, so a recovery shows at once.
+    if equity is not None:
+        _equity_cache = (_monotonic(), equity)
+    return equity
+
+
+async def preview_sizing(key: str, day: date) -> dict:
+    """Read-only sizing preview for the Strategies screen. Never creates a snapshot.
+    Today's snapshot wins once it exists (even if it lacks ``key``); otherwise a live
+    preview from Alpaca equity (30 s cache) and the current percentages."""
+    snap = await today_snapshot(day)
+    if snap:
+        entry, equity, basis = snap["allocations"].get(key), snap["equity"], "today"
+    else:
+        entry, equity, basis = None, await _preview_equity(), None
+        if equity is not None:
+            basis = "projected"
+            percents, _saved = await get_percents()
+            if key in percents:
+                entry = compute(equity, percents)[key]
+    return {"basis": basis if equity is not None else None,
+            "amount": entry["fund"] if entry else None,
+            "units": entry["position"] if entry else None,
+            "unit_label": UNIT_LABEL[key],
+            "percent": entry["percent"] if entry else None,
+            "equity": equity if entry else None,
+            "snapshot_date": day.isoformat() if snap else None}
+
+
+async def fund_sizing(key: str, day: date) -> FundSizing | None:
+    snap = await snapshot_for(day)
+    entry = snap["allocations"].get(key) if snap else None
+    if entry is None:
+        return None
+    return FundSizing(snapshot_date=day, equity=snap["equity"], percent=entry["percent"],
+                      fund=entry["fund"], position=entry["position"], unit=entry["unit"],
+                      per_unit=entry["per_unit"])
+
+
+async def run_snapshot_scheduler(now_fn=None, sleep=asyncio.sleep) -> None:
+    """Take each trading day's snapshot at 09:30 ET, retrying every 60 s until the close. Never raises."""
+    from app.services import market
+    et = market.ET
+    now_fn = now_fn or (lambda: datetime.now(et))
+    done: date | None = None
+    warned: date | None = None
+    while True:
+        wait = float(RETRY_SECONDS)
+        try:
+            now = now_fn()
+            day = now.date()
+            target = datetime.combine(day, SNAPSHOT_TIME, et)
+            close = market.regular_session_close(day)
+            if day == done or close is None or now >= close:
+                wait = (datetime.combine(day + timedelta(days=1), SNAPSHOT_TIME, et) - now).total_seconds()
+            elif now < target:
+                wait = (target - now).total_seconds()
+            elif await snapshot_for(day, source="scheduled"):
+                done = day
+                wait = 1.0
+            elif warned != day:
+                warned = day
+                logger.warning("fund snapshot for %s unavailable; retrying every %ss", day, RETRY_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("fund snapshot scheduler error")
+        await sleep(max(1.0, min(wait, MAX_SLEEP_SECONDS)))

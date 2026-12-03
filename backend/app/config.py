@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     # In-app run (orders to Alpaca PAPER only, Tastytrade for data). Mirrors the
     # external runner's defaults (live_strategy.py parse_args), minus its model exit:
     # the in-app strategy always holds to the 15:50 flat close.
-    qqq_spread_max_contracts: int = 1            # every trade's size (fixed; no allocation)
+    qqq_spread_max_contracts: int = 1            # fixed size for tests/replays only; live sizes come from the fund snapshot
     qqq_spread_min_credit: float = 0.02          # per share; below this, stand down
     qqq_spread_reprice_seconds: float = 15.0
     qqq_spread_grace_minutes: int = 10

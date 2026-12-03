@@ -820,3 +820,22 @@
   .pnl-day em.short { display: block; font-size: 12px; }
   .strat-table .col-month { display: none; }
 }
+
+/* ===================== allocation tab ===================== */
+.alloc-card { padding: 20px 24px; }
+.alloc-summary { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.alloc-label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.alloc-big { font-size: 22px; font-variant-numeric: tabular-nums; }
+.alloc-snap { font-size: 13px; color: var(--muted); }
+.alloc-table th.num, .alloc-table td.num { text-align: right; }
+.alloc-input { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 0 8px; height: 32px; }
+.alloc-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.alloc-input input { width: 64px; border: 0; outline: 0; background: none; color: var(--text); text-align: right; font: inherit; font-variant-numeric: tabular-nums; }
+.alloc-input span { color: var(--muted); font-size: 13px; }
+.alloc-foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 16px; }
+.alloc-total { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.alloc-card .banner { margin-top: 12px; }
+.alloc-table { min-width: 560px; }
+.alloc-table td:first-child { min-width: 150px; white-space: normal; }
+.alloc-table th, .alloc-table td { white-space: nowrap; }
+.alloc-table td:first-child { white-space: normal; }

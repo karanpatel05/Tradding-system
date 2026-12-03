@@ -24,6 +24,7 @@ from app.routers.strategies import router as strategies_router
 from app.routers.system import router as system_router
 from app.routers.ws import router as ws_router
 from app.routers.iron_fly import router as iron_fly_router
+from app.routers.allocation import router as allocation_router
 from app.routers.qqq_spread import router as qqq_spread_router
 from app.strategies.registry import seed_strategy_state
 
@@ -61,13 +62,17 @@ async def lifespan(app: FastAPI):
     # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
     from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
     qqq_expiry_task = asyncio.create_task(monitor_qqq_expiries(), name="qqq-expiry-reconciliation")
+    from app.services.fund_allocation import run_snapshot_scheduler
+    fund_task = asyncio.create_task(run_snapshot_scheduler(), name="fund-snapshot")
     try:
         yield
     finally:
         archive_task.cancel()
         expiry_task.cancel()
         qqq_expiry_task.cancel()
-        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, return_exceptions=True)
+        fund_task.cancel()
+        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, fund_task,
+                             return_exceptions=True)
         logger.info("Shutting down")
 
 
@@ -152,6 +157,7 @@ app.include_router(system_router)
 app.include_router(ws_router)
 app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
+app.include_router(allocation_router)
 
 
 @app.get("/health", tags=["system"])

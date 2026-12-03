@@ -1,6 +1,6 @@
 """SPY 0DTE iron fly: the registry-facing strategy. The trading logic lives in
 ``runner.IronFlyRunner``; this class wires it to the live feed, the Alpaca paper executor,
-the strategy's own equity (starting equity + realized P&L) and alerts."""
+the 09:30 fund-snapshot sizing (floor(fund / $5,000) flies) and alerts."""
 from __future__ import annotations
 
 from app.strategies.base import BaseStrategy, Candidate
@@ -27,7 +27,7 @@ class SpyIronFlyStrategy(BaseStrategy):
         "pause the Alpaca stop and use the app's capped limit instead.",
         "Hold remaining contracts through the session close. Confirm expiration, exercise and "
         "assignment against Alpaca's records and track resulting SPY shares separately.",
-        "Size one fly per $5,000 of strategy equity, subject to buying power and the per-fly loss limit.",
+        "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, the per-fly loss limit and the daily-loss limit.",
     ]
     entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
     exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
@@ -104,19 +104,23 @@ class SpyIronFlyStrategy(BaseStrategy):
         return await store.has_unfinished(self.key)
 
     async def sizing(self, state) -> dict | None:
-        """Read-only sizing equity: the runner's own equity (starting equity plus settled
-        session P&L) and the flies it buys before the max-loss check."""
-        from app.strategies.iron_fly import logic as L
-        p = self.params
-        equity = await self._equity()
-        return {"method": "strategy_equity", "editable": False, "amount": round(equity, 2),
-                "budget": None, "applies_to_allocated_capital": False,
-                "source": "starting_equity + settled session P&L",
-                "starting_equity": p.starting_equity,
-                "realized_pnl": round(equity - p.starting_equity, 2),
-                "units": L.flies_by_equity(equity, p.capital_per_fly), "unit_label": "fly",
-                "rule": {"capital_per_unit": p.capital_per_fly,
-                         "checks": "before the max-loss and buying-power checks"}}
+        """Read-only: today's fund snapshot (or a live preview when none exists yet) and
+        the flies it sizes before the max-loss and buying-power checks. Never creates a
+        snapshot."""
+        from app.services import fund_allocation as fa
+        from app.services.strategy_summary import today_et
+        pv = await fa.preview_sizing(self.key, today_et())
+        out = {"method": "fund_allocation", "editable": False,
+               "amount": pv["amount"], "budget": None,
+               "applies_to_allocated_capital": False,
+               "source": "daily fund snapshot (Alpaca net liquidation x allocation %)",
+               "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
+               "units": pv["units"], "unit_label": pv["unit_label"],
+               "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
+                        "checks": "before the max-loss and buying-power checks"}}
+        if pv["amount"] is not None:
+            out.update(percent=pv["percent"], equity=pv["equity"])
+        return out
 
     def activation_block_reason(self) -> str | None:
         p = self.params
@@ -155,9 +159,11 @@ class SpyIronFlyStrategy(BaseStrategy):
             executor = AlpacaFlyExecutor(AlpacaPort(self.key), feed, clock)
         else:
             executor = LiveExecutorUnavailable()
+        from app.services import fund_allocation
         return IronFlyRunner(self.key, p, feed, executor, clock,
                              equity_fn=self._equity, alert_fn=send_alert,
-                             entries_paused_fn=self._entries_paused)
+                             entries_paused_fn=self._entries_paused,
+                             fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""

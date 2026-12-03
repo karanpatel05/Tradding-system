@@ -16,7 +16,7 @@ import {
   SessionRail,
   scheduleOf,
 } from "./strategyUi.jsx";
-import { allocatedCapital, allocationBudget } from "./strategyData.js";
+import { allocatedCapital, allocationBudget, fundLine } from "./strategyData.js";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -75,7 +75,7 @@ function ResearchSnapshot({ strategy, record, error }) {
   );
 }
 
-export default function StrategiesTab({ focus, onFocusHandled }) {
+export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation }) {
   const [strategies, setStrategies] = useState([]);
   const [sessionDate, setSessionDate] = useState(null);
   const [detail, setDetail] = useState(focus);
@@ -159,6 +159,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
         awaitingSettlement={holdings && pnlAwaitingExpiry(holdings)}
         initialView={detail.view}
         summary={strategies.find((s) => s.key === detail.key) || null}
+        onOpenAllocation={onOpenAllocation}
         onBack={() => {
           setDetail(null);
           load();
@@ -311,7 +312,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
                         )}
                       </td>
                       <td className="strat-mono col-universe">{universeOf(s)}</td>
-                      <td className="num">{usd(allocationBudget(s))}</td>
+                      <td className="num">{fundLine(s.sizing, usd) || usd(allocationBudget(s))}</td>
                       <td
                         className={"num " + tone(realizedToday)}
                         title={realizedToday == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L unavailable") : undefined}
@@ -367,7 +368,7 @@ export default function StrategiesTab({ focus, onFocusHandled }) {
             <SessionRail entry={selSchedule.entry} exit={selSchedule.exit} compact />
             <dl className="strat-facts">
               <div><dt>Universe</dt><dd className="strat-mono">{universeOf(selected)}</dd></div>
-              <div><dt>Allocation</dt><dd>{usd(allocationBudget(selected))}</dd></div>
+              <div><dt>Allocation</dt><dd>{fundLine(selected.sizing, usd) || usd(allocationBudget(selected))}</dd></div>
               <div><dt>Execution</dt><dd>{selected.execution || "—"}</dd></div>
               <div><dt>Phase</dt><dd>{selLive ? humanize(selLive.phase || selLive.status) : "—"}</dd></div>
             </dl>

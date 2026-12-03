@@ -146,6 +146,25 @@ def size_flies(equity: float, max_loss: float, *, capital_per_fly: float,
     return Sizing(min(by_eq, by_bp), "", by_eq, by_bp)
 
 
+def size_from_position(position: int, fund: float, max_loss: float, *,
+                       max_daily_loss_per_contract: float) -> Sizing:
+    """Flies from the day's fund snapshot (``position``), still floored by buying power
+    (fund / max loss) and refused when one fly's max loss exceeds the per-contract limit.
+    ``by_equity`` records the snapshot position, ``by_buying_power`` the cap."""
+    if max_loss <= 0:
+        return Sizing(0, "non-positive max loss (bad quotes)", 0, 0)
+    if max_loss > max_daily_loss_per_contract + EPS:
+        return Sizing(0, (f"max loss {max_loss:.0f} per fly exceeds "
+                          f"max_daily_loss_per_contract {max_daily_loss_per_contract:.0f}"),
+                      0, 0)
+    by_bp = int(math.floor(fund / max_loss + EPS)) if fund > 0 else 0
+    if position < 1:
+        return Sizing(0, f"fund too small: ${fund:,.2f} < $5,000", position, by_bp)
+    if by_bp == 0:
+        return Sizing(0, f"fund {fund:.0f} < one fly's max loss {max_loss:.0f}", position, 0)
+    return Sizing(min(position, by_bp), "", position, by_bp)
+
+
 def entry_credit_ladder(mid_credit: float, *, step: float, max_concession: float,
                         tick: float) -> list[float]:
     """Descending net-credit limits: the mid (rounded down to tick), then one step of

@@ -43,8 +43,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "10 minutes after 10:30. Minimum credit 0.02.",
         "An action fires only within 10 minutes of its scheduled time; a late start "
         "records it as missed.",
-        "Size: fixed at max_contracts spreads per trade (1 while testing), independent of "
-        "any capital allocation.",
+        "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
+        "divided by $1,000 per spread, with no contract cap.",
         "Hold to the 15:50 close: no stop, no profit target, no model exit.",
     ]
     entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
@@ -117,11 +117,13 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.strategies.qqq_credit_spread.feed import TastytradeSpreadFeed
         from app.strategies.qqq_credit_spread.runner import QqqSpreadRunner, RealClock
 
+        from app.services import fund_allocation
         p = self.params
         return QqqSpreadRunner(
             self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
             store=store, alert_fn=send_alert, log_fn=log_event,
-            entry_guard_fn=self._entry_guard)
+            entry_guard_fn=self._entry_guard,
+            fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""
@@ -161,14 +163,21 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
 
     async def sizing(self, state) -> dict | None:
-        """Fixed size, not editable here: every trade is ``max_contracts`` spreads (one
-        while testing). The runner never reads a capital allocation, so none is reported
-        and QQQ stays out of the "Allocated capital" total."""
-        p = self.params
-        return {"method": "fixed_size", "editable": False, "amount": None, "budget": None,
-                "applies_to_allocated_capital": False, "source": "max_contracts",
-                "units": p.max_contracts, "unit_label": "spread",
-                "rule": {"max_units": p.max_contracts}}
+        """Read-only: today's fund snapshot (or a live preview when none exists yet) and
+        the spreads it sizes. No max_contracts cap applies live. Never creates a snapshot."""
+        from app.services import fund_allocation as fa
+        from app.services.strategy_summary import today_et
+        pv = await fa.preview_sizing(self.key, today_et())
+        out = {"method": "fund_allocation", "editable": False,
+               "amount": pv["amount"], "budget": None,
+               "applies_to_allocated_capital": False,
+               "source": "daily fund snapshot (Alpaca net liquidation x allocation %)",
+               "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
+               "units": pv["units"], "unit_label": pv["unit_label"],
+               "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key], "max_units": None}}
+        if pv["amount"] is not None:
+            out.update(percent=pv["percent"], equity=pv["equity"])
+        return out
 
     async def status_view(self) -> dict:
         from app.strategies.qqq_credit_spread import store
@@ -190,8 +199,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
-                # Fixed size: max_contracts spreads per trade, no allocation read.
-                "sizing": {"max_contracts": p.max_contracts},
+                # Live size comes from the fund snapshot (see sizing()); the detail
+                # endpoint reports it, so no fixed-size key is returned here.
                 "sessions": sessions}
 
     # --- the external daemon (read-only) --------------------------------------

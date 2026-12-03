@@ -150,38 +150,37 @@ def test_pending_settlement_reaches_directory_detail_and_ledger(client, monkeypa
 
 # --- sizing models ---------------------------------------------------------------
 @pytest.mark.parametrize("stored", [0.0, 400.0, 1000.0])
-def test_qqq_size_is_max_contracts_whatever_allocation_is_stored(client, stored):
-    """QQQ is a truly fixed size: a stored allocation (even $0 or below the old $500
-    minimum) changes nothing, cannot be edited, and is not counted as allocated capital."""
+def test_qqq_size_is_fund_snapshot_whatever_allocation_is_stored(client, monkeypatch, stored):
+    """QQQ sizes from the daily fund snapshot: the legacy stored allocation changes
+    nothing, cannot be edited, and is not counted as allocated capital."""
+    from app.services import fund_allocation as fa
+
+    async def live():
+        return 40000.0
+    monkeypatch.setattr(fa, "read_equity", live)
     asyncio.run(set_state(QQQ, capital_allocation=stored))
-    params = get_strategy(QQQ).params
     sizing = directory(client)["strategies"][QQQ]["sizing"]
-    assert sizing["method"] == "fixed_size" and sizing["editable"] is False
-    assert sizing["units"] == params.max_contracts and sizing["rule"]["max_units"] == params.max_contracts
-    assert sizing["applies_to_allocated_capital"] is False
-    assert sizing["budget"] is None and sizing["amount"] is None
-    assert "minimum_met" not in sizing and "allocation_on_file" not in sizing
+    assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
+    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 20
+    assert sizing["unit_label"] == "spread" and sizing["applies_to_allocated_capital"] is False
+    assert sizing["budget"] is None
     assert "set_allocation" not in directory(client)["strategies"][QQQ]["controls"]["actions"]
     refused = client.put(f"/api/strategies/{QQQ}/allocation", json={"amount": 2500})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]
     detail = client.get(f"/api/strategies/{QQQ}").json()
-    assert detail["capital_allocation"] == stored and detail["sizing"]["method"] == "fixed_size"
+    assert detail["capital_allocation"] == stored and detail["sizing"]["method"] == "fund_allocation"
 
 
-def test_spy_sizing_is_read_only_runner_equity(client):
-    async def settled():
-        for day, pnl in ((date(2026, 11, 23), 1442.0), (date(2026, 11, 24), -339.5)):
-            await fly_store.create_session(SPY, day, status="settled", realized_pnl=pnl, mode="alpaca_paper")
-        await fly_store.create_session(SPY, date(2026, 11, 25), status="killed", mode="alpaca_paper")
-    asyncio.run(settled())
-    strat = get_strategy(SPY)
-    runner_equity = asyncio.run(strat._equity())          # what the runner sizes from
+def test_spy_sizing_is_read_only_fund_allocation(client, monkeypatch):
+    from app.services import fund_allocation as fa
+
+    async def live():
+        return 40000.0
+    monkeypatch.setattr(fa, "read_equity", live)
     sizing = directory(client)["strategies"][SPY]["sizing"]
-    assert sizing["method"] == "strategy_equity" and sizing["editable"] is False
-    assert sizing["amount"] == round(runner_equity, 2) == 5000 + 1442 - 339.5
-    assert sizing["starting_equity"] == strat.params.starting_equity and sizing["realized_pnl"] == 1102.5
+    assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
+    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 4
     assert sizing["budget"] is None and not sizing["applies_to_allocated_capital"]
-    assert sizing["units"] == fly_logic.flies_by_equity(runner_equity, strat.params.capital_per_fly)
     refused = client.put(f"/api/strategies/{SPY}/allocation", json={"amount": 9000})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]
     assert "set_allocation" not in directory(client)["strategies"][SPY]["controls"]["actions"]

@@ -51,6 +51,7 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Overview** | Market board, Alpaca paper account metrics, app-owned positions, strategy activity, allocation budgets, system health |
 | **Chart** | New charts fill the workspace with price and volume. **Indicators** adds studies, and **Watchlist** and **Positions** open the optional panels. Intraday charts show available saved candles while full history loads and live trades update the current candle. **Saved 1m** opens archived one-minute prices and volume for the selected symbol and session date. |
 | **Strategies** | Strategy table plus detail, allocation, activation and backtest workflows |
+| **Allocation** | Split of the live Alpaca account equity between SPY and QQQ, with today's frozen fund and position |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
 
@@ -174,6 +175,17 @@ keys are set). Re-run the install script
 after moving the repo. Rebuild the UI (`cd frontend && npm run build`) before restarting so
 the service serves your frontend changes.
 
+## Fund allocation
+
+SPY and QQQ size from a share of the live Alpaca account equity. Set the percentages on the
+**Allocation** tab (each 0-100, total 100%; the default before the first save is 50/50).
+At 09:30 ET on each trading day the app freezes a snapshot of equity, each strategy's fund
+(`equity x percent`) and its whole-unit position (SPY: 1 fly per $5,000; QQQ: 1 spread per
+$1,000). Both strategies size from that snapshot all day. Changes you save apply from the next
+trading morning's snapshot, never to a snapshot already taken. If Alpaca equity can't be read,
+no snapshot is written and the strategies skip with "fund snapshot unavailable". SPY still
+applies its max-loss, buying-power and daily-loss checks to the snapshot position.
+
 ## Strategies
 
 **QQQ First-Hour Credit Spread** (`qqq_credit_spread`) runs **in this app on the Alpaca
@@ -189,9 +201,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   10:40 it is cancelled.
 - **15:50 flat exit.** No model, stop or target: the whole spread closes at 15:50, walking
   the limit from mid to marketable, aiming to be flat by 15:55 (half days: 12:50 / 12:55).
-- **Sizing:** fixed at `QQQ_SPREAD_MAX_CONTRACTS` spreads per trade (1 while testing). It
-  never reads a capital allocation (there is none to set for QQQ), and QQQ is not counted in
-  the "Allocated capital" total.
+- **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
+  cap. If the snapshot is unavailable it retries within the 10-minute entry window, then skips.
+  `QQQ_SPREAD_MAX_CONTRACTS` no longer affects live sizing (only the no-fund fallback used by
+  tests and replays).
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
   open/closed decision reads what the app's own tagged orders filled. The day's session row
   is written before any order, so a restart never enters twice; a restart mid-entry cancels
@@ -218,7 +231,7 @@ options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and o
 The strategy sells the nearest at-the-money call and put at 09:45 ET and buys the wings
 nearest $10 away, all in one net-credit limit order. Each short has a 1.5× entry-fill stop.
 The size, risk, fee and quote settings retain their `XSP_FLY_*` environment
-names. SPY sizing uses its own starting equity and realized SPY paper P&L.
+names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, still bounded by the max-loss, buying-power and daily-loss checks); `XSP_FLY_STARTING_EQUITY` and `XSP_FLY_CAPITAL_PER_FLY` no longer affect live sizing.
 
 - Each short closes when its own stop triggers. The other legs remain open through
   expiration unless an operator or a separate risk control closes them. The default

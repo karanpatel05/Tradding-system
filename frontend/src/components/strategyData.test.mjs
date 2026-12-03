@@ -4,25 +4,26 @@ import test from "node:test";
 import {
   allocatedCapital,
   allocationBudget,
-  fixedSizing,
+  fundLine,
+  fundSizing,
   canToggle,
   positionText,
   scheduledMinutes,
   settlementPending,
-  sizingEquity,
+  unitsText,
   strategyStatus,
 } from "./strategyData.js";
 
 const qqq = {
   key: "qqq_credit_spread", ready: true, archived: false, running: true, capital_allocation: 1000,
-  sizing: { method: "fixed_size", editable: false, amount: null, budget: null, applies_to_allocated_capital: false,
-    units: 1, unit_label: "spread", rule: { max_units: 1 } },
+  sizing: { method: "fund_allocation", editable: false, amount: 500, budget: null, applies_to_allocated_capital: false,
+    units: 0, unit_label: "spread", basis: "projected", percent: 50 },
   controls: { state: "running", label: "Running", running: true, can_start: false, can_pause: true, blocked_reason: null },
 };
 const spy = {
   key: "spy_iron_fly", ready: true, archived: false, running: true, capital_allocation: 5000,
-  sizing: { method: "strategy_equity", editable: false, amount: 6102.5, budget: null, applies_to_allocated_capital: false,
-    starting_equity: 5000, units: 1, rule: { capital_per_unit: 5000 } },
+  sizing: { method: "fund_allocation", editable: false, amount: 6102.5, budget: null, applies_to_allocated_capital: false,
+    units: 1, unit_label: "fly", basis: "today", percent: 50 },
   controls: { state: "managing_exits", label: "Managing exits", running: true, can_start: false, can_pause: false,
     blocked_reason: "Finishing the existing SPY session" },
 };
@@ -33,7 +34,7 @@ const budgeted = {
 };
 
 test("allocated capital adds only dollar budgets of running strategies", () => {
-  // QQQ is a fixed size and SPY sizes from its own equity: neither is a dollar budget.
+  // SPY and QQQ size from the fund allocation: neither is a dollar budget.
   assert.equal(allocatedCapital([qqq, spy]), 0);
   assert.equal(allocatedCapital([qqq, spy, budgeted]), 2500);
   assert.equal(allocationBudget(spy), null);
@@ -67,12 +68,6 @@ test("pending settlement prefers the live ledger, then the detail snapshot", () 
   assert.equal(settlementPending(undefined, {}, { status: "expiry_pending" }), true);
 });
 
-test("sizing equity comes only from read-only equity sizing", () => {
-  assert.deepEqual(sizingEquity({ sizing: spy.sizing }), { equity: 6102.5, starting: 5000, perFly: 5000, units: 1 });
-  assert.equal(sizingEquity({ sizing: qqq.sizing }, { equity: 1 }), null);
-  assert.deepEqual(sizingEquity({}, { equity: 1 }), { equity: 1 });
-});
-
 test("scheduled events become New York minutes, skipping a skipped entry", () => {
   const day = [{ kind: "entry", at: "2026-11-30T09:45:00-05:00" }, { kind: "exit", at: "2026-11-30T16:00:00-05:00" }];
   assert.deepEqual(scheduledMinutes(day), { entry: 585, exit: 960 });
@@ -80,9 +75,17 @@ test("scheduled events become New York minutes, skipping a skipped entry", () =>
   assert.equal(scheduledMinutes([]), null);
 });
 
-test("fixed size comes only from fixed-size sizing", () => {
-  assert.deepEqual(fixedSizing({ sizing: qqq.sizing }), { max_contracts: 1 });
-  assert.equal(fixedSizing({ sizing: spy.sizing }, { max_contracts: 1 }), null);
-  assert.deepEqual(fixedSizing({}, { max_contracts: 1 }), { max_contracts: 1 });
-  assert.equal(sizingEquity({ sizing: qqq.sizing }), null);
+test("fund sizing reads only fund-allocation sizing", () => {
+  assert.deepEqual(fundSizing({ sizing: spy.sizing }), { amount: 6102.5, units: 1, unit: "fly", basis: "today", percent: 50 });
+  assert.equal(fundSizing({ sizing: budgeted.sizing }), null);
+  assert.equal(fundSizing({}), null);
+});
+
+test("fund lines pluralize the unit and show the basis", () => {
+  const usd = (n) => `$${n}`;
+  assert.equal(fundLine(spy.sizing, usd), "Fund $6102.5 \u00b7 1 fly (today)");
+  assert.equal(fundLine(qqq.sizing, usd), "Fund $500 \u00b7 0 spreads (projected)");
+  assert.equal(fundLine({ ...spy.sizing, units: 2 }, usd), "Fund $6102.5 \u00b7 2 flies (today)");
+  assert.equal(fundLine({ ...spy.sizing, amount: null, basis: null }, usd), null);
+  assert.equal(unitsText(null, "fly"), "\u2014");
 });

@@ -17,7 +17,9 @@ async function request(path, options = {}) {
     } catch {
       detail = res.statusText;
     }
-    const err = new Error(typeof detail === "string" ? detail : "Request failed");
+    const message = typeof detail === "string" ? detail
+      : Array.isArray(detail) && detail.length ? detail.map((d) => d?.msg).filter(Boolean).join("; ") : "";
+    const err = new Error(message || "Request failed");
     err.status = res.status;
     throw err;
   }
@@ -56,6 +58,10 @@ export const api = {
     request(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
   positions: () => request("/api/positions"),
   kill: () => request("/api/kill", { method: "POST" }),
+
+  allocation: () => request("/api/allocation"),
+  saveAllocation: (allocations) =>
+    request("/api/allocation", { method: "PUT", body: JSON.stringify({ allocations }) }),
 
   strategies: () => request("/api/strategies"),
   liveStrategyPositions: (signal, key) =>

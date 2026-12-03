@@ -150,4 +150,4 @@ def test_qqq_sessions_view_reports_its_fixed_sizing(monkeypatch):
     strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(max_contracts=1))
     monkeypatch.setattr(strat, "daemon_status", lambda: {"running": False})
     view = asyncio.run(strat.status_view())
-    assert view["sizing"] == {"max_contracts": 1}
+    assert "sizing" not in view     # live size is the fund snapshot, reported by sizing()
