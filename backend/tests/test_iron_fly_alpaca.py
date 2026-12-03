@@ -215,6 +215,7 @@ async def test_eod_reconciliation_flags_a_fill_the_session_never_saw():
     alp = await _bound_fake(clock, feed)
     runner = _runner(clock, feed, alp, replace(PRE, mode="alpaca_paper"))
     task = asyncio.ensure_future(runner.run_session(D))
+    clock.hold_at(at(D, 12, 0))       # parked until `await task` below
     while clock.now() < at(D, 12, 0) and not task.done():
         await asyncio.sleep(0)
     assert not task.done()

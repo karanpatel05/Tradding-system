@@ -101,6 +101,10 @@ def _setup(clock, path):
 
 
 async def _run_to(clock, task, until):
+    """Run the session to ``until`` and park it there (SimClock.hold_at) until the test
+    awaits it or runs it on: the test may then set up quotes or broker state without the
+    runner racing past them during real I/O."""
+    clock.hold_at(until)
     while clock.now() < until and not task.done():
         await asyncio.sleep(0)
 
@@ -661,9 +665,12 @@ def unknown_stops(alp, *, n=1, land=True, lag=0, detail="Alpaca HTTP 503 (Servic
 
 
 async def _until_unknown(clock, task, st, limit):
-    """Run until the unknown stop POST has gone out (its ref is known)."""
+    """Run until the unknown stop POST has gone out (its ref is known), then park the
+    runner at its next sleep (SimClock.hold_at) until the test awaits it or runs it on."""
+    clock.hold_at(limit)
     while not st["refs"] and clock.now() < limit and not task.done():
         await asyncio.sleep(0)
+    clock.hold_at(clock.now())
     assert st["refs"], "no unknown stop placement happened"
 
 
@@ -1140,12 +1147,14 @@ async def test_an_order_adopted_under_a_later_ref_is_never_cancelled_as_an_old_r
                                  .run_session(D))
     leg = None
     while clock.now() < at(D, 9, 50) and not task.done():
+        clock.hold_at(clock.now())      # the runner waits while the test reads the DB
         mid = await store.get_session(KEY, D)
         leg = next((l for l in (mid or {}).get("legs") or [] if st["first"]
                     and (l.get("broker_stop") or {}).get("order_id") == st["first"]
                     and (l.get("broker_stop") or {}).get("status") == "working"), None)
         if leg is not None:
-            break
+            break                       # still parked for the setup below
+        clock.release()
         await asyncio.sleep(0)
     assert leg is not None and leg["broker_stop"]["ref"] == "lostB"
     first = st["first"]
