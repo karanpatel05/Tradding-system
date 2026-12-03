@@ -93,7 +93,7 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 | `backtest/` | Generic backtest engine and metrics; the SPY fly backtest. |
 | `services/` | Cross-cutting services. `fund_allocation`; `alerts`, which go to the journal and log; `journal`; `market` and `market_stream`; `minute_archive` and `minute_store`; `chart_data`; Strategies-screen contracts (`strategy_controls`, `strategy_summary`, `strategy_positions`, `strategy_directory`, `strategy_performance`, `strategy_session`); backtest report builders. |
 | `routers/` | HTTP and WebSocket endpoints. Thin: they call services and strategies. |
-| `db/` | `models.py`: every table. `base.py`: async engine and `session_scope`. Tables are created by `create_all`; there are no migrations. |
+| `db/` | `models.py`: every table. `base.py`: async engine, `session_scope`, and `init_db`. There is no migration framework: `init_db` runs `create_all`, then `_ensure_added_columns`, which adds columns introduced later (idempotent `ALTER TABLE ... ADD COLUMN`). |
 
 ### 2.2 Frontend (`frontend/src/`)
 
