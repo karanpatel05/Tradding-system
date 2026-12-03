@@ -232,7 +232,10 @@ def _tagged_fill_events(orders: list[dict],
             sym = occ_unpadded(n.get("symbol") or "")
             qty = _qty(n.get("filled_qty"))
             if sym and qty:
-                at = _parse_ts(n.get("filled_at") or o.get("filled_at"))
+                # A partly filled then cancelled order may have no filled_at: its last
+                # update is an upper bound on when it filled.
+                at = _parse_ts(n.get("filled_at") or o.get("filled_at")
+                               or n.get("updated_at") or o.get("updated_at"))
                 out.setdefault(sym, []).append((at, qty if n.get("side") == "buy" else -qty))
         if o.get("order_class") != "mleg" and legs:
             _tagged_fill_events(legs, out)
@@ -301,8 +304,19 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
                 reduction += cut
                 logger.info("Ledger: Alpaca expiration close %s retires %g of app-owned %s",
                             oid, abs(cut), sym)
-        if reduction:
-            net[sym] = net.get(sym, 0.0) + reduction
+        if not reduction:
+            continue
+        # ``net`` already carries confirmed expiry proofs (checked against the tagged
+        # fills alone). Evidence of both an expiry and a broker close for the same
+        # contracts must never turn into a position the replay doesn't show.
+        tagged_sum = sum(q for _, q in tagged)
+        replayed = tagged_sum + reduction
+        result = net.get(sym, 0.0) + reduction
+        if replayed * result < 0 or (replayed == 0 and result != 0):
+            logger.warning("Ledger: expiry proof and Alpaca expiration close overlap on %s "
+                           "(replayed %g, would be %g); holding it at 0", sym, replayed, result)
+            result = 0.0
+        net[sym] = result
 
 
 async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:

@@ -231,6 +231,7 @@ async def test_tagged_fill_without_a_time_leaves_the_position_visible(monkeypatc
     entry.pop("filled_at")
     for leg in entry["legs"]:
         leg.pop("filled_at")
+    assert "updated_at" not in entry
     _orders(monkeypatch, [_broker_close(51), entry])
     assert await ledger.app_net_positions() == {SHORT: -51, LONG: 51}
 
@@ -255,3 +256,27 @@ async def test_broker_buy_and_sell_on_one_symbol_raise(monkeypatch):
     _orders(monkeypatch, [a, b])
     with pytest.raises(ValueError):
         await ledger.broker_expiration_fills({SHORT})
+
+
+@pytest.mark.asyncio
+async def test_expiry_proof_and_broker_close_on_the_same_legs_never_reverse(monkeypatch):
+    """Inconsistent evidence (a proof retiring both legs AND a broker close of both)
+    must not invent a reversed spread."""
+    _orders(monkeypatch, [_broker_close(51), _entry("tsys-a", 51)])
+
+    async def adjustments(key, days):
+        return {SHORT: -51, LONG: 51}, 0
+    monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", adjustments)
+    assert await ledger.app_net_positions() == {}
+
+
+@pytest.mark.asyncio
+async def test_partly_filled_cancelled_entry_uses_its_last_update(monkeypatch):
+    entry = _entry("tsys-a", 51)
+    entry.pop("filled_at")
+    for leg in entry["legs"]:
+        leg.pop("filled_at")
+    entry["status"] = "canceled"
+    entry["updated_at"] = "2026-12-03T15:31:00Z"
+    _orders(monkeypatch, [_broker_close(51), entry])
+    assert await ledger.app_net_positions() == {}
