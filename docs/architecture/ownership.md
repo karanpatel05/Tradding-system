@@ -11,8 +11,8 @@ Owner: ARCHITECT. Status: current as of `origin/main` 90acfae (2026-12-03).
 
 Tests follow their module: `backend/tests/test_<area>*.py` belongs to the owner of `<area>`.
 
-Rows marked **(proposed)** are the ARCHITECT's reading of git history. They are not
-yet confirmed by the PM or the user; see "Open questions".
+The rows that extend the PM's base list were confirmed by the user on 2026-12-03
+("accept defaults"). See "Ownership decisions" at the end.
 
 ## Sessions
 
@@ -27,7 +27,7 @@ yet confirmed by the PM or the user; see "Open questions".
 | SYSTEM MAINTAINENCE | `scripts/`, LaunchAgent, deploy; the only session that restarts the live server. |
 | XSP strategy | `backend/app/strategies/iron_fly/` (XSP live, SPY archived). |
 | QQQ LIVE STRATEGY | `backend/app/strategies/qqq_credit_spread/`. |
-| Strategy section | Strategies-screen contracts (proposed scope, below). |
+| Strategy section | Back-end Strategies-screen contracts: `services/strategy_*.py`, `services/backtest_*.py`, `routers/strategies.py`. |
 | CODE REVIEWER, QA, TRADING MONITOR | Own **no code**. They review, test and watch, and send fixes to the owner. QA may propose test-infrastructure changes to BACKEND. |
 
 ## Backend (`backend/app/`)
@@ -37,24 +37,24 @@ yet confirmed by the PM or the user; see "Open questions".
 | `strategies/iron_fly/**` | XSP strategy | Includes `spy_settlement.py` (SPY only) and `expiry_evidence.py` (QQQ imports it: see Shared hotspots). |
 | `strategies/qqq_credit_spread/**` | QQQ LIVE STRATEGY | |
 | `strategies/base.py`, `strategies/registry.py` | BACKEND | Hotspot: every strategy registers here. |
-| `strategies/{breakout,daily_anomaly,ema_crossover,ema_scalper,mean_reversion,rr_test}/` | BACKEND (proposed) | Legacy, not traded. Changes need an ARCHITECT design first (e.g. removal). |
+| `strategies/{breakout,daily_anomaly,ema_crossover,ema_scalper,mean_reversion,rr_test}/` | BACKEND | Legacy, not traded. Kept for now; removal needs an ARCHITECT design first. |
 | `broker/**` | BACKEND | `orders.py` index-option helpers are a hotspot. |
 | `engine/**` | BACKEND | Kill switch, worker, recovery, reconciliation, order store, [pending #42] `trader_lock.py`. |
 | `auth/**` | BACKEND | Host guard, connection routes. |
 | `routers/allocation.py`, `dashboard.py`, `journal.py`, `system.py`, `ws.py` | BACKEND | |
-| `routers/iron_fly.py` | XSP strategy (proposed) | Session history and halt controls of the flies. |
-| `routers/qqq_spread.py` | QQQ LIVE STRATEGY (proposed) | |
-| `routers/strategies.py` | Strategy section (proposed) | Generic Strategies contract; strategy-specific behaviour stays in the strategy package. |
+| `routers/iron_fly.py` | XSP strategy | Session history and halt controls of the flies. |
+| `routers/qqq_spread.py` | QQQ LIVE STRATEGY | |
+| `routers/strategies.py` | Strategy section | Generic Strategies contract; strategy-specific behaviour stays in the strategy package. |
 | `services/fund_allocation.py` | BACKEND | `UNIT_CAPITAL` is a hotspot. |
 | `services/alerts.py`, `journal.py`, `alpaca_status.py`, `alpaca_option_costs.py`, `backfill.py`, `market.py`, `market_stream.py`, `minute_archive.py`, `minute_store.py`, `history_cache.py` | BACKEND | |
-| `services/chart_data.py` | CHART (proposed) | History built from git log: chart PRs only. |
-| `services/strategy_controls.py`, `strategy_summary.py`, `strategy_positions.py`, `strategy_directory.py`, `strategy_performance.py`, `strategy_session.py` | Strategy section (proposed) | PR #29 "one contract per responsibility". |
-| `services/backtest_*.py`, `bundled_backtests.py` | Strategy section (proposed) | Generic report plumbing. |
-| `services/xsp_full_backtest.py`, `spy_research_report.py` | XSP strategy (proposed) | |
-| `services/qqq_backtest_report.py` | QQQ LIVE STRATEGY (proposed) | |
+| `services/chart_data.py` | CHART | Chart data endpoints. |
+| `services/strategy_controls.py`, `strategy_summary.py`, `strategy_positions.py`, `strategy_directory.py`, `strategy_performance.py`, `strategy_session.py` | Strategy section | PR #29 "one contract per responsibility". |
+| `services/backtest_*.py`, `bundled_backtests.py` | Strategy section | Generic report plumbing. |
+| `services/xsp_full_backtest.py`, `spy_research_report.py` | XSP strategy | |
+| `services/qqq_backtest_report.py` | QQQ LIVE STRATEGY | |
 | `marketdata/**`, `tastytrade/**`, `providers/**` | BACKEND | Shared data layer; strategies consume it. |
-| `options/**` | BACKEND (proposed) | Mostly leftovers of the removed Options builder. |
-| `backtest/**` | BACKEND (proposed) | Generic engine; `backtest/spy_iron_fly.py` → XSP strategy. |
+| `options/**` | BACKEND | Mostly leftovers of the removed Options builder. Kept for now; removal to be designed. |
+| `backtest/**` | BACKEND | Generic engine; `backtest/spy_iron_fly.py` → XSP strategy. |
 | `db/base.py` | BACKEND | |
 | `db/models.py` | BACKEND | Hotspot: strategy tables (`xsp_fly_sessions`, `qqq_spread_sessions`) are changed by the strategy owner, in a scheduled slot. |
 | `config.py` | BACKEND | Hotspot: strategy owners add only their own `XSP_FLY_*` / `QQQ_SPREAD_*` fields. |
@@ -65,9 +65,9 @@ yet confirmed by the PM or the user; see "Open questions".
 
 | Path | Owner | Notes |
 | --- | --- | --- |
-| `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `run_spy_fly_backtest.py`, `refresh_spy_backtest.py`, `spy_research_days.py`, `backfill_spy_leg_detail.py` | XSP strategy (proposed) | Research and backtest refresh. Not the same as top-level `scripts/`. |
-| `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY (proposed) | |
-| `backend/scripts/` (rest: legacy research runners) | BACKEND (proposed) | |
+| `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `run_spy_fly_backtest.py`, `refresh_spy_backtest.py`, `spy_research_days.py`, `backfill_spy_leg_detail.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
+| `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
+| `backend/scripts/` (rest: legacy research runners) | BACKEND | Kept for now; removal to be designed. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
 | `backend/tests/fly_fakes.py` | XSP strategy | Hotspot for anyone touching fly tests. |
 | `backend/tests/test_*` | Owner of the module under test | |
@@ -77,7 +77,7 @@ yet confirmed by the PM or the user; see "Open questions".
 | Path | Owner | Notes |
 | --- | --- | --- |
 | `src/components/charts/**`, `src/hooks/marketTicks.js` | CHART | |
-| `src/components/StrategiesTab.jsx`, `StrategyDetail.jsx`, `StrategyCard.jsx`, `StrategyPnl.jsx`, `LiveStrategyPositions.jsx`, `strategyData.js`, `strategyUi.jsx`, `strategies.css`, `backtests/**` | FRONTEND (proposed; see Open questions) | The Strategy section session has also edited these (#29). |
+| `src/components/StrategiesTab.jsx`, `StrategyDetail.jsx`, `StrategyCard.jsx`, `StrategyPnl.jsx`, `LiveStrategyPositions.jsx`, `strategyData.js`, `strategyUi.jsx`, `strategies.css`, `backtests/**` | FRONTEND | Builds what the Strategy section's back-end contract exposes. |
 | `src/App.jsx`, `api.js`, `main.jsx`, `operator.css`, `styles.css`, `hooks/useWebSocket.js` | FRONTEND | `App.jsx` and `api.js` are hotspots. |
 | Every other `src/components/*` (Dashboard, Allocation, Calendar, Api, KillSwitch, banners, chips) | FRONTEND | |
 | `src/redesign/`, `redesign.html`, `redesign-preview/` | FRONTEND | Sample data only. |
@@ -91,8 +91,8 @@ yet confirmed by the PM or the user; see "Open questions".
 | `deploy/`, `docker-compose.yml`, `docs/cloud-deployment.md` | SYSTEM MAINTAINENCE | |
 | LaunchAgent `com.tradingsystem.web`, the `-live` worktree, live restarts | SYSTEM MAINTAINENCE | Never 09:30–16:00 ET; user approval required. |
 | `com.karan.spreadlive` (outside the repo) | **Nobody** | Never touched by any session. |
-| `.claude/launch.json` | SYSTEM MAINTAINENCE (proposed) | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
-| `.gitignore` | SYSTEM MAINTAINENCE (proposed) | |
+| `.claude/launch.json` | SYSTEM MAINTAINENCE | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
+| `.gitignore` | SYSTEM MAINTAINENCE | |
 | `docs/architecture/**`, `docs/decisions/**` | ARCHITECT | |
 | `docs/superpowers/specs/**`, `plans/**` | Author of each spec | New non-trivial specs get ARCHITECT review before build. |
 | `README.md` | Shared, see below | Each section belongs to the owner of what it describes. |
@@ -124,15 +124,19 @@ Several owners' work lands in these files. Rules:
 | `.claude/launch.json` | SYSTEM MAINTAINENCE | Preview safety. |
 | `README.md` | Per section | The most-edited file in the repo. |
 
-## Open questions (for the PM)
+## Ownership decisions (2026-12-03)
 
-1. **Strategy section scope.** Proposal: on the back end, it owns the Strategies-screen
-   contracts (`services/strategy_*.py`, `services/backtest_*.py`,
-   `routers/strategies.py`). The Strategies UI components stay with FRONTEND, which
-   builds what the contract exposes. Alternative: the Strategy section also owns the
-   Strategies UI components and backtest views, and FRONTEND keeps the shell and the
-   other tabs. Either way, only one session may own each file.
-2. **`services/chart_data.py`**: CHART (as proposed) or BACKEND?
-3. **Legacy strategies, `options/` and legacy `backend/scripts/`**: keep them under BACKEND, or schedule a removal design?
-4. **Strategy-specific routers, report services and scripts.** The base list gave BACKEND all routers. Proposal: a router, report service or `backend/scripts/` file that serves only one strategy goes to that strategy's session (`routers/iron_fly.py`, `routers/qqq_spread.py`, `services/xsp_full_backtest.py`, `spy_research_report.py`, `qqq_backtest_report.py`, and the strategy backtest scripts). BACKEND keeps the generic ones.
-5. **`.claude/launch.json` and `.gitignore`** are not in the base list. Proposal: SYSTEM MAINTAINENCE, because the preview config is deploy safety.
+The user accepted the ARCHITECT's defaults, relayed by the PM:
+
+1. **Strategy section** owns the back-end Strategies contracts: `services/strategy_*.py`,
+   `services/backtest_*.py` and `routers/strategies.py`. FRONTEND keeps the Strategies
+   UI.
+2. **`services/chart_data.py`** belongs to CHART.
+3. **Legacy strategies, `options/` and legacy `backend/scripts/`** stay under BACKEND for
+   now. Their removal will be designed later.
+4. **A router, report service or `backend/scripts/` file that serves one strategy**
+   belongs to that strategy's session. For example, `routers/iron_fly.py` goes to the
+   XSP strategy session. BACKEND keeps the generic ones.
+5. **`.claude/launch.json` and `.gitignore`** belong to SYSTEM MAINTAINENCE.
+
+New open questions go to the PM and are recorded here once decided.
