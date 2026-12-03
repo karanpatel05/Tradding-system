@@ -13,6 +13,9 @@ const etWhen = (iso) =>
       }) + " ET"
     : "";
 
+// Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
+const SEGMENTS = ["#a5b4fc", "#71717a", "#3f3f46", "#52525b"];
+
 // Same arithmetic as the server: fund rounded to cents, whole units that fit.
 const fundFor = (equity, percent) => Math.round(equity * percent) / 100;
 const positionFor = (fund, perUnit) => Math.floor(Math.round(fund * 100) / 100 / perUnit + 1e-9);
@@ -79,27 +82,50 @@ export default function AllocationTab() {
         </div>
       </header>
 
-      <section className="card alloc-card" aria-label="Fund allocation">
-        <div className="alloc-summary">
-          <div>
-            <span className="alloc-label">Account equity</span>
-            {data.equity_available ? (
-              <b className="alloc-big">{usd(data.equity)} <span className="muted small">(live)</span></b>
-            ) : (
-              <>
-                <b className="alloc-big">{"—"}</b>
-                <span className="muted small"> Alpaca equity unavailable</span>
-              </>
-            )}
-          </div>
-          <div className="alloc-snap">
-            {today ? (
-              <span>Today's snapshot {etTime(today.taken_at)} ET · equity {usd(today.equity)}</span>
-            ) : (
-              <span>Next snapshot {etWhen(data.next_snapshot_at) || "—"}</span>
-            )}
-          </div>
+      <dl className="strat-figures alloc-figures">
+        <div>
+          <dt>Account equity</dt>
+          <dd>{data.equity_available ? usd(data.equity) : "—"}{data.equity_available && <small>live</small>}</dd>
+          <p>{data.equity_available ? "Alpaca paper net liquidation" : "Alpaca equity unavailable"}</p>
         </div>
+        <div>
+          <dt>{today ? "Today's snapshot" : "Next snapshot"}</dt>
+          <dd>{today ? usd(today.equity) : etWhen(data.next_snapshot_at).replace(/ ET$/, "") || "—"}</dd>
+          <p>{today ? `Frozen at ${etTime(today.taken_at)} ET; today's sizes come from it` : "Taken at 09:30 ET each trading day"}</p>
+        </div>
+      </dl>
+
+      <section className="card alloc-split" aria-label="Split of account equity">
+        <div className="alloc-split-head">
+          <h2>Split</h2>
+          <span>{data.equity_available ? "At live equity" : today ? "At today's snapshot equity" : "Percentages only"}</span>
+        </div>
+        <div className="alloc-bar" role="img"
+          aria-label={rows.map((s) => `${s.name} ${Number.isFinite(percentOf(s.key)) ? percentOf(s.key) : 0}%`).join(", ")}>
+          {rows.map((s, i) => (
+            <i key={s.key} style={{ width: `${Math.max(0, Math.min(100, percentOf(s.key) || 0))}%`, "--seg": SEGMENTS[i % SEGMENTS.length] }} />
+          ))}
+        </div>
+        <dl className="alloc-legend">
+          {rows.map((s, i) => {
+            const pct = percentOf(s.key);
+            const base = data.equity_available ? data.equity : today?.equity;
+            const fund = base != null && Number.isFinite(pct) ? fundFor(base, pct) : null;
+            return (
+              <div key={s.key} style={{ "--seg": SEGMENTS[i % SEGMENTS.length] }}>
+                <i aria-hidden="true" />
+                <dt>{s.name}</dt>
+                <dd>
+                  {Number.isFinite(pct) ? `${pct}%` : "—"}
+                  {fund != null ? ` · ${usd(fund)} · ${unitsText(positionFor(fund, s.per_unit), s.unit)}` : ""}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </section>
+
+      <section className="card alloc-card" aria-label="Fund allocation">
 
         <div className="table-scroll">
         <table className="table alloc-table">

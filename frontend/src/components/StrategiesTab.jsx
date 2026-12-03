@@ -16,7 +16,8 @@ import {
   SessionRail,
   scheduleOf,
 } from "./strategyUi.jsx";
-import { allocatedCapital, allocationBudget, fundLine, withReplacements } from "./strategyData.js";
+import { allocatedCapital, allocationBudget, fundTotals, withReplacements } from "./strategyData.js";
+import StrategyCard, { ComingSoonCard, cardSizing, realizedTodayOf } from "./StrategyCard.jsx";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -209,16 +210,19 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   });
   const dash = loading || error;
 
+  const funds = fundTotals(strategies);
+  const sizingOf = cardSizing;
+
   return (
     <div className="strategies-tab">
       <header className="strat-head">
         <div>
+          <span className="strat-eyebrow"><i aria-hidden="true" />{sessionDateLabel(live.snapshot?.session_date || sessionDate)} · New York session</span>
           <h1>Strategies</h1>
-          <p className="strat-lede">Rules, allocation and today's result for each strategy</p>
+          <p className="strat-lede">Rules, funds and today's result for each strategy</p>
         </div>
         <div className="strat-session">
-          <span className="strat-date">{sessionDateLabel(live.snapshot?.session_date || sessionDate)} · New York session</span>
-          <button className="btn ghost tiny" onClick={load} disabled={loading} aria-label="Refresh strategies">
+          <button className="btn strat-refresh" onClick={load} disabled={loading} aria-label="Refresh strategies">
             {loading ? "Refreshing…" : "Refresh"}
           </button>
         </div>
@@ -238,12 +242,25 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         <div>
           <dt>Running</dt>
           <dd>{dash ? "—" : running.length}{!dash && <small>of {ready.length}</small>}</dd>
+          <p>{dash ? "" : running.length === ready.length ? "All strategies on" : `${ready.length - running.length} paused or blocked`}</p>
         </div>
-        <div>
-          <dt>Allocated capital</dt>
-          <dd>{dash ? "—" : usd(allocated)}</dd>
-          <p>Across running strategies</p>
-        </div>
+        {funds ? (
+          <div>
+            <dt>Allocated funds</dt>
+            <dd>{dash ? "—" : usd(funds.amount)}</dd>
+            <p>
+              {funds.parts.map((p) => `${p.label} ${p.percent ?? "—"}%`).join(" · ")}
+              {funds.basis ? ` · ${funds.basis === "today" ? "today's snapshot" : "projected"}` : ""}
+              {onOpenAllocation && <> · <button className="strat-inline-link" onClick={onOpenAllocation}>Edit split</button></>}
+            </p>
+          </div>
+        ) : (
+          <div>
+            <dt>Allocated capital</dt>
+            <dd>{dash ? "—" : usd(allocated)}</dd>
+            <p>Across running strategies</p>
+          </div>
+        )}
         <div>
           <dt>{pendingExpiry ? "Session P&L so far" : "Live session P&L"}</dt>
           <dd className={tone(sessionPnl)}>{signedUsd(sessionPnl)}</dd>
@@ -256,110 +273,63 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         </div>
       </dl>
 
-      {tracked.length > 0 && <LiveStrategyPositions strategies={tracked} live={live} />}
-
-      <section className="card strat-list" aria-label="Strategies">
+      <section className="strat-cards" aria-label="Strategies">
         {loading && !strategies.length ? (
-          <div className="empty" role="status">Loading strategies…</div>
+          <div className="card empty" role="status">Loading strategies…</div>
         ) : !ready.length ? (
-          <div className="empty">{error ? "Strategy data is unavailable. Try Refresh." : "No strategies are ready yet."}</div>
+          <div className="card empty">{error ? "Strategy data is unavailable. Try Refresh." : "No strategies are ready yet."}</div>
         ) : (
-          <div className="table-scroll">
-            <table className="table strat-table">
-              <thead>
-                <tr>
-                  <th>Strategy</th>
-                  <th className="col-universe">Universe</th>
-                  <th className="num">Allocation</th>
-                  <th className="num">Realized today</th>
-                  <th className="num col-month">Month</th>
-                  <th className="num">Year</th>
-                  <th>Status</th>
-                  <th aria-label="Action" />
-                </tr>
-              </thead>
-              <tbody>
-                {ready.map((s) => {
-                  const st = strategyStatus(s);
-                  const performanceOverview = hasPerformanceOverview(s.key);
-                  const liveRow = live.snapshot?.strategies?.[s.key];
-                  const realizedToday = liveRow ? liveRow.realized_pnl : s.session_pnl;
-                  return (
-                    <tr key={s.key} className={s.key === selectedKey ? "selected" : ""} onClick={() => setSelectedKey(s.key)}>
-                      <td className="strat-name-cell">
-                        <button
-                          className="strat-name"
-                          aria-pressed={s.key === selectedKey}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedKey(s.key);
-                          }}
-                        >
-                          {s.name}
-                        </button>
-                        {s.category && <div className="strat-sub">{s.category}</div>}
-                        {(performanceOverview || s.has_backtest_reports) && (
-                          <button
-                            className="strat-report-link"
-                            aria-label={`View ${performanceOverview ? "overview" : "backtest results"} for ${s.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openStrategy(s.key, performanceOverview ? "overview" : "backtests");
-                            }}
-                          >
-                            {performanceOverview ? "Overview" : "Backtest results"} <span aria-hidden="true">→</span>
-                          </button>
-                        )}
-                      </td>
-                      <td className="strat-mono col-universe">{universeOf(s)}</td>
-                      <td className="num">{fundLine(s.sizing, usd) || usd(allocationBudget(s))}</td>
-                      <td
-                        className={"num " + tone(realizedToday)}
-                        title={realizedToday == null ? (s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L unavailable") : undefined}
-                      >
-                        {signedUsd(realizedToday)}
-                      </td>
-                      <td className={"num col-month " + tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</td>
-                      <td className={"num " + tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</td>
-                      <td><StatusMark s={s} /></td>
-                      <td className="strat-action" onClick={(e) => e.stopPropagation()}>
-                        {canToggle(s) ? (
-                          <ToggleButton {...toggleProps(s, false)} />
-                        ) : (
-                          <span className="muted small" title={st.title}>{s.external_runner ? "Runs externally" : "Unavailable"}</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          ready.map((s) => {
+            const st = strategyStatus(s);
+            const performanceOverview = hasPerformanceOverview(s.key);
+            return (
+              <StrategyCard
+                key={s.key}
+                s={s}
+                realizedToday={realizedTodayOf(s, live.snapshot?.strategies?.[s.key])}
+                selected={s.key === selectedKey}
+                onSelect={setSelectedKey}
+              >
+                {canToggle(s) ? (
+                  <ToggleButton {...toggleProps(s, false)} />
+                ) : (
+                  <span className="muted small" title={st.title}>{s.external_runner ? "Runs externally" : "Unavailable"}</span>
+                )}
+                {(performanceOverview || s.has_backtest_reports) && (
+                  <button
+                    className="strat-report-link"
+                    aria-label={`View ${performanceOverview ? "overview" : "backtest results"} for ${s.name}`}
+                    onClick={() => openStrategy(s.key, performanceOverview ? "overview" : "backtests")}
+                  >
+                    {performanceOverview ? "Overview" : "Backtest results"} <span aria-hidden="true">→</span>
+                  </button>
+                )}
+              </StrategyCard>
+            );
+          })
         )}
-        {archive.map((s) => (
-          <div className="strat-note strat-archive" key={s.key}>
-            <span>
-              {s.name}
-              {s.replaced_by ? ` · ${s.activation_blocked}` : ""}
-              {/* An archived strategy still finishing its last session (e.g. SPY after XSP replaced it). */}
-              {s.status === "exiting"
-                ? ` · ${s.controls?.blocked_reason || "Finishing its existing session"}`
-                : s.running ? " · Managing existing positions" : ""}
-            </span>
-            <button className="strat-report-link" onClick={() => openStrategy(s.key, "overview")}>Session history</button>
-            {s.has_backtest_reports && !hasPerformanceOverview(s.key) && (
-              <button className="strat-report-link" onClick={() => openStrategy(s.key, "backtests")}>
-                Archived backtests
-              </button>
-            )}
-          </div>
-        ))}
-        {placeholders.length > 0 && (
-          <p className="strat-note">
-            {placeholders.length} more in development: {placeholders.map((s) => s.name).join(", ")}
-          </p>
-        )}
+        <ComingSoonCard strategies={placeholders} />
       </section>
+      {archive.map((s) => (
+        <div className="strat-note strat-archive" key={s.key}>
+          <span>
+            {s.name}
+            {s.replaced_by ? ` · ${s.activation_blocked}` : ""}
+            {/* An archived strategy still finishing its last session (e.g. SPY after XSP replaced it). */}
+            {s.status === "exiting"
+              ? ` · ${s.controls?.blocked_reason || "Finishing its existing session"}`
+              : s.running ? " · Managing existing positions" : ""}
+          </span>
+          <button className="strat-report-link" onClick={() => openStrategy(s.key, "overview")}>Session history</button>
+          {s.has_backtest_reports && !hasPerformanceOverview(s.key) && (
+            <button className="strat-report-link" onClick={() => openStrategy(s.key, "backtests")}>
+              Archived backtests
+            </button>
+          )}
+        </div>
+      ))}
+
+      {tracked.length > 0 && <LiveStrategyPositions strategies={tracked} live={live} />}
 
       {selected && (
         <div className="strat-bottom">
@@ -375,7 +345,11 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
             <SessionRail entry={selSchedule.entry} exit={selSchedule.exit} compact />
             <dl className="strat-facts">
               <div><dt>Universe</dt><dd className="strat-mono">{universeOf(selected)}</dd></div>
-              <div><dt>Allocation</dt><dd>{fundLine(selected.sizing, usd) || usd(allocationBudget(selected))}</dd></div>
+              {sizingOf(selected) ? (
+                <div><dt>Fund</dt><dd>{sizingOf(selected).fund}<small>{sizingOf(selected).position}</small></dd></div>
+              ) : (
+                <div><dt>Allocation</dt><dd>{usd(allocationBudget(selected))}</dd></div>
+              )}
               <div><dt>Execution</dt><dd>{selected.execution || "—"}</dd></div>
               <div><dt>Phase</dt><dd>{selLive ? humanize(selLive.phase || selLive.status) : "—"}</dd></div>
             </dl>

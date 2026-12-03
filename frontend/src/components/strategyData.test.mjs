@@ -4,15 +4,16 @@ import test from "node:test";
 import {
   allocatedCapital,
   allocationBudget,
+  canToggle,
   fundLine,
   fundSizing,
-  canToggle,
+  fundTotals,
   positionText,
   scheduledMinutes,
   settlementPending,
-  withReplacements,
-  unitsText,
   strategyStatus,
+  unitsText,
+  withReplacements,
 } from "./strategyData.js";
 
 const qqq = {
@@ -110,4 +111,14 @@ test("SPY shows as archived once XSP is live, unless SPY itself is still running
   // Already archived by the server: unchanged.
   const archived = { ...spy, archived: true };
   assert.equal(withReplacements([archived, xsp])[0], archived);
+});
+
+test("fund totals add today's funds and list each share", () => {
+  const fund = (key, uni, amount, percent, basis = "today") => ({ key, name: key, universe: [uni], ready: true, archived: false,
+    sizing: { method: "fund_allocation", amount, percent, basis, units: 1, unit_label: "spread" } });
+  const totals = fundTotals([fund("qqq", "QQQ", 40425.1, 40), fund("spy", "SPY", 60637.64, 60)]);
+  assert.deepEqual(totals, { amount: 101062.74, basis: "today",
+    parts: [{ key: "qqq", label: "QQQ", percent: 40 }, { key: "spy", label: "SPY", percent: 60 }] });
+  assert.equal(fundTotals([fund("qqq", "QQQ", null, null, null), fund("spy", "SPY", 1, 60)]).amount, null);
+  assert.equal(fundTotals([{ key: "x", ready: true, sizing: { method: "allocation" } }]), null);
 });

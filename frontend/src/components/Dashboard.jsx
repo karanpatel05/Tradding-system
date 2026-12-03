@@ -1,5 +1,9 @@
+import { useEffect, useState } from "react";
+import { api } from "../api.js";
 import MarketStatus from "./MarketStatus.jsx";
 import MarketOverview from "./MarketOverview.jsx";
+import StrategyCard, { ComingSoonCard, realizedTodayOf } from "./StrategyCard.jsx";
+import { fundSizing, fundTotals, withReplacements } from "./strategyData.js";
 
 const money = (n) =>
   n == null
@@ -7,6 +11,33 @@ const money = (n) =>
     : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const tone = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
 const signed = (n, text) => (n > 0 ? `+${text}` : text);
+
+const dateLabel = (iso) => {
+  const d = iso ? new Date(iso + "T12:00:00Z") : new Date();
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: iso ? "UTC" : "America/New_York" });
+};
+// Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
+const SEGMENTS = ["var(--accent)", "#71717a", "#3f3f46", "#52525b"];
+
+// The strategy directory (cards, funds, P&L), refreshed every 30 seconds.
+function useStrategyDirectory() {
+  const [state, setState] = useState({ data: null, error: null });
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .strategies()
+        .then((data) => alive && setState({ data, error: null }))
+        .catch((e) => alive && setState((last) => ({ ...last, error: e.message })));
+    load();
+    const timer = setInterval(load, 30000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  return state;
+}
 
 // Equity the account started the year with. YTD return is measured against it,
 // so deposits or withdrawals would show up as return.
@@ -29,8 +60,19 @@ export default function Dashboard({
   feedConnected,
   auth,
   onOpenStrategy,
+  onOpenStrategies,
+  onOpenAllocation,
   onConnections,
 }) {
+  const directory = useStrategyDirectory();
+  // Same view of replaced strategies as the Strategies page (SPY once XSP is live).
+  const listed = withReplacements(directory.data?.strategies || []);
+  const cards = listed.filter((s) => s.ready && !s.archived);
+  const comingSoon = listed.filter((s) => !s.ready);
+  const funds = fundTotals(listed);
+  const fundRows = cards
+    .map((s) => ({ key: s.key, name: s.name, f: fundSizing(s) }))
+    .filter((r) => r.f);
   const strategies = snapshot?.strategies || [];
   const positions = snapshot?.positions || [];
   const active = strategies.filter((s) => s.running);
@@ -47,6 +89,7 @@ export default function Dashboard({
     <div className="dashboard">
       <header className="page-head">
         <div>
+          <span className="strat-eyebrow"><i aria-hidden="true" />{dateLabel(directory.data?.session_date)} · New York session</span>
           <h1>Portfolio overview</h1>
           <p className="page-description">
             Your positions, strategies and execution health in one view.
@@ -70,7 +113,7 @@ export default function Dashboard({
         </div>
       )}
       <MarketOverview snapshot={feedConnected ? snapshot : null} />
-      <div className="stat-strip operator-metrics has-feature">
+      <div className="overview-metrics">
         <Stat
           className="stat-feature"
           label="Portfolio YTD return"
@@ -110,6 +153,38 @@ export default function Dashboard({
           sub={hasSnapshot ? "From portfolio snapshot" : "Awaiting data"}
         />
       </div>
+      <section className="overview-strategies" aria-label="Strategies">
+        <div className="overview-section-head">
+          <div>
+            <h2>Strategies</h2>
+            <p>
+              {cards.length
+                ? `${cards.filter((s) => s.controls?.running ?? s.running).length} of ${cards.length} running`
+                : directory.error ? "Strategy data unavailable" : "Loading…"}
+              {funds?.amount != null ? ` · ${money(funds.amount)} allocated${funds.basis === "projected" ? " (projected)" : ""}` : ""}
+            </p>
+          </div>
+          {onOpenStrategies && (
+            <button className="btn strat-refresh" onClick={onOpenStrategies}>All strategies</button>
+          )}
+        </div>
+        {directory.error && !directory.data ? (
+          <div className="card empty">Could not load strategies: {directory.error}</div>
+        ) : !directory.data ? (
+          <div className="card empty" role="status">Loading strategies…</div>
+        ) : (
+          <div className="strat-cards">
+            {cards.map((s) => (
+              <StrategyCard key={s.key} s={s} realizedToday={realizedTodayOf(s)}>
+                <button className="strat-report-link" onClick={() => onOpenStrategy(s.key)}>
+                  Open strategy <span aria-hidden="true">→</span>
+                </button>
+              </StrategyCard>
+            ))}
+            <ComingSoonCard strategies={comingSoon} />
+          </div>
+        )}
+      </section>
       <div className="operator-grid">
         <div className="operator-primary">
           <section className="card">
@@ -190,58 +265,6 @@ export default function Dashboard({
           </section>
           <section className="card">
             <div className="card-head">
-              <h2>Strategy activity</h2>
-              <span className="count-pill">
-                {hasSnapshot ? `${active.length} running` : "Awaiting data"}
-              </span>
-            </div>
-            {!active.length ? (
-              <div className="empty">
-                <div className="empty-title">
-                  {hasSnapshot
-                    ? "No strategies running"
-                    : "Strategy state unavailable"}
-                </div>
-                <p className="small">
-                  Review strategy rules and allocation in Strategies.
-                </p>
-              </div>
-            ) : (
-              <div className="table-scroll">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>Strategy</th>
-                      <th>Selected symbol</th>
-                      <th>Allocation</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {active.map((s) => (
-                      <tr key={s.key}>
-                        <td>
-                          <button
-                            className="link-btn"
-                            onClick={() => onOpenStrategy(s.key)}
-                          >
-                            {s.name}
-                          </button>
-                        </td>
-                        <td>{s.selected_symbol || "—"}</td>
-                        <td className="num">{money(s.capital_allocation)}</td>
-                        <td>
-                          <span className="pill live">{s.status}</span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-          <section className="card">
-            <div className="card-head">
               <h2>Account balances</h2>
               <span className="small muted">
                 {acct?.currency || "USD"} · shared account
@@ -265,31 +288,60 @@ export default function Dashboard({
           </section>
         </div>
         <aside className="operator-secondary">
-          <section className="card">
-            <h2>Capital allocation</h2>
-            <div className="allocation-total">
-              {hasSnapshot ? money(allocated) : "—"}
-              <div className="small muted">budgeted to running strategies</div>
-            </div>
-            {active.map((s) => (
-              <div className="allocation-row" key={s.key}>
-                <div>
-                  <span>{s.name}</span>
-                  <b>{money(s.capital_allocation)}</b>
-                </div>
-                <div className="allocation-track">
-                  <i
-                    style={{
-                      width: `${allocated > 0 ? Math.min(100, Math.max(0, (s.capital_allocation / allocated) * 100)) : 0}%`,
-                    }}
-                  />
+          {funds ? (
+            <section className="card">
+              <div className="card-head">
+                <h2>Fund allocation</h2>
+                {onOpenAllocation && (
+                  <button className="link-btn" onClick={onOpenAllocation}>Edit split</button>
+                )}
+              </div>
+              <div className="allocation-total">
+                {money(funds.amount)}
+                <div className="small muted">
+                  {funds.basis === "today" ? "From today's 09:30 snapshot" : funds.basis === "projected" ? "Projected at live equity" : "Account equity unavailable"}
                 </div>
               </div>
-            ))}
-            <p className="panel-note">
-              Strategy budgets are not a measure of actual portfolio exposure.
-            </p>
-          </section>
+              {fundRows.map((r, i) => (
+                <div className="allocation-row" key={r.key}>
+                  <div>
+                    <span>{r.name}</span>
+                    <b>{r.f.percent != null ? `${r.f.percent}% · ` : ""}{money(r.f.amount)}</b>
+                  </div>
+                  <div className="allocation-track">
+                    <i style={{ width: `${Math.max(0, Math.min(100, r.f.percent || 0))}%`, background: SEGMENTS[i % SEGMENTS.length] }} />
+                  </div>
+                </div>
+              ))}
+              <p className="panel-note">Each strategy sizes its trades from its fund, set by percentage on the Allocation tab.</p>
+            </section>
+          ) : (
+            <section className="card">
+              <h2>Capital allocation</h2>
+              <div className="allocation-total">
+                {hasSnapshot ? money(allocated) : "—"}
+                <div className="small muted">budgeted to running strategies</div>
+              </div>
+              {active.map((s) => (
+                <div className="allocation-row" key={s.key}>
+                  <div>
+                    <span>{s.name}</span>
+                    <b>{money(s.capital_allocation)}</b>
+                  </div>
+                  <div className="allocation-track">
+                    <i
+                      style={{
+                        width: `${allocated > 0 ? Math.min(100, Math.max(0, (s.capital_allocation / allocated) * 100)) : 0}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+              <p className="panel-note">
+                Strategy budgets are not a measure of actual portfolio exposure.
+              </p>
+            </section>
+          )}
           <section className="card">
             <div className="card-head">
               <h2>System health</h2>
