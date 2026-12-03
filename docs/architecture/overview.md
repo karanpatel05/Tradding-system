@@ -120,11 +120,12 @@ Every order from every strategy goes through `broker/orders.py` and ends in `_tr
 strategy executor
   (iron_fly/alpaca_executor.py, qqq_credit_spread/broker.py)
    -> quantity check
+   -> trader-lock check (#42): refuse in observer mode, simulated fills included
    -> ENABLE_LIVE_ORDERS gate
         OFF: no order is sent; simulated or refused
    -> paper lock: alpaca_client.trading_base()
         refuses any host other than paper-api.alpaca.markets, and refuses when keys are missing
-   -> trader-lock check (#42): refuse in observer mode
+        (trading_base() also raises in observer mode, as a backstop)
    -> order_store.record_intent: a durable row, written before the request
    -> POST /v2/orders with client_order_id = "tsys-<ref>"
    -> mark_perm_id(ref, alpaca_id)
@@ -337,8 +338,12 @@ Operational rules, which are team rules rather than code:
 - **Never start a backend preview from the main checkout.** Never point a dev or
   preview backend at the real `backend/.env` or `trading.db`. Since #42 the
   `.claude/launch.json` "backend" preview uses a scratch DB (`backend/_preview.db`),
-  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. Still run a backend only from your
-  own worktree, with a private `.env` copy, a scratch DB and routing off.
+  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. It still loads the main checkout's
+  real `backend/.env`, and its routing and credential controls write that file (see
+  ADR-0005). The tracked config only works from the main checkout: it uses the
+  checkout's `.venv/bin/python` and an absolute `FRONTEND_DIST`. So don't use it.
+  Run a backend only from your own worktree, with your own launch command, a private
+  `.env` copy, a scratch DB and routing off.
 - Changes reach main only by PR (ADR-0007).
 
 ## 11. Data stores

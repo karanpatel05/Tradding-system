@@ -34,6 +34,12 @@ stops a second process from trading against the same database.
 - After every restart, SYSTEM MAINTAINENCE must check that `/health` shows
   `"trader": true`. An observer never promotes itself to trader.
 - Observer mode raises no in-app alert yet.
+- The preview still loads the main checkout's real `backend/.env` (`config.py`
+  `env_file`). Its order-routing switch (`PUT /api/system/live-orders`) and its
+  Tastytrade-credential save write that same file (`_ENV_PATH`). Toggling routing in
+  the preview therefore changes the live service's `ENABLE_LIVE_ORDERS` at its next
+  restart, the same class of incident as 2026-11-24. This is a follow-up; until it is
+  fixed, never use those controls in a preview.
 - The preview still shares `.session_store.json` with the live service. That is a
   follow-up.
 - The lock is a backstop. The team rule still applies: never run a backend on the real
