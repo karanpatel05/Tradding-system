@@ -48,7 +48,7 @@ def test_registry_lists_xsp_beside_spy():
     text = " ".join([xsp.description, *xsp.rules, xsp.exit_logic]).lower()
     assert "cash" in text and "intrinsic" in text and "no assignment or delivery" in text
     assert "floor(fund / $5,000)" in text
-    assert "stop-limit" not in text and "market order" not in text      # no broker stops
+    assert "stop-limit" in text and "never a market order" in text      # capped take-over
 
 
 def test_routes_include_xsp():
@@ -101,7 +101,7 @@ def test_for_xsp_holds_to_cash_settlement_whatever_the_settings(monkeypatch):
     p = IronFlyParams.for_xsp(s)
     assert (p.ticker, p.close_before_settlement, p.stop_mult, p.stop_trigger) == (
         "XSP", False, 1.5, "ask")
-    assert p.broker_stops is False and p.stop_close_market is False
+    assert p.broker_stops is True and p.stop_close_market is False   # never a market close
     assert (p.settlement_delay_seconds, p.settlement_timeout_minutes) == (60.0, 60.0)
     # The rest still comes from the shared XSP_FLY_* settings.
     assert p.wing_width == 5.0 and p.max_daily_loss_per_contract == 1200.0
@@ -109,6 +109,8 @@ def test_for_xsp_holds_to_cash_settlement_whatever_the_settings(monkeypatch):
     assert p.validate() == []
     spy = IronFlyParams.for_spy(s)                     # SPY still follows the settings
     assert spy.ticker == "SPY" and spy.broker_stops is True and spy.stop_close_market is True
+    monkeypatch.setattr(s, "xsp_fly_broker_stops", False)          # XSP follows the setting
+    assert IronFlyParams.for_xsp(s).broker_stops is False
 
 
 def test_validate_accepts_spy_and_xsp_only():

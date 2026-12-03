@@ -165,12 +165,29 @@ class FakeAlpaca:
                 net[b["symbol"]] = net.get(b["symbol"], 0) + s * int(o["filled_qty"])
         return {k: v for k, v in net.items() if v}
 
+    def _view(self, o):
+        """An order as Alpaca returns it (body fields + state)."""
+        b = o["body"]
+        out = {k: b.get(k) for k in ("symbol", "side", "type", "qty", "stop_price",
+                                     "limit_price", "position_intent", "order_class")}
+        out.update({k: o.get(k) for k in ("id", "status", "filled_qty", "filled_avg_price",
+                                          "client_order_id")})
+        out["legs"] = o.get("legs") or b.get("legs") or []
+        return out
+
     async def open_orders(self):
         if self.list_error:
             raise RuntimeError("listing failed")
-        return [{"id": o["id"], "symbol": o["body"].get("symbol"),
-                 "legs": o["body"].get("legs") or []}
-                for o in self.orders.values() if o["status"] in ("new", "partially_filled")]
+        return [self._view(o) for o in self.orders.values()
+                if o["status"] in ("new", "partially_filled")]
+
+    async def orders_on(self, symbol, *, open_only):
+        """App orders on one OCC symbol (Alpaca's ``symbols`` filter; single-leg)."""
+        if self.list_error:
+            raise RuntimeError("listing failed")
+        return [self._view(o) for o in self.orders.values()
+                if o["body"].get("symbol") == symbol
+                and (not open_only or o["status"] in ("new", "partially_filled"))]
 
 
 

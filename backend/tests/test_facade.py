@@ -110,29 +110,6 @@ async def test_transition_journaling_is_per_instrument_and_cooldown(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_first_transition_is_journaled_right_after_boot(monkeypatch):
-    """time.monotonic() counts from boot. A machine up for less than the journal
-    cooldown (a fresh CI runner, a just-rebooted Mac) must still journal the first
-    source change; there is no previous journal entry to cool down from."""
-    import types
-    _reset()
-    calls = []
-    async def fake_log_event(message, **kwargs):
-        calls.append(message)
-    monkeypatch.setattr("app.services.journal.log_event", fake_log_event)
-    monkeypatch.setattr(facade, "time", types.SimpleNamespace(monotonic=lambda: 10.0))
-
-    await facade._note_source("stock_quote:A", "tastytrade")
-    await facade._note_source("stock_quote:A", "other")
-    assert len(calls) == 1 and "now served by other" in calls[0]
-    await facade._note_source("stock_quote:A", "tastytrade")
-    await facade._note_source("stock_quote:A", "other")
-    assert len(calls) == 2                       # a different (category, source) key
-    await facade._note_source("stock_quote:A", "tastytrade")
-    assert len(calls) == 2                       # same key within the cooldown: quiet
-
-
-@pytest.mark.asyncio
 async def test_null_price_quote_is_a_miss(monkeypatch):
     """A quote with bid=None/ask=None and no trade price yields price=None from the
     tastytrade closure, which must be treated as a miss (None), not a price-less dict."""

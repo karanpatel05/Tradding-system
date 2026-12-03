@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import StrategyDetail from "./StrategyDetail.jsx";
-import LiveStrategyPositions, { liveSessionPnl, pnlAwaitingExpiry, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
+import LiveStrategyPositions, { liveSessionPnl, pnlApproximate, pnlAwaitingExpiry, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import {
   usd,
   signedUsd,
@@ -17,7 +17,7 @@ import {
   scheduleOf,
 } from "./strategyUi.jsx";
 import { allocatedCapital, allocationBudget, fundTotals, withReplacements } from "./strategyData.js";
-import StrategyCard, { ComingSoonCard, cardSizing, realizedTodayOf } from "./StrategyCard.jsx";
+import StrategyCard, { ComingSoonCard, cardSizing, todayOf } from "./StrategyCard.jsx";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -175,6 +175,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const liveRows = tracked.map((s) => live.snapshot?.strategies?.[s.key]);
   const pendingExpiry = liveRows.some(pnlAwaitingExpiry);
   const pnls = liveRows.map(liveSessionPnl);
+  const approxPnl = liveRows.some(pnlApproximate);
   const sessionPnl = !live.error && pnls.length && pnls.every(Number.isFinite)
     ? pnls.reduce((a, b) => a + b, 0) : null;
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
@@ -263,8 +264,11 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         )}
         <div>
           <dt>{pendingExpiry ? "Session P&L so far" : "Live session P&L"}</dt>
-          <dd className={tone(sessionPnl)}>{signedUsd(sessionPnl)}</dd>
-          <p>{pendingExpiry ? "Excludes options awaiting settlement" : "Realized today + open P&L"}</p>
+          <dd className={tone(sessionPnl)}>
+            {signedUsd(sessionPnl)}{approxPnl && Number.isFinite(sessionPnl) && <small className="strat-approx"> approx.</small>}
+          </dd>
+          <p>{pendingExpiry ? "Excludes options awaiting settlement" : "Realized today + open P&L"}
+            {approxPnl && Number.isFinite(sessionPnl) && " · a long leg without a quote is valued at its last mark or $0"}</p>
         </div>
         <div>
           <dt>Execution</dt>
@@ -286,7 +290,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
               <StrategyCard
                 key={s.key}
                 s={s}
-                realizedToday={realizedTodayOf(s, live.snapshot?.strategies?.[s.key])}
+                today={todayOf(s, live.error ? undefined : live.snapshot?.strategies?.[s.key])}
                 selected={s.key === selectedKey}
                 onSelect={setSelectedKey}
               >

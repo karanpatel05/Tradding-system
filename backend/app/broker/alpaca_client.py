@@ -20,6 +20,12 @@ class PaperLockError(Exception):
     """Raised when a write would go to anything other than the Alpaca paper host."""
 
 
+class TraderLockError(PaperLockError):
+    """Raised for any write while another backend holds the single-trader lock
+    (observer mode). A PaperLockError subclass, so every write path that refuses on the
+    paper lock refuses on this too."""
+
+
 class AlpacaError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(f"Alpaca HTTP {status}: {message}")
@@ -48,6 +54,9 @@ def is_paper_url(url: str) -> bool:
 
 
 def trading_base() -> str:
+    from app.engine import trader_lock
+    if trader_lock.is_observer():
+        raise TraderLockError(trader_lock.OBSERVER_DETAIL)
     base = base_url()
     if not is_paper_url(base):
         raise PaperLockError(f"writes are locked to https://{PAPER_HOST}")

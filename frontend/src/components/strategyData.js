@@ -161,3 +161,27 @@ export function fundTotals(strategies) {
     parts: parts.map((p) => ({ key: p.key, label: p.universe?.[0] || p.name, percent: p.f.percent })),
   };
 }
+
+// A strategy card's "Today" figure from its live-positions row: realized today plus
+// open P&L marked to mid by the server, with the two parts for the breakdown. Without
+// a live row (not tracked here, or not polled yet) it falls back to the realized
+// figure only and says so. ``approximate`` follows the server's flag for an unquoted
+// long leg; ``pending`` means some contracts still await their expiration outcome.
+export function todayPnl(liveRow, realizedFallback = null) {
+  if (!liveRow) {
+    const realized = Number.isFinite(realizedFallback) ? realizedFallback : null;
+    return { value: realized, realized, open: null, live: false, approximate: false, reason: null, pending: false };
+  }
+  const realized = Number.isFinite(liveRow.realized_pnl) ? liveRow.realized_pnl : null;
+  const open = Number.isFinite(liveRow.unrealized_pnl) ? liveRow.unrealized_pnl : null;
+  const approximate = Boolean(liveRow.approximate && open != null);
+  return {
+    value: realized != null && open != null ? Math.round((realized + open) * 100) / 100 : null,
+    realized,
+    open,
+    live: true,
+    approximate,
+    reason: approximate ? liveRow.approximate_reason || null : null,
+    pending: Boolean(liveRow.expiry_unconfirmed || liveRow.expiry?.status === "expiry_pending"),
+  };
+}

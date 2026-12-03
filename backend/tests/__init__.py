@@ -29,3 +29,6 @@ for _key in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "TT_PROVIDER_SECRET",
 os.environ["ENABLE_LIVE_ORDERS"] = "false"
 # Test clients address the app as "testserver", "test" or "t"; the Host guard must accept them.
 os.environ["ALLOWED_HOSTS"] = "testserver,test,t"
+# Per-test apps share one scratch DB per run; never let them contend for the single-trader
+# lock (tests/test_trader_lock.py turns it back on explicitly).
+os.environ["TRADER_LOCK"] = "off"

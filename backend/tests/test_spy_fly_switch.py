@@ -42,7 +42,8 @@ def test_xsp_is_live_and_spy_is_archived(client):
     assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 200
     xsp = get_strategy("xsp_iron_fly").build_runner()
     assert xsp.p.ticker == "XSP" and xsp.key == "xsp_iron_fly" and not xsp.physical_delivery
-    assert not xsp.p.close_before_settlement and not xsp.p.broker_stops
+    assert not xsp.p.close_before_settlement and xsp.p.broker_stops
+    assert not xsp.p.stop_close_market
     spy = get_strategy("spy_iron_fly").build_runner()
     assert spy.p.ticker == "SPY" and spy.key == "spy_iron_fly"
     assert not spy.p.close_before_settlement

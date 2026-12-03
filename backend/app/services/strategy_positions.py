@@ -121,6 +121,37 @@ def _spread_closes(closed: dict, trades, spread: QqqSpreadSession) -> None:
                                    price, pnl, trade.exit_time)
 
 
+def _spread_consistency(trades, spread: QqqSpreadSession) -> dict:
+    """Warn (numbers unchanged) when a leg of today's spread has more than one open
+    local record, e.g. duplicates written by a second backend on the same database.
+
+    One record per leg is normal, even when an uneven partial close leaves the legs at
+    different quantities (the session's open_qty is then the smaller one), so the
+    record count, not the quantity, is what flags a duplicate."""
+    data = spread.data or {}
+    open_qty = data.get("open_qty")
+    ids = set((data.get("trade_ids") or {}).values())
+    symbols = {t.symbol for t in trades if t.id in ids}
+    if not symbols:
+        return {}
+    held: dict[str, float] = {}
+    count: dict[str, int] = {}
+    for t in trades:
+        if t.status == "open" and t.symbol in symbols:
+            held[t.symbol] = held.get(t.symbol, 0) + (t.quantity or 0)
+            count[t.symbol] = count.get(t.symbol, 0) + 1
+    dup = {sym for sym, n in count.items() if n > 1}
+    if not dup:
+        return {}
+    detail = ", ".join(f"{occ_unpadded(sym)} {count[sym]} records, {held[sym]:g} total"
+                       for sym in sorted(dup))
+    session = (f" vs the session's open quantity {open_qty:g}"
+               if isinstance(open_qty, (int, float)) else "")
+    return {"inconsistent": True,
+            "inconsistent_reason": f"more than one open record per leg ({detail}){session}; "
+                                   "check for duplicate trade records"}
+
+
 def _fly_exit_pnl(leg, entries, exits, quantity, price, total_fees):
     if leg.get("entry_price") is None or price is None:
         return None
@@ -282,6 +313,7 @@ async def holdings(strat, today: date) -> dict:
                 realized = spread.realized_pnl
             if spread:
                 _spread_closes(closed, trades, spread)
+                snapshot.update(_spread_consistency(trades, spread))
         elif strat.key in FLY_KEYS:
             # SPY and XSP flies: session fills and closes (incl. unwind P&L and fees). Only
             # SPY can have delivered shares (an XSP fly never has a SPY stock record).
@@ -374,20 +406,58 @@ async def tracked_holdings(strat, as_of: datetime) -> dict:
     return apply_display_cutoff(await holdings(strat, as_of.date()), as_of)
 
 
+# Last good mark per symbol, kept for the ET session it was read in. An unquoted LONG
+# leg is valued at it (else $0) so one missing quote doesn't blank the open P&L.
+_last_marks: dict[str, tuple[date, float]] = {}
+
+
+def _remember_marks(marks: dict[str, float], day: date) -> None:
+    for symbol, mark in marks.items():
+        _last_marks[symbol] = (day, mark)
+
+
+def _last_mark(symbol: str, day: date) -> float | None:
+    seen = _last_marks.get(symbol)
+    return seen[1] if seen and seen[0] == day else None
+
+
 async def live_positions(strat, as_of: datetime) -> dict:
-    """Every tracked leg with its current mark, unrealized and realized P&L."""
+    """Every tracked leg with its current mark, unrealized and realized P&L.
+
+    A LONG leg without a usable quote is valued at its last mark this session, else $0
+    for an option (its floor), and the result is ``approximate`` with the reason; its
+    ``mark`` stays null. A SHORT leg without a quote leaves the open P&L unknown (null):
+    the cost to buy it back has no bound. Long stock with no quote and no last mark
+    stays unknown too ($0 is no floor worth showing for shares)."""
     snapshot = await tracked_holdings(strat, as_of)
     active = snapshot["positions"]
     if active is None:
-        return {**snapshot, "unrealized_pnl": None}
+        return {**snapshot, "unrealized_pnl": None, "approximate": False}
     marks = await _marks(p["symbol"] for p in active)
+    day = as_of.astimezone(ET).date()
+    _remember_marks(marks, day)
+    estimated = []
     for position in active:
-        mark = marks.get(position["symbol"])
+        symbol = position["symbol"]
+        mark = marks.get(symbol)
         entry = position["entry_price"]
         action = "SELL" if position["side"] == "short" else "BUY"
-        multiplier = 1 if position["symbol"] == "SPY" else 100
+        multiplier = 1 if symbol == "SPY" else 100
+        value = mark
+        if mark is None and position["side"] == "long" and entry is not None:
+            last = _last_mark(symbol, day)
+            value = last if last is not None else (0.0 if multiplier == 100 else None)
+            if value is not None:
+                position.update(approximate=True, estimated_mark=value)
+                estimated.append(f"{symbol} at its last mark {value:.2f}" if last is not None
+                                 else f"{symbol} at $0")
         position.update(mark=mark, unrealized_pnl=(
-            round(leg_gross_pnl(action, entry, mark, position["quantity"], multiplier), 2)
-            if mark is not None and entry is not None else None))
+            round(leg_gross_pnl(action, entry, value, position["quantity"], multiplier), 2)
+            if value is not None and entry is not None else None))
     pnls = [p["unrealized_pnl"] for p in active]
-    return {**snapshot, "unrealized_pnl": None if None in pnls else round(sum(pnls), 2)}
+    total = None if None in pnls else round(sum(pnls), 2)
+    out = {**snapshot, "unrealized_pnl": total, "approximate": bool(estimated) and total is not None}
+    if out["approximate"]:
+        out["approximate_reason"] = ("No current quote for long leg(s) " + "; ".join(estimated)
+                                     + "; open P&L is approximate")
+    return out

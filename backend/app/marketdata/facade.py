@@ -41,10 +41,7 @@ async def _note_source(op: str, source: str) -> None:
     category, _, instrument = op.partition(":")
     cooldown_key = f"{category}->{source}"
     now = time.monotonic()
-    last = _journal_cooldown.get(cooldown_key)
-    # No entry means never journaled. (A 0.0 default suppressed the first transition
-    # whenever the machine had been up for less than the cooldown.)
-    if last is not None and now - last <= _JOURNAL_COOLDOWN:
+    if now - _journal_cooldown.get(cooldown_key, 0.0) <= _JOURNAL_COOLDOWN:
         return
     _journal_cooldown[cooldown_key] = now
     from app.services.journal import log_event

@@ -69,7 +69,9 @@ class IronFlyParams:
     # level, limit at the stop level + max(stop_close_cap_abs, stop_close_cap_pct x level). The app's own stop stands down while it rests and takes over if it is
     # rejected/cancelled/expired, or if the app's stop condition has held for
     # broker_stop_backstop_seconds without the broker stop firing. Off by default here;
-    # the live strategy turns it on from settings (XSP_FLY_BROKER_STOPS).
+    # the live strategies (XSP, and the archived SPY) turn it on from settings
+    # (XSP_FLY_BROKER_STOPS). Prices are on the underlying's option tick (XSP: nickels
+    # from $3.00); see IronFlyRunner._broker_stop_prices.
     broker_stops: bool = False
     broker_stop_offset: float = 0.10        # $ below the stop level
     broker_stop_poll_seconds: float = 5.0   # how often a resting stop is read back
@@ -83,10 +85,20 @@ class IronFlyParams:
     # stop is paused (cancelled) and the app's guarded stop handles the leg; it is
     # re-placed once the quote has been healthy this long.
     broker_stop_resume_seconds: float = 3.0
+    # A stop POST whose result is unknown (5xx / transport error) never halts the fly:
+    # the app's own stop keeps the leg while the order is looked up by its client id
+    # every broker_stop_lookup_poll_seconds. Found = adopted; not found for
+    # broker_stop_lookup_seconds = treated as not placed; a new stop (new client id) is
+    # placed no sooner than broker_stop_retry_seconds after the unknown result, and only
+    # once the lookup says the old one doesn't exist and no app order rests on the leg.
+    broker_stop_lookup_seconds: float = 10.0
+    broker_stop_lookup_poll_seconds: float = 2.0
+    broker_stop_retry_seconds: float = 30.0
     # A confirmed stop (the ask at/over the stop level on a fresh, two-sided, sane quote,
     # with no broker-stop fill) closes with a MARKET buy_to_close instead of the capped
     # limit. On a stubby quote it falls back to the capped limit (never pays a stub).
-    # Off by default here; live turns it on from settings (XSP_FLY_STOP_CLOSE_MARKET).
+    # Off by default here; SPY turns it on from settings (XSP_FLY_STOP_CLOSE_MARKET). XSP
+    # never does (for_xsp): its take-over is always the capped, stepped limit.
     stop_close_market: bool = False
 
     def validate(self) -> list[str]:
@@ -129,12 +141,15 @@ class IronFlyParams:
     @classmethod
     def for_xsp(cls, settings=None):
         """Live XSP (cash-settled, European, PM-settled): hold surviving legs to the 4:00 pm
-        cash settlement at intrinsic. Same 1.5x ask stop with the stub-quote guard; no
-        broker-side stops; a confirmed stop closes with the capped, stepped limit (never a
-        market order)."""
+        cash settlement at intrinsic. Same 1.5x ask stop with the stub-quote guard.
+        Broker-side stop-limit per short from the settings (XSP_FLY_BROKER_STOPS, on by
+        default), priced on XSP's tick ($0.01 under $3.00, $0.05 from $3.00) with the limit
+        never above the stop-close cap. A skipped, gapped or rejected stop always closes
+        with the app's capped, stepped limit, never a market order: stop_close_market is
+        forced off whatever XSP_FLY_STOP_CLOSE_MARKET says."""
         legacy = cls.from_settings(settings)
         return replace(legacy, ticker="XSP", close_before_settlement=False,
-                       stop_mult=1.5, stop_trigger="ask", broker_stops=False,
+                       stop_mult=1.5, stop_trigger="ask", broker_stops=legacy.broker_stops,
                        stop_close_market=False)
 
     @classmethod

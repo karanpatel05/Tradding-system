@@ -282,9 +282,13 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "(skip the day if none is listed).",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
         "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
-        "Each short's stop is 1.5× its entry fill, on the ask, acted on only after a fresh, "
-        "two-sided, sane quote confirms it; the app buys it back with a limit capped near "
-        "the mid. Wings are never stopped.",
+        "Each short's stop is 1.5× its entry fill, on the ask. Right after entry, Alpaca holds "
+        "a buy-to-close stop-limit for it on XSP's price step: trigger about $0.10 below the "
+        "stop, limit at the stop plus max($0.30, 10%), never above that cap.",
+        "If that stop is skipped, gapped or rejected (the ask at or over the stop on a fresh, "
+        "two-sided, sane quote, confirmed), the app cancels it and buys back with a limit "
+        "capped near the mid that steps up per attempt, never a market order. On a stubby "
+        "quote near the trigger the Alpaca stop is paused. Wings are never stopped.",
         "Hold remaining contracts to the 4:00 pm PM cash settlement, booked at intrinsic "
         "against the XSP settlement value. XSP is cash-settled: no assignment or delivery risk.",
         "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, "

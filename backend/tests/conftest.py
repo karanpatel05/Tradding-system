@@ -72,3 +72,13 @@ def _isolate_broker_probe():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_last_marks():
+    """Live positions remember each leg's last mark per session; never carry one
+    between tests."""
+    from app.services import strategy_positions
+    strategy_positions._last_marks.clear()
+    yield
+    strategy_positions._last_marks.clear()
