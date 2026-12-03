@@ -562,3 +562,60 @@ async def test_replays_never_place_broker_stops(monkeypatch):
                           minutes=5, width=0.05)
     assert seen and all(p.broker_stops is False and p.stop_close_market is False
                         for p in seen)
+
+
+# --- how a real Alpaca refusal of an XSP stop is classified -------------------------
+@pytest.mark.parametrize("status, want", [
+    (422, "rejected"),       # e.g. invalid price increment / order type not allowed
+    (403, "rejected"),       # e.g. not permitted for index options
+    (400, "rejected"),
+    (503, "unknown"),        # may have landed: the runner halts (fail closed)
+])
+@pytest.mark.asyncio
+async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkeypatch, status, want):
+    """Through the real order path (submit_option_order -> _transmit) a 4xx from Alpaca
+    on the stop-limit POST is a plain rejection, which the executor reports as
+    "rejected" (the runner alerts and its own stop keeps the leg). Only a 5xx / transport
+    error is "unknown" (the order may rest), which halts like SPY."""
+    from app.broker.alpaca_client import AlpacaError
+    from app.config import get_settings
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    st = get_settings()
+    monkeypatch.setattr(st, "apca_api_key_id", "k")
+    monkeypatch.setattr(st, "apca_api_secret_key", "x")
+    monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
+    monkeypatch.setattr(st, "enable_live_orders", True)
+    posts = []
+
+    async def request(method, path, **kw):
+        if method == "POST":
+            posts.append(kw["json"])
+            raise AlpacaError(status, "invalid stop order for XSP")
+        raise AlpacaError(404, "not found")                  # by-ref lookups find nothing
+
+    async def intent(*a, **k):
+        return "ref1"
+    import app.engine.order_store as order_store
+    monkeypatch.setattr(ac, "request", request)
+    monkeypatch.setattr(order_store, "record_intent", intent)
+
+    class Port:                                              # AlpacaPort.submit's single-leg branch
+        async def submit(self, body, intent, qty):
+            return await orders.submit_option_order(
+                body["symbol"], body["side"], int(qty), limit_price=float(body["limit_price"]),
+                position_intent=body["position_intent"], strategy_key=KEY, reason=intent,
+                order_type=body["type"], stop_price=float(body["stop_price"]))
+
+        async def find_by_ref(self, ref):
+            return "missing", None
+    clock = SimClock(at(D, 10, 0))
+    feed = XspFeed(clock, flat(600.0))
+    ex = AlpacaFlyExecutor(Port(), feed, clock, window=2.0, step=0.5, cancel_wait=2.0,
+                           lookup_wait=0.0)
+    leg = {"role": "short_call", "symbol": feed.sym(D, "C", 600),
+           "occ": fly_fakes.occ_for(D, "C", 600, "XSP"), "action": "SELL"}
+    res = await ex.place_stop(leg, 10, 3.25, 3.70)
+    assert res.status == want, res.detail
+    (body,) = posts
+    assert (body["type"], body["stop_price"], body["limit_price"]) == ("stop_limit", "3.25", "3.7")
+    assert body["symbol"].startswith("XSP") and body["client_order_id"] == "tsys-ref1"
