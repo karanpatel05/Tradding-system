@@ -302,6 +302,12 @@ class IronFlyRunner:
             await self._log(f"{s['session_date']}: resuming open fly x{s['contracts']} "
                             f"(stops {[(l['role'], l.get('stop_level')) for l in s['legs'] if l['action'] == 'SELL']})",
                             category="action")
+            # An open short with no broker stop on record (opened while broker stops were
+            # off, or a crash before the stop was saved: the restart check above has
+            # already cancelled any unrecorded order on its symbol) gets one now. Legs
+            # whose stop is working, paused, rejected or ended keep their state.
+            if s.get("close_time") and self.clock.now() < s["close_time"]:
+                await self._place_broker_stops(s)
         return s
 
     async def _detect_killed(self, s: dict) -> None:
@@ -699,13 +705,20 @@ class IronFlyRunner:
         broker_stop_offset, rounded down; limit = stop level + max(stop_close_cap_abs,
         stop_close_cap_pct x stop level), rounded up: the same cap the app's own stop
         close uses, so a stub offer that triggers the order can't fill it far beyond the
-        stop. A gap past the limit leaves it unfilled and the app's backstop takes over."""
+        stop. A gap past the limit leaves it unfilled and the app's backstop takes over.
+
+        Each price is rounded on its own option tick (XSP: $0.01 under $3.00, $0.05 from
+        $3.00), so a trigger and limit straddling $3.00 each get the right step. On a
+        tick coarser than the penny (XSP's nickel) the limit rounds DOWN, like the XSP
+        stop close's ``cap_rounding="down"``: it is never above the cap. SPY (pennies at
+        every premium) is unchanged: trigger down, limit up to the penny."""
         from app.strategies.iron_fly.alpaca_executor import option_tick
         level = float(leg["stop_level"])
         raw = level - self.p.broker_stop_offset
         trigger = L.round_to_tick(raw, option_tick(raw, self.p.ticker), "down")
         raw_lim = level + max(self.p.stop_close_cap_abs, self.p.stop_close_cap_pct * level)
-        limit = L.round_to_tick(raw_lim, option_tick(raw_lim, self.p.ticker), "up")
+        lim_tick = option_tick(raw_lim, self.p.ticker)
+        limit = L.round_to_tick(raw_lim, lim_tick, "down" if lim_tick > self.p.tick + 1e-9 else "up")
         return trigger, limit
 
     def _stub_quote(self, q, leg: dict) -> str | None:

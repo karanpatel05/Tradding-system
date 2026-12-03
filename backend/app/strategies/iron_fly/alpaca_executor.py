@@ -362,7 +362,15 @@ class AlpacaFlyExecutor:
         """A resting buy_to_close STOP-LIMIT DAY order for a short leg: triggers at
         ``stop_price``, then buys at ``limit_price`` or better (never chases a stub offer
         past it). Not added to ``_working``: ``cancel_all`` after each close must never
-        cancel it."""
+        cancel it. A price off the contract's option tick (XSP: $0.05 from $3.00) is
+        never sent, since Alpaca would refuse it: the result is "rejected", so the runner
+        alerts and its own stop keeps watching the leg."""
+        root = occ(leg)[:-15]
+        for name, px in (("stop", stop_price), ("limit", limit_price)):
+            tick = option_tick(px, root)
+            if px <= 0 or abs(round(px / tick) * tick - px) > 1e-6:
+                return OrderResult("rejected", detail=f"stop not placed: {name} price "
+                                                      f"{px} is off the {root} tick {tick:.2f}")
         body = {"symbol": occ(leg), "qty": str(int(qty)), "side": "buy", "type": "stop_limit",
                 "stop_price": f"{stop_price:.2f}", "limit_price": f"{limit_price:.2f}",
                 "time_in_force": "day", "position_intent": "buy_to_close"}

@@ -241,8 +241,25 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
   half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
   max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
-- Differences from SPY: no broker-side stops (the app's own guarded stop closes a short
-  with a limit capped near the mid, never a market order). Surviving legs are held to the
+- **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).
+  Right after the entry fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY
+  order. It triggers $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`); its limit
+  is the stop plus max($0.30, 10% of the stop). It is read back every 5 seconds, paused
+  on a stubby quote near the trigger and re-placed after 3 healthy seconds, re-adopted
+  on a restart, and cancelled (confirmed) before any app close, flatten or kill-switch
+  close. A restart also places a stop for an open short that has none on record.
+  - **XSP price steps:** both prices sit on XSP's tick, each rounded on its own step
+    ($0.01 under $3.00, $0.05 from $3.00). The trigger rounds down, so on a nickel it
+    can sit up to $0.15 below the stop. A nickel limit rounds down, never above the cap;
+    a penny limit rounds up, like the app's capped stop close. Example: stop $3.39,
+    trigger $3.25, limit $3.70 (cap $3.729). A price off the tick is never sent: it
+    counts as a rejected stop.
+  - **Take-over with the capped limit, never a market order:** if the broker stop is
+    rejected (at once or after Alpaca accepted it), cancelled or expires, or the stop is
+    skipped or gapped past its limit, the app cancels it and buys the short back with
+    its own capped limit near the mid, stepped up per attempt. `XSP_FLY_STOP_CLOSE_MARKET`
+    has no effect on XSP.
+- Other differences from SPY: surviving legs are held to the
   4:00 pm cash settlement and booked at intrinsic against the XSP settlement value, read
   60 seconds after the close and retried for an hour. If it is still unavailable, the
   session stays open and the next start books it. A long wing that nobody bids for during
