@@ -116,3 +116,30 @@ export function fundLine(sizing, fmtUsd) {
   if (!f || f.amount == null) return null;
   return `Fund ${fmtUsd(f.amount)} \u00b7 ${unitsText(f.units, f.unit)}${f.basis ? ` (${f.basis})` : ""}`;
 }
+
+// Strategies another one has replaced, keyed by the old key. The old one is shown as
+// archived (history only, no live page) once its replacement is listed, ready and not
+// archived, until the server archives it itself. A strategy that is still running keeps
+// its live row, so it can always be paused.
+const REPLACED_BY = { spy_iron_fly: "xsp_iron_fly" };
+
+const isRunning = (s) => Boolean(s?.controls ? s.controls.running : s?.running);
+
+export function withReplacements(strategies) {
+  const list = strategies || [];
+  const byKey = Object.fromEntries(list.map((s) => [s.key, s]));
+  return list.map((s) => {
+    const next = byKey[REPLACED_BY[s.key]];
+    if (s.archived || !next || !next.ready || next.archived || isRunning(s)) return s;
+    const reason = `Replaced by ${next.name}`;
+    return {
+      ...s,
+      archived: true,
+      replaced_by: next.key,
+      activation_blocked: s.activation_blocked || reason,
+      controls: s.controls
+        ? { ...s.controls, state: "archived", label: "Archived", can_start: false, can_pause: false, blocked_reason: reason }
+        : s.controls,
+    };
+  });
+}

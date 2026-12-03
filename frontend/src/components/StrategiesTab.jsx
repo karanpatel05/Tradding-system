@@ -16,7 +16,7 @@ import {
   SessionRail,
   scheduleOf,
 } from "./strategyUi.jsx";
-import { allocatedCapital, allocationBudget, fundLine } from "./strategyData.js";
+import { allocatedCapital, allocationBudget, fundLine, withReplacements } from "./strategyData.js";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -101,7 +101,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
     return api
       .strategies()
       .then((d) => {
-        const list = d.strategies || [];
+        const list = withReplacements(d.strategies || []);
         setStrategies(list);
         setSessionDate(d.session_date || null);
         setError(null);
@@ -338,7 +338,11 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         )}
         {archive.map((s) => (
           <div className="strat-note strat-archive" key={s.key}>
-            <span>{s.name}{s.running ? " · Managing existing positions" : ""}</span>
+            <span>
+              {s.name}
+              {s.replaced_by ? ` · ${s.activation_blocked}` : ""}
+              {s.running ? " · Managing existing positions" : ""}
+            </span>
             <button className="strat-report-link" onClick={() => openStrategy(s.key, "overview")}>Session history</button>
             {s.has_backtest_reports && !hasPerformanceOverview(s.key) && (
               <button className="strat-report-link" onClick={() => openStrategy(s.key, "backtests")}>
