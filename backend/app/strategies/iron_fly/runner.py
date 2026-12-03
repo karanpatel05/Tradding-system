@@ -1011,6 +1011,19 @@ class IronFlyRunner:
                                              cap_pct=self.p.stop_close_cap_pct,
                                              max_spread_abs=self.p.stop_max_spread_abs,
                                              max_spread_pct=self.p.stop_max_spread_pct)
+                    from app.strategies.iron_fly.alpaca_executor import option_tick
+                    root_tick = option_tick(lim, self.p.ticker)
+                    if root_tick > self.p.tick + 1e-9:
+                        # XSP from $3.00 trades in nickels: price on the nickel here, with
+                        # the cap rounded DOWN, so the executor's own nickel rounding (up,
+                        # for a BUY) can't push the limit past the cap. SPY never gets here.
+                        lim = L.stop_close_limit(
+                            q.bid, q.ask, through=self.p.limit_through, tick=root_tick,
+                            attempt=int(leg.get("stop_attempts") or 0),
+                            cap_abs=self.p.stop_close_cap_abs,
+                            cap_pct=self.p.stop_close_cap_pct,
+                            max_spread_abs=self.p.stop_max_spread_abs,
+                            max_spread_pct=self.p.stop_max_spread_pct, cap_rounding="down")
                 else:
                     lim = L.marketable_limit(side, q.bid, q.ask, self.p.limit_through,
                                              self.p.tick)

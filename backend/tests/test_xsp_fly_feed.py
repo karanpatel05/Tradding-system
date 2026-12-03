@@ -87,3 +87,19 @@ async def test_settlement_is_none_before_the_close_or_when_unavailable(monkeypat
     assert await feed.settlement_price("XSP", EXPIRY, CLOSE, CLOSE + timedelta(hours=1)) is None
     monkeypatch.setattr(facade, "bars", AsyncMock(side_effect=TimeoutError()))
     assert await feed.settlement_price("XSP", EXPIRY, CLOSE, CLOSE + timedelta(hours=1)) is None
+
+
+@pytest.mark.asyncio
+async def test_settlement_bar_dates_are_fixed_zone_not_close_dt_zone(monkeypatch):
+    """With an ET close_dt (the calendar fallback), a bar stamped at UTC midnight of d+1
+    must not date to d: bars are dated in UTC."""
+    from app.marketdata import facade
+    feed = TastytradeFeed()
+    monkeypatch.setattr(feed, "spot", Mock(return_value=None))
+    nxt = datetime(2026, 11, 21, tzinfo=timezone.utc)
+    day = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    bars = AsyncMock(return_value=[{"time": int(nxt.timestamp() * 1000), "close": 999.0},
+                                   {"time": int(day.timestamp() * 1000), "close": 661.42}])
+    monkeypatch.setattr(facade, "bars", bars)
+    now = datetime(2026, 11, 21, 8, tzinfo=ET)
+    assert await feed.settlement_price("XSP", EXPIRY, CLOSE_ET, now) == 661.42

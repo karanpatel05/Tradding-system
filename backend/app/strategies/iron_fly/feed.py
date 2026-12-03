@@ -167,7 +167,11 @@ class TastytradeFeed:
         except Exception:  # noqa: BLE001 - incl. TimeoutError: a miss, retried later
             return None
         for b in bars or []:
-            t = datetime.fromtimestamp(int(b["time"]) / 1000, tz=close_dt.tzinfo)
+            # Date daily bars in one fixed zone (UTC, as the app's other daily-bar readers
+            # do), never close_dt's zone: with an ET close_dt a bar stamped at UTC
+            # midnight of d+1 would date to d. UTC dates a bar stamped at either UTC or ET
+            # midnight to its own day.
+            t = datetime.fromtimestamp(int(b["time"]) / 1000, tz=timezone.utc)
             if t.date() == d and b.get("close"):
                 return float(b["close"])
         return None

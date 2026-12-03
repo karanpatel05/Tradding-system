@@ -256,15 +256,19 @@ def stop_held_reason(bid: float | None, ask: float | None, age: float | None, le
 
 def stop_close_limit(bid: float, ask: float, *, through: float, tick: float, attempt: int,
                      cap_abs: float = 0.30, cap_pct: float = 0.10,
-                     max_spread_abs: float = 0.50, max_spread_pct: float = 0.25) -> float:
+                     max_spread_abs: float = 0.50, max_spread_pct: float = 0.25,
+                     cap_rounding: str = "up") -> float:
     """Buy-to-close limit for a stop: min(ask + through, base + cap x (attempt + 1)) with
     cap = max(cap_abs, cap_pct x base), rounded up to the tick. base = the mid on a sane
     spread, the BID on a stub-wide one (a stub ask inflates the mid). Each unfilled attempt
-    steps the limit up toward the touch, so a stub offer is never paid on the first try."""
+    steps the limit up toward the touch, so a stub offer is never paid on the first try.
+    ``cap_rounding="down"`` rounds the capped price down to the tick instead, so on a
+    coarse tick (XSP's $0.05 from $3.00) the limit never exceeds the cap."""
     full = round_to_tick(ask + through, tick, "up")
     m = mid(bid, ask)
     base = m if ask - bid <= max(max_spread_abs, max_spread_pct * m) + EPS else bid
-    capped = round_to_tick(base + max(cap_abs, cap_pct * base) * (attempt + 1), tick, "up")
+    capped = round_to_tick(base + max(cap_abs, cap_pct * base) * (attempt + 1), tick,
+                           cap_rounding)
     return min(full, capped)
 
 

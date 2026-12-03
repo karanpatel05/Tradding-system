@@ -370,3 +370,50 @@ def test_runner_key_must_match_the_underlying():
     with pytest.raises(ValueError, match="must match"):
         IronFlyRunner(KEY, IronFlyParams(), feed, TestExec(feed, clock), clock, equity_fn=None)
     assert make(clock, feed).physical_delivery is False
+
+
+# --- review fixes: combo pennies, nickel stop closes ---------------------------------
+@pytest.mark.asyncio
+async def test_xsp_combo_limits_are_pennies_and_single_legs_round_to_nickels():
+    """By design multi-leg XSP credits stay penny-priced (a real XSP combo filled at a
+    penny limit on Alpaca paper, 2026-11-25); a single XSP leg from $3.00 trades in nickels."""
+    clock = SimClock(at(D, 9, 0))
+    feed = XspFeed(clock, flat(600.2))
+    s = await make(clock, feed).run_session(D)
+    combos = [b["limit_price"] for b in fly_fakes.CURRENT.bodies if b.get("order_class") == "mleg"]
+    assert combos == ["-3.77", "-3.72", "-3.67"]             # mid, then 0.05 concessions
+    assert any(round(abs(float(c)) * 100) % 5 for c in combos)  # not nickel-rounded
+    assert s["net_credit"] == pytest.approx(3.69)
+    n = len(fly_fakes.CURRENT.bodies)
+    ex = TestExec(feed, clock)
+    leg_ = {"role": "short_call", "symbol": feed.sym(D, "C", 600),
+            "occ": occ_for(D, "C", 600, "XSP"), "action": "SELL"}
+    await ex.single(leg_, "BUY", 1, 3.01)
+    await ex.single(leg_, "SELL", 1, 3.09)
+    await ex.single(leg_, "BUY", 1, 2.98)
+    assert [b["limit_price"] for b in fly_fakes.CURRENT.bodies[n:]] == ["3.05", "3.05", "2.98"]
+
+
+@pytest.mark.asyncio
+async def test_xsp_stop_close_is_priced_on_the_nickel_within_the_cap():
+    """A stub-wide quote 4.51/9.00: the cap is bid + max(0.30, 10%) = 4.961. A penny
+    limit (4.97) would be rounded up to 5.00 by the executor, past the cap; the XSP stop
+    close is priced on the nickel and rounded down, 4.95."""
+    clock = SimClock(at(D, 11, 0))
+    feed = XspFeed(clock, flat(600.0))
+    await feed.contracts("XSP", D)
+    sym = feed.sym(D, "C", 600)
+    feed.overrides[sym] = lambda t: (4.51, 9.00)
+    runner = make(clock, feed)
+    s = {"session_date": D, "close_time": at(D, 16), "fills": [], "fees": 0.0, "status": "open"}
+    leg_ = {"role": "short_call", "symbol": sym, "occ": occ_for(D, "C", 600, "XSP"),
+            "action": "SELL", "qty": 1, "stop_attempts": 0}
+    got, _px, _nb = await runner._close_qty(s, leg_, 1, "stop", clock.now())
+    assert got == 0
+    body = fly_fakes.CURRENT.bodies[-1]
+    assert (body["side"], body["limit_price"]) == ("buy", "4.95")
+    assert float(body["limit_price"]) <= 4.51 + 0.451 + 1e-9
+    # SPY is unchanged: the same quote prices in pennies, rounded up.
+    assert L.stop_close_limit(4.51, 9.00, through=0.05, tick=0.01, attempt=0) == pytest.approx(4.97)
+    assert L.stop_close_limit(4.51, 9.00, through=0.05, tick=0.05, attempt=0,
+                              cap_rounding="down") == pytest.approx(4.95)

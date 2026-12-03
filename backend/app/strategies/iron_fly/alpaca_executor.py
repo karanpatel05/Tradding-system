@@ -259,6 +259,10 @@ class AlpacaFlyExecutor:
             return OrderResult("unfilled", detail=mids)
         if limit_credit <= 0:
             return OrderResult("rejected", detail=f"non-positive credit limit {limit_credit}")
+        # Multi-leg limits are sent in pennies for SPY AND XSP by design (no $0.05 rounding
+        # for XSP above $3): Alpaca paper accepted and filled a real XSP 4-leg combo at a
+        # penny limit on 2026-11-25 ("combo fill 1/1 at limit credit 5.87", after 5.94).
+        # Rounding a credit to a nickel would only give up credit.
         body = {"order_class": "mleg", "qty": str(int(qty)), "type": "limit",
                 "time_in_force": "day",
                 "limit_price": f"{-round(abs(limit_credit), 2):.2f}",   # negative = credit
