@@ -146,3 +146,36 @@ def test_duplicate_open_records_are_flagged_without_changing_numbers(client, mon
     expected = round((2.14 - .395) * 5100 + (.295 - 1.75) * 5100
                      + (2.19 - .395) * 5000 + (.295 - 1.79) * 5000, 2)
     assert snap["unrealized_pnl"] == expected
+
+
+async def _open_fly(key="spy_iron_fly", root="SPY"):
+    from app.strategies.iron_fly import store as fly_store
+    opened = datetime.combine(TODAY, time(15), timezone.utc)
+    legs = []
+    for role, right, strike, entry in [("short_call", "C", 660, 2.00), ("short_put", "P", 660, 2.20),
+                                       ("long_call", "C", 670, .35), ("long_put", "P", 650, .25)]:
+        legs.append({"role": role, "action": "SELL" if role.startswith("short") else "BUY",
+                     "symbol": f".{root}{TODAY:%y%m%d}{right}{strike}",
+                     "occ": f"{root}{TODAY:%y%m%d}{right}{strike * 1000:08d}",
+                     "right": right, "strike": strike, "qty": 2, "entry_price": entry,
+                     "status": "open", "exit_qty": 0})
+    fly = await fly_store.create_session(key, TODAY, status="open", ticker=root,
+                                         mode="alpaca_paper", contracts=2, expiry=TODAY, legs=legs)
+    await fly_store.finalize_entry(fly, key, opened)
+    return {leg["role"]: leg["occ"] for leg in legs}
+
+
+@pytest.mark.parametrize("unquoted, approximate", [("long_put", True), ("short_put", False)])
+def test_iron_fly_unquoted_wing_vs_unquoted_short(client, monkeypatch, unquoted, approximate):
+    occ = asyncio.run(_open_fly())
+    marks = {"short_call": 1.50, "short_put": 2.00, "long_call": .20, "long_put": .10}
+    _quotes(monkeypatch, {occ[r]: m for r, m in marks.items() if r != unquoted})
+    snap = client.get(URL).json()["strategies"]["spy_iron_fly"]
+    assert _leg(snap, occ[unquoted])["mark"] is None
+    assert _leg(snap, occ["short_call"])["unrealized_pnl"] == 100.0   # (2.00 - 1.50) * 200
+    if approximate:
+        # shorts +100 +40, long call -30, long put at $0: -50
+        assert snap["unrealized_pnl"] == 60.0 and snap["approximate"] is True
+        assert occ["long_put"] in snap["approximate_reason"]
+    else:
+        assert snap["unrealized_pnl"] is None and snap["approximate"] is False
