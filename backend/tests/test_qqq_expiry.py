@@ -100,7 +100,9 @@ async def _session(state, day, right, short, long, short_strike, long_strike, sh
     state["orders"][opened] = _mleg(opened, short, long, short_px, long_px)
     state["orders"][close] = _mleg(close, short, long, 0, 0, filled=0, opening=False,
                                    status="canceled")
-    state["activities"] += [_fill(f"fill-{day:%d}-s", short, f"{opened}-s", "sell", day),
+    # Alpaca labels an opening short sale "sell_short" in its FILL activities (the
+    # order leg says "sell"); seen on the real 2026-12-01 and 12-02 QQQ entries.
+    state["activities"] += [_fill(f"fill-{day:%d}-s", short, f"{opened}-s", "sell_short", day),
                             _fill(f"fill-{day:%d}-l", long, f"{opened}-l", "buy", day)]
     sess = await store.create_session(KEY, day, status="open")
     ids = await store.open_leg_trades(KEY, short, long, 1, short_px, long_px,

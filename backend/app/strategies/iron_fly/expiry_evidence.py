@@ -157,7 +157,10 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
         sym = ac.occ_unpadded(row.get("symbol") or "")
         if sym not in legs or row["activity_type"] != "FILL":
             continue
-        key = aliases.get((row.get("order_id"), sym)), sym, row.get("side")
+        # Alpaca's FILL activity names an opening short sale "sell_short"; the order leg
+        # it fills says "sell". Same fill, so compare them as one side.
+        side = "sell" if row.get("side") == "sell_short" else row.get("side")
+        key = aliases.get((row.get("order_id"), sym)), sym, side
         if key not in expected:
             raise Ambiguous(f"External or broker-initiated option fill {row['id']} for {sym}")
         if row.get("type") not in (None, "fill", "partial_fill"):
