@@ -12,7 +12,9 @@ import json
 import statistics
 from pathlib import Path
 
-OLD = Path("/Users/karanpatel/Tradding-system/backend/data_cache")
+from scripts.xsp_full_bt_data import DATA_ROOT
+
+OLD = DATA_ROOT
 
 
 def _new(run: Path, tag: str) -> dict:

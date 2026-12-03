@@ -345,9 +345,10 @@ def main() -> None:
     w("")
     w("## Files")
     w("")
-    w(f"- Per-day CSV (headline): `{pub_csv}`")
-    w(f"- Page summary (JSON): `{a.dest / 'summary.json'}`")
-    w(f"- All runs (each variant's per-day CSVs and equity curves): `{OUT}`")
+    w(f"- Per-day CSV (headline): `backend/data_cache/xsp_full_bt/{pub_csv.name}`")
+    w("- Page summary (JSON): `backend/data_cache/xsp_full_bt/summary.json`")
+    w("- All runs (each variant's per-day CSVs and equity curves): "
+      "`backend/data_cache/xsp_full_bt/<run>/`")
     w("- Code: `backend/scripts/xsp_full_bt_data.py` (data), `xsp_full_bt.py` (backtest), "
       "`xsp_full_bt_reconcile.py`, `xsp_full_bt_report.py`.")
     REPORT.parent.mkdir(parents=True, exist_ok=True)

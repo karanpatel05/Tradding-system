@@ -116,7 +116,7 @@ Compared like for like: 5-minute stops and $1.00 fees, as the earlier replays us
 
 ## Files
 
-- Per-day CSV (headline): `/Users/karanpatel/Tradding-system/backend/data_cache/xsp_full_bt/xsp_full_backtest_days.csv`
-- Page summary (JSON): `/Users/karanpatel/Tradding-system/backend/data_cache/xsp_full_bt/summary.json`
-- All runs (each variant's per-day CSVs and equity curves): `/Users/karanpatel/Tradding-system/.claude/worktrees/xsp-full-backtest/backend/data_cache/xsp_full_bt`
+- Per-day CSV (headline): `backend/data_cache/xsp_full_bt/xsp_full_backtest_days.csv`
+- Page summary (JSON): `backend/data_cache/xsp_full_bt/summary.json`
+- All runs (each variant's per-day CSVs and equity curves): `backend/data_cache/xsp_full_bt/<run>/`
 - Code: `backend/scripts/xsp_full_bt_data.py` (data), `xsp_full_bt.py` (backtest), `xsp_full_bt_reconcile.py`, `xsp_full_bt_report.py`.

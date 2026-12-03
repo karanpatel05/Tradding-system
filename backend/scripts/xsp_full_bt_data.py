@@ -1,6 +1,7 @@
 """Data for the full XSP 0DTE iron fly backtest (read-only market data; places no orders).
 
-* Underlying: the user's IBKR XSP 5-minute CSV (US/Central timestamps -> ET).
+* Underlying: an IBKR XSP 5-minute CSV export (US/Central timestamps -> ET), at
+  $XSP_5M_CSV or data_cache/xsp_5mins_3years.csv.
 * Options: Alpaca historical XSP 0DTE 5-minute trade bars for the strikes the rules pick
   from the REAL XSP 09:45 ET spot (body K-2..K+2 and the 10-point wings +-2).
   Reuses the earlier cache (data_cache/xsp_bt_alpaca/days) when it already covers a
@@ -27,9 +28,12 @@ os.environ.setdefault("DATABASE_URL",
 ET, CT = ZoneInfo("America/New_York"), ZoneInfo("America/Chicago")
 DATA = "https://data.alpaca.markets"
 BACKEND = Path(__file__).resolve().parent.parent
-CSV = Path("/Users/karanpatel/Desktop/Research/DATA/xsp_5mins_3years.csv")
-OLD_CACHE = Path("/Users/karanpatel/Tradding-system/backend/data_cache/xsp_bt_alpaca/days")
-OUT = BACKEND / "data_cache" / "xsp_full_bt"
+# Data root (git-ignored): XSP_BT_DATA overrides backend/data_cache, e.g. to use the main
+# checkout's cache from a worktree. XSP_5M_CSV points at the IBKR XSP 5-minute export.
+DATA_ROOT = Path(os.environ.get("XSP_BT_DATA") or BACKEND / "data_cache")
+CSV = Path(os.environ.get("XSP_5M_CSV") or DATA_ROOT / "xsp_5mins_3years.csv")
+OLD_CACHE = DATA_ROOT / "xsp_bt_alpaca" / "days"
+OUT = DATA_ROOT / "xsp_full_bt"
 
 
 def load_spot(path: Path = CSV) -> dict[str, list[dict]]:
