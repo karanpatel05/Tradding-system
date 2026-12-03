@@ -1,0 +1,274 @@
+"""Book an in-app QQQ spread held to expiry, only from Alpaca paper broker evidence.
+
+A spread still open after the close is left at ``status="error"`` by the runner and
+its two leg TradeRecords stay open. QQQ options settle physically, so the app ledger
+keeps the expired legs "held" until confirmed broker activities (OPEXP / OPASN /
+OPEXC / OPXRC and the linked QQQ stock trades) retire them. This module reads those
+activities with the evidence code the SPY fly uses (``iron_fly.expiry_evidence``),
+then commits the outcome:
+
+* confirmed, no net shares: legs closed at their settlement value, session ``settled``;
+* confirmed with net shares (a pin): legs closed, an open QQQ share record, session
+  ``shares_open`` and an alert to close the shares by hand (they are never sold here);
+* pending: nothing changes (Alpaca paper can post the next morning);
+* ambiguous: nothing changes, one alert per session per issue.
+
+Only GET requests reach the broker. It runs at startup recovery and every five
+minutes whether or not the QQQ worker runs (the runner never books expiry itself).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from copy import deepcopy
+from datetime import date, datetime, timezone
+from urllib.parse import quote
+
+from app.broker import alpaca_client as ac
+from app.strategies.iron_fly.expiry_evidence import Ambiguous, reconcile_expiry
+from app.strategies.qqq_credit_spread import logic as L
+from app.strategies.qqq_credit_spread import store
+
+logger = logging.getLogger("trading.qqq_spread.expiry")
+
+KEY = "qqq_credit_spread"
+UNDERLYING = "QQQ"
+AFTER_CLOSE_REASON = "position still open after the close"     # runner._after_close
+STALE_REASON_PREFIX = "legs still held after expiry day"          # runner._resolve_stale
+HOLDING = ("entering", "open", "closing")
+# The runner books no fees on QQQ closes and keeps no fee model; expiry matches it.
+FEES = 0.0
+INTERVAL = 300.0
+# The ledger counts delivered shares from the evidence, so only a tagged close nets them out.
+CLOSE_SHARES = ("close them with the kill switch or a tagged app order; an untagged close "
+                "in the Alpaca UI leaves the app ledger out of step")
+
+_alerted: set[tuple[int, str]] = set()
+
+
+def _close(day: date) -> datetime | None:
+    plan = L.session_plan(day)
+    return plan.close if plan else None
+
+
+def eligible(sess: dict, now: datetime) -> bool:
+    """A past session the runner will not write again that may still hold expired legs.
+
+    Today's holding rows stay with the runner until its after-close step marks them
+    ``error``: it saves the whole row from memory and would overwrite the evidence."""
+    close = _close(sess["session_date"])
+    if close is None or now < close:
+        return False
+    if sess["status"] == "error":
+        reason = sess.get("reason") or ""
+        return reason == AFTER_CLOSE_REASON or reason.startswith(STALE_REASON_PREFIX)
+    return sess["status"] in HOLDING and sess["session_date"] < now.astimezone(L.ET).date()
+
+
+async def _evidence_session(sess: dict, close: datetime) -> tuple[dict, list[dict], dict]:
+    """The session in the shape the shared evidence reader takes: the open legs (from
+    their TradeRecords) and the fills of the session's own recorded orders."""
+    data = sess["data"]
+    sig = data.get("signal") or {}
+    ids = data.get("trade_ids") or {}
+    records = await store.leg_records(ids)
+    if not sig or set(ids) != {"sell", "buy"} or set(records) != {"sell", "buy"}:
+        raise Ambiguous("The session lacks its signal or leg trade records")
+    legs = []
+    for side, role, action in (("sell", "short", "SELL"), ("buy", "long", "BUY")):
+        tr, symbol = records[side], sig[f"{role}_symbol"]
+        if tr["strategy_key"] != KEY or tr["symbol"] != symbol or tr["side"] != side:
+            raise Ambiguous(f"The {role} leg trade record differs from the session signal")
+        if tr["status"] != "open":
+            continue
+        qty = float(tr["quantity"] or 0)
+        if qty <= 0 or qty != int(qty):
+            raise Ambiguous(f"Invalid open quantity on the {role} leg trade record")
+        legs.append({"role": role, "symbol": symbol, "occ": symbol, "right": sig["right"],
+                     "strike": sig[f"{role}_strike"], "qty": int(qty), "exit_qty": 0,
+                     "action": action, "trade": tr})
+    if not legs:
+        raise Ambiguous("No open leg trade records to reconcile")
+    order_ids = list(dict.fromkeys(
+        [*((data.get("entry_order") or {}).get("order_ids") or []),
+         *(oid for c in data.get("closes") or [] for oid in c.get("order_ids") or [])]))
+    if not order_ids:
+        raise Ambiguous("The session has no recorded order ids")
+    # Weaker than SPY's fill cross-check: the SPY runner durably records each fill, but a
+    # QQQ session records only order ids, so the "recorded" fills are rebuilt here from
+    # the same broker orders the evidence reader re-reads. What still holds: every order
+    # must carry the tsys-qqq_credit_spread- owner tag; FILL activities on the legs must
+    # match these orders' fills exactly (complete, no excess); any external or
+    # broker-initiated fill on a leg is ambiguous; and the orders' net fills must equal
+    # the open leg-record quantities.
+    orders = await asyncio.gather(*(ac.request("GET", f"/v2/orders/{quote(i, safe='')}",
+                                               params={"nested": "true"}) for i in order_ids))
+    symbols = {leg["symbol"] for leg in legs}
+    fills = []
+    for oid, order in zip(order_ids, orders):
+        if not isinstance(order, dict) or order.get("id") != oid:
+            raise Ambiguous(f"Cannot read recorded order {oid}")
+        for part in order.get("legs") or [order]:
+            symbol = ac.occ_unpadded(part.get("symbol") or "")
+            qty = float(part.get("filled_qty") or 0)
+            if symbol in symbols and qty:
+                if qty != int(qty):
+                    raise Ambiguous(f"Fractional fill on {symbol}")
+                fills.append({"symbol": symbol, "order_id": oid,
+                              "side": str(part.get("side") or ""), "qty": int(qty)})
+    evidence_session = {"ticker": UNDERLYING, "mode": "alpaca_paper", "status": "open",
+                        "session_date": sess["session_date"].isoformat(),
+                        "close_time": close.isoformat(),
+                        "legs": [{k: v for k, v in leg.items() if k != "trade"} for leg in legs],
+                        "fills": fills}
+    return evidence_session, legs, records
+
+
+def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dict | None]:
+    """Per-contract exit price of each leg, and the delivered-share lot if any.
+
+    An OPEXP leg is worth 0. Paired deliveries that net to zero shares fix only the
+    spread's value (the net delivery cash per contract, at most the width): it is
+    carried on the short leg and the long leg is valued at 0, so the leg P&Ls sum to
+    the session P&L. With net shares (a pin) every leg is valued at 0 and the shares
+    are a lot at the delivery price (-cash / shares): option P&L plus that lot's
+    eventual close is the full economic result."""
+    shares, cash = int(evidence["shares"]), float(evidence["cash"])
+    delivered = {leg["role"]: any(e["type"] != "OPEXP" for e in evidence["legs"][leg["role"]]["events"])
+                 for leg in legs}
+    prices = {leg["role"]: 0.0 for leg in legs}
+    if shares:
+        basis = -cash / shares
+        if basis <= 0:
+            raise Ambiguous("Delivered share cash implies a non-positive price")
+        return prices, {"side": "buy" if shares > 0 else "sell", "quantity": abs(shares),
+                        "price": round(basis, 4)}
+    if any(delivered.values()):
+        short = next((leg for leg in legs if leg["role"] == "short"), None)
+        if short is None or not all(delivered.values()):
+            raise Ambiguous("Offsetting deliveries do not pair the short and long legs")
+        value = -cash / (100 * short["qty"])
+        width = abs(float(legs[0]["strike"]) - float(legs[-1]["strike"]))
+        if value < 0 or value > width + 1e-9:
+            raise Ambiguous("Net delivery cash lies outside the spread's width")
+        prices["short"] = round(value, 4)
+    return prices, None
+
+
+async def _alert_once(sess: dict, issue: str) -> None:
+    if (sess["id"], issue) in _alerted:
+        return
+    _alerted.add((sess["id"], issue))
+    msg = f"QQQ spread {sess['session_date']} expiry needs reconciliation: {issue}"
+    logger.warning(msg)
+    try:
+        from app.services.alerts import send_alert
+        await send_alert("qqq_spread", msg, {"session_date": str(sess["session_date"])})
+    except Exception:  # noqa: BLE001 - an alert channel must not break reconciliation
+        logger.exception("QQQ expiry alert failed")
+
+
+async def _journal(msg: str, level: str = "info") -> None:
+    try:
+        from app.services.journal import log_event
+        await log_event(msg, level=level, category="trade", strategy_key=KEY)
+    except Exception:  # noqa: BLE001
+        logger.exception("journal write failed")
+
+
+async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) -> dict:
+    """Read broker evidence for one session and book it if confirmed. Returns the row."""
+    now = now or datetime.now(timezone.utc)
+    sess = await store.get_session(session["strategy_key"], session["session_date"])
+    if sess is None or not eligible(sess, now):
+        return sess or session
+    close = _close(sess["session_date"])
+    try:
+        evidence_session, legs, records = await _evidence_session(sess, close)
+        evidence = await reconcile_expiry(evidence_session, underlying=UNDERLYING,
+                                          owner=KEY, now=now)
+    except (Ambiguous, KeyError, TypeError, ValueError) as exc:
+        evidence = {"status": "ambiguous", "issues": [str(exc)]}
+    except Exception as exc:  # broker unreadable: a later pass retries
+        logger.warning("QQQ expiry evidence unavailable for %s: %r", sess["session_date"], exc)
+        return sess
+    if evidence["status"] == "pending":
+        return sess
+    try:
+        if evidence["status"] != "confirmed":
+            raise Ambiguous("; ".join(evidence.get("issues") or ["Unconfirmed broker evidence"]))
+        by_role = evidence["legs"]
+        if by_role.keys() != {leg["role"] for leg in legs} or any(
+                by_role[leg["role"]]["quantity"] != leg["qty"] for leg in legs):
+            raise Ambiguous("Broker quantities differ from the open leg records")
+        prices, stock = _settlement(legs, evidence)
+    except Ambiguous as exc:
+        await _alert_once(sess, str(exc))
+        return sess
+
+    closes, gross, premium = [], 0.0, 0.0
+    proof_legs = {}
+    for leg in legs:
+        role, tr = leg["role"], leg["trade"]
+        sign = 1 if leg["action"] == "SELL" else -1
+        entry = float(tr["entry_price"] or 0)
+        pnl = round(sign * (entry - prices[role]) * leg["qty"] * 100, 2)
+        closes.append((tr["id"], prices[role], pnl))
+        gross += pnl
+        premium += sign * entry * leg["qty"] * 100
+        proof_legs[role] = {**by_role[role], "symbol": leg["symbol"], "action": leg["action"],
+                            "settlement_price": prices[role], "trade_id": tr["id"]}
+    shares = int(evidence["shares"])
+    result = deepcopy(sess)
+    result["data"]["expiry"] = {**evidence, "legs": proof_legs, "fees": FEES,
+                                "premium_cash": round(premium, 2),
+                                "booked_at": now.astimezone(timezone.utc).isoformat()}
+    day = sess["session_date"].isoformat()
+    if shares:
+        result.update(status="shares_open", realized_pnl=None,
+                      reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
+    else:
+        realized = round((sess.get("realized_pnl") or 0.0) + gross - FEES, 2)
+        delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
+        result.update(status="settled", realized_pnl=realized,
+                      reason=("Broker confirmed expiration" +
+                              (" with offsetting share deliveries" if delivered else "") +
+                              f"; P&L ${realized:+,.2f}"))
+    try:
+        row, booked = await store.record_expiry(result, sess["status"], closes, close, stock)
+    except ValueError as exc:
+        await _alert_once(sess, str(exc))
+        return sess
+    if booked:
+        await _journal(f"QQQ spread {day}: {result['reason']}")
+        if shares:
+            msg = f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}"
+            await _journal(msg, level="error")
+            try:
+                from app.services.alerts import send_alert
+                await send_alert("qqq_spread", msg, {"shares": shares, "session_date": day})
+            except Exception:  # noqa: BLE001
+                logger.exception("QQQ delivered-share alert failed")
+    return row
+
+
+async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
+    """One pass over every past QQQ session that may hold expired legs."""
+    now = now or datetime.now(timezone.utc)
+    for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
+        if not eligible(sess, now):
+            continue
+        try:
+            await reconcile_qqq_expiry(sess, now=now)
+        except Exception:  # noqa: BLE001 - one session must not block the others
+            logger.exception("QQQ expiry reconciliation failed for %s", sess["session_date"])
+
+
+async def monitor_qqq_expiries(interval: float = INTERVAL) -> None:
+    """Keep reading delayed paper activities. Startup recovery runs the first pass."""
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await reconcile_pending_qqq_expiries()
+        except Exception:  # noqa: BLE001
+            logger.exception("QQQ expiry reconciliation pass failed")

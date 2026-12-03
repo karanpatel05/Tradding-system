@@ -4,13 +4,23 @@ reconciliation compares them with the app-owned Alpaca ledger)."""
 from __future__ import annotations
 
 import copy
+import logging
 from datetime import date, datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord
+
+logger = logging.getLogger("trading.qqq_spread.store")
+
+# Booked from broker expiration evidence (``expiry.reconcile_qqq_expiry``). Their
+# ``data["expiry"]`` retires the legs in the app ledger, so no stale copy may undo them.
+EXPIRY_BOOKED = ("settled", "shares_open")
+# Rows that can still hold expired legs: the runner's after-close error, or a day
+# never resolved from a holding state.
+EXPIRY_CANDIDATES = ("error", "entering", "open", "closing")
 
 
 def _aware(dt):
@@ -51,6 +61,12 @@ async def create_session(key: str, d: date, status: str = "pending", reason: str
 async def save(sess: dict) -> None:
     async with session_scope() as s:
         row = await s.get(QqqSpreadSession, sess["id"])
+        if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
+            # A runner copy read before the expiry booking would wipe the evidence the
+            # ledger relies on and leave the closed leg records orphaned.
+            logger.warning("QQQ session %s: not overwriting %s with %s from a stale copy",
+                           row.session_date, row.status, sess.get("status"))
+            return
         row.status = sess["status"]
         row.reason = sess.get("reason") or ""
         row.data = copy.deepcopy(sess.get("data") or {})
@@ -131,3 +147,91 @@ async def close_leg_trades_unpriced(trade_ids: dict, now: datetime) -> None:
             if tr is not None and tr.status == "open":
                 tr.status = "closed"
                 tr.exit_time = now.astimezone(timezone.utc)
+
+
+# --- broker-confirmed expiration (see expiry.py) ----------------------------------
+async def expiry_candidates(key: str, through: date) -> list[dict]:
+    """Days up to ``through`` that may still hold expired legs."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.session_date <= through,
+            QqqSpreadSession.status.in_(EXPIRY_CANDIDATES)))).scalars().all()
+        return [_to_dict(r) for r in rows]
+
+
+async def leg_records(trade_ids: dict) -> dict[str, dict]:
+    """The leg TradeRecords by side ("sell"/"buy"), as plain dicts."""
+    out = {}
+    async with session_scope() as s:
+        for side, tid in (trade_ids or {}).items():
+            tr = await s.get(TradeRecord, tid) if tid is not None else None
+            if tr is not None:
+                out[side] = {"id": tr.id, "symbol": tr.symbol, "side": tr.side,
+                             "quantity": tr.quantity, "entry_price": tr.entry_price,
+                             "status": tr.status, "strategy_key": tr.strategy_key}
+    return out
+
+
+async def record_expiry(sess: dict, before: str, closes: list[tuple[int, float, float]],
+                        exit_time: datetime, stock: dict | None = None) -> tuple[dict, bool]:
+    """Commit one confirmed expiration in a single transaction: the session row (only
+    if it still has status ``before``), the leg TradeRecords closed at their settlement
+    prices, and any delivered-share TradeRecord. Returns (row, whether this call booked)."""
+    async with session_scope() as db:
+        changed = await db.execute(update(QqqSpreadSession).where(
+            QqqSpreadSession.id == sess["id"], QqqSpreadSession.status == before
+        ).values(status=sess["status"]))
+        row = await db.get(QqqSpreadSession, sess["id"])
+        if not changed.rowcount:
+            return _to_dict(row), False        # another pass already booked it
+        when = exit_time.astimezone(timezone.utc)
+        for tid, price, pnl in closes:
+            tr = await db.get(TradeRecord, tid)
+            if tr is None or tr.status != "open":
+                raise ValueError(f"QQQ leg trade {tid} changed during expiry reconciliation")
+            tr.status, tr.exit_price, tr.exit_time = "closed", round(price, 4), when
+            tr.pnl = round((tr.pnl or 0) + pnl, 2)
+            cost = (tr.entry_price or 0) * (tr.quantity or 0) * 100
+            tr.return_pct = round(pnl / cost, 6) if cost else None
+        data = copy.deepcopy(sess.get("data") or {})
+        if stock:
+            lot = TradeRecord(strategy_key=row.strategy_key, symbol="QQQ", side=stock["side"],
+                              quantity=float(stock["quantity"]), entry_price=stock["price"],
+                              entry_time=when, status="open", transmitted=True)
+            db.add(lot)
+            await db.flush()
+            data["expiry"]["stock_trade_id"] = lot.id
+        row.reason = sess.get("reason") or ""
+        row.data = data
+        row.realized_pnl = sess.get("realized_pnl")
+        return _to_dict(row), True
+
+
+async def expiry_versions(key: str) -> list:
+    """A revision per expiry-booked row, for recovery's before/after comparison."""
+    async with session_scope() as db:
+        return list((await db.execute(select(
+            QqqSpreadSession.id, QqqSpreadSession.status, QqqSpreadSession.updated_at).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status.in_(EXPIRY_BOOKED)).order_by(QqqSpreadSession.id))).all())
+
+
+async def expiry_adjustments(key: str, days: set[date]) -> tuple[dict[str, int], int]:
+    """Signed option contracts retired by confirmed broker activities, and QQQ shares
+    delivered, for sessions expiring on ``days``. Kept forever: the entry fills stay in
+    Alpaca's order history after the contracts expire."""
+    retired: dict[str, int] = {}
+    shares = 0
+    async with session_scope() as db:
+        rows = (await db.execute(select(QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.session_date.in_(days)))).scalars().all()
+    for data in rows:
+        proof = (data or {}).get("expiry") or {}
+        if proof.get("status") != "confirmed":
+            continue
+        shares += int(proof["shares"])
+        for leg in proof["legs"].values():
+            qty = int(leg["quantity"]) * (1 if leg["action"] == "BUY" else -1)
+            retired[leg["symbol"]] = retired.get(leg["symbol"], 0) + qty
+    return retired, shares

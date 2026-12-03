@@ -172,6 +172,18 @@ def option_expired(symbol: str, now: datetime | None = None) -> bool:
     return exp < now_et.date() or (exp == now_et.date() and now_et.time() >= _close_on(exp))
 
 
+def _apply_expiry(net: dict[str, float], underlying: str, retired: dict[str, int],
+                  shares: int) -> None:
+    """Retire confirmed expired contracts and add delivered shares. Evidence the tagged
+    fills cannot cover means the ledger is wrong somewhere: fail closed."""
+    for symbol, qty in retired.items():
+        raw = net.get(symbol, 0)
+        if raw * qty <= 0 or abs(raw) < abs(qty):
+            raise LedgerIncomplete(f"{symbol}: expiry evidence differs from tagged fills")
+        net[symbol] -= qty
+    net[underlying] = net.get(underlying, 0) + shares
+
+
 async def app_net_positions(*, include_expired: bool = False,
                             now: datetime | None = None) -> dict[str, int]:
     """App-owned net quantity per symbol from its tagged order fills. Options past
@@ -182,24 +194,22 @@ async def app_net_positions(*, include_expired: bool = False,
         _accumulate(o, net)
     if not include_expired:
         # A physical expiration has no sell/buy order. Consume only the shares and
-        # option quantities assigned to this strategy by verified broker activities.
-        from app.strategies.iron_fly.store import spy_expiry_adjustments
-        days = set()
+        # option quantities assigned to a strategy by verified broker activities:
+        # the SPY iron fly and the in-app QQQ spread.
+        days: dict[str, set[date]] = {"SPY": set(), "QQQ": set()}
         today = (now or _now()).astimezone(_ET).date()
         for symbol in net:
-            if (m := _OCC.fullmatch(symbol)) and m.group(1) == "SPY":
+            if (m := _OCC.fullmatch(symbol)) and m.group(1) in days:
                 yy, mm, dd = map(int, m.groups()[1:])
                 expiry = date(2000 + yy, mm, dd)
                 if expiry <= today:
-                    days.add(expiry)
-        if days:
-            retired, shares = await spy_expiry_adjustments(days)
-            for symbol, qty in retired.items():
-                raw = net.get(symbol, 0)
-                if raw * qty <= 0 or abs(raw) < abs(qty):
-                    raise LedgerIncomplete(f"{symbol}: expiry evidence differs from tagged fills")
-                net[symbol] -= qty
-            net["SPY"] = net.get("SPY", 0) + shares
+                    days[m.group(1)].add(expiry)
+        if days["SPY"]:
+            from app.strategies.iron_fly.store import spy_expiry_adjustments
+            _apply_expiry(net, "SPY", *await spy_expiry_adjustments(days["SPY"]))
+        if days["QQQ"]:
+            from app.strategies.qqq_credit_spread.store import expiry_adjustments
+            _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}
 

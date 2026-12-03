@@ -65,12 +65,12 @@ async def test_option_position_type(monkeypatch):
     def handler(req):
         p = req.url.path
         if p == "/v2/positions":
-            return httpx.Response(200, json=[{"symbol": "QQQ261117C00660000", "qty": "-2",
+            return httpx.Response(200, json=[{"symbol": "QQQ301115C00660000", "qty": "-2",
                                               "side": "short", "avg_entry_price": "1.5",
                                               "asset_class": "us_option"}])
         if p == "/v2/orders":
             return httpx.Response(200, json=[
-                {"id": "1", "client_order_id": "tsys-a", "symbol": "QQQ261117C00660000",
+                {"id": "1", "client_order_id": "tsys-a", "symbol": "QQQ301115C00660000",
                  "side": "sell", "filled_qty": "2", "legs": None}])
         return httpx.Response(200, json=ACCOUNT)
     _mock(monkeypatch, handler)
@@ -191,9 +191,9 @@ async def test_positions_clamped_to_account(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_position_missing_from_account_omitted_with_warning(monkeypatch, caplog):
-    orders = [{"id": "1", "client_order_id": "tsys-a", "symbol": "QQQ261117C00660000",
+    orders = [{"id": "1", "client_order_id": "tsys-a", "symbol": "QQQ301115C00660000",
                "side": "buy", "filled_qty": "1", "legs": None}]
     _mock(monkeypatch, _drift_handler(orders, []))
     with caplog.at_level("WARNING", logger="trading.broker.account"):
         assert await acct.positions() == []
-    assert any("QQQ261117C00660000" in r.message for r in caplog.records)
+    assert any("QQQ301115C00660000" in r.message for r in caplog.records)
