@@ -324,10 +324,22 @@ Operational rules, which are team rules rather than code:
   `tests/__init__.py` refuses a symlinked `.env` and the main checkout's `.env`. It
   also blanks the credentials and turns routing off, and an autouse fixture redirects
   the settings writers (PR #16).
-- Never point a dev or preview backend at the real `backend/.env` or `trading.db`. On
-  main, the `.claude/launch.json` "backend" preview still uses the main checkout's
-  `.env` and DB. **[pending #42]** moves it to a scratch DB with routing off and blank
-  keys.
+- **Start new work from `origin/main`, never from local `main`.** The main checkout's
+  local `main` is stale and has diverged from GitHub. Fetch first, then create the
+  branch and its worktree from `origin/main`:
+
+  ```bash
+  git fetch origin && git worktree add -b <branch> <path> origin/main
+  ```
+
+  A worktree created some other way (for example by the app) is moved onto
+  `origin/main` before any work starts.
+- **Never start a backend preview from the main checkout.** Never point a dev or
+  preview backend at the real `backend/.env` or `trading.db`. On main, the
+  `.claude/launch.json` "backend" preview still uses the main checkout's `.env` and
+  DB. **[pending #42]** moves it to a scratch DB with routing off and blank keys.
+  Until then, run a backend only from your own worktree, with a private `.env` copy, a
+  scratch DB and routing off.
 - Changes reach main only by PR (ADR-0007).
 
 ## 11. Data stores

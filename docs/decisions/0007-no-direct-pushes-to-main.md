@@ -29,6 +29,10 @@ independent review before deploy.
 - Sessions never push to `main` and never run `gh pr merge` themselves.
 - Work happens in a git worktree with a private `.env` copy and a scratch DB, never the
   real `backend/.env` or `trading.db`.
+- Each branch starts from **`origin/main`, never local `main`**. The main checkout's
+  local `main` is stale:
+  `git fetch origin && git worktree add -b <branch> <path> origin/main`.
+  No backend preview runs from the main checkout. (Team rule, PM, 2026-12-03.)
 - A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, outside
   09:30–16:00 ET and with the user's approval.
 
