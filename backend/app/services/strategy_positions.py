@@ -122,26 +122,34 @@ def _spread_closes(closed: dict, trades, spread: QqqSpreadSession) -> None:
 
 
 def _spread_consistency(trades, spread: QqqSpreadSession) -> dict:
-    """Warn (numbers unchanged) when the local open quantity on today's spread legs
-    exceeds the session's own open quantity: open records outside the session, e.g.
-    duplicates written by a second backend on the same database."""
+    """Warn (numbers unchanged) when a leg of today's spread has more than one open
+    local record, e.g. duplicates written by a second backend on the same database.
+
+    One record per leg is normal, even when an uneven partial close leaves the legs at
+    different quantities (the session's open_qty is then the smaller one), so the
+    record count, not the quantity, is what flags a duplicate."""
     data = spread.data or {}
     open_qty = data.get("open_qty")
     ids = set((data.get("trade_ids") or {}).values())
     symbols = {t.symbol for t in trades if t.id in ids}
-    if not isinstance(open_qty, (int, float)) or not symbols:
+    if not symbols:
         return {}
     held: dict[str, float] = {}
+    count: dict[str, int] = {}
     for t in trades:
         if t.status == "open" and t.symbol in symbols:
             held[t.symbol] = held.get(t.symbol, 0) + (t.quantity or 0)
-    over = {occ_unpadded(sym): q for sym, q in held.items() if q > open_qty}
-    if not over:
+            count[t.symbol] = count.get(t.symbol, 0) + 1
+    dup = {sym for sym, n in count.items() if n > 1}
+    if not dup:
         return {}
-    detail = ", ".join(f"{sym} {q:g}" for sym, q in sorted(over.items()))
+    detail = ", ".join(f"{occ_unpadded(sym)} {count[sym]} records, {held[sym]:g} total"
+                       for sym in sorted(dup))
+    session = (f" vs the session's open quantity {open_qty:g}"
+               if isinstance(open_qty, (int, float)) else "")
     return {"inconsistent": True,
-            "inconsistent_reason": f"local open quantity ({detail}) exceeds the session's "
-                                   f"open quantity {open_qty:g}; check for duplicate trade records"}
+            "inconsistent_reason": f"more than one open record per leg ({detail}){session}; "
+                                   "check for duplicate trade records"}
 
 
 def _fly_exit_pnl(leg, entries, exits, quantity, price, total_fees):

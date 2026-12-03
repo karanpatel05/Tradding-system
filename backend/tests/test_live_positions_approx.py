@@ -179,3 +179,18 @@ def test_iron_fly_unquoted_wing_vs_unquoted_short(client, monkeypatch, unquoted,
         assert occ["long_put"] in snap["approximate_reason"]
     else:
         assert snap["unrealized_pnl"] is None and snap["approximate"] is False
+
+
+def test_uneven_partial_close_is_not_flagged(client, monkeypatch):
+    """One record per leg at different quantities (the runner then sets open_qty to the
+    smaller leg) is a clean ledger, not a duplicate."""
+    async def setup():
+        ids = await _open_spread(qty=51)
+        async with base.session_scope() as db:
+            (await db.get(TradeRecord, ids["buy"])).quantity = 50
+        sess = await spread_store.get_session(QQQ, TODAY)
+        sess["data"]["open_qty"] = 50
+        await spread_store.save(sess)
+    asyncio.run(setup())
+    _quotes(monkeypatch, {SHORT: 1.00, LONG: 0.70})
+    assert "inconsistent" not in _qqq(client)

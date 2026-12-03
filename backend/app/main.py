@@ -54,6 +54,13 @@ async def lifespan(app: FastAPI):
         async with _trader_services():
             yield
     finally:
+        if not trader_lock.is_observer():
+            # Stop the strategy workers while this process still holds the lock, so a
+            # successor can never trade alongside them in the moment between release
+            # and event-loop teardown.
+            from app.engine.manager import engine_manager
+            for worker_id in engine_manager.running_workers():
+                await engine_manager.stop_worker(worker_id)
         trader_lock.release()
 
 
