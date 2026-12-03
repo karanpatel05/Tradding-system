@@ -39,13 +39,16 @@ class RealClock:
         await asyncio.sleep(max(0.0, seconds))
 
 
+FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
+
+
 def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() if dt else None
 
 
 class IronFlyRunner:
     def __init__(self, key: str, params: IronFlyParams, feed, executor, clock, *,
-                 equity_fn, alert_fn=None, entries_paused_fn=None) -> None:
+                 equity_fn, alert_fn=None, entries_paused_fn=None, fund_fn=None) -> None:
         self.key = key
         self.p = params
         # SPY options are physically settled: whatever is left at expiry is booked from
@@ -57,6 +60,8 @@ class IronFlyRunner:
         self.clock = clock
         self.equity_fn = equity_fn          # starting equity + realized P&L
         self.entries_paused_fn = entries_paused_fn
+        # Daily fund snapshot sizing (date -> FundSizing | None). None keeps equity_fn sizing.
+        self.fund_fn = fund_fn
         self.alert_fn = alert_fn
         self._alert_prefix = f"{params.ticker.lower()}_fly"
         self._contracts: dict[date, list] = {}
@@ -462,16 +467,27 @@ class IronFlyRunner:
         if mid_c <= 0 or mid_c >= max(cw, pw):
             return None, f"implausible mid credit {mid_c:.2f} for {cw:g}/{pw:g} wings", False
         max_loss_est = L.max_loss_per_fly(cw, pw, nat_c, p.multiplier)
-        equity = float(await self.equity_fn() or 0.0)
-        sz = L.size_flies(equity, max_loss_est, capital_per_fly=p.capital_per_fly,
-                          max_daily_loss_per_contract=p.max_daily_loss_per_contract)
+        fund = None
+        if self.fund_fn is not None:
+            f = await self.fund_fn(d)
+            if f is None:
+                return None, FUND_UNAVAILABLE, False
+            equity = f.fund
+            sz = L.size_from_position(f.position, f.fund, max_loss_est,
+                                      max_daily_loss_per_contract=p.max_daily_loss_per_contract)
+            fund = {"snapshot_date": f.snapshot_date.isoformat(), "equity": f.equity,
+                    "percent": f.percent, "fund": f.fund, "position": f.position}
+        else:
+            equity = float(await self.equity_fn() or 0.0)
+            sz = L.size_flies(equity, max_loss_est, capital_per_fly=p.capital_per_fly,
+                              max_daily_loss_per_contract=p.max_daily_loss_per_contract)
         if sz.quantity == 0:
             return None, f"sizing: {sz.reason}", True
         return {"spot": spot.price, "spot_age": age, "body": body, "wings": wings,
                 "widths": (cw, pw), "legs": legs, "quotes": quotes, "mid_credit": mid_c,
                 "natural_credit": nat_c, "max_loss_est": max_loss_est,
                 "qty": sz.quantity, "sizing": sz.__dict__, "equity": equity,
-                "close": close_eff}, "", False
+                "fund": fund, "close": close_eff}, "", False
 
     async def _enter(self, d: date, close_dt: datetime) -> dict | None:
         entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
@@ -486,6 +502,8 @@ class IronFlyRunner:
                     why = f"entry window closed: {why}"
                 s = await store.create_session(self.key, d, status="skipped", reason=why,
                                                mode=self.p.mode, ticker=self.p.ticker)
+                if not permanent and why.endswith(FUND_UNAVAILABLE):
+                    await self._alert(f"{self._alert_prefix}_fund", why)
                 await self._log(f"{d}: entry skipped ({why})")
                 return s
             if why != last:
@@ -500,8 +518,9 @@ class IronFlyRunner:
             expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
             body_strike=plan["body"], contracts=plan["qty"], mid_credit=plan["mid_credit"],
             legs=legs, fills=[], extra_pnl=0.0, fees=0.0,
-            reconciliation={"exit_policy": "broker_expiry"}
-            if not self.p.close_before_settlement else None)
+            reconciliation=({"exit_policy": "broker_expiry"}
+                            if not self.p.close_before_settlement else {})
+            | ({"fund": plan["fund"]} if plan.get("fund") else {}) or None)
         if s is None:   # another writer created today's row: never double-enter
             return await store.get_session(self.key, d)
         # Re-read the intent after claiming the day's row. A pause that raced the
@@ -1310,7 +1329,8 @@ class IronFlyRunner:
         s["status"] = "settled" if px is not None else "closed"
         s["closed_time"] = self.clock.now()
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
-        s["reconciliation"] = reconcile_session(s, states)
+        fund = (s.get("reconciliation") or {}).get("fund")
+        s["reconciliation"] = reconcile_session(s, states) | ({"fund": fund} if fund else {})
         # Read the broker's tagged fills (including expired contracts). A flat
         # TradeRecord or the disappearance of an expired position proves no fill.
         expected = {(l.get("occ") or l["symbol"]).replace(" ", ""): 0 for l in s["legs"]}

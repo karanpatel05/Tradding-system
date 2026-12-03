@@ -104,19 +104,35 @@ class SpyIronFlyStrategy(BaseStrategy):
         return await store.has_unfinished(self.key)
 
     async def sizing(self, state) -> dict | None:
-        """Read-only sizing equity: the runner's own equity (starting equity plus settled
-        session P&L) and the flies it buys before the max-loss check."""
-        from app.strategies.iron_fly import logic as L
-        p = self.params
-        equity = await self._equity()
-        return {"method": "strategy_equity", "editable": False, "amount": round(equity, 2),
-                "budget": None, "applies_to_allocated_capital": False,
-                "source": "starting_equity + settled session P&L",
-                "starting_equity": p.starting_equity,
-                "realized_pnl": round(equity - p.starting_equity, 2),
-                "units": L.flies_by_equity(equity, p.capital_per_fly), "unit_label": "fly",
-                "rule": {"capital_per_unit": p.capital_per_fly,
-                         "checks": "before the max-loss and buying-power checks"}}
+        """Read-only: today's fund snapshot (or a live preview when none exists yet) and
+        the flies it sizes before the max-loss and buying-power checks. Never creates a
+        snapshot."""
+        from app.services import fund_allocation as fa
+        from app.services.strategy_summary import today_et
+        day = today_et()
+        entry, equity, basis = None, None, None
+        snap = await fa.today_snapshot(day)
+        if snap:
+            entry = snap["allocations"].get(self.key)
+            equity, basis = snap["equity"], "today"
+        if entry is None:
+            equity = await fa.read_equity()
+            if equity is not None:
+                percents, _saved = await fa.get_percents()
+                if self.key in percents:
+                    entry = fa.compute(equity, percents)[self.key]
+                    basis = "projected"
+        out = {"method": "fund_allocation", "editable": False,
+               "amount": entry["fund"] if entry else None, "budget": None,
+               "applies_to_allocated_capital": False,
+               "source": "daily fund snapshot (Alpaca net liquidation x allocation %)",
+               "basis": basis if entry else None,
+               "units": entry["position"] if entry else None, "unit_label": "fly",
+               "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
+                        "checks": "before the max-loss and buying-power checks"}}
+        if entry:
+            out.update(percent=entry["percent"], equity=equity)
+        return out
 
     def activation_block_reason(self) -> str | None:
         p = self.params
@@ -155,9 +171,11 @@ class SpyIronFlyStrategy(BaseStrategy):
             executor = AlpacaFlyExecutor(AlpacaPort(self.key), feed, clock)
         else:
             executor = LiveExecutorUnavailable()
+        from app.services import fund_allocation
         return IronFlyRunner(self.key, p, feed, executor, clock,
                              equity_fn=self._equity, alert_fn=send_alert,
-                             entries_paused_fn=self._entries_paused)
+                             entries_paused_fn=self._entries_paused,
+                             fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""
