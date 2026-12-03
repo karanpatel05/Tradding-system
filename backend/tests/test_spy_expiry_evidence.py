@@ -107,6 +107,18 @@ async def test_mixed_expiry_and_physical_delivery_are_attributed_once(account):
 
 
 @pytest.mark.asyncio
+async def test_opening_short_sale_activity_matches_its_sell_leg(account):
+    """Alpaca's FILL activity for an opening short sale says side "sell_short" while the
+    order leg says "sell": it is the same fill, not an external one."""
+    session, rows, _, _ = account
+    rows[0]["side"] = "sell_short"
+    rows += [option("OPASN", CALL, 1, "assign"), stock(-100, 730, "assign"),
+             option("OPEXP", PUT, -2, "expire")]
+    result = await reconcile(session)
+    assert result["status"] == "confirmed", result.get("issues")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad", ["wrong_side", "cash", "excess", "zero", "wrong_event",
                                  "manual", "ambiguous_delivery", "other_contract", "wrong_date"])
 async def test_ambiguous_broker_evidence_cannot_be_booked(account, bad):
