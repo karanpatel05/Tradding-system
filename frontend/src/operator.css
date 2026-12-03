@@ -1329,3 +1329,56 @@ select:focus {
     position: static;
   }
 }
+
+/* ---- Overview: metric cards and strategy cards ---- */
+.overview-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 28px;
+}
+.overview-metrics .stat {
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.overview-metrics .stat-value {
+  margin-top: 10px;
+  font-family: var(--num);
+  font-size: 24px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.overview-metrics .stat-feature {
+  background: radial-gradient(420px 220px at 100% 0%, rgba(255, 255, 255, 0.05), transparent 70%), var(--card);
+  border-color: var(--border-strong);
+}
+.overview-metrics .stat-feature .stat-value { font-size: 30px; }
+.overview-strategies { margin-bottom: 28px; }
+.overview-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.overview-section-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.overview-section-head p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.strat-card.static { cursor: default; }
+.strat-card.static:hover { border-color: var(--border); }
+.strat-card h3.strat-name { margin: 0; cursor: default; }
+.strat-card h3.strat-name:hover { color: var(--text); }
+@media (max-width: 1250px) {
+  .overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .overview-metrics .stat-feature { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .overview-metrics { gap: 12px; }
+  .overview-metrics .stat-value { font-size: 20px; }
+  .overview-metrics .stat-feature .stat-value { font-size: 24px; }
+}

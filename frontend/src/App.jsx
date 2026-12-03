@@ -291,6 +291,8 @@ export default function App() {
                 feedConnected={connected && auth.connected}
                 auth={auth}
                 onConnections={() => setTab("API")}
+                onOpenStrategies={() => setTab("Strategies")}
+                onOpenAllocation={() => setTab("Allocation")}
                 onOpenStrategy={(key) => {
                   setStrategyFocus({ key, view: "overview" });
                   setTab("Strategies");

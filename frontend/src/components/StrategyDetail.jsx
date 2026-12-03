@@ -310,13 +310,17 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
       <h2>Sizing</h2>
       {fund ? (
         <>
-          <div className="sd-size-figure">
-            <span>Fund{fund.percent != null ? ` (${fund.percent}% of equity)` : ""}</span>
-            <b>{fund.amount != null ? usd(fund.amount) : "\u2014"}</b>
-            <p>
-              Position {unitsText(fund.units, fund.unit)}
-              {fund.basis ? ` (${fund.basis})` : ""}
-            </p>
+          <div className="sd-size-pair">
+            <div className="sd-size-figure">
+              <span>Fund</span>
+              <b>{fund.amount != null ? usd(fund.amount) : "\u2014"}</b>
+              <p>{fund.percent != null ? `${fund.percent}% of account equity` : "Equity unavailable"}</p>
+            </div>
+            <div className="sd-size-figure">
+              <span>Position</span>
+              <b>{unitsText(fund.units, fund.unit)}</b>
+              <p>{fund.basis === "today" ? "From today's 09:30 snapshot" : fund.basis === "projected" ? "Projected until 09:30" : "\u2014"}</p>
+            </div>
           </div>
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>

@@ -143,3 +143,21 @@ export function withReplacements(strategies) {
     };
   });
 }
+
+// Funds across fund-allocated strategies for the Strategies summary: the total, each
+// strategy's share of equity, and whether the figures are today's snapshot or a
+// projection. Null when no strategy sizes from the fund allocation.
+export function fundTotals(strategies) {
+  const parts = (strategies || [])
+    .filter((s) => s.ready && !s.archived)
+    .map((s) => ({ key: s.key, name: s.name, universe: s.universe, f: fundSizing(s) }))
+    .filter((p) => p.f);
+  if (!parts.length) return null;
+  const known = parts.filter((p) => p.f.amount != null);
+  const bases = [...new Set(known.map((p) => p.f.basis).filter(Boolean))];
+  return {
+    amount: known.length === parts.length ? Math.round(known.reduce((a, p) => a + p.f.amount, 0) * 100) / 100 : null,
+    basis: bases.length === 1 ? bases[0] : null,
+    parts: parts.map((p) => ({ key: p.key, label: p.universe?.[0] || p.name, percent: p.f.percent })),
+  };
+}
