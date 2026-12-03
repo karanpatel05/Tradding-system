@@ -1,0 +1,5 @@
+# Test-only dependencies (CI and local test runs). The app itself needs only
+# requirements.txt. Pinned to the versions the team's local runs use.
+-r requirements.txt
+pytest==9.0.3
+pytest-asyncio==1.4.0
