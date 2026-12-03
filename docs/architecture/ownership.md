@@ -39,7 +39,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `strategies/base.py`, `strategies/registry.py` | BACKEND | Hotspot: every strategy registers here. |
 | `strategies/{breakout,daily_anomaly,ema_crossover,ema_scalper,mean_reversion,rr_test}/` | BACKEND | Legacy, not traded. Kept for now; removal needs an ARCHITECT design first. |
 | `broker/**` | BACKEND | `orders.py` index-option helpers are a hotspot. |
-| `engine/**` | BACKEND | Kill switch, worker, recovery, reconciliation, order store, [pending #42] `trader_lock.py`. |
+| `engine/**` | BACKEND | Kill switch, worker, recovery, reconciliation, order store, `trader_lock.py` (#42). |
 | `auth/**` | BACKEND | Host guard, connection routes. |
 | `routers/allocation.py`, `dashboard.py`, `journal.py`, `system.py`, `ws.py` | BACKEND | |
 | `routers/iron_fly.py` | XSP strategy | Session history and halt controls of the flies. |
