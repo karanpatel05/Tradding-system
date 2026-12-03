@@ -1,0 +1,352 @@
+# Architecture overview
+
+Status: current as of `origin/main` 90acfae (PR #41), 2026-12-03.
+Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
+
+Two decisions the user has approved are **not on main yet**. Where they change what is
+written here, the text is marked **[pending #42]** or **[pending #43]**:
+
+- #42: single-trader lock and safe preview;
+- #43: XSP broker stops.
+
+## 1. What the system is
+
+A single-process paper-trading system for options strategies:
+
+- **Orders** go only to an **Alpaca paper** account. The paper lock is enforced in code.
+- **Market data** comes only from **Tastytrade**: quotes, option chains, candles and the DXLink stream. Tastytrade is never sent an order.
+- A **FastAPI** backend runs the strategies, the broker ledger and the API.
+- The same process serves a built **React** operator console from the same origin.
+- On the operator's Mac, a LaunchAgent runs the server from GitHub `origin/main` on port 8765, on the LAN.
+
+Live strategies, both on the Alpaca paper account:
+
+| Key | Strategy | Package | Settlement |
+| --- | --- | --- | --- |
+| `xsp_iron_fly` | XSP 0DTE iron fly (the live fly) | `backend/app/strategies/iron_fly/` | Cash-settled index (European, PM-settled) |
+| `qqq_credit_spread` | QQQ first-hour $1 credit spread | `backend/app/strategies/qqq_credit_spread/` | Physically settled ETF; closed flat at 15:50 |
+| `spy_iron_fly` | SPY 0DTE iron fly, **archived** | `backend/app/strategies/iron_fly/` (shared) | Physically settled; only finishes leftovers |
+
+The remaining strategies in `strategies/` (`breakout`, `daily_anomaly`, `ema_crossover`,
+`ema_scalper`, `mean_reversion`, `rr_test`) are legacy or research code. `registry.py`
+lists them, and none of them trades.
+
+**Outside this repo:** the external real-money process `com.karan.spreadlive` (its own
+LaunchAgent and code). This system must never modify, restart or share an account with
+it. The app only reads its lock and process line, and refuses QQQ activation if that
+process runs its Alpaca-paper copy (`--alpaca-paper`). See
+`qqq_credit_spread/strategy.py`.
+
+## 2. Component map
+
+```
+                      Browser (LAN device or the Mac)
+                                   |
+                     HTTP / WebSocket, port 8765, Host-checked
+                                   |
++-----------------------------------v-------------------------------------------+
+| uvicorn: app.main:app                                                        |
+|                                                                              |
+|  Middleware (outermost first):                                               |
+|    HostGuard -> CORS -> browser-origin check (non-GET)                       |
+|                                                                              |
+|  Routers                                                                     |
+|    auth, dashboard, journal/logs, strategies, system, ws,                    |
+|    iron_fly, qqq_spread, allocation   + SPA static mount (registered last)   |
+|                                                                              |
+|  Lifespan tasks                                                              |
+|    init_db + seed_strategy_state                                             |
+|    startup recovery (engine/recovery.py)                                     |
+|    resume active workers (engine/manager.py + worker or strategy runner)     |
+|    Tastytrade readiness refresher        (broker/status.py)                  |
+|    Alpaca status refresher               (services/alpaca_status.py)         |
+|    minute archive                        (services/minute_archive.py)        |
+|    SPY expiry monitor                    (iron_fly/spy_settlement.py)        |
+|    QQQ expiry monitor                    (qqq_credit_spread/expiry.py)       |
+|    09:30 fund snapshot scheduler         (services/fund_allocation.py)       |
+|                                                                              |
+|  Strategy runners               Market data               Broker             |
+|    iron_fly.IronFlyRunner  --->  marketdata/facade  --->   broker/orders     |
+|    qqq.QqqSpreadRunner          tastytrade/streamer       broker/ledger      |
+|            |                    (one DXLink socket)       broker/alpaca_     |
+|            v                            |                    client          |
+|    SQLite: trading.db                   v                       |            |
+|    (async SQLAlchemy)            Tastytrade (data)              v            |
+|                                                         Alpaca PAPER (orders)|
++------------------------------------------------------------------------------+
+```
+
+### 2.1 Backend packages (`backend/app/`)
+
+| Package | Responsibility |
+| --- | --- |
+| `main.py` | App factory, middleware order, router mounting, lifespan (startup and background tasks), `/health`. |
+| `config.py` | Pydantic settings from `backend/.env`: `APCA_*`, Tastytrade OAuth, `ENABLE_LIVE_ORDERS` (default **true**, meaning paper), `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. |
+| `auth/` | `host_guard.py` (DNS-rebinding guard); `routes.py` (Tastytrade connection status, credentials writer). There is no user login: see ADR-0001. |
+| `broker/` | `alpaca_client.py`: HTTP client with the paper lock and the `tsys-` tag. `orders.py`: every order path and `flatten_all`. `ledger.py`: app-owned positions. `account.py`: views. `status.py`: Tastytrade readiness. |
+| `engine/` | `manager.py`: task registry and kill switch. `worker.py`: generic and legacy strategy loop. `recovery.py` and `reconciliation.py`: broker vs local at startup. `order_store.py`: durable order intents. `risk.py`, `sizing.py`: legacy sizing. |
+| `strategies/` | `base.py`: `BaseStrategy` contract. `registry.py`: the strategy list and state seeding. `iron_fly/`: SPY and XSP. `qqq_credit_spread/`. Legacy packages. |
+| `marketdata/` | `facade.py`: the only market-data entry point for consumers. Includes the mid sanity guard. |
+| `tastytrade/` | `session.py`: OAuth session. `streamer.py`: one shared DXLink socket with quote, trade and candle caches. |
+| `providers/` | Historical bars: Tastytrade history and the minute archive reader. |
+| `options/` | Black-Scholes, chain and combo helpers. They are mostly left over from the removed Options builder. |
+| `backtest/` | Generic backtest engine and metrics; the SPY fly backtest. |
+| `services/` | Cross-cutting services. `fund_allocation`; `alerts`, which go to the journal and log; `journal`; `market` and `market_stream`; `minute_archive` and `minute_store`; `chart_data`; Strategies-screen contracts (`strategy_controls`, `strategy_summary`, `strategy_positions`, `strategy_directory`, `strategy_performance`, `strategy_session`); backtest report builders. |
+| `routers/` | HTTP and WebSocket endpoints. Thin: they call services and strategies. |
+| `db/` | `models.py`: every table. `base.py`: async engine, `session_scope`, and `init_db`. There is no migration framework: `init_db` runs `create_all`, then `_ensure_added_columns`, which adds columns introduced later (idempotent `ALTER TABLE ... ADD COLUMN`). |
+
+### 2.2 Frontend (`frontend/src/`)
+
+Built with React and Vite. `App.jsx` holds the navigation rail and the tabs below. The
+toolbar is always visible and shows connection chips (`DataBrokerChips`) and the
+Emergency stop (`KillSwitch`).
+
+| Tab | Main components | Backend |
+| --- | --- | --- |
+| Dashboard (Overview) | `Dashboard`, `MarketOverview`, `MarketStatus` | `/api/dashboard/*`, dashboard WebSocket |
+| Chart | `components/charts/` (`ChartWorkspace`, `PriceChart`, `Drawings`, `controls/`) | `/api/market/*`, market WebSocket, minute archive |
+| Strategies | `StrategiesTab`, `StrategyDetail`, `StrategyPnl`, `LiveStrategyPositions`, `components/backtests/` | `/api/strategies/*`, `/api/strategies/{key}/sessions` |
+| Allocation | `AllocationTab` | `GET/PUT /api/allocation` |
+| Journal | `CalendarTab` | `/api/journal/*` |
+| API (Connections) | `ApiTab` | `/api/auth/*`, `/api/system/*` |
+
+`api.js` is the only HTTP client. `hooks/useWebSocket.js` and `hooks/marketTicks.js`
+handle the WebSockets. `frontend/src/redesign/` is a standalone sample-data preview
+and never calls the API.
+
+## 3. Order path and the broker ledger
+
+Every order from every strategy goes through `broker/orders.py` and ends in `_transmit`:
+
+```
+strategy executor
+  (iron_fly/alpaca_executor.py, qqq_credit_spread/broker.py)
+   -> quantity check
+   -> ENABLE_LIVE_ORDERS gate
+        OFF: no order is sent; simulated or refused
+   -> paper lock: alpaca_client.trading_base()
+        refuses any host other than paper-api.alpaca.markets, and refuses when keys are missing
+   -> [pending #42] trader-lock check: refuse in observer mode
+   -> order_store.record_intent: a durable row, written before the request
+   -> POST /v2/orders with client_order_id = "tsys-<ref>"
+   -> mark_perm_id(ref, alpaca_id)
+```
+
+Key rules:
+
+- **Shared paper account.** The Alpaca paper account can hold other tools' orders. The
+  app submits, cancels, counts and flattens only orders whose `client_order_id` starts
+  with `tsys-`. Re-pricing is cancel-confirmed, then a new tagged order. It never PATCHes,
+  because a PATCHed replacement can lose the tag.
+- **App ledger (`broker/ledger.py`).** Positions come from the fills of the app's own
+  tagged orders, never from the account's raw positions. Expired legs are retired by
+  the ledger: cash-settled index roots such as XSP are dropped at expiry, and SPY and QQQ
+  legs are retired from broker expiry evidence.
+- **Mleg sign convention.** On a multi-leg order, a negative `limit_price` is the least
+  net credit accepted, and a positive one is the most debit paid. Alpaca paper confirmed
+  this.
+- **Index options** accept no IOC or FOK. Every order is a DAY limit that is polled,
+  then cancelled with the cancel confirmed and the final state re-read. XSP ticks are $0.01
+  below $3.00 and $0.05 from $3.00. Multi-leg entry limits stay in pennies.
+- **Kill switch** (`engine/manager.py` → `orders.flatten_all`):
+  1. cancel every worker task first;
+  2. cancel the app's own orders;
+  3. close the app's own net quantities with tagged orders, capped at the account's position.
+
+  It is idempotent and reports partial failure (`fully_flat`). It never uses Alpaca's bulk
+  DELETE.
+
+## 4. Strategy runners
+
+Each live strategy has one runner for each trading day. The clock, the feed and the
+executor are injected into it, so a whole day can run in tests on simulated time. State
+is saved after every change. A restart therefore never enters a day twice and resumes
+open legs.
+
+### 4.1 Iron fly (`iron_fly/`): XSP live, SPY archived
+
+- `logic.py` holds the pure math. `params.py` holds `IronFlyParams.for_xsp()` and
+  `for_spy()`, read from `XSP_FLY_*`. `runner.py` holds `IronFlyRunner`. `store.py`
+  holds the `xsp_fly_sessions` row, one per strategy per day, the leg `TradeRecord`s and
+  the halt flags. `feed.py` reads raw NBBO from the streamer cache. It deliberately
+  skips the facade's mid guard, because a 1.5× stop is a 50% move.
+- **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then send
+  the 4-leg net-credit combo at the money with 10-point wings.
+- **Intraday:** each short leg has its own 1.5× stop on the ask, with the stub-quote
+  guard (#17). Wings are never stopped. There is no profit target.
+- **XSP stops on main:** the app's guarded stop closes with a limit, capped near the mid
+  and stepped on the XSP tick, never a market order (`stop_close_market=False`).
+  **[pending #43]** adds an Alpaca stop-limit for each short, with the same capped-limit
+  take-over. See ADR-0006.
+- **XSP close:** the runner settles the surviving legs at intrinsic value against the
+  XSP settlement value, read 60 s after the close and retried for 60 min. An unsettled
+  day is booked on the next start. There is no assignment and no share delivery.
+  Alpaca does the real cash settlement; the app's number only sets the booked P&L.
+- **SPY (archived):** it never opens a fly. On boot an active SPY becomes `exiting`. It
+  only finishes its unfinished sessions, from broker expiry evidence and the
+  delivered-share sale, then stops. The broker stop-limit machinery from #30 lives here
+  and is shared with XSP once #43 merges.
+
+### 4.2 QQQ credit spread (`qqq_credit_spread/`)
+
+- **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
+  Green sells a $1 put spread, red sells a call spread, flat skips. The limit is the mid,
+  re-priced every 15 s, cancel-confirmed. Anything unfilled at 10:40 is cancelled.
+- **15:50 flat exit:** walk the limit from the mid to marketable, aiming to be flat by
+  15:55. On half days these times are 12:50 and 12:55.
+- The session row (`qqq_spread_sessions`) is written before any order. Every open or
+  closed decision reads the fills of the app's own tagged orders.
+- `logic.py` is a port of the external runner's rules. Parity with it is checked by
+  `tests/test_qqq_spread_logic.py`. There is no ML exit.
+
+## 5. Expiry evidence
+
+Physically settled ETF options (SPY, QQQ) are booked at expiry **only from Alpaca broker
+evidence**, never from intrinsic value:
+
+- `iron_fly/expiry_evidence.py` is a read-only reader of Alpaca non-trade activities
+  (OPEXP, OPASN, OPEXC, OPXRC) and the linked stock trades. It is shared: the underlying
+  and the tag prefix are parameters, and QQQ's `expiry.py` imports it.
+- `iron_fly/spy_settlement.py` runs `monitor_stopped_spy_expiries`, a lifespan task. It
+  runs even when the SPY worker is stopped.
+- `qqq_credit_spread/expiry.py` runs `monitor_qqq_expiries` at startup and every 5
+  minutes, whether or not the worker runs. The outcome is one of four:
+  - `settled`;
+  - `shares_open`: a pin left shares, which raises an alert. The shares are never sold
+    automatically;
+  - pending: paper activities can post the next morning;
+  - ambiguous: one alert per issue.
+- An unresolved SPY delivery keeps that session's final P&L pending and blocks the next
+  SPY entry.
+- XSP needs none of this: it is cash-settled and handled by the runner.
+
+## 6. Fund allocation (09:30 snapshot)
+
+`services/fund_allocation.py`, `routers/allocation.py`, tables `fund_allocations` and
+`fund_snapshots`. See ADR-0004.
+
+- The Allocation tab stores one percentage for each **listed** strategy, which today
+  means XSP and QQQ. Archived SPY is excluded, and a `spy_iron_fly` key is refused. The
+  total must be 100%. Until the first save the split defaults to 50/50.
+- `run_snapshot_scheduler` reads Alpaca equity at **09:30 ET** on each trading day. It
+  freezes `fund = equity × percent` and the whole-unit position for each strategy. The
+  write is a get-or-create, unique per day.
+- Position = `floor(fund / UNIT_CAPITAL)`, with XSP at $5,000 per fly and QQQ at $1,000
+  per spread. Each runner gets it through `fund_fn = fund_sizing(key, day)`. The iron fly
+  still applies its max-loss, buying-power and daily-loss checks, which can only lower
+  the size.
+- If equity can't be read, no snapshot is written. The strategy retries inside its entry
+  window, then skips the day with "fund snapshot unavailable". It never guesses.
+- A saved change applies from the next morning's snapshot.
+
+## 7. Startup, recovery and workers
+
+`main.lifespan`, in this order:
+
+1. `init_db()` and `seed_strategy_state()`. This step includes `_stop_relisted_xsp_once`.
+2. **Startup recovery** (`engine/recovery.run_recovery`). It first books any confirmed
+   SPY and QQQ expiry evidence that arrived while the service was down. It then compares
+   the app's broker ledger with local open `TradeRecord`s and fly sessions, retrying
+   when an expiry booking lands during the comparison. Any discrepancy is recorded
+   with `send_alert`, in the journal and the log. Since SAFE_MODE was removed
+   (ADR-0002), a mismatch **alerts but does not block trading**. A clean comparison
+   schedules a backfill.
+3. **Resume workers** (`_resume_active_workers`). An archived or managed-exit strategy
+   that is `exiting` restarts only `manage_existing()`. A ready strategy whose saved
+   status is `scanning` or `active` restarts unless `resume_block_reason()` says
+   otherwise.
+4. The background tasks listed in §2.
+
+**[pending #42] Single-trader lock** (ADR-0005). Before any of the steps above, the
+backend takes an exclusive `flock` on `<sqlite db>.trader.lock`.
+
+- If another live process holds it, this backend starts as an **observer**:
+  - no recovery, workers, monitors or snapshot;
+  - every order path is refused;
+  - non-GET requests return 503;
+  - `/health` shows `"trader": false`.
+- The lock is skipped for non-sqlite databases and fails open on an OS error.
+- Tests opt out with `TRADER_LOCK=off`.
+
+Until #42 merges, nothing stops a second backend on the same `.env` and `trading.db`
+from trading. On 2026-12-03 a preview did exactly that.
+
+## 8. Security model
+
+See ADR-0001.
+
+- **No app login.** LAN access is tokenless by the user's choice (commit 1285647).
+  Anyone who can reach port 8765 can operate the trading controls. LAN mode is for a
+  trusted network only.
+- **HostGuardMiddleware** runs first, for HTTP and WebSocket requests. It accepts only:
+  - an IP address;
+  - `localhost` and `*.localhost`;
+  - `*.local`;
+  - names in `ALLOWED_HOSTS`.
+
+  Anything else gets 400, or close code 1008 on a WebSocket. This blocks DNS rebinding.
+- **Browser-origin check:** a non-GET request with an `Origin` must match the Host or
+  the CORS list.
+- **Hosted (Docker):** Caddy handles TLS and Basic Auth. `ALLOWED_HOSTS` is set to
+  `SITE_ADDRESS`. Postgres, so no trader lock.
+- **Secrets:** Alpaca keys go only in request headers and are never logged or returned.
+
+## 9. Deployment: the live LaunchAgent
+
+`com.tradingsystem.web` is installed by `scripts/install_autostart.sh`, which copies
+`scripts/run_live.sh` to the user's Application Support folder. On every start
+`run_live.sh`:
+
+1. Fetches `origin/main` from GitHub. It never prompts, gives up on a stalled transfer,
+   and with no network serves the last fetched `origin/main`. It fast-forwards local
+   `main` when it can.
+2. Pins a service-owned worktree, `<repo>-live`, detached at `origin/main`. Local edits
+   there are discarded.
+3. Symlinks the repo's **real** `backend/.env` and `.venv` into the live worktree.
+4. Rebuilds the frontend when the commit changes, and runs `npm ci` when the lockfile
+   changes.
+5. Exports `DATABASE_URL` (the repo's `backend/trading.db`), `HISTORY_CACHE_DIR` and
+   `SESSION_STORE_PATH`, then runs `scripts/run_web.sh` (uvicorn on `RUN_WEB_HOST:8765`;
+   LAN uses `0.0.0.0`).
+
+Operational rules, which are team rules rather than code:
+
+- Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
+- Never restart during 09:30–16:00 ET, and never in 09:45–09:50 ET.
+- After a restart, check `/health`: `live_orders_enabled`, and **[pending #42]**
+  `"trader": true`.
+- The installed plist (branch, host) can differ from the repo defaults. SYSTEM
+  MAINTAINENCE checks the installed state; this document describes the scripts.
+
+## 10. Development and test safety
+
+- Tests run only from a git worktree with its own `backend/.env`, or none.
+  `tests/__init__.py` refuses a symlinked `.env` and the main checkout's `.env`. It
+  also blanks the credentials and turns routing off, and an autouse fixture redirects
+  the settings writers (PR #16).
+- **Start new work from `origin/main`, never from local `main`.** The main checkout's
+  local `main` is stale and has diverged from GitHub. Fetch first, then create the
+  branch and its worktree from `origin/main`:
+
+  ```bash
+  git fetch origin && git worktree add -b <branch> <path> origin/main
+  ```
+
+  A worktree created some other way (for example by the app) is moved onto
+  `origin/main` before any work starts.
+- **Never start a backend preview from the main checkout.** Never point a dev or
+  preview backend at the real `backend/.env` or `trading.db`. On main, the
+  `.claude/launch.json` "backend" preview still uses the main checkout's `.env` and
+  DB. **[pending #42]** moves it to a scratch DB with routing off and blank keys.
+  Until then, run a backend only from your own worktree, with a private `.env` copy, a
+  scratch DB and routing off.
+- Changes reach main only by PR (ADR-0007).
+
+## 11. Data stores
+
+| Store | Where | Contents |
+| --- | --- | --- |
+| `trading.db` (SQLite, async SQLAlchemy) | `backend/trading.db`, shared with the live service | `strategy_state`, `trades` (`TradeRecord`), `order_intents`, `xsp_fly_sessions`, `qqq_spread_sessions`, `fund_allocations`, `fund_snapshots`, `system_flags` (halt flags), `logs` and `journal_notes`, `worker_state`, `market_bars_1m`, `minute_archive_symbols`, legacy `option_positions` and `builder_positions` |
+| `backend/data_cache/` | Repo, shared | Published backtest CSVs (`spy_iron_fly/`, `qqq_credit_spread/`, XSP full backtest), history cache |
+| `backend/.session_store.json` | Repo, shared | Tastytrade session (also shared by previews; follow-up from #42) |
+| `backend/.env` | Repo, git-ignored, symlinked into the live worktree | Keys, routing switch, settings written from the API tab |

@@ -1,0 +1,33 @@
+# Architecture decision records
+
+Short records of decisions that shape the system. Each says what was decided, why, what
+it costs, and where it lives in the code. The ARCHITECT keeps these current. A new
+cross-cutting decision gets a new ADR in the same PR that implements it. To change a
+decision, write a new ADR that supersedes the old one; don't edit the old one.
+
+Status values:
+
+- **Accepted**: on `main`.
+- **Accepted, pending PR #N**: approved by the user and implemented in an open PR, not yet on `main`.
+- **Superseded by ADR-NNNN**.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-tokenless-lan-host-allowlist.md) | Tokenless LAN access, protected by a Host allowlist | Accepted (1285647, #21) |
+| [0002](0002-safe-mode-removed.md) | App-wide SAFE_MODE removed | Accepted (c1d121a) |
+| [0003](0003-xsp-replaces-spy.md) | XSP (cash-settled) replaces SPY as the live iron fly | Accepted (#36) |
+| [0004](0004-fund-allocation-0930-snapshot.md) | Size live strategies from a 09:30 ET fund snapshot | Accepted (#35) |
+| [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted, pending PR #42 |
+| [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30); XSP pending PR #43 |
+| [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
+
+Template:
+
+```
+# ADR-NNNN: <decision>
+Status: ... · Date: YYYY-MM-DD · Source: <PR / commit>
+## Context
+## Decision
+## Consequences
+## Where in the code
+```
