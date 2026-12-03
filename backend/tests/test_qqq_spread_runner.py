@@ -695,3 +695,92 @@ async def test_unreadable_account_falls_back_to_the_ledger_and_still_closes():
     await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
     assert [o["qty"] for o in closing_submits(broker)][:1] == [1]   # sent on the ledger
     assert any("account positions unreadable" in m for m in r.journal)
+
+
+
+# --- CODE REVIEWER probes on #50 ------------------------------------------------------
+MISMATCH = ("position intent mismatch, inferred: buy_to_open, specified: buy_to_close")
+
+
+@pytest.mark.asyncio
+async def test_probe_failed_recheck_after_mismatch_cannot_bypass_the_cap():
+    """Probe 1/2: after an intent-mismatch rejection the account re-check raises (a
+    timeout or 429) every time. The cap must still hold: <= CLOSE_MAX_REJECTS."""
+    import httpx
+    from app.strategies.qqq_credit_spread.runner import CLOSE_MAX_REJECTS
+    clock, feed, broker, r = await open_spread_before_the_close()
+    broker.reject_closes = MISMATCH              # account still shows the legs
+    state = {"just_rejected": False}
+    real_submit, real_account = broker.submit_spread, broker.account_leg_quantities
+
+    async def submit(*a, **kw):
+        out = await real_submit(*a, **kw)
+        if a[4] is False and not out.get("transmitted"):
+            state["just_rejected"] = True
+        return out
+
+    async def account(s, l):
+        if state["just_rejected"]:
+            state["just_rejected"] = False
+            raise httpx.ConnectTimeout("positions read timed out")   # the re-check
+        return await real_account(s, l)
+    broker.submit_spread, broker.account_leg_quantities = submit, account
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    assert len(closing_submits(broker)) <= CLOSE_MAX_REJECTS
+    assert alerts_with(r, "step failed") == []
+    sess = await store.get_session(KEY, DAY)
+    assert not str(sess["reason"]).startswith("closed outside the app")   # never proven flat
+
+
+@pytest.mark.asyncio
+async def test_probe_persistently_unreadable_account_still_closes_and_reaches_after_close():
+    """Probe 2: GET /v2/positions fails all afternoon. The close still goes out on
+    the ledger, there's no 'step failed' storm, and the after-close path still runs."""
+    import httpx
+    clock, feed, broker, r = await open_spread_before_the_close()
+    feed.quotes = dict(ITM_QUOTES)               # the close can't fill: stays open
+
+    async def down(s, l):
+        raise httpx.ConnectTimeout("positions read timed out")
+    broker.account_leg_quantities = down
+    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=800)
+    assert len(closing_submits(broker)) >= 1
+    assert alerts_with(r, "step failed") == []
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and sess["reason"] == "position still open after the close"
+    assert len(alerts_with(r, "still open after the close")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_single_flat_read_is_not_enough_to_call_it_closed_outside():
+    """Probe 3: flat on the first read, the legs back on the confirming read (a blip
+    or an empty reply): no 'closed outside', the close is sent."""
+    clock, feed, broker, r = await open_spread_before_the_close()
+    reads = iter([(0, 0)])
+    real_account = broker.account_leg_quantities
+
+    async def account(s, l):
+        nxt = next(reads, None)
+        return nxt if nxt is not None else await real_account(s, l)
+    broker.account_leg_quantities = account
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=30))
+    assert [o["qty"] for o in closing_submits(broker)][:1] == [1]
+    assert alerts_with(r, "closed outside the app") == []
+
+
+@pytest.mark.asyncio
+async def test_the_cap_and_backoff_gate_every_submit_inside_close():
+    """A rerun of the 15:50 close (after an error) respects the cap like the watcher."""
+    from app.strategies.qqq_credit_spread.runner import CLOSE_MAX_REJECTS
+    clock, feed, broker, r = await open_spread_before_the_close()
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1))
+    r._close_day = PLAN.day
+    r._close_rejects = CLOSE_MAX_REJECTS          # today's cap already reached
+    sess = await store.get_session(KEY, DAY)
+    await r.do_final_close(PLAN, sess)
+    assert closing_submits(broker) == []
+    assert alerts_with(r, "NOT flat") == [] and alerts_with(r, "REJECTED") == []
+    r._close_rejects, r._close_retry_at = 1, clock.now() + timedelta(seconds=30)
+    assert await r._close(PLAN, sess, deadline=PLAN.close_deadline,
+                          cancel_at_deadline=False) == "backoff"
+    assert closing_submits(broker) == []

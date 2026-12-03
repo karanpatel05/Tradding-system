@@ -51,6 +51,7 @@ WATCH_ALERT_AFTER = 180.0
 CLOSE_REJECT_BACKOFF = (15.0, 30.0, 60.0, 60.0)
 CLOSE_MAX_REJECTS = 4
 CLOSED_OUTSIDE = "closed outside the app"
+FLAT_CONFIRM_DELAY = 3.0       # a flat account must read flat twice, this far apart
 
 
 class RealClock:
@@ -80,7 +81,9 @@ class QqqSpreadRunner:
         self._watch_alerted = False
         self._pin_alerted: set[tuple[str, str]] = set()   # (day, checkpoint) alerted
         # Rejected close attempts for ONE session day (in memory): backoff and cap.
-        # Reset when a new session day starts (the runner lives across days).
+        # Reset when a new session day starts (the runner lives across days). Being
+        # in memory, a worker or service restart also resets them: acceptable, a
+        # restart is itself rate-limited and re-reads the account before any close.
         self._close_day: date | None = None
         self._close_rejects = 0
         self._close_retry_at: datetime | None = None
@@ -456,7 +459,7 @@ class QqqSpreadRunner:
         # Marked done only once the close actually ran; an exception retries it.
         sess["data"]["final_close"] = {"done": True, "status": result, "at": started}
         await self.store.save(sess)
-        if sess["status"] in HOLDING:
+        if sess["status"] in HOLDING and result not in ("capped", "backoff"):
             if str(result).startswith("rejected"):
                 last = (sess["data"].get("closes") or [{}])[-1]
                 await self._alert(f"QQQ spread close REJECTED by Alpaca at "
@@ -475,6 +478,11 @@ class QqqSpreadRunner:
             await self.broker.cancel_confirmed(o["id"])
         lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
         acct = await self._account_legs(s, l)                   # what the account holds
+        if (lsq or llq) and acct == (0, 0):
+            # Flat is irreversible here ("closed outside", no close sent): confirm it
+            # with a second read before believing it.
+            await self.clock.sleep(FLAT_CONFIRM_DELAY)
+            acct = await self._account_legs(s, l)
         asq, alq = acct if acct is not None else (lsq, llq)
         # Never close more than the account holds: an untagged order placed outside
         # the app may have closed some or all of it (the ledger cannot see that).
@@ -501,6 +509,12 @@ class QqqSpreadRunner:
                 return "residual_leg"
             await self._mark_flat(sess, "already flat at Alpaca")
             return "nothing_open"
+        # The rejected-close cap and backoff hold for EVERY submit, including a rerun
+        # of the 15:50 close after an error, not only the watcher's re-attempts.
+        if self._close_rejects >= CLOSE_MAX_REJECTS:
+            return "capped"
+        if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
+            return "backoff"
         width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
 
         async def limit():
@@ -529,15 +543,20 @@ class QqqSpreadRunner:
         stop for good. Any other rejection backs off and is capped. True when the
         spread turned out to be closed outside the app."""
         detail = str(work.get("detail") or "")
-        if "intent mismatch" in detail and "_to_open" in detail:
-            acct = await self._account_legs(s, l)
-            if acct == (0, 0):
-                lsq, llq = await self.broker.leg_quantities(s, l)
-                await self._closed_outside(sess, lsq, llq)
-                return True
+        # Count it and set the backoff FIRST: nothing after this (an account re-check
+        # that times out or hits a 429) may skip the cap.
         self._close_rejects += 1
         wait = CLOSE_REJECT_BACKOFF[min(self._close_rejects, len(CLOSE_REJECT_BACKOFF)) - 1]
         self._close_retry_at = self.clock.now() + timedelta(seconds=wait)
+        if "intent mismatch" in detail and "_to_open" in detail:
+            first = await self._account_legs(s, l)
+            if first == (0, 0):
+                await self.clock.sleep(FLAT_CONFIRM_DELAY)
+                if await self._account_legs(s, l) == (0, 0):   # flat confirmed twice
+                    lsq, llq = await self.broker.leg_quantities(s, l)
+                    await self._closed_outside(sess, lsq, llq)
+                    return True
+            # Unreadable or not flat: "flat not confirmed", so the backoff applies.
         await self._log(f"QQQ close rejected ({self._close_rejects}/{CLOSE_MAX_REJECTS}): "
                         f"{detail}; next try in {wait:.0f} s", level="warning")
         if self._close_rejects >= CLOSE_MAX_REJECTS and not self._close_cap_alerted:
