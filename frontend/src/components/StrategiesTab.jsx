@@ -341,7 +341,10 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
             <span>
               {s.name}
               {s.replaced_by ? ` · ${s.activation_blocked}` : ""}
-              {s.running ? " · Managing existing positions" : ""}
+              {/* An archived strategy still finishing its last session (e.g. SPY after XSP replaced it). */}
+              {s.status === "exiting"
+                ? ` · ${s.controls?.blocked_reason || "Finishing its existing session"}`
+                : s.running ? " · Managing existing positions" : ""}
             </span>
             <button className="strat-report-link" onClick={() => openStrategy(s.key, "overview")}>Session history</button>
             {s.has_backtest_reports && !hasPerformanceOverview(s.key) && (
