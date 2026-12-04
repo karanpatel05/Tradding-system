@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.env.preview
 trading.db
 .session_store.json
 data_cache/

@@ -71,6 +71,8 @@ if [[ "$(cat "$FE/dist/.built-from" 2>/dev/null)" != "$SHA" ]]; then
 fi
 
 export DATABASE_URL="sqlite+aiosqlite:///$REPO/backend/trading.db"
+# ADR-0008: only the live launcher sets this; it lets this process save settings (and,
+# from phase 2b, trade on trading.db). Never set it in run_web.sh, previews or tests.
+export TS_LIVE_SERVICE=1
 export HISTORY_CACHE_DIR="$REPO/backend/data_cache"
-export SESSION_STORE_PATH="$REPO/backend/.session_store.json"
 exec /bin/bash "$LIVE/scripts/run_web.sh"

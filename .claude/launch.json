@@ -4,7 +4,7 @@
     {
       "name": "backend",
       "runtimeExecutable": "/usr/bin/env",
-      "runtimeArgs": ["FRONTEND_DIST=/Users/karanpatel/Tradding-system/frontend/dist", "DATABASE_URL=sqlite+aiosqlite:///backend/_preview.db", "ENABLE_LIVE_ORDERS=false", "APCA_API_KEY_ID=", "APCA_API_SECRET_KEY=", ".venv/bin/python", "-m", "uvicorn", "app.main:app", "--port", "8000", "--app-dir", "backend"],
+      "runtimeArgs": ["FRONTEND_DIST=/Users/karanpatel/Tradding-system/frontend/dist", "DATABASE_URL=sqlite+aiosqlite:///backend/_preview.db", "ENABLE_LIVE_ORDERS=false", "APP_ENV_FILE=.env.preview", "APCA_API_KEY_ID=", "APCA_API_SECRET_KEY=", ".venv/bin/python", "-m", "uvicorn", "app.main:app", "--port", "8000", "--app-dir", "backend"],
       "port": 8000
     },
     {
