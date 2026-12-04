@@ -283,3 +283,18 @@ def test_a_failing_alert_never_stops_an_observer_start(lock_on, startup_spies, m
 def test_observer_alert_is_an_error_level_journal_kind():
     from app.services import alerts as alerts_mod
     assert "trader_lock_observer" in alerts_mod._ERROR_KINDS
+
+
+def test_a_hung_alert_channel_never_stalls_an_observer_start(lock_on, startup_spies, monkeypatch):
+    import asyncio
+
+    async def hang(*a, **k):
+        await asyncio.sleep(3600)
+    monkeypatch.setattr("app.services.alerts.send_alert", hang)
+    monkeypatch.setattr(main, "OBSERVER_ALERT_TIMEOUT", 0.05)
+    holder = _hold(lock_on)
+    try:
+        with TestClient(main.app) as client:
+            assert client.get("/health").json()["trader"] is False
+    finally:
+        os.close(holder)
