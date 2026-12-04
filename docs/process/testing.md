@@ -148,15 +148,96 @@ Each gets a catalog row and a pinning test once its fix lands.
    preview changes the live service's `ENABLE_LIVE_ORDERS` at its next restart: the
    same class of incident as #5. `tests/test_preview_config.py` only pins the
    preview's database, routing and Alpaca-key overrides. This needs an app change
-   (BACKEND / ARCHITECT). Until then, never use those controls in a preview.
-2. **The preview shares `backend/.session_store.json`** (the Tastytrade session) with
-   the live service (ADR-0005 follow-up). Market data only, but a preview can still
-   disturb the live session.
+   (BACKEND / ARCHITECT). The design is ADR-0008 (approved, not built). Until it
+   lands, never use those controls in a preview.
+2. **Two processes on one Tastytrade OAuth pair** (ADR-0009). Correction: no code uses
+   `.session_store.json`, so there is no shared session file. Each process builds its
+   own SDK session in memory, and the SDK never replaces the refresh token. What is
+   shared:
+   - **The pair in the real `.env`.** The preview loads the live OAuth pair from the
+     real `.env` and could overwrite it through the credential save. ADR-0008 closes
+     this (approved, not built). It is the same write path as gap 1.
+   - **Concurrent use of one pair at Tastytrade is unverified.** A preview or observer on
+     the live pair mints its own access tokens and opens its own DXLink stream. Whether
+     Tastytrade limits that per grant is unknown. It's checked by hand: see "Manual
+     check: concurrent Tastytrade sessions" below.
+
+   When BACKEND removes the dead `persist_session` / `session_store_path` settings
+   (ADR-0009), QA pins two things: no `session_store` reference in `backend/app`, and
+   no file written when building `get_tt_session()`.
 3. **Short-only expiration liquidation** (#8 follow-up, from #52). Alpaca may close
    only the short and leave a long more than 0.5% OTM to expire. The QQQ expiry
    evidence then turns Ambiguous on the broker fill and no confirmed proof arrives, so
    the expired long stays in the ledger and causes the same false alerts. Fix: the
    expiry reconciler accepts broker `options_expiration` fills.
+
+### Manual check: concurrent Tastytrade sessions (ADR-0009 item 5)
+
+**Status:** scheduled for Fri 2026-12-04, 09:30–09:42 ET (the user approved the first
+15 minutes of the session, when the app holds no position). It isn't run yet.
+
+**Who runs it:** the script reads the live OAuth pair, which auto mode doesn't let QA
+read. So the user runs it, or allows it in their own permission settings. QA never
+works around that block. `com.karan.spreadlive` is stopped, so Tastytrade is used by
+the app only. If it's running again, the script refuses: stop and ask the PM. Never
+start or restart it.
+
+**Question:** does a second process on the live pair disturb the live service's session
+or stream?
+
+**Command**, from the main checkout's root, started between 09:30:00 and 09:31:00 ET:
+
+```bash
+.venv/bin/python scripts/qa/tt_concurrent_session_check.py --env /Users/karanpatel/Tradding-system/backend/.env --report ~/tt_check.json
+```
+
+**Script:** `scripts/qa/tt_concurrent_session_check.py`, standalone, using only the
+`tastytrade` SDK. It doesn't import the app, has no Alpaca keys or DB, places no
+orders, and never prints the pair. It refuses to start if any of these hold:
+- `/health` trader isn't true;
+- an app position is open, or the positions can't be read (an Alpaca note);
+- spreadlive is running;
+- it's outside 09:30:00–09:31:00 ET on a weekday.
+
+**Schedule:**
+
+| Phase | Time (ET) | What runs |
+|---|---|---|
+| Baseline | 09:30–09:33 | the live service alone |
+| Token | 09:33–09:35 | the second session mints an access token |
+| Stream | 09:35–09:40 | the second session also opens its own DXLink stream on QQQ/SPY; closed by 09:40 |
+| Recovery | 09:40–09:42 | the XSP index price must have updated within 60 s (XSP enters at 09:45 and skips a stale quote) |
+
+**What it watches on the live service (read-only):**
+- QQQ/SPY bid/ask/last changes from `GET /api/market/quotes`, every 2 s (changes per
+  minute, longest gap);
+- the XSP price;
+- `GET /api/auth/status`, every 15 s;
+- new 401/403/429, invalid_grant, session-limit, DXLink-dropped or reconnect lines in
+  `~/Library/Logs/trading-system.err.log`, counted only on Tastytrade/DXLink lines
+  (Alpaca's own 429s don't count).
+
+**Abort:** the second session closes at once if any of these happen:
+- live quotes freeze for more than max(30 s, 3× the baseline's longest gap);
+- live auth is down twice in a row;
+- an error line appears.
+
+If the live stream or XSP isn't fresh by 09:42, report to the PM and BACKEND at once.
+**No restart during market hours.**
+
+**Verdict:**
+- **PASS:** no abort; quote changes per minute stay at least half the baseline; the
+  longest gap stays at most max(30 s, 2× the baseline's); XSP is fresh at 09:42.
+- **INCONCLUSIVE:** the baseline had fewer than 5 changes a minute.
+- **FAIL:** anything else. A FAIL triggers ADR-0009's follow-up: observers skip the
+  shared streamer.
+
+**Notes from the dry runs:**
+- `/ws/market` is silent outside regular hours, which is why the script polls quotes.
+- One transient "not connected" auth sample was seen with no second session running,
+  hence two in a row to abort.
+
+Results: not run yet.
 
 ### Adding a row
 
