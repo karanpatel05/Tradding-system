@@ -51,6 +51,9 @@ XSP_FRESH_S = 60
 STRONG = re.compile(r"\b401\b|\b403\b|\b429\b|unauthori[sz]ed|invalid_grant|"
                     r"session limit|too many|DXLink connection dropped|DXLink connect failed|"
                     r"reconnect", re.IGNORECASE)
+# ...and only on Tastytrade/DXLink lines: Alpaca's own 429s/403s in the same log are not
+# what this check measures.
+TT_LINE = re.compile(r"tastytrade|dxlink|dxfeed|streamer|oauth", re.IGNORECASE)
 
 
 def log(msg: str) -> None:
@@ -125,7 +128,7 @@ class Watch:
                     chunk = fh.read().decode("utf-8", "replace")
                     offset = fh.tell()
                 for line in chunk.splitlines():
-                    if STRONG.search(line):
+                    if STRONG.search(line) and TT_LINE.search(line):
                         self.log_hits.append((time.time(), line[:140]))
             await asyncio.sleep(5)
 
@@ -147,7 +150,13 @@ async def second_session(args, watch: Watch, open_stream: asyncio.Event, stop: a
 
     secret, refresh = read_pair(Path(args.env))
     session = Session(provider_secret=secret, refresh_token=refresh)
-    del secret, refresh
+
+    def scrub(text: str) -> str:
+        """Never let an SDK error that echoes the request put the pair in the output."""
+        for value in (secret, refresh):
+            if value:
+                text = text.replace(value, "***")
+        return text
     try:
         await session.refresh()
         log("second session: access token minted")
@@ -167,7 +176,7 @@ async def second_session(args, watch: Watch, open_stream: asyncio.Event, stop: a
             await stop.wait()
             counter.cancel()
     except Exception as exc:  # noqa: BLE001 - recorded, never raised into the watcher
-        watch.second_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        watch.second_error = scrub(f"{type(exc).__name__}: {exc}")[:200]
         log(f"second session error: {watch.second_error}")
     finally:
         try:
@@ -197,11 +206,15 @@ def preflight(args) -> str | None:
     try:
         with httpx.Client(base_url=args.live_url, timeout=10) as c:
             health = c.get("/health").json()
-            positions = c.get("/api/positions").json().get("positions")
+            body = c.get("/api/positions").json()
     except Exception as exc:  # noqa: BLE001
         return f"live service unreachable: {exc!r}"
     if health.get("trader") is not True:
         return f"/health trader is {health.get('trader')!r}, not true"
+    positions = body.get("positions")
+    # An unreadable account comes back as [] with a note: never take that as flat.
+    if body.get("note") or not isinstance(positions, list):
+        return f"positions unreadable: {body.get('note')!r}"
     if positions:
         return f"{len(positions)} app position(s) open"
     running = subprocess.run(["launchctl", "list"], capture_output=True, text=True).stdout

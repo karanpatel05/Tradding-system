@@ -195,7 +195,7 @@ or stream?
 `tastytrade` SDK. It doesn't import the app, has no Alpaca keys or DB, places no
 orders, and never prints the pair. It refuses to start if any of these hold:
 - `/health` trader isn't true;
-- an app position is open;
+- an app position is open, or the positions can't be read (an Alpaca note);
 - spreadlive is running;
 - it's outside 09:30:00–09:31:00 ET on a weekday.
 
@@ -214,7 +214,8 @@ orders, and never prints the pair. It refuses to start if any of these hold:
 - the XSP price;
 - `GET /api/auth/status`, every 15 s;
 - new 401/403/429, invalid_grant, session-limit, DXLink-dropped or reconnect lines in
-  `~/Library/Logs/trading-system.err.log`.
+  `~/Library/Logs/trading-system.err.log`, counted only on Tastytrade/DXLink lines
+  (Alpaca's own 429s don't count).
 
 **Abort:** the second session closes at once if any of these happen:
 - live quotes freeze for more than max(30 s, 3× the baseline's longest gap);
