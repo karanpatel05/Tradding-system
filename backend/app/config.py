@@ -23,12 +23,19 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _settings_path() -> str | None:
+    from app.settings_file import env_path
+    path = env_path()
+    return str(path) if path else None
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        # Anchored to backend/.env regardless of the process CWD: the LaunchAgent runs
-        # uvicorn from the repo root, so a relative ".env" silently reads the wrong file
-        # (which is how saved Tastytrade creds vanished on every restart).
-        env_file=str(_BASE_DIR / ".env"),
+        # The one settings path (app.settings_file, ADR-0008): backend/.env unless
+        # APP_ENV_FILE says otherwise (relative to backend/, never the process CWD: the
+        # LaunchAgent runs uvicorn from the repo root, which is how saved Tastytrade
+        # creds once vanished on every restart). APP_ENV_FILE="" loads no file.
+        env_file=_settings_path(),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -49,7 +56,10 @@ class Settings(BaseSettings):
     # --- Database ---
     # Defaults to a local async SQLite file so the app runs with zero infra.
     # docker-compose overrides this with a Postgres URL.
-    database_url: str = f"sqlite+aiosqlite:///{_BASE_DIR / 'trading.db'}"
+    # A scratch dev DB unless DATABASE_URL names one (ADR-0008 phase 2a): a manual run
+    # from the main checkout must never open the live trading.db by default. The live
+    # service exports its DATABASE_URL explicitly (scripts/run_live.sh).
+    database_url: str = f"sqlite+aiosqlite:///{_BASE_DIR / 'dev.db'}"
 
     # --- Tastytrade (OAuth personal grant; my.tastytrade.com → API access) ---
     # Sole broker and data source: live quotes/streaming/accounts/orders AND
@@ -86,14 +96,6 @@ class Settings(BaseSettings):
     frontend_dist: str = ""
 
     vix_wait_poll_seconds: int = 5   # while flat + VIX > entry ceiling, re-check VIX this often
-
-    # --- Session persistence ---
-    # When True, the login refresh token + app session id are written to
-    # ``session_store_path`` (0600) so the session survives a server restart and
-    # the user isn't re-prompted on every reopen. The file holds secrets at rest;
-    # it is git-ignored. Set False to keep sessions memory-only (legacy behaviour).
-    persist_session: bool = True
-    session_store_path: str = str(_BASE_DIR / ".session_store.json")
 
     # --- Engine ---
     max_strategies: int = 5

@@ -6,7 +6,6 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.auth.routes import _ENV_PATH, _upsert_env
 from app.broker.status import is_ready_cached, probe
 from app.config import get_settings
 from app.engine.recovery import run_recovery
@@ -39,15 +38,20 @@ class LiveOrdersBody(BaseModel):
 async def set_live_orders(body: LiveOrdersBody) -> dict:
     """Flip the ENABLE_LIVE_ORDERS master gate at runtime.
 
-    Persist to backend/.env FIRST: if the write fails, the in-memory gate must
+    Persist to the settings file FIRST: if the write fails, the in-memory gate must
     not disagree with what survives a restart. The UI asks the operator to
     type LIVE before submitting the change.
 
     Refused (409) while any trade is open, in either direction: a trade opened simulated
     was never sent to Alpaca (flipping ON would send real closes for it), and one sent to
     Alpaca would be "closed" by a simulated fill after flipping OFF."""
+    from app import settings_file
+
     s = get_settings()
     old = s.enable_live_orders
+    ok, why = settings_file.writes_allowed()
+    if not ok:
+        raise HTTPException(status_code=409, detail=f"{settings_file.READ_ONLY_DETAIL} ({why})")
     if old != body.enabled:
         n_open = await _open_trade_count()
         if n_open:
@@ -56,7 +60,11 @@ async def set_live_orders(body: LiveOrdersBody) -> dict:
                 detail=f"{n_open} open trade(s): close or flatten them before switching "
                        f"order routing ({'Alpaca paper' if old else 'Simulated'} -> "
                        f"{'Alpaca paper' if body.enabled else 'Simulated'}).")
-    _upsert_env(_ENV_PATH, {"ENABLE_LIVE_ORDERS": "true" if body.enabled else "false"})
+    try:
+        settings_file.write_env({"ENABLE_LIVE_ORDERS": "true" if body.enabled else "false"})
+    except settings_file.SettingsReadOnly as exc:
+        raise HTTPException(status_code=409,
+                            detail=f"{settings_file.READ_ONLY_DETAIL} ({exc})") from exc
     s.enable_live_orders = body.enabled
     if old != body.enabled:
         logger.warning(

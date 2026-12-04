@@ -16,13 +16,20 @@ def spy_bundle(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_write_real_env(monkeypatch, tmp_path):
-    """The app's settings writers (order-routing switch, Tastytrade creds save) go to a
-    temp file in every test, never backend/.env. Tests that need their own file
-    monkeypatch over this."""
-    from app.auth import routes as auth_routes
-    from app.routers import system
-    monkeypatch.setattr(system, "_ENV_PATH", tmp_path / "system.env")
-    monkeypatch.setattr(auth_routes, "_ENV_PATH", tmp_path / "auth.env")
+    """The settings file (app.settings_file.env_path) is a temp file in every test,
+    never backend/.env; and no test is the live service unless it opts in."""
+    monkeypatch.setenv("APP_ENV_FILE", str(tmp_path / "settings.env"))
+    monkeypatch.delenv("TS_LIVE_SERVICE", raising=False)
+
+
+@pytest.fixture
+def settings_writer(monkeypatch, tmp_path):
+    """This test process may save settings (as the live service): returns the temp
+    settings file the writer targets."""
+    path = tmp_path / "settings.env"
+    monkeypatch.setenv("APP_ENV_FILE", str(path))
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    return path
 
 
 @pytest.fixture(autouse=True)

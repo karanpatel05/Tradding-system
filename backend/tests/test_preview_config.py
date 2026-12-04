@@ -107,3 +107,21 @@ def test_without_the_override_the_live_env_file_would_win(tmp_path, monkeypatch,
               "APCA_API_KEY_ID": s.apca_api_key_id == "PKLIVELOOKINGKEY000",
               "APCA_API_SECRET_KEY": s.apca_api_secret_key == "livelookingsecret000"}
     assert leaked[dropped]
+
+
+def test_the_preview_is_never_the_live_service():
+    """ADR-0008: only the live launcher sets TS_LIVE_SERVICE; a preview must never save
+    settings."""
+    assert "TS_LIVE_SERVICE" not in _preview_env()
+
+
+def test_the_preview_loads_its_own_settings_file(monkeypatch, tmp_path):
+    """ADR-0008: the preview's APP_ENV_FILE is backend/.env.preview, never the live
+    backend/.env, and nothing live-looking loads from its environment."""
+    env = _preview_env()
+    if "APP_ENV_FILE" not in env:
+        pytest.xfail("waiting for SYSTEM MAINTAINENCE's launch.json change (ADR-0008 step 3)")
+    from app import settings_file
+    monkeypatch.setenv("APP_ENV_FILE", env["APP_ENV_FILE"])
+    path = settings_file.env_path()
+    assert path == settings_file.BACKEND_DIR / ".env.preview"
