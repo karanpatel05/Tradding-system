@@ -239,12 +239,19 @@ def _file_writes(tree) -> list[int]:
         if not isinstance(node, ast.Call):
             continue
         fn = node.func
-        name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
-        if name in ("write_text", "write_bytes", "replace", "rename") and (
-                name.startswith("write") or getattr(getattr(fn, "value", None), "id", "") == "os"):
+        is_attr = isinstance(fn, ast.Attribute)
+        name = fn.attr if is_attr else getattr(fn, "id", "")
+        on_os = is_attr and getattr(fn.value, "id", "") == "os"
+        if name in ("write_text", "write_bytes"):
             lines.append(node.lineno)
+        elif name in ("replace", "rename") and (on_os or (is_attr and len(node.args) == 1)):
+            lines.append(node.lineno)            # os.replace(a, b) / Path.replace(b)
+        elif name == "open" and on_os:
+            lines.append(node.lineno)            # os.open: flags, conservatively a write
         elif name in ("open", "fdopen"):
-            mode = node.args[1] if len(node.args) > 1 else next(
+            # open(path, mode) / os.fdopen(fd, mode); Path.open(mode) has it first.
+            pos = 0 if (is_attr and name == "open" and not on_os) else 1
+            mode = node.args[pos] if len(node.args) > pos else next(
                 (k.value for k in node.keywords if k.arg == "mode"), None)
             if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and \
                     any(ch in mode.value for ch in "wax+"):
@@ -254,8 +261,8 @@ def _file_writes(tree) -> list[int]:
 
 def test_only_settings_file_can_write_the_settings_file():
     """No module but settings_file.py writes a path built from ``.env`` / env_path, and
-    the pre-ADR writer (_upsert_env) is gone. AST-based: a write call anywhere in a
-    module that also names ``.env`` is flagged."""
+    the pre-ADR writer (_upsert_env) is gone. AST-based: a file-write call anywhere in a
+    module whose code holds a ``.env`` path string or calls env_path() is flagged."""
     import ast
     offenders = []
     for path in APP.rglob("*.py"):
@@ -264,8 +271,13 @@ def test_only_settings_file_can_write_the_settings_file():
             continue
         assert "TS_LIVE_SERVICE" not in text, path
         assert "_upsert_env" not in text, path
-        names_env = re.search(r"""["']\.env["']|env_path\(|\.env\b""", text) is not None
-        if names_env and _file_writes(ast.parse(text)):
+        tree = ast.parse(text)
+        names_env = any(
+            (isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and re.fullmatch(r"(.*/)?\.env(\.[\w-]+)?", n.value))
+            or (isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) == "env_path")
+            for n in ast.walk(tree))
+        if names_env and _file_writes(tree):
             offenders.append(str(path.relative_to(BACKEND)))
     assert offenders == []
 
@@ -276,6 +288,13 @@ def test_the_writer_scan_would_have_caught_the_old_writer():
            "def _upsert_env(path, values):\n"
            "    path.write_text('x')\n")
     assert _file_writes(ast.parse(old)) == [3]
+    path_style = ("p.open('w')\n"
+                  "tmp.replace(target)\n"
+                  "Path(t).rename(x)\n"
+                  "os.open(p, os.O_WRONLY)\n"
+                  "s = 'a'.replace('a', 'b')\n"
+                  "open(p)\n")
+    assert _file_writes(ast.parse(path_style)) == [1, 2, 3, 4]
 
 
 # --- phase 2a ----------------------------------------------------------------------
@@ -287,3 +306,13 @@ def test_default_database_is_never_trading_db():
 def test_dead_session_store_settings_are_gone():
     assert "persist_session" not in Settings.model_fields
     assert "session_store_path" not in Settings.model_fields
+
+
+def test_the_module_scan_flags_a_writer_that_names_env():
+    import ast
+    src = ('P = Path(__file__).parent / ".env"\n'
+           "def save():\n"
+           "    P.write_text('x')\n")
+    tree = ast.parse(src)
+    assert any(isinstance(n, ast.Constant) and n.value == ".env" for n in ast.walk(tree))
+    assert _file_writes(tree) == [3]

@@ -85,7 +85,8 @@ def _check(updates: dict[str, str]) -> None:
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             raise ValueError(f"invalid settings key {key!r}")
         if not isinstance(val, str) or not _VALUE.fullmatch(val):
-            raise ValueError(f"invalid characters in the value for {key}")
+            raise ValueError(f"invalid characters in the value for {key}: only letters, "
+                             f"digits and . _ ~ + / = : - are allowed")
 
 
 def _render(text: str, updates: dict[str, str]) -> str:
