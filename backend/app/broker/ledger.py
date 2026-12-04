@@ -266,6 +266,21 @@ def _broker_close_legs(o: dict) -> list[tuple[str, float, dict]]:
     return out
 
 
+# The ledger is rebuilt from the full order history on every read (every /api call that
+# needs positions), so a message about the same broker close would repeat each time and
+# bury real errors. Each distinct message is logged once per process at its level, then
+# at DEBUG.
+_logged_once: set[tuple] = set()
+
+
+def _log_once(level: int, key: tuple, msg: str, *args) -> None:
+    if key in _logged_once:
+        logger.debug(msg, *args)
+        return
+    _logged_once.add(key)
+    logger.log(level, msg, *args)
+
+
 def _apply_broker_closes(net: dict[str, float], closes: list[dict],
                          tagged_events: dict[str, list[tuple]]) -> None:
     """Reduce the app's own positions by Alpaca's expiration risk closes.
@@ -287,9 +302,10 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
     for sym, legs in broker.items():
         tagged = tagged_events.get(sym, [])
         if any(at is None for at, _ in tagged):
-            logger.warning("Ledger: an app fill on %s has no fill time; Alpaca expiration "
-                           "close(s) %s not applied (left for reconciliation)", sym,
-                           [oid for _, _, oid in legs])
+            oids = [oid for _, _, oid in legs]
+            _log_once(logging.WARNING, ("untimed", sym, tuple(oids)),
+                      "Ledger: an app fill on %s has no fill time; Alpaca expiration "
+                      "close(s) %s not applied (left for reconciliation)", sym, oids)
             continue
         events = sorted([(at, 0, q, None) for at, q in tagged] +
                         [(at, 1, q, oid) for at, q, oid in legs],
@@ -302,8 +318,9 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
                 cut = min(abs(q), abs(pos)) * (1 if q > 0 else -1)
                 pos += cut
                 reduction += cut
-                logger.info("Ledger: Alpaca expiration close %s retires %g of app-owned %s",
-                            oid, abs(cut), sym)
+                _log_once(logging.INFO, ("retires", oid, sym, abs(cut)),
+                          "Ledger: Alpaca expiration close %s retires %g of app-owned %s",
+                          oid, abs(cut), sym)
         if not reduction:
             continue
         # ``net`` already carries confirmed expiry proofs (checked against the tagged
@@ -313,8 +330,9 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
         replayed = tagged_sum + reduction
         result = net.get(sym, 0.0) + reduction
         if replayed * result < 0 or (replayed == 0 and result != 0):
-            logger.warning("Ledger: expiry proof and Alpaca expiration close overlap on %s "
-                           "(replayed %g, would be %g); holding it at 0", sym, replayed, result)
+            _log_once(logging.WARNING, ("overlap", sym, replayed, result),
+                      "Ledger: expiry proof and Alpaca expiration close overlap on %s "
+                      "(replayed %g, would be %g); holding it at 0", sym, replayed, result)
             result = 0.0
         net[sym] = result
 
