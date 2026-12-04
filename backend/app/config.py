@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     # blocked); live (real-money) Alpaca is locked in code (broker/alpaca_client). False
     # = simulated fills, nothing sent. Tastytrade is market data only, never orders.
     enable_live_orders: bool = True
+    # Log every event-loop callback that runs longer than this many milliseconds
+    # (asyncio debug mode's slow-callback warning), so a stalled request shows what held
+    # the loop. 0 = off. Debug mode adds some overhead; turn it on to investigate.
+    asyncio_slow_callback_ms: float = 0.0
 
     # --- QQQ first-hour credit spread (runs OUTSIDE this app) ---
     # Folder of the external live runner (com.karan.spreadlive). Read-only: the app

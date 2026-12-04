@@ -28,9 +28,10 @@ def coming_soon_reason(strat) -> str:
             f"allocated capital, or selected to trade yet.")
 
 
-def external_reason(strat) -> str:
-    return (f"{strat.name} runs outside this app; "
-            f"{strat.activation_block_reason() or 'it is not controlled here.'}")
+def external_reason(strat, blocked=None) -> str:
+    if blocked is None:
+        blocked = strat.activation_block_reason()
+    return f"{strat.name} runs outside this app; {blocked or 'it is not controlled here.'}"
 
 
 def finishing_reason(strat) -> str:
@@ -56,21 +57,32 @@ def operational_state(strat, status: str, running: bool, blocked: str | None) ->
     return "paused"
 
 
-def controls(strat, state: StrategyState | None, running: bool, sizing: dict | None = None) -> dict:
-    """Operational state, the controls that apply now, and why the others do not."""
+_UNSET = object()
+
+
+def controls(strat, state: StrategyState | None, running: bool, sizing: dict | None = None,
+             blocked=_UNSET) -> dict:
+    """Operational state, the controls that apply now, and why the others do not.
+    ``blocked``: the strategy's activation block reason when the caller already has it
+    (it can spawn a process check), else it is computed here."""
     status = state.status if state else "idle"
-    blocked = strat.activation_block_reason() if strat.ready else None
+    if blocked is _UNSET:
+        blocked = strat.activation_block_reason() if strat.ready else None
     kind = operational_state(strat, status, running, blocked)
     in_app = strat.ready and not strat.archived and not strat.external_runner
     can_pause = in_app and running and kind != "managing_exits"
     can_start = in_app and not running and kind not in ("managing_exits", "blocked")
-    reason = {
-        "coming_soon": coming_soon_reason(strat),
-        "managing_exits": finishing_reason(strat),
-        "archived": blocked,
-        "external": external_reason(strat),
-        "blocked": blocked,
-    }.get(kind)
+    # Only the reason that applies is built: the external one runs the activation check.
+    if kind == "coming_soon":
+        reason = coming_soon_reason(strat)
+    elif kind == "managing_exits":
+        reason = finishing_reason(strat)
+    elif kind == "external":
+        reason = external_reason(strat, blocked)
+    elif kind in ("archived", "blocked"):
+        reason = blocked
+    else:
+        reason = None
     actions = [a for a, ok in (("start", can_start), ("pause", can_pause)) if ok]
     if in_app and sizing and sizing.get("editable"):
         actions.append("set_allocation")

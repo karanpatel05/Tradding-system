@@ -89,3 +89,12 @@ def _reset_last_marks():
     strategy_positions._last_marks.clear()
     yield
     strategy_positions._last_marks.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_qqq_ps_cache():
+    """The QQQ daemon command-line cache (30 s per pid) never carries between tests."""
+    from app.strategies.qqq_credit_spread import strategy as qqq_strategy
+    qqq_strategy._PS_CACHE.clear()
+    yield
+    qqq_strategy._PS_CACHE.clear()
