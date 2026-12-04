@@ -490,6 +490,29 @@ def alerts_with(r, text):
 
 
 @pytest.mark.asyncio
+async def test_a_close_capped_at_the_width_that_cannot_fill_alerts_not_flat_once():
+    """2026-12-02: the 15:50 close of a deep-ITM call spread went out at a $1.00 debit,
+    the spread width (the cap stays by design), and never filled. The backstop is a
+    human: exactly one "NOT flat" alert at the 15:55 deadline, and the close order is
+    left working (cancel_at_deadline=False) so it can still fill before the bell."""
+    clock, feed, broker, r = await open_spread_into_the_watcher()
+    deadline = f"{PLAN.close_deadline:%H:%M}"
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] in ("open", "closing")              # still holding the spread
+    closes = closing_submits(broker)
+    assert closes and max(c["price"] for c in closes) == pytest.approx(1.00)  # the width
+    assert all(c["price"] <= 1.00 + 1e-9 for c in closes)     # never above the cap
+    assert sess["data"]["final_close"]["status"] == "working_at_deadline"
+    oid = sess["data"]["closes"][-1]["working_order_id"]      # the final close's own order
+    assert broker.orders[oid]["status"] == "new" and oid not in broker.cancels  # not cancelled
+    not_flat = alerts_with(r, "NOT flat")
+    assert len(not_flat) == 1 and f"NOT flat at {deadline} ET" in not_flat[0]
+    assert alerts_with(r, "REJECTED") == []
+    await run_until(r, clock, PLAN.close, max_steps=600)      # the watcher, to the bell
+    assert len(alerts_with(r, "NOT flat")) == 1               # never repeated
+
+
+@pytest.mark.asyncio
 async def test_watcher_timeout_then_recovery_does_not_alert():
     clock, feed, broker, r = await open_spread_into_the_watcher()
     broker.transient_fails = 3                       # ~35 s of ConnectTimeouts, then fine
