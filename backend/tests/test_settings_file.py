@@ -90,9 +90,51 @@ def test_write_upserts_lines(settings_writer):
     assert settings_writer.read_text() == "A=1\nENABLE_LIVE_ORDERS=true\nNEW=x\n"
 
 
-def test_a_value_with_a_newline_is_refused(settings_writer):
+@pytest.mark.parametrize("value", ["a\nENABLE_LIVE_ORDERS=true", "a\rENABLE_LIVE_ORDERS=true",
+                                   "a\r\nENABLE_LIVE_ORDERS=true", "a\u2028B=1", "a\x00b",
+                                   "a b", "a#b", "a'b", 'a"b', "é"])
+def test_a_value_that_is_not_a_plain_token_is_refused(settings_writer, value):
+    """dotenv splits lines on \r too: "tok\rENABLE_LIVE_ORDERS=true" would flip routing
+    at the next restart. Nothing is written."""
+    settings_writer.write_text("A=1\n")
     with pytest.raises(ValueError):
-        settings_file.write_env({"TT_REFRESH_TOKEN": "a\nENABLE_LIVE_ORDERS=true"})
+        settings_file.write_env({"TT_REFRESH_TOKEN": value})
+    assert settings_writer.read_text() == "A=1\n"
+
+
+@pytest.mark.parametrize("key", ["lower", "A-B", "A B", "A=B", "1A", ""])
+def test_a_key_that_is_not_an_env_name_is_refused(settings_writer, key):
+    with pytest.raises(ValueError):
+        settings_file.write_env({key: "x"})
+
+
+def test_real_token_shapes_are_accepted(settings_writer):
+    token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abc-DEF_123+/="
+    settings_file.write_env({"TT_REFRESH_TOKEN": token, "TT_PROVIDER_SECRET": "a1b2c3~x:y"})
+    assert f"TT_REFRESH_TOKEN={token}\n" in settings_writer.read_text()
+
+
+def test_tt_save_maps_a_bad_value_to_422_and_changes_nothing(settings_writer, monkeypatch):
+    from app.auth import routes as auth_routes
+    from app.main import app
+    settings_writer.write_text("ENABLE_LIVE_ORDERS=false\n")
+    monkeypatch.setattr(get_settings(), "tt_refresh_token", "old")
+    monkeypatch.setattr(auth_routes, "reset_tt_session", lambda: pytest.fail("no reset"))
+    r = TestClient(app).put("/api/auth/tastytrade",
+                            json={"refresh_token": "tok\rENABLE_LIVE_ORDERS=true"})
+    assert r.status_code == 422
+    assert settings_writer.read_text() == "ENABLE_LIVE_ORDERS=false\n"
+    assert get_settings().tt_refresh_token == "old"
+
+
+def test_route_level_observer_gets_503_and_nothing_is_written(settings_writer, monkeypatch):
+    from app.main import app
+    settings_writer.write_text("ENABLE_LIVE_ORDERS=false\n")
+    monkeypatch.setattr(trader_lock, "is_observer", lambda: True)
+    client = TestClient(app)
+    assert client.put("/api/system/live-orders", json={"enabled": True}).status_code == 503
+    assert client.put("/api/auth/tastytrade", json={"refresh_token": "x"}).status_code == 503
+    assert settings_writer.read_text() == "ENABLE_LIVE_ORDERS=false\n"
 
 
 def test_write_goes_through_a_symlink_keeping_it_and_the_mode(tmp_path, monkeypatch):
@@ -171,6 +213,9 @@ def test_absolute_app_env_file_is_used_as_given(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("value", [None, ".env.preview", ""])
 def test_reader_and_writer_resolve_the_same_path(monkeypatch, value):
+    """Settings.model_config's env_file is config._settings_path() at import; the writer
+    calls env_path() per save. They only diverge if APP_ENV_FILE changes after import,
+    which only tests do."""
     if value is None:
         monkeypatch.delenv("APP_ENV_FILE", raising=False)
         assert settings_file.env_path() == BACKEND / ".env"
@@ -185,16 +230,52 @@ def test_the_test_run_loaded_no_settings_file():
     assert Settings.model_config["env_file"] is None
 
 
-def test_there_is_exactly_one_settings_writer():
-    writers = []
+def _file_writes(tree) -> list[int]:
+    """Lines that write files: write_text/write_bytes, os.replace/os.rename, and open()
+    in a write mode."""
+    import ast
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+        if name in ("write_text", "write_bytes", "replace", "rename") and (
+                name.startswith("write") or getattr(getattr(fn, "value", None), "id", "") == "os"):
+            lines.append(node.lineno)
+        elif name in ("open", "fdopen"):
+            mode = node.args[1] if len(node.args) > 1 else next(
+                (k.value for k in node.keywords if k.arg == "mode"), None)
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and \
+                    any(ch in mode.value for ch in "wax+"):
+                lines.append(node.lineno)
+    return lines
+
+
+def test_only_settings_file_can_write_the_settings_file():
+    """No module but settings_file.py writes a path built from ``.env`` / env_path, and
+    the pre-ADR writer (_upsert_env) is gone. AST-based: a write call anywhere in a
+    module that also names ``.env`` is flagged."""
+    import ast
+    offenders = []
     for path in APP.rglob("*.py"):
+        text = path.read_text()
         if path.name == "settings_file.py":
             continue
-        for n, line in enumerate(path.read_text().splitlines(), 1):
-            if re.search(r"\.env\b", line) and re.search(r"write_text|os\.replace|open\(|\.write\(", line):
-                writers.append(f"{path.relative_to(BACKEND)}:{n}")
-        assert "TS_LIVE_SERVICE" not in path.read_text(), path
-    assert writers == []
+        assert "TS_LIVE_SERVICE" not in text, path
+        assert "_upsert_env" not in text, path
+        names_env = re.search(r"""["']\.env["']|env_path\(|\.env\b""", text) is not None
+        if names_env and _file_writes(ast.parse(text)):
+            offenders.append(str(path.relative_to(BACKEND)))
+    assert offenders == []
+
+
+def test_the_writer_scan_would_have_caught_the_old_writer():
+    import ast
+    old = ('_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"\n'
+           "def _upsert_env(path, values):\n"
+           "    path.write_text('x')\n")
+    assert _file_writes(ast.parse(old)) == [3]
 
 
 # --- phase 2a ----------------------------------------------------------------------

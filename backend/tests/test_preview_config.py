@@ -111,16 +111,17 @@ def test_without_the_override_the_live_env_file_would_win(tmp_path, monkeypatch,
 
 def test_the_preview_is_never_the_live_service():
     """ADR-0008: only the live launcher sets TS_LIVE_SERVICE; a preview must never save
-    settings, and must never load the live backend/.env."""
+    settings."""
+    assert "TS_LIVE_SERVICE" not in _preview_env()
+
+
+def test_the_preview_loads_its_own_settings_file(monkeypatch, tmp_path):
+    """ADR-0008: the preview's APP_ENV_FILE is backend/.env.preview, never the live
+    backend/.env, and nothing live-looking loads from its environment."""
     env = _preview_env()
-    assert "TS_LIVE_SERVICE" not in env
-    if "APP_ENV_FILE" in env:
-        from app import settings_file
-        import os
-        old = os.environ.get("APP_ENV_FILE")
-        os.environ["APP_ENV_FILE"] = env["APP_ENV_FILE"]
-        try:
-            path = settings_file.env_path()
-        finally:
-            os.environ["APP_ENV_FILE"] = old if old is not None else ""
-        assert path is None or path.name != ".env"
+    if "APP_ENV_FILE" not in env:
+        pytest.xfail("waiting for SYSTEM MAINTAINENCE's launch.json change (ADR-0008 step 3)")
+    from app import settings_file
+    monkeypatch.setenv("APP_ENV_FILE", env["APP_ENV_FILE"])
+    path = settings_file.env_path()
+    assert path == settings_file.BACKEND_DIR / ".env.preview"

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -35,6 +36,12 @@ READ_ONLY_DETAIL = ("Settings are read-only in this process (not the live servic
                     "Change them on the live service.")
 
 _lock = threading.Lock()
+# A settings line is KEY=value on ONE line: keys are env-var names, values a plain token
+# (OAuth secrets/tokens are base64url/JWT-like; routing is true/false). Anything else,
+# notably \r or any control character, could split into a second line that dotenv
+# reads (e.g. "tok\rENABLE_LIVE_ORDERS=true"), so it is refused.
+_KEY = re.compile(r"[A-Z][A-Z0-9_]*")
+_VALUE = re.compile(r"[A-Za-z0-9._~+/=:-]*")
 
 
 class SettingsReadOnly(Exception):
@@ -52,13 +59,18 @@ def env_path() -> Path | None:
     return path if path.is_absolute() else BACKEND_DIR / path
 
 
-def writes_allowed() -> tuple[bool, str]:
+_UNSET = object()
+
+
+def writes_allowed(path=_UNSET) -> tuple[bool, str]:
+    if path is _UNSET:
+        path = env_path()
     if os.environ.get(LIVE_FLAG) != "1":
         return False, f"not the live service ({LIVE_FLAG} is not set)"
     from app.engine import trader_lock
     if trader_lock.is_observer():
         return False, "this process is a read-only observer (another backend holds the trader lock)"
-    if env_path() is None:
+    if path is None:
         return False, f"no settings file ({ENV_VAR} is empty)"
     return True, ""
 
@@ -68,11 +80,19 @@ def health() -> dict:
     return {"settings_writable": ok, **({} if ok else {"settings_reason": why})}
 
 
-def _render(text: str, updates: dict[str, str]) -> str:
-    lines = text.splitlines()
+def _check(updates: dict[str, str]) -> None:
     for key, val in updates.items():
-        if "\n" in key or "\n" in str(val) or "=" in key:
-            raise ValueError(f"invalid settings line for {key!r}")
+        if not isinstance(key, str) or not _KEY.fullmatch(key):
+            raise ValueError(f"invalid settings key {key!r}")
+        if not isinstance(val, str) or not _VALUE.fullmatch(val):
+            raise ValueError(f"invalid characters in the value for {key}")
+
+
+def _render(text: str, updates: dict[str, str]) -> str:
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for key, val in updates.items():
         row = f"{key}={val}"
         for i, ln in enumerate(lines):
             if ln.startswith(f"{key}="):
@@ -85,14 +105,17 @@ def _render(text: str, updates: dict[str, str]) -> str:
 
 def write_env(updates: dict[str, str]) -> None:
     """Upsert ``KEY=value`` lines. Raises ``SettingsReadOnly`` unless writes are
-    allowed; nothing is written then."""
-    ok, why = writes_allowed()
+    allowed, ``ValueError`` for a key or value that isn't a plain one-line token;
+    nothing is written then."""
+    _check(updates)
+    path = env_path()                   # resolved once for the gate and the write
+    ok, why = writes_allowed(path)
     if not ok:
         raise SettingsReadOnly(why)
-    target = os.path.realpath(env_path())
+    target = os.path.realpath(path)
     with _lock:
         try:
-            current = Path(target).read_text()
+            current = Path(target).read_text(encoding="utf-8")
             mode = stat.S_IMODE(os.stat(target).st_mode)
         except FileNotFoundError:
             current, mode = "", 0o600
@@ -100,7 +123,7 @@ def write_env(updates: dict[str, str]) -> None:
         directory = os.path.dirname(target) or "."
         fd, tmp = tempfile.mkstemp(prefix=".env.", suffix=".tmp", dir=directory)
         try:
-            with os.fdopen(fd, "w") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
                 fh.write(content)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -111,6 +134,7 @@ def write_env(updates: dict[str, str]) -> None:
                 try:
                     os.replace(tmp, target)
                     tmp = None
+                    _fsync_dir(directory)
                 except OSError as exc:
                     if exc.errno not in (errno.EBUSY, errno.EXDEV):
                         raise
@@ -120,10 +144,24 @@ def write_env(updates: dict[str, str]) -> None:
                 os.unlink(tmp)
 
 
+def _fsync_dir(directory: str) -> None:
+    """Make the rename durable (best effort)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _write_in_place(target: str, content: str) -> None:
     """A single-file bind mount can't be replaced: rewrite it in place (keeps its mode,
     owner and inode; not atomic, but fsynced)."""
-    with open(target, "r+") as fh:
+    with open(target, "r+", encoding="utf-8", newline="") as fh:
         fh.write(content)
         fh.truncate(len(content.encode()))
         fh.flush()
