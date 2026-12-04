@@ -34,19 +34,40 @@ async def holdings_of(strat, as_of: datetime) -> dict | None:
         snapshot = await strategy_positions.tracked_holdings(strat, as_of)
     except Exception as exc:  # noqa: BLE001 - the ledger reports the same failure per strategy
         logger.warning("Holdings unavailable for %s: %s", strat.key, exc)
+        return holdings_block(exc)
+    return holdings_block(snapshot)
+
+
+_UNSET = object()
+
+
+def holdings_block(snapshot) -> dict | None:
+    """The directory's holdings counts from a ``tracked_holdings`` snapshot (None when
+    untracked; an Exception when it could not be read)."""
+    if snapshot is None:
+        return None
+    if isinstance(snapshot, Exception):
         return {"available": False, "open_legs": None, "closed_today": None,
                 "pending_settlement": False, "realized_pnl": None}
     return {"available": True, **strategy_positions.holding_counts(snapshot),
             "realized_pnl": snapshot.get("realized_pnl")}
 
 
-async def blocks(strat, state, running: bool, as_of: datetime) -> dict:
-    """The directory's structured blocks for one strategy."""
-    sizing = await sizing_of(strat, state)
-    holdings = await holdings_of(strat, as_of)
+async def blocks(strat, state, running: bool, as_of: datetime, *, holdings=_UNSET,
+                 blocked=_UNSET) -> dict:
+    """The directory's structured blocks for one strategy. ``holdings`` and
+    ``blocked`` may be passed in when the caller already computed them; a Coming-Soon
+    strategy has no sizing or holdings to compute."""
+    if strat.ready:
+        sizing = await sizing_of(strat, state)
+        if holdings is _UNSET:
+            holdings = await holdings_of(strat, as_of)
+    else:
+        sizing = holdings = None
     status = state.status if state else "idle"
     return {
-        "controls": controls(strat, state, running, sizing),
+        "controls": controls(strat, state, running, sizing,
+                             **({} if blocked is _UNSET else {"blocked": blocked})),
         "sizing": sizing,
         "holdings": holdings,
         "session": {"phase": phase(strat, status, running, holdings),

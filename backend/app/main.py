@@ -41,6 +41,7 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.environment)
+    _slow_callback_logging(settings.asyncio_slow_callback_ms)
     from app.engine import trader_lock
     # First: only one backend per database may trade. A second one is an observer.
     await trader_lock.acquire(settings.database_url)
@@ -62,6 +63,18 @@ async def lifespan(app: FastAPI):
             for worker_id in engine_manager.running_workers():
                 await engine_manager.stop_worker(worker_id)
         trader_lock.release()
+
+
+def _slow_callback_logging(ms: float) -> None:
+    """ASYNCIO_SLOW_CALLBACK_MS > 0: asyncio logs (logger "asyncio", WARNING) every
+    callback that holds the event loop longer than that, naming it."""
+    if not ms or ms <= 0:
+        return
+    loop = asyncio.get_running_loop()
+    loop.set_debug(True)
+    loop.slow_callback_duration = ms / 1000.0
+    logging.getLogger("asyncio").setLevel(logging.WARNING)
+    logger.warning("Slow event-loop callbacks over %.0f ms will be logged (asyncio debug on)", ms)
 
 
 @asynccontextmanager

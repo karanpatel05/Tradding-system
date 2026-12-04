@@ -97,13 +97,16 @@ async def _closed_trades_since(days: int):
         )).scalars().all()
 
 
-async def _today_pnl(strat, today, recent) -> float | None:
+async def _today_pnl(strat, today, recent, fly_snapshot: dict | None = None) -> float | None:
     """Realized P&L today: the strategy's own session figure when it has one, else
-    its closed ledger trades that exited today (New York date)."""
+    its closed ledger trades that exited today (New York date). ``fly_snapshot``: the
+    iron fly's holdings for ``today`` when the caller already has them."""
     from app.services.strategy_summary import session_pnl
 
     from app.strategies.iron_fly.store import FLY_KEYS
     if strat.key in FLY_KEYS:
+        if fly_snapshot is not None:
+            return fly_snapshot["realized_pnl"]
         from app.services.strategy_positions import holdings
         return (await holdings(strat, today))["realized_pnl"]
 
@@ -131,68 +134,100 @@ async def _daily_rows(strat) -> tuple[dict[str, dict], str]:
     return daily_from_trades(trades), "ledger"
 
 
-async def _calendar(strat, year: int, today, recent) -> dict:
+_UNSET = object()
+
+
+async def _calendar(strat, year: int, today, recent, today_pnl=_UNSET) -> dict:
     from app.services.strategy_summary import pnl_calendar
 
     days, source = await _daily_rows(strat)
     # Ledger rows already include today's closed trades; a session row may not have
     # its P&L yet while the position is open, so today's partial figure fills it.
-    tp = await _today_pnl(strat, today, recent) if source == "sessions" else None
+    tp = None
+    if source == "sessions":
+        tp = await _today_pnl(strat, today, recent) if today_pnl is _UNSET else today_pnl
     return {**pnl_calendar(days, year, today, tp), "source": source}
 
 
 async def _summaries() -> tuple[list[dict], object]:
     """Directory summaries, one per strategy in registry order: the legacy flat fields
-    plus the structured ``controls``/``sizing``/``session``/``holdings`` blocks."""
-    from app.services import strategy_directory, strategy_positions
+    plus the structured ``controls``/``sizing``/``session``/``holdings`` blocks.
+
+    Built concurrently, one task per strategy, and each strategy's expensive parts are
+    computed once: its holdings snapshot (the iron fly's today P&L, its calendar and
+    the holdings block all read it), and its activation block reason (which can run a
+    process check, so it runs off the event loop)."""
+    from sqlalchemy import select
+
+    from app.services import strategy_positions
     from app.services.strategy_summary import today_et
 
     today = today_et()
     as_of = strategy_positions.positions_as_of()
     recent = await _closed_trades_since(2)
-    out = []
+    strategies = list_strategies()
     async with session_scope() as session:
-        for strat in list_strategies():
-            st = await session.get(StrategyState, strat.key)
-            running = engine_manager.is_running(strat.key)
-            # Realized P&L today, this month and this year from the app's records.
-            # External runners keep their own records, so the app cannot report
-            # theirs (None, shown as "—").
-            pnl = month_pnl = year_pnl = None
-            if strat.ready and not strat.external_runner:
-                # A summary error must never blank the whole list (and its controls).
-                try:
-                    pnl = await _today_pnl(strat, today, recent)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Session P&L unavailable for %s: %s", strat.key, exc)
-                try:
-                    cal = await _calendar(strat, today.year, today, recent)
-                    month_pnl, year_pnl = cal["month_to_date"], cal["year_to_date"]
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Month/year P&L unavailable for %s: %s", strat.key, exc)
-            out.append({
-                "key": strat.key,
-                "name": strat.name,
-                "ready": strat.ready,
-                "archived": strat.archived,
-                "status": st.status if st else "idle",
-                "selected_symbol": st.selected_symbol if st else None,
-                # Legacy: the stored column. Read ``sizing`` for how the runner sizes.
-                "capital_allocation": st.capital_allocation if st else 0.0,
-                "running": running,
-                "external_runner": strat.external_runner,
-                "activation_blocked": strat.activation_block_reason() if strat.ready else None,
-                "category": strat.category if strat.ready else None,
-                "universe": list(strat.universe) if strat.ready else [],
-                "description": strat.description if strat.ready else None,
-                "execution": strat.execution_label() if strat.ready else None,
-                "has_backtest_reports": strat.ready and backtest_reports.has_reports(strat.key),
-                "session_pnl": pnl,
-                "month_pnl": month_pnl,
-                "year_pnl": year_pnl,
-                **await strategy_directory.blocks(strat, st, running, as_of),
-            })
-    return out, today
+        states = {row.key: row for row in (await session.execute(select(StrategyState))).scalars()}
+    out = await asyncio.gather(*(_summary(strat, states.get(strat.key), today, as_of, recent)
+                                 for strat in strategies))
+    return list(out), today
+
+
+async def _summary(strat, st, today, as_of, recent) -> dict:
+    from app.services import strategy_directory, strategy_positions
+
+    running = engine_manager.is_running(strat.key)
+    blocked = await asyncio.to_thread(strat.activation_block_reason) if strat.ready else None
+    snapshot = None          # this strategy's holdings, read once
+    if strategy_positions.tracked([strat]):
+        try:
+            snapshot = await strategy_positions.tracked_holdings(strat, as_of)
+        except Exception as exc:  # noqa: BLE001 - the ledger reports the same failure
+            logger.warning("Holdings unavailable for %s: %s", strat.key, exc)
+            snapshot = exc
+    usable = snapshot if isinstance(snapshot, dict) and as_of.date() == today else None
+    # Realized P&L today, this month and this year from the app's records.
+    # External runners keep their own records, so the app cannot report theirs
+    # (None, shown as "—").
+    pnl = month_pnl = year_pnl = None
+    if strat.ready and not strat.external_runner:
+        # A summary error must never blank the whole list (and its controls).
+        have_pnl = False
+        try:
+            pnl = await _today_pnl(strat, today, recent, fly_snapshot=usable)
+            have_pnl = True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Session P&L unavailable for %s: %s", strat.key, exc)
+        try:
+            cal = await _calendar(strat, today.year, today, recent,
+                                  **({"today_pnl": pnl} if have_pnl else {}))
+            month_pnl, year_pnl = cal["month_to_date"], cal["year_to_date"]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Month/year P&L unavailable for %s: %s", strat.key, exc)
+    return {
+        "key": strat.key,
+        "name": strat.name,
+        "ready": strat.ready,
+        "archived": strat.archived,
+        "status": st.status if st else "idle",
+        "selected_symbol": st.selected_symbol if st else None,
+        # Legacy: the stored column. Read ``sizing`` for how the runner sizes.
+        "capital_allocation": st.capital_allocation if st else 0.0,
+        "running": running,
+        "external_runner": strat.external_runner,
+        "activation_blocked": blocked,
+        "category": strat.category if strat.ready else None,
+        "universe": list(strat.universe) if strat.ready else [],
+        "description": strat.description if strat.ready else None,
+        "execution": strat.execution_label() if strat.ready else None,
+        "has_backtest_reports": strat.ready and backtest_reports.has_reports(strat.key),
+        "session_pnl": pnl,
+        "month_pnl": month_pnl,
+        "year_pnl": year_pnl,
+        **await strategy_directory.blocks(
+            strat, st, running, as_of, blocked=blocked,
+            holdings=strategy_directory.holdings_block(snapshot)),
+    }
 
 
 @router.get("")
@@ -329,6 +364,7 @@ async def detail(key: str) -> dict:
                     "closed_today": None, "pending_settlement": False, "positions": None}
     session = await strategy_session.session_state(strat, status_now, running, holdings, today_et())
     sizing = await strategy_directory.sizing_of(strat, st)
+    blocked = await asyncio.to_thread(strat.activation_block_reason) if strat.ready else None
     return {
         "overview": strat.overview(),
         "archived": strat.archived,
@@ -336,7 +372,7 @@ async def detail(key: str) -> dict:
         # Legacy: equals session.phase, which owns it.
         "phase": session["phase"],
         "session": session,
-        "controls": controls(strat, st, running, sizing),
+        "controls": controls(strat, st, running, sizing, blocked=blocked),
         "sizing": sizing,
         "holdings": holdings,
         # Legacy: the most recently entered open trade only. Read ``holdings`` (or the
@@ -353,7 +389,7 @@ async def detail(key: str) -> dict:
         "last_signal_time": last_signal,
         "last_trade_time": last_trade,
         "external_runner": strat.external_runner,
-        "activation_blocked": strat.activation_block_reason() if strat.ready else None,
+        "activation_blocked": blocked,
         "external": strat.external_status() if strat.external_runner else None,
     }
 
