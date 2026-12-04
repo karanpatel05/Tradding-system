@@ -207,6 +207,24 @@ async def record_expiry(sess: dict, before: str, closes: list[tuple[int, float, 
         return _to_dict(row), True
 
 
+async def note_expiry_alert(session_id: int, issue: str) -> bool:
+    """Record an expiry-reconciliation issue on the session row. True the first time
+    this issue is seen for the session (alert now), False after (already alerted),
+    across restarts. Only touches ``data["expiry_alerts"]``."""
+    issue = issue[:500]
+    async with session_scope() as db:
+        row = await db.get(QqqSpreadSession, session_id)
+        if row is None:
+            return True
+        data = copy.deepcopy(row.data or {})
+        seen = data.setdefault("expiry_alerts", [])
+        if issue in seen:
+            return False
+        seen.append(issue)
+        row.data = data
+        return True
+
+
 async def expiry_versions(key: str) -> list:
     """A revision per expiry-booked row, for recovery's before/after comparison."""
     async with session_scope() as db:
