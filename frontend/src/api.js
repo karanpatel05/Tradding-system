@@ -1,10 +1,28 @@
+import { createCachedResource } from "./components/strategyCache.js";
+
 // Vite dev server (port 5173) must reach the API on :8000; a production build is
 // served by the backend itself (packaged desktop app), so it's same-origin ("").
 // `import.meta.env.DEV` is statically replaced at build time, so the dev URL is
 // dead-code-eliminated from the bundle.
 const API_BASE = import.meta.env?.DEV ? "http://localhost:8000" : "";
 
+// Shared by Overview and Strategies; any write marks it stale (see strategyCache.js).
+const strategiesCache = createCachedResource(() => request("/api/strategies"));
+
+// Writes mark the cached summary stale before and after they land, so a read
+// that raced the write is never kept as fresh.
 async function request(path, options = {}) {
+  const write = options.method && options.method !== "GET";
+  if (!write) return send(path, options);
+  strategiesCache.invalidate();
+  try {
+    return await send(path, options);
+  } finally {
+    strategiesCache.invalidate();
+  }
+}
+
+async function send(path, options) {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
     headers: { "Content-Type": "application/json" },
@@ -64,6 +82,7 @@ export const api = {
     request("/api/allocation", { method: "PUT", body: JSON.stringify({ allocations }) }),
 
   strategies: () => request("/api/strategies"),
+  strategiesCache,
   liveStrategyPositions: (signal, key) =>
     request(`/api/strategies/live-positions${key ? `?strategy=${encodeURIComponent(key)}` : ""}`, { signal, cache: "no-store" }),
   // One summary per strategy keyed by strategy key, with controls, sizing, session and holdings.

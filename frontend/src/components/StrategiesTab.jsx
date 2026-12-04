@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
+import { useLegsVersion, useStrategies } from "../hooks/useStrategies.js";
 import StrategyDetail from "./StrategyDetail.jsx";
 import LiveStrategyPositions, { liveSessionPnl, pnlApproximate, pnlAwaitingExpiry, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import {
@@ -24,6 +25,7 @@ const sessionDateLabel = (iso) => {
   const d = iso ? new Date(iso + "T12:00:00Z") : new Date();
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: iso ? "UTC" : "America/New_York" });
 };
+const firstReady = (list) => list.find((s) => s.ready && !s.archived)?.key || null;
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
 function ResearchSnapshot({ strategy, record, error }) {
@@ -77,12 +79,14 @@ function ResearchSnapshot({ strategy, record, error }) {
 }
 
 export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation }) {
-  const [strategies, setStrategies] = useState([]);
-  const [sessionDate, setSessionDate] = useState(null);
+  // Shared with Overview: cached data shows at once, a refresh runs behind it.
+  const directory = useStrategies();
+  const strategies = useMemo(() => withReplacements(directory.data?.strategies || []), [directory.data]);
+  const sessionDate = directory.data?.session_date || null;
+  const loading = directory.updating || (!directory.data && !directory.error);
+  const error = directory.error;
   const [detail, setDetail] = useState(focus);
-  const [selectedKey, setSelectedKey] = useState(focus?.key ?? null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [selectedKey, setSelectedKey] = useState(focus?.key ?? firstReady(strategies));
   const [confirming, setConfirming] = useState(null);
   const [busy, setBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
@@ -96,25 +100,18 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const live = useLiveStrategyPositions(showLive, reloads);
   const holdings = live.snapshot?.strategies?.[detail?.key || selectedKey];
   const positionSymbols = holdings?.positions?.map((leg) => leg.symbol).join(",");
+  // Refetch the selected strategy when its legs change, not when the live snapshot first arrives.
+  const legs = useLegsVersion(positionSymbols);
 
+  // Explicit reloads (Refresh, after start/pause) bypass the cache and refresh the panels too.
   const load = () => {
-    setLoading(true);
-    return api
-      .strategies()
-      .then((d) => {
-        const list = withReplacements(d.strategies || []);
-        setStrategies(list);
-        setSessionDate(d.session_date || null);
-        setError(null);
-        setReloads((n) => n + 1);
-        setSelectedKey((k) => (k && list.some((s) => s.key === k && s.ready && !s.archived) ? k : list.find((s) => s.ready && !s.archived)?.key || null));
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
+    setReloads((n) => n + 1);
+    return directory.refresh({ force: true }).catch(() => {});
   };
   useEffect(() => {
-    load();
-  }, []);
+    if (!strategies.length) return;
+    setSelectedKey((k) => (k && strategies.some((s) => s.key === k && s.ready && !s.archived) ? k : firstReady(strategies)));
+  }, [strategies]);
   useEffect(() => {
     if (focus) {
       setDetail(focus);
@@ -144,7 +141,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
     return () => {
       alive = false;
     };
-  }, [selectedKey, detail, reloads, positionSymbols]);
+  }, [selectedKey, detail, reloads, legs]);
 
   function openStrategy(key, view) {
     setSelectedKey(key);
@@ -163,7 +160,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         onOpenAllocation={onOpenAllocation}
         onBack={() => {
           setDetail(null);
-          load();
+          // Reuses the cached summary when it is fresh; refreshes behind it otherwise.
+          directory.refresh().catch(() => {});
         }}
       />
     );
@@ -209,7 +207,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
     onConfirm: () => toggle(s),
     onCancel: () => setConfirming(null),
   });
-  const dash = loading || error;
+  // Cached figures stay up while a refresh runs; dashes only before data or after a failed load.
+  const dash = !directory.data || error;
 
   const funds = fundTotals(strategies);
   const sizingOf = cardSizing;
@@ -224,7 +223,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         </div>
         <div className="strat-session">
           <button className="btn strat-refresh" onClick={load} disabled={loading} aria-label="Refresh strategies">
-            {loading ? "Refreshing…" : "Refresh"}
+            {loading ? (directory.data ? "Updating…" : "Refreshing…") : "Refresh"}
           </button>
         </div>
       </header>

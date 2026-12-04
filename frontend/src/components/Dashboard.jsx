@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api } from "../api.js";
+import { useStrategies } from "../hooks/useStrategies.js";
 import MarketStatus from "./MarketStatus.jsx";
 import MarketOverview from "./MarketOverview.jsx";
 import StrategyCard, { ComingSoonCard, todayOf } from "./StrategyCard.jsx";
@@ -19,26 +18,6 @@ const dateLabel = (iso) => {
 };
 // Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
 const SEGMENTS = ["var(--accent)", "#71717a", "#3f3f46", "#52525b"];
-
-// The strategy directory (cards, funds, P&L), refreshed every 30 seconds.
-function useStrategyDirectory() {
-  const [state, setState] = useState({ data: null, error: null });
-  useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .strategies()
-        .then((data) => alive && setState({ data, error: null }))
-        .catch((e) => alive && setState((last) => ({ ...last, error: e.message })));
-    load();
-    const timer = setInterval(load, 30000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, []);
-  return state;
-}
 
 // Equity the account started the year with. YTD return is measured against it,
 // so deposits or withdrawals would show up as return.
@@ -65,7 +44,8 @@ export default function Dashboard({
   onOpenAllocation,
   onConnections,
 }) {
-  const directory = useStrategyDirectory();
+  // Strategy cards, funds and P&L, refreshed every 30 seconds through the shared cache.
+  const directory = useStrategies({ refreshMs: 30000 });
   // Same view of replaced strategies as the Strategies page (SPY once XSP is live).
   const listed = withReplacements(directory.data?.strategies || []);
   const cards = listed.filter((s) => s.ready && !s.archived);
@@ -166,6 +146,7 @@ export default function Dashboard({
                 ? `${cards.filter((s) => s.controls?.running ?? s.running).length} of ${cards.length} running`
                 : directory.error ? "Strategy data unavailable" : "Loading…"}
               {funds?.amount != null ? ` · ${money(funds.amount)} allocated${funds.basis === "projected" ? " (projected)" : ""}` : ""}
+              {directory.data && directory.updating ? <span className="strat-updating"> · Updating…</span> : ""}
             </p>
           </div>
           {onOpenStrategies && (
