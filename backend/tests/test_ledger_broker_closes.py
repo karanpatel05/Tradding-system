@@ -292,3 +292,27 @@ async def test_app_closes_the_rest_after_a_partial_liquidation(monkeypatch):
                           _broker_close(1), _entry("tsys-a", 2)])
     assert await ledger.app_net_positions(include_expired=True) == {}
     assert await ledger.app_net_positions() == {}
+
+
+
+@pytest.mark.asyncio
+async def test_a_broker_close_is_logged_once_not_on_every_read(monkeypatch, caplog):
+    """The ledger is rebuilt on every read; the same broker close must not flood the log."""
+    import logging
+    monkeypatch.setattr(ledger, "_logged_once", set())
+    _orders(monkeypatch, [_broker_close(51), _entry("tsys-a", 50), _entry("tsys-b", 1)])
+    with caplog.at_level(logging.INFO, logger="trading.broker.ledger"):
+        for _ in range(5):
+            assert await ledger.app_net_positions() == {}
+    info = [r for r in caplog.records if r.levelno >= logging.INFO and "retires" in r.getMessage()]
+    assert len(info) == 2                    # one per leg (short and long), once each
+    assert {r.getMessage().split(" of app-owned ")[1] for r in info} == {SHORT, LONG}
+
+
+@pytest.mark.asyncio
+async def test_repeated_reads_still_retire_the_legs(monkeypatch):
+    """Logging once changes nothing about the positions."""
+    monkeypatch.setattr(ledger, "_logged_once", set())
+    _orders(monkeypatch, [_broker_close(20), _entry("tsys-a", 51)])
+    for _ in range(3):
+        assert await ledger.app_net_positions() == {SHORT: -31, LONG: 31}
