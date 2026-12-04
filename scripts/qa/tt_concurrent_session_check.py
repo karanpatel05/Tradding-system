@@ -3,16 +3,22 @@
 live service? Manual check, see docs/process/testing.md ("Manual check: concurrent
 Tastytrade sessions"). The USER runs it; auto mode doesn't let QA read credentials.
 
-Schedule (the user's approved window, a weekday at the open, ET):
-  start 09:30:00-09:31:00   refuses outside that minute
-  09:30-09:33  baseline     the live service alone
-  09:33-09:35  token        a second session mints an access token
-  09:35-09:40  stream       ...and opens its own DXLink stream on QQQ/SPY (closed 09:40)
-  09:40-09:42  recovery     XSP must be fresh by 09:42 (XSP enters at 09:45)
+Schedule (the user's approved rerun window, a weekday after hours, ET):
+  start 17:15:00-17:20:00   refuses outside that window
+  +0-10 min   baseline      the live service alone
+  +10-15 min  token         a second session mints an access token
+  +15-30 min  stream        ...and opens its own DXLink stream on QQQ/SPY
+  +30-40 min  recovery      second session closed; the live service must look like baseline
+  (after 17:15: XSP's 16:00 settlement read and the 17:00 backtest publish are done)
+
+A DXLink drop in the live log whose close reason is 1012 "Service Restart" (Tastytrade
+restarting its streaming server; it happens several times a day with no second session)
+is recorded but doesn't abort. Any other drop, or one whose close reason can't be found,
+still aborts.
 
 Read-only on the live service: GET /health, /api/positions, /api/auth/status and
-/api/market/quotes (QQQ/SPY bid/ask/last and the XSP index price, every 2 s), plus new
-auth/stream error lines in its log. Before starting it refuses unless /health says
+/api/market/quotes (QQQ/SPY bid/ask/last every 2 s; the XSP index price is reported
+only, it doesn't tick after hours), plus new auth/stream error lines in its log. Before starting it refuses unless /health says
 trader:true, no app position is open and com.karan.spreadlive is not running. It
 closes the second session at once if the live quotes freeze, live auth drops twice in a
 row, or an error line appears.
@@ -43,10 +49,10 @@ import httpx
 
 ET = ZoneInfo("America/New_York")
 REPO = Path(__file__).resolve().parents[2]
-SCHEDULE = [("baseline", dtime(9, 33)), ("token", dtime(9, 35)),
-            ("stream", dtime(9, 40)), ("recovery", dtime(9, 42))]
-START_FROM, START_BY = dtime(9, 30), dtime(9, 31)
+SCHEDULE = [("baseline", 10), ("token", 5), ("stream", 15), ("recovery", 10)]  # minutes
+START_FROM, START_BY = dtime(17, 15), dtime(17, 20)
 XSP_FRESH_S = 60
+FREEZE_MIN_S = 60.0       # after-hours quotes are sparser than at the open
 # Lines that mean a session or stream problem: they abort the run and fail it.
 STRONG = re.compile(r"\b401\b|\b403\b|\b429\b|unauthori[sz]ed|invalid_grant|"
                     r"session limit|too many|DXLink connection dropped|DXLink connect failed|"
@@ -54,6 +60,12 @@ STRONG = re.compile(r"\b401\b|\b403\b|\b429\b|unauthori[sz]ed|invalid_grant|"
 # ...and only on Tastytrade/DXLink lines: Alpaca's own 429s/403s in the same log are not
 # what this check measures.
 TT_LINE = re.compile(r"tastytrade|dxlink|dxfeed|streamer|oauth", re.IGNORECASE)
+DROP = re.compile(r"DXLink connection dropped|DXLink connect failed", re.IGNORECASE)
+# The close reason follows a drop in its traceback, e.g.
+# "WebSocketDisconnect: (<CloseReason.SERVICE_RESTART: 1012>, 'Service Restart')".
+CLOSE = re.compile(r"WebSocketDisconnect: \(<CloseReason\.(\w+): (\d+)>")
+SERVICE_RESTART = "1012"
+CLOSE_WAIT_S = 15.0       # a drop whose close reason isn't seen by then counts as a failure
 
 
 def log(msg: str) -> None:
@@ -81,6 +93,8 @@ class Watch:
         self.read_failures: list[str] = []
         self.auth: list[tuple[float, bool, str]] = []
         self.log_hits: list[tuple[float, str]] = []
+        self.service_restarts: list[tuple[float, str]] = []   # 1012 drops: recorded only
+        self._pending_drops: list[tuple[float, str]] = []
         self.second_quotes = 0
         self.second_error: str | None = None
 
@@ -127,10 +141,28 @@ class Watch:
                     fh.seek(offset)
                     chunk = fh.read().decode("utf-8", "replace")
                     offset = fh.tell()
-                for line in chunk.splitlines():
-                    if STRONG.search(line) and TT_LINE.search(line):
-                        self.log_hits.append((time.time(), line[:140]))
+                self.scan(chunk.splitlines(), time.time())
             await asyncio.sleep(5)
+
+    def scan(self, lines: list[str], now: float) -> None:
+        """Classify new log lines. A DXLink drop waits for its close reason: 1012 Service
+        Restart is recorded only; any other reason, or none within CLOSE_WAIT_S, counts."""
+        for line in lines:
+            m = CLOSE.search(line)
+            if m and self._pending_drops:
+                t, drop = self._pending_drops.pop(0)
+                name, code = m.group(1), m.group(2)
+                if code == SERVICE_RESTART:
+                    self.service_restarts.append((t, f"{drop[:100]} [close {name} {code}]"))
+                else:
+                    self.log_hits.append((t, f"{drop[:100]} [close {name} {code}]"))
+            elif DROP.search(line):
+                self._pending_drops.append((now, line[:140]))
+            elif STRONG.search(line) and TT_LINE.search(line):
+                self.log_hits.append((now, line[:140]))
+        while self._pending_drops and now - self._pending_drops[0][0] > CLOSE_WAIT_S:
+            t, drop = self._pending_drops.pop(0)
+            self.log_hits.append((t, f"{drop[:100]} [no close reason found]"))
 
     def window(self, start: float, end: float) -> dict:
         ts = [t for t in self.changes if start <= t < end]
@@ -140,7 +172,9 @@ class Watch:
                 "max_gap_s": round(max(b - a for a, b in zip(edges, edges[1:])), 1),
                 "auth_samples": len(auth),
                 "auth_not_connected": sum(1 for ok in auth if not ok),
-                "log_hits": [line for t, line in self.log_hits if start <= t < end]}
+                "log_hits": [line for t, line in self.log_hits if start <= t < end],
+                "service_restarts_1012": len([1 for t, _ in self.service_restarts
+                                              if start <= t < end])}
 
 
 async def second_session(args, watch: Watch, open_stream: asyncio.Event, stop: asyncio.Event):
@@ -189,7 +223,7 @@ async def second_session(args, watch: Watch, open_stream: asyncio.Event, stop: a
 def abort_reason(watch: Watch, base: dict, since: float) -> str | None:
     now = time.time()
     last = max([t for t in watch.changes if t >= since] or [since])
-    limit = max(30.0, 3 * base["max_gap_s"])
+    limit = max(FREEZE_MIN_S, 3 * base["max_gap_s"])
     if base["quote_changes_per_min"] >= 5 and now - last > limit:
         return f"live quotes frozen for {now - last:.0f}s (limit {limit:.0f}s)"
     recent = [(ok, d) for t, ok, d in watch.auth if t >= since][-2:]
@@ -232,7 +266,7 @@ async def main() -> int:
     p.add_argument("--live-log", default="~/Library/Logs/trading-system.err.log")
     p.add_argument("--dry-run", action="store_true",
                    help="no Tastytrade session, no credentials, any time: test the watcher")
-    p.add_argument("--minutes", default="3,2,5,2", help="dry run only: phase lengths")
+    p.add_argument("--minutes", default="10,5,15,10", help="dry run only: phase lengths")
     p.add_argument("--report", default=None, help="metrics JSON path (no secrets)")
     args = p.parse_args()
 
@@ -244,12 +278,16 @@ async def main() -> int:
             ends.append((name, t))
     else:
         if now.weekday() >= 5 or not (START_FROM <= now.time() <= START_BY):
-            log("refusing: start on a weekday between 09:30:00 and 09:31:00 ET")
+            log("refusing: start on a weekday between 17:15:00 and 17:20:00 ET")
             return 2
-        ends = [(name, datetime.combine(now.date(), at, ET).timestamp())
-                for name, at in SCHEDULE]
+        t, ends = time.time(), []
+        for name, minutes in SCHEDULE:
+            t += minutes * 60
+            ends.append((name, t))
     refusal = preflight(args)
-    if refusal:
+    if refusal and args.dry_run:
+        log(f"(dry run: a real run would refuse: {refusal})")
+    elif refusal:
         log(f"refusing: {refusal}")
         return 2
     if not args.dry_run:
@@ -301,7 +339,7 @@ async def main() -> int:
         if await phase("token", t_end, base):
             open_stream.set()
             await phase("stream", s_end, base)
-        stop.set()                                  # closes the second session (by 09:40)
+        stop.set()                                  # closes the second session
         if second is not None:
             await asyncio.wait_for(second, timeout=20)
         await phase("recovery", r_end, None)
@@ -311,9 +349,7 @@ async def main() -> int:
         else:
             xsp_fresh, xsp_text = False, "never changed during the run"
         log(f"XSP index price {xsp_text}: {'fresh' if xsp_fresh else 'NOT FRESH'}")
-        if not xsp_fresh and not args.dry_run:      # the index only ticks in market hours
-            verdict, why = "FAIL", (f"XSP not fresh at the end ({xsp_text}): tell the PM "
-                                    "and BACKEND now. No restart during market hours.")
+        # Reported only: the XSP index doesn't tick after hours.
         if verdict == "PASS":
             for name in ("token", "stream"):
                 w = watch.window(*phases[name])
@@ -337,6 +373,8 @@ async def main() -> int:
                "dry_run": args.dry_run, "second_session_quotes": watch.second_quotes,
                "second_session_error": watch.second_error,
                "live_read_failures": watch.read_failures,
+               "service_restarts_1012": [f"{datetime.fromtimestamp(t, ET):%H:%M:%S} {line}"
+                                         for t, line in watch.service_restarts],
                "phases": {k: {"start": f"{datetime.fromtimestamp(a, ET):%H:%M:%S}",
                               **watch.window(a, b)} for k, (a, b) in phases.items()}}
     print(json.dumps(summary, indent=2))
