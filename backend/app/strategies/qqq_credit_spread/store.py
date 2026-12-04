@@ -105,10 +105,43 @@ async def open_leg_trades(key: str, short_occ: str, long_occ: str, qty: int,
     return ids
 
 
+def blended_exit(side: str, entry: float, qty: float, pnl: float) -> float:
+    """The single exit price that books ``pnl`` on ``qty`` contracts opened at ``entry``:
+    the quantity-weighted average of every tranche's exit (broker and app fills)."""
+    sign = 1 if side == "sell" else -1     # short leg profits when exit < entry
+    return round((entry - sign * pnl / 100 / qty), 4)
+
+
+def _finish_leg(tr: TradeRecord, px: float, pnl: float, when: datetime,
+                total_qty: int | None) -> None:
+    """Close a leg record whose last tranche exits at ``px`` with this call's ``pnl``.
+    After earlier partial closes the row was shrunk to the open remainder; the closed
+    row records the full original quantity and the blended exit across all tranches,
+    so quantity x (entry - exit) x 100 equals the booked P&L for every reader."""
+    held = int(tr.quantity or 0)
+    # Only a row shrunk by an earlier partial close carries P&L while open; a row that
+    # never was (or one split by hand into several records) keeps its own quantity.
+    full = max(held, int(total_qty or 0)) if tr.pnl is not None else held
+    total_pnl = round((tr.pnl or 0) + pnl, 2)
+    tr.status = "closed"
+    tr.exit_time = when
+    tr.pnl = total_pnl
+    tr.quantity = float(full)
+    entry = tr.entry_price or 0
+    tr.exit_price = round(px, 4) if full == held else blended_exit(tr.side, entry, full,
+                                                                   total_pnl)
+    cost = entry * full * 100
+    tr.return_pct = round(total_pnl / cost, 6) if cost else None
+
+
 async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: datetime,
-                           remaining: dict[str, int] | None = None) -> float:
+                           remaining: dict[str, int] | None = None,
+                           total_qty: int | None = None) -> float:
     """Close (or shrink, when ``remaining`` leaves some open) the leg TradeRecords at
-    these per-leg exit prices. Returns the realized $ P&L booked by this call."""
+    these per-leg exit prices. While some stay open the row holds the open quantity
+    (what live-position views show); the final close restores ``total_qty`` (the
+    session's ``entry_quantity``) with the blended exit. Returns the $ P&L booked by
+    this call."""
     booked = 0.0
     async with session_scope() as s:
         for side, tid in (trade_ids or {}).items():
@@ -129,12 +162,7 @@ async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: 
                 tr.quantity = float(left)
                 tr.pnl = round((tr.pnl or 0) + pnl, 2)
                 continue
-            tr.status = "closed"
-            tr.exit_price = round(px, 4)
-            tr.exit_time = now.astimezone(timezone.utc)
-            tr.pnl = round((tr.pnl or 0) + pnl, 2)
-            cost = (tr.entry_price or 0) * closed_qty * 100
-            tr.return_pct = round(pnl / cost, 6) if cost else None
+            _finish_leg(tr, px, pnl, now.astimezone(timezone.utc), total_qty)
     return round(booked, 2)
 
 
@@ -189,10 +217,7 @@ async def record_expiry(sess: dict, before: str, closes: list[tuple[int, float, 
             tr = await db.get(TradeRecord, tid)
             if tr is None or tr.status != "open":
                 raise ValueError(f"QQQ leg trade {tid} changed during expiry reconciliation")
-            tr.status, tr.exit_price, tr.exit_time = "closed", round(price, 4), when
-            tr.pnl = round((tr.pnl or 0) + pnl, 2)
-            cost = (tr.entry_price or 0) * (tr.quantity or 0) * 100
-            tr.return_pct = round(pnl / cost, 6) if cost else None
+            _finish_leg(tr, price, pnl, when, (row.data or {}).get("entry_quantity"))
         data = copy.deepcopy(sess.get("data") or {})
         if stock:
             lot = TradeRecord(strategy_key=row.strategy_key, symbol="QQQ", side=stock["side"],
