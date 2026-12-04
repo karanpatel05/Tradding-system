@@ -148,15 +148,75 @@ Each gets a catalog row and a pinning test once its fix lands.
    preview changes the live service's `ENABLE_LIVE_ORDERS` at its next restart: the
    same class of incident as #5. `tests/test_preview_config.py` only pins the
    preview's database, routing and Alpaca-key overrides. This needs an app change
-   (BACKEND / ARCHITECT). Until then, never use those controls in a preview.
-2. **The preview shares `backend/.session_store.json`** (the Tastytrade session) with
-   the live service (ADR-0005 follow-up). Market data only, but a preview can still
-   disturb the live session.
+   (BACKEND / ARCHITECT). The design is ADR-0008 (approved, not built). Until it
+   lands, never use those controls in a preview.
+2. **Two processes on one Tastytrade OAuth pair** (ADR-0009). Correction: no code uses
+   `.session_store.json`, so there is no shared session file. Each process builds its
+   own SDK session in memory, and the SDK never replaces the refresh token. What is
+   shared:
+   - **The pair in the real `.env`.** The preview loads the live OAuth pair from the
+     real `.env` and could overwrite it through the credential save. ADR-0008 closes
+     this (approved, not built). It is the same write path as gap 1.
+   - **Concurrent use of one pair at Tastytrade is unverified.** A preview or observer on
+     the live pair mints its own access tokens and opens its own DXLink stream. Whether
+     Tastytrade limits that per grant is unknown. It's checked by hand: see "Manual
+     check: concurrent Tastytrade sessions" below.
+
+   When BACKEND removes the dead `persist_session` / `session_store_path` settings
+   (ADR-0009), QA pins two things: no `session_store` reference in `backend/app`, and
+   no file written when building `get_tt_session()`.
 3. **Short-only expiration liquidation** (#8 follow-up, from #52). Alpaca may close
    only the short and leave a long more than 0.5% OTM to expire. The QQQ expiry
    evidence then turns Ambiguous on the broker fill and no confirmed proof arrives, so
    the expired long stays in the ledger and causes the same false alerts. Fix: the
    expiry reconciler accepts broker `options_expiration` fills.
+
+### Manual check: concurrent Tastytrade sessions (ADR-0009 item 5)
+
+**Status:** planned, not run. It uses the live OAuth pair, so it runs only with the
+user's OK, relayed by the PM.
+
+**Question:** does a second process on the live pair affect the live service's session
+or stream? The second process mints an access token and opens a DXLink stream.
+
+**Rules:**
+- Weekday, 16:30–19:30 ET: outside regular hours, inside extended hours, so QQQ/SPY
+  quotes still flow and gaps are measurable. Avoid 17:00 ± 10 min, when the backtests
+  publish.
+- Read-only. The second process is a standalone script using only the `tastytrade`
+  SDK. It doesn't import `app`, has no Alpaca keys, no `DATABASE_URL` and no order
+  code. It never places an order.
+- The script reads the pair from the live `.env` at runtime and never prints or logs
+  it. QA doesn't copy the pair anywhere.
+- Never touch, inspect or restart `com.karan.spreadlive`, nor `com.tradingsystem.web`.
+  Observe the live service only through its read-only HTTP and WebSocket endpoints
+  and its log files.
+
+**What to measure on the live service, every 30 s:**
+- `GET http://127.0.0.1:8765/api/auth/status`: Tastytrade connected, no probe error;
+- tick rate: a read-only client on `ws://127.0.0.1:8765/ws/market?symbols=QQQ,SPY`
+  counts ticks per minute and the longest gap between ticks;
+- new `tastytrade`, `dxlink`, `401`, `reconnect` lines in
+  `~/Library/Logs/trading-system.err.log` (read with `tail`/`grep` only).
+
+**Steps:**
+1. Baseline, 10 min.
+2. The second process mints an access token only (`Session(...)`). Watch 5 min.
+3. The second process opens a `DXLinkStreamer` and subscribes to QQQ/SPY `Quote`.
+   Record whether its own stream works, and any Tastytrade error (for example a 429,
+   or a session limit). Watch 10 min.
+4. Close the second process. Watch 10 min.
+
+**Pass:** the live service stays connected, its tick rate and longest gap stay within
+the baseline, and its log shows no new auth or reconnect lines.
+
+**Fail:**
+- Stop the second process at once.
+- If the live stream doesn't recover by itself within 5 min, report it to the PM. Any
+  restart goes through SYSTEM MAINTAINENCE with the user's approval.
+- A failure triggers ADR-0009's follow-up: observers skip the shared streamer.
+
+**Record:** the date, the window, the numbers per step and the verdict, here.
 
 ### Adding a row
 
