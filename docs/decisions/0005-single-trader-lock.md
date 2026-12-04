@@ -33,13 +33,11 @@ stops a second process from trading against the same database.
 
 - After every restart, SYSTEM MAINTAINENCE must check that `/health` shows
   `"trader": true`. An observer never promotes itself to trader.
-- Observer mode raises no in-app alert yet.
-- The preview still loads the main checkout's real `backend/.env` (`config.py`
-  `env_file`). Its order-routing switch (`PUT /api/system/live-orders`) and its
-  Tastytrade-credential save write that same file (`_ENV_PATH`). Toggling routing in
-  the preview therefore changes the live service's `ENABLE_LIVE_ORDERS` at its next
-  restart, the same class of incident as 2026-11-24. This is a follow-up (design: ADR-0008); until it is
-  fixed, never use those controls in a preview.
+- Observer mode raises one alert at startup (#57).
+- (Resolved by ADR-0008, live since 2026-12-03.) The preview used to load the real
+  `backend/.env`, and its routing and credential controls wrote that file. Now the
+  preview loads `backend/.env.preview`, and only a process started with
+  `TS_LIVE_SERVICE=1` that is not an observer can save settings.
 - (Corrected 2026-12-03.) No code reads or writes `.session_store.json`. Each process
   holds its own in-memory Tastytrade session. What is shared is the OAuth pair in the
   real `.env`; see ADR-0009.

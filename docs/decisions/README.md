@@ -22,8 +22,8 @@ Status values:
 | [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted (#42) |
 | [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30, XSP #43) |
 | [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
-| [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Approved, not built |
-| [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Approved, not built |
+| [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Accepted (phases 1 and 2a: #61, #62); phase 2b approved, not built |
+| [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Accepted (#61, #62, #58) |
 
 Template:
 

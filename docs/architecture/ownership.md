@@ -58,6 +58,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `db/base.py` | BACKEND | |
 | `db/models.py` | BACKEND | Hotspot: strategy tables (`xsp_fly_sessions`, `qqq_spread_sessions`) are changed by the strategy owner, in a scheduled slot. |
 | `config.py` | BACKEND | Hotspot: strategy owners add only their own `XSP_FLY_*` / `QQQ_SPREAD_*` fields. |
+| `settings_file.py` | BACKEND | The only writer of the settings file (ADR-0008). Never add a second writer. |
 | `main.py` | BACKEND | Hotspot: lifespan tasks and router mounting. |
 | `static.py` | BACKEND | |
 

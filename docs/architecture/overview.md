@@ -1,11 +1,12 @@
 # Architecture overview
 
-Status: current as of `origin/main` 91b8cbd (PR #45), 2026-12-03.
+Status: current as of `origin/main` 7b2f6c9, 2026-12-03.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
-#42 (single-trader lock and safe preview) and #43 (XSP broker stops) merged on
-2026-12-03. Like any merge, they reach the live service only after SYSTEM MAINTAINENCE
-restarts it.
+Recent changes: #42 (single-trader lock and safe preview) and #43 (XSP broker stops)
+merged on 2026-12-03. ADR-0008 phases 1 and 2a (the settings write gate) and ADR-0009
+went live at the restart of 2026-12-03 23:42 ET. Any merge reaches the live service only
+after SYSTEM MAINTAINENCE restarts it.
 
 ## 1. What the system is
 
@@ -79,7 +80,8 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 | Package | Responsibility |
 | --- | --- |
 | `main.py` | App factory, middleware order, router mounting, lifespan (startup and background tasks), `/health`. |
-| `config.py` | Pydantic settings from `backend/.env`: `APCA_*`, Tastytrade OAuth, `ENABLE_LIVE_ORDERS` (default **true**, meaning paper), `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. |
+| `config.py` | Pydantic settings, read from the file that `settings_file.env_path()` names (default `backend/.env`; `APP_ENV_FILE` overrides it from the process environment): `APCA_*`, Tastytrade OAuth, `ENABLE_LIVE_ORDERS` (default **true**, meaning paper), `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. The default database is `backend/dev.db`; the live service passes `trading.db` explicitly. |
+| `settings_file.py` | The only writer of the settings file (ADR-0008). It saves only in a process started with `TS_LIVE_SERVICE=1` that is not an observer, and returns 409 otherwise. The write is atomic onto the symlink's real target, with an in-place fallback for the hosted single-file bind mount. |
 | `auth/` | `host_guard.py` (DNS-rebinding guard); `routes.py` (Tastytrade connection status, credentials writer). There is no user login: see ADR-0001. |
 | `broker/` | `alpaca_client.py`: HTTP client with the paper lock and the `tsys-` tag. `orders.py`: every order path and `flatten_all`. `ledger.py`: app-owned positions. `account.py`: views. `status.py`: Tastytrade readiness. |
 | `engine/` | `manager.py`: task registry and kill switch. `worker.py`: generic and legacy strategy loop. `recovery.py` and `reconciliation.py`: broker vs local at startup. `order_store.py`: durable order intents. `risk.py`, `sizing.py`: legacy sizing. |
@@ -307,15 +309,20 @@ See ADR-0001.
 4. Rebuilds the frontend when the commit changes, and runs `npm ci` when the lockfile
    changes.
 5. Exports `DATABASE_URL` (the repo's `backend/trading.db`), `HISTORY_CACHE_DIR` and
-   `SESSION_STORE_PATH`, then runs `scripts/run_web.sh` (uvicorn on `RUN_WEB_HOST:8765`;
-   LAN uses `0.0.0.0`).
+   `TS_LIVE_SERVICE=1`, which marks the only process allowed to save settings
+   (ADR-0008). It then runs `scripts/run_web.sh` (uvicorn on `RUN_WEB_HOST:8765`; LAN
+   uses `0.0.0.0`).
 
 Operational rules, which are team rules rather than code:
 
 - Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
 - Never restart during 09:30–16:00 ET, and never in 09:45–09:50 ET.
-- After a restart, check `/health`: `live_orders_enabled`, and `"trader": true`.
-  `false` means the live server came up as a read-only observer and places no orders.
+- After a restart, check `/health`:
+  - `live_orders_enabled` is unchanged;
+  - `"trader": true`. `false` means the live server came up as a read-only observer and
+    places no orders; an alert also fires (#57);
+  - `"settings_writable": true`. `false` means the launcher didn't set
+    `TS_LIVE_SERVICE`. Settings saves are then refused, but trading continues.
 - The installed plist (branch, host) can differ from the repo defaults. SYSTEM
   MAINTAINENCE checks the installed state; this document describes the scripts.
 
@@ -338,10 +345,11 @@ Operational rules, which are team rules rather than code:
 - **Never start a backend preview from the main checkout.** Never point a dev or
   preview backend at the real `backend/.env` or `trading.db`. Since #42 the
   `.claude/launch.json` "backend" preview uses a scratch DB (`backend/_preview.db`),
-  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. It still loads the main checkout's
-  real `backend/.env`, and its routing and credential controls write that file (see
-  ADR-0005). The tracked config only works from the main checkout: it uses the
-  checkout's `.venv/bin/python` and an absolute `FRONTEND_DIST`. So don't use it.
+  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. Since ADR-0008 it loads
+  `backend/.env.preview` (git-ignored; missing means no Tastytrade data) instead of
+  the real `.env`, and it can't save settings. The tracked config only works from the
+  main checkout: it uses the checkout's `.venv/bin/python` and an absolute
+  `FRONTEND_DIST`. So don't use it.
   Run a backend only from your own worktree, with your own launch command, a private
   `.env` copy, a scratch DB and routing off.
 - Changes reach main only by PR (ADR-0007).
@@ -352,5 +360,4 @@ Operational rules, which are team rules rather than code:
 | --- | --- | --- |
 | `trading.db` (SQLite, async SQLAlchemy) | `backend/trading.db`, shared with the live service | `strategy_state`, `trades` (`TradeRecord`), `order_intents`, `xsp_fly_sessions`, `qqq_spread_sessions`, `fund_allocations`, `fund_snapshots`, `system_flags` (halt flags), `logs` and `journal_notes`, `worker_state`, `market_bars_1m`, `minute_archive_symbols`, legacy `option_positions` and `builder_positions` |
 | `backend/data_cache/` | Repo, shared | Published backtest CSVs (`spy_iron_fly/`, `qqq_credit_spread/`, XSP full backtest), history cache |
-| `backend/.session_store.json` | Repo, shared | Tastytrade session (also shared by previews; follow-up from #42) |
-| `backend/.env` | Repo, git-ignored, symlinked into the live worktree | Keys, routing switch, settings written from the API tab |
+| `backend/.env` | Repo, git-ignored, symlinked into the live worktree | Keys, routing switch, Tastytrade OAuth pair. Only the live service (and the hosted stack) writes it, from the API tab (ADR-0008). Each process keeps its Tastytrade session in memory; nothing is persisted (ADR-0009). |
