@@ -121,3 +121,57 @@ async def test_slow_callback_logging_setting():
     finally:
         loop.set_debug(was_debug)
         loop.slow_callback_duration = was_duration
+
+
+# --- QQQ daemon command-line check: cached per pid, never caching "unreadable" ------
+@pytest.fixture
+def ps(monkeypatch):
+    from app.strategies.qqq_credit_spread import strategy as qs
+    qs._PS_CACHE.clear()
+    calls = []
+    state = {"out": "python live_strategy.py --loop --live --only QQQ", "fail": False,
+             "now": 1000.0}
+
+    def run(cmd, **kw):
+        calls.append(cmd[-1])
+        if state["fail"]:
+            raise OSError("ps unavailable")
+
+        class R:
+            stdout = state["out"]
+        return R()
+    monkeypatch.setattr(qs.subprocess, "run", run)
+    monkeypatch.setattr(qs.time, "monotonic", lambda: state["now"])
+    yield qs, calls, state
+    qs._PS_CACHE.clear()
+
+
+def test_a_read_command_line_is_cached_per_pid(ps):
+    qs, calls, state = ps
+    read = qs.QqqCreditSpreadStrategy._process_command
+    assert read(4242) == state["out"] and read(4242) == state["out"]
+    assert calls == ["4242"]                                   # one ps for two checks
+    state["now"] += qs._PS_CACHE_SECONDS + 1
+    read(4242)
+    assert calls == ["4242", "4242"]                           # re-read after the window
+
+
+def test_a_restarted_daemon_is_read_afresh(ps):
+    qs, calls, state = ps
+    read = qs.QqqCreditSpreadStrategy._process_command
+    read(4242)
+    state["out"] = "python live_strategy.py --loop --live --alpaca-paper"
+    assert "--alpaca-paper" in read(5151)                      # new pid: no stale answer
+    assert calls == ["4242", "5151"]
+
+
+@pytest.mark.parametrize("failure", ["raises", "empty"])
+def test_an_unreadable_command_line_is_never_cached(ps, failure):
+    qs, calls, state = ps
+    read = qs.QqqCreditSpreadStrategy._process_command
+    if failure == "raises":
+        state["fail"] = True
+    else:
+        state["out"] = ""
+    assert read(4242) is None and read(4242) is None
+    assert calls == ["4242", "4242"]                           # keeps failing closed

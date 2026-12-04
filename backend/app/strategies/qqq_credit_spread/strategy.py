@@ -16,11 +16,17 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from app.strategies.base import BaseStrategy, Candidate
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
 
+
+
+# pid -> (monotonic time read, command line); see _process_command.
+_PS_CACHE: dict[int, tuple[float, str]] = {}
+_PS_CACHE_SECONDS = 30.0
 
 class QqqCreditSpreadStrategy(BaseStrategy):
     key = "qqq_credit_spread"
@@ -226,14 +232,29 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     @staticmethod
     def _process_command(pid: int | None) -> str | None:
+        """The daemon's command line (``ps``), or None when it can't be read.
+
+        Every /api/strategies request asked this (it spawned ``ps`` twice per call, on
+        the event loop) and under heavy machine load each spawn took seconds. A command
+        line that WAS read is cached for ``_PS_CACHE_SECONDS`` per pid: a daemon
+        restarted (say with --alpaca-paper) has a new pid and is read afresh. An
+        unreadable result is never cached, so the check keeps failing closed."""
         if not pid:
             return None
+        now = time.monotonic()
+        hit = _PS_CACHE.get(pid)
+        if hit is not None and now - hit[0] < _PS_CACHE_SECONDS:
+            return hit[1]
         try:
             out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
                                  capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             return None
-        return out.stdout.strip() or None
+        cmd = out.stdout.strip() or None
+        if cmd is not None:
+            _PS_CACHE.clear()               # only the current daemon's pid matters
+            _PS_CACHE[pid] = (now, cmd)
+        return cmd
 
     def _lock_path(self) -> Path:
         return self.live_dir / "state" / ".live_strategy.lock"
