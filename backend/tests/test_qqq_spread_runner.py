@@ -1014,3 +1014,99 @@ async def test_watcher_partial_liquidation_and_late_own_fill_book_each_once_same
     assert sess["realized_pnl"] == pytest.approx(-155.0, abs=0.01)
     await r._watch_once(PLAN, sess, clock.now())         # a later pass changes nothing
     assert (await store.get_session(KEY, DAY))["realized_pnl"] == pytest.approx(-155.0, abs=0.01)
+
+
+# --- the runner never saves a stale copy over the expiry reconciler's writes ---------
+PRIOR = date(2026, 11, 20)
+
+
+async def _db_update(d, **fields):
+    async with session_scope() as s:
+        row = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == KEY,
+            QqqSpreadSession.session_date == d))).scalars().first()
+        for k, v in fields.items():
+            if k == "data":
+                row.data = {**(row.data or {}), **v}
+            else:
+                setattr(row, k, v)
+
+
+async def _prior_day_open_row():
+    sess = await store.create_session(KEY, PRIOR, status="open", data={
+        "signal": {"short_symbol": SHORT, "long_symbol": LONG, "right": "P",
+                   "short_strike": 650.0, "long_strike": 649.0},
+        "open_qty": 1, "filled_credit": 0.25})
+    return sess
+
+
+@pytest.mark.asyncio
+async def test_resolve_stale_keeps_what_expiry_wrote_after_the_copy_was_read():
+    """BACKEND minor: _resolve_stale saved the copy read at startup, wiping
+    data["expiry_alerts"] the reconciler had written since, so an alert repeated."""
+    clock = FakeClock(PLAN.open)
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)                    # ledger flat, no broker fills
+    r = make(clock, feed, broker)
+    await _prior_day_open_row()
+    [stale] = await store.unresolved_before(KEY, DAY)
+    await _db_update(PRIOR, data={"expiry_alerts": ["broker activity ambiguous"]})
+    await r._resolve_stale(stale)
+    row = await store.get_session(KEY, PRIOR)
+    assert row["status"] == "closed" and row["reason"] == "flat at Alpaca on a later start"
+    assert row["data"]["expiry_alerts"] == ["broker activity ambiguous"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_stale_leaves_a_row_expiry_already_settled():
+    clock = FakeClock(PLAN.open)
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker)
+    await _prior_day_open_row()
+    [stale] = await store.unresolved_before(KEY, DAY)
+    await _db_update(PRIOR, status="settled", reason="Broker confirmed expiration",
+                     realized_pnl=12.0)
+    await r._resolve_stale(stale)
+    row = await store.get_session(KEY, PRIOR)
+    assert (row["status"], row["realized_pnl"]) == ("settled", 12.0)
+    assert r.alerts == []
+
+
+@pytest.mark.asyncio
+async def test_no_booked_alert_when_expiry_already_settled_the_row():
+    """BACKEND minor: expiry booked the liquidation first; the runner must not send a
+    "booked" info alert for a booking it didn't make."""
+    clock, feed, broker, r = await open_spread_before_the_close()
+    stale = await store.get_session(KEY, DAY)
+    await _db_update(DAY, status="settled", reason="Broker confirmed expiration (liquidation)",
+                     realized_pnl=17.0)
+    broker.liquidate()
+    assert await r._book_broker_liquidation(stale, SHORT, LONG) is True
+    assert alerts_with(r, LIQ) == []
+    assert stale["status"] == "settled"                # copy refreshed: callers stop
+    assert (await store.get_session(KEY, DAY))["realized_pnl"] == 17.0
+
+
+@pytest.mark.asyncio
+async def test_no_booked_alert_when_expiry_wins_the_race_before_our_save():
+    """The row is still holding at our check, but expiry settles it (and closes the leg
+    records) before our save: booked == 0, our save is refused, no alert."""
+    clock, feed, broker, r = await open_spread_before_the_close()
+    sess = await store.get_session(KEY, DAY)
+    broker.liquidate()
+    real_close = store.close_leg_trades
+
+    class RacingStore:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        async def close_leg_trades(self, *a, **kw):
+            await _db_update(DAY, status="settled", reason="Broker confirmed expiration")
+            return 0.0                              # expiry already closed the records
+    r.store = RacingStore()
+    assert await r._book_broker_liquidation(sess, SHORT, LONG) is True
+    assert alerts_with(r, LIQ) == []
+    assert any("already booked by expiry" in m for m in r.journal)
+    assert (await store.get_session(KEY, DAY))["status"] == "settled"
+    assert real_close is store.close_leg_trades
