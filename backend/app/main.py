@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI):
             # Read-only: no migrations, seeding, recovery, workers or background writers
             # on the database another backend is trading from.
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
+            await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
             yield
             return
         async with _trader_services():
@@ -75,6 +76,28 @@ def _slow_callback_logging(ms: float) -> None:
     loop.slow_callback_duration = ms / 1000.0
     logging.getLogger("asyncio").setLevel(logging.WARNING)
     logger.warning("Slow event-loop callbacks over %.0f ms will be logged (asyncio debug on)", ms)
+
+
+OBSERVER_ALERT_TIMEOUT = 10.0
+
+
+async def _alert_observer_start(reason: str) -> None:
+    """Once per process start: a backend that came up as an observer places no orders.
+    If it is the live service (another process holds the lock), nothing trades until
+    someone notices, so say so where the operator looks (the journal and alert
+    channels), not only in the log. A single journal row is the only write an observer
+    makes; it is not trading state."""
+    import os
+    from app.services.alerts import send_alert
+    msg = (f"Backend pid {os.getpid()} started as a read-only OBSERVER and places no "
+           f"orders: {reason}. If this is the live service, nothing trades until the "
+           f"other backend is stopped and this one restarted.")
+    try:
+        # Bounded: a hung alert channel must never stall an observer's startup.
+        await asyncio.wait_for(send_alert("trader_lock_observer", msg, {"pid": os.getpid()}),
+                               timeout=OBSERVER_ALERT_TIMEOUT)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Observer-start alert failed")
 
 
 @asynccontextmanager

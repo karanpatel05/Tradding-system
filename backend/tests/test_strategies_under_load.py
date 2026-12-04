@@ -92,6 +92,7 @@ def test_summaries_are_built_concurrently(client, monkeypatch):
     have started (a sequential build would time out)."""
     ready = [s for s in list_strategies() if s.ready]
     started = set()
+    timed_out = []
     state = {"event": None}
 
     async def gated(self, st):
@@ -100,12 +101,17 @@ def test_summaries_are_built_concurrently(client, monkeypatch):
         started.add(self.key)
         if len(started) == len(ready):
             state["event"].set()
-        await asyncio.wait_for(state["event"].wait(), timeout=5)
+        try:
+            await asyncio.wait_for(state["event"].wait(), timeout=2)
+        except asyncio.TimeoutError:
+            # sizing_of() would swallow this; record it so a sequential build fails here.
+            timed_out.append(self.key)
         return None
     for strat in ready:
         monkeypatch.setattr(type(strat), "sizing", gated)
     assert client.get("/api/strategies").status_code == 200
     assert started == {s.key for s in ready}
+    assert timed_out == [], f"summaries ran one after another: {timed_out}"
 
 
 @pytest.mark.asyncio
@@ -141,7 +147,7 @@ def ps(monkeypatch):
             stdout = state["out"]
         return R()
     monkeypatch.setattr(qs.subprocess, "run", run)
-    monkeypatch.setattr(qs.time, "monotonic", lambda: state["now"])
+    monkeypatch.setattr(qs, "_monotonic", lambda: state["now"])
     yield qs, calls, state
     qs._PS_CACHE.clear()
 
@@ -175,3 +181,26 @@ def test_an_unreadable_command_line_is_never_cached(ps, failure):
         state["out"] = ""
     assert read(4242) is None and read(4242) is None
     assert calls == ["4242", "4242"]                           # keeps failing closed
+
+
+
+def test_qqq_detail_spawns_ps_at_most_once(client, monkeypatch, tmp_path):
+    """The QQQ detail route runs the daemon check once, and a second request within the
+    cache window spawns no ps at all."""
+    from app.strategies.qqq_credit_spread import strategy as qs
+    strat = next(s for s in list_strategies() if s.key == "qqq_credit_spread")
+    monkeypatch.setattr(type(strat), "_daemon_running", lambda self: (True, 4242))
+    runs = []
+
+    def run(cmd, **kw):
+        runs.append(cmd[-1])
+
+        class R:
+            stdout = "python live_strategy.py --loop --live --only QQQ"
+        return R()
+    monkeypatch.setattr(qs.subprocess, "run", run)
+    assert client.get("/api/strategies/qqq_credit_spread").status_code == 200
+    assert runs == ["4242"]
+    assert client.get("/api/strategies/qqq_credit_spread").status_code == 200
+    assert client.get("/api/strategies").status_code == 200
+    assert runs == ["4242"]                      # served from the 30 s cache

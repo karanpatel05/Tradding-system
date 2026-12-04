@@ -27,6 +27,8 @@ from app.strategies.qqq_credit_spread.params import QqqSpreadParams
 # pid -> (monotonic time read, command line); see _process_command.
 _PS_CACHE: dict[int, tuple[float, str]] = {}
 _PS_CACHE_SECONDS = 30.0
+_monotonic = time.monotonic          # test hook for the cache clock
+
 
 class QqqCreditSpreadStrategy(BaseStrategy):
     key = "qqq_credit_spread"
@@ -241,7 +243,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         unreadable result is never cached, so the check keeps failing closed."""
         if not pid:
             return None
-        now = time.monotonic()
+        now = _monotonic()
         hit = _PS_CACHE.get(pid)
         if hit is not None and now - hit[0] < _PS_CACHE_SECONDS:
             return hit[1]
