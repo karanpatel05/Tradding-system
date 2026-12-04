@@ -235,3 +235,51 @@ def test_other_process_sees_observer_while_first_instance_trades(lock_on, routin
         assert orders._paper_lock_blocked() is None
     finally:
         trader_lock.release()
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    sent = []
+
+    async def send_alert(kind, message, data=None):
+        sent.append((kind, message, data))
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    return sent
+
+
+def test_observer_start_alerts_once(lock_on, startup_spies, alerts):
+    holder = _hold(lock_on)
+    try:
+        with TestClient(main.app) as client:
+            client.get("/health")
+            client.get("/health")
+        assert len(alerts) == 1
+        kind, message, data = alerts[0]
+        assert kind == "trader_lock_observer"
+        assert "OBSERVER" in message and "pid 99999" in message
+        assert data == {"pid": os.getpid()}
+    finally:
+        os.close(holder)
+
+
+def test_trader_start_does_not_alert(lock_on, startup_spies, alerts):
+    with TestClient(main.app):
+        pass
+    assert alerts == []
+
+
+def test_a_failing_alert_never_stops_an_observer_start(lock_on, startup_spies, monkeypatch):
+    async def broken(*a, **k):
+        raise RuntimeError("alert channel down")
+    monkeypatch.setattr("app.services.alerts.send_alert", broken)
+    holder = _hold(lock_on)
+    try:
+        with TestClient(main.app) as client:
+            assert client.get("/health").json()["trader"] is False
+    finally:
+        os.close(holder)
+
+
+def test_observer_alert_is_an_error_level_journal_kind():
+    from app.services import alerts as alerts_mod
+    assert "trader_lock_observer" in alerts_mod._ERROR_KINDS

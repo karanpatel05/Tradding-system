@@ -49,6 +49,7 @@ async def lifespan(app: FastAPI):
             # Read-only: no migrations, seeding, recovery, workers or background writers
             # on the database another backend is trading from.
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
+            await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
             yield
             return
         async with _trader_services():
@@ -62,6 +63,23 @@ async def lifespan(app: FastAPI):
             for worker_id in engine_manager.running_workers():
                 await engine_manager.stop_worker(worker_id)
         trader_lock.release()
+
+
+async def _alert_observer_start(reason: str) -> None:
+    """Once per process start: a backend that came up as an observer places no orders.
+    If it is the live service (another process holds the lock), nothing trades until
+    someone notices, so say so where the operator looks (the journal and alert
+    channels), not only in the log. A single journal row is the only write an observer
+    makes; it is not trading state."""
+    import os
+    from app.services.alerts import send_alert
+    msg = (f"Backend pid {os.getpid()} started as a read-only OBSERVER and places no "
+           f"orders: {reason}. If this is the live service, nothing trades until the "
+           f"other backend is stopped and this one restarted.")
+    try:
+        await send_alert("trader_lock_observer", msg, {"pid": os.getpid()})
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Observer-start alert failed")
 
 
 @asynccontextmanager
