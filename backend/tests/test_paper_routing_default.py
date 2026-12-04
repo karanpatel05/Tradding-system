@@ -57,11 +57,14 @@ def test_tests_never_see_real_credentials_or_routing():
 
 
 def test_env_writers_are_redirected_during_tests():
-    from app.auth import routes as auth_routes
-    from app.routers import system
+    import os
+
+    from app import settings_file
     real = (Path(__file__).resolve().parents[1] / ".env").resolve()
-    assert Path(system._ENV_PATH).resolve() != real
-    assert Path(auth_routes._ENV_PATH).resolve() != real
+    assert settings_file.env_path() is not None
+    assert settings_file.env_path().resolve() != real
+    assert os.environ.get("TS_LIVE_SERVICE") is None
+    assert settings_file.writes_allowed()[0] is False
 
 
 # --- the guard that refuses a test run next to a real backend/.env -----------------------

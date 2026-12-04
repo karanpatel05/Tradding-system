@@ -107,3 +107,20 @@ def test_without_the_override_the_live_env_file_would_win(tmp_path, monkeypatch,
               "APCA_API_KEY_ID": s.apca_api_key_id == "PKLIVELOOKINGKEY000",
               "APCA_API_SECRET_KEY": s.apca_api_secret_key == "livelookingsecret000"}
     assert leaked[dropped]
+
+
+def test_the_preview_is_never_the_live_service():
+    """ADR-0008: only the live launcher sets TS_LIVE_SERVICE; a preview must never save
+    settings, and must never load the live backend/.env."""
+    env = _preview_env()
+    assert "TS_LIVE_SERVICE" not in env
+    if "APP_ENV_FILE" in env:
+        from app import settings_file
+        import os
+        old = os.environ.get("APP_ENV_FILE")
+        os.environ["APP_ENV_FILE"] = env["APP_ENV_FILE"]
+        try:
+            path = settings_file.env_path()
+        finally:
+            os.environ["APP_ENV_FILE"] = old if old is not None else ""
+        assert path is None or path.name != ".env"

@@ -10,9 +10,8 @@ from app.config import get_settings
 from app.main import app
 
 
-def test_put_persists_and_get_masks(tmp_path, monkeypatch):
-    envfile = tmp_path / ".env"
-    monkeypatch.setattr(auth_routes, "_ENV_PATH", envfile)
+def test_put_persists_and_get_masks(settings_writer, monkeypatch):
+    envfile = settings_writer
     reset_calls = []
     monkeypatch.setattr(auth_routes, "reset_tt_session", lambda: reset_calls.append(1))
     monkeypatch.setattr(get_settings(), "tt_provider_secret", "")

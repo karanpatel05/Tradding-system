@@ -199,7 +199,10 @@ app.include_router(allocation_router)
 @app.get("/health", tags=["system"])
 async def health() -> dict:
     """Ungated liveness probe. ``trader`` is false when another backend holds the
-    single-trader lock for this database (``trader_reason`` says which)."""
+    single-trader lock for this database (``trader_reason`` says which).
+    ``settings_writable`` is false when this process may not save settings (not the
+    live service, or an observer; ``settings_reason`` says why), ADR-0008."""
+    from app import settings_file
     from app.engine import trader_lock
     return {
         "status": "ok",
@@ -207,6 +210,7 @@ async def health() -> dict:
         "broker": "alpaca-paper",
         "live_orders_enabled": settings.enable_live_orders,
         **trader_lock.health(),
+        **settings_file.health(),
     }
 
 

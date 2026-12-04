@@ -21,6 +21,12 @@ _problem = env_problem(Path(__file__).resolve().parents[1])
 if _problem:
     raise RuntimeError(f"Refusing to run tests: {_problem}")
 
+# Tests load no settings file at all and are never "the live service" (ADR-0008): a
+# test that exercises a settings write opts in with monkeypatch (see conftest's
+# ``settings_writer`` fixture).
+os.environ.pop("TS_LIVE_SERVICE", None)
+os.environ["APP_ENV_FILE"] = ""
+
 # Tests never see real credentials and never route orders unless a test opts in
 # (environment variables override backend/.env in pydantic-settings).
 for _key in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "TT_PROVIDER_SECRET",

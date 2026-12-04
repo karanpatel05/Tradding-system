@@ -7,9 +7,8 @@ connection status and can force a re-probe via /connect."""
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.auth.manager import session_manager
@@ -21,7 +20,6 @@ logger = logging.getLogger("trading.auth")
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"   # backend/.env
 
 
 class ConnectionStatus(BaseModel):
@@ -79,19 +77,6 @@ class TTCredsBody(BaseModel):
     refresh_token: str | None = None
 
 
-def _upsert_env(path: Path, values: dict[str, str]) -> None:
-    lines = path.read_text().splitlines() if path.exists() else []
-    for key, val in values.items():
-        row = f"{key}={val}"
-        for i, ln in enumerate(lines):
-            if ln.startswith(f"{key}="):
-                lines[i] = row
-                break
-        else:
-            lines.append(row)
-    path.write_text("\n".join(lines) + "\n")
-
-
 def _tt_state() -> dict:
     from app.marketdata.facade import data_status
     s = get_settings()
@@ -116,19 +101,29 @@ async def alpaca_status(probe: bool = False) -> dict:
 
 @router.put("/tastytrade")
 async def tt_save(body: TTCredsBody) -> dict:
-    """Persist Tastytrade OAuth creds to backend/.env and apply them live (no restart)."""
+    """Persist Tastytrade OAuth creds to the settings file and apply them live (no
+    restart). Gate, then disk, then memory: a refused or failed save changes nothing
+    (409 when this process may not write settings, ADR-0008)."""
+    from app import settings_file
+
     s = get_settings()
     updates: dict[str, str] = {}
     if body.provider_secret is not None:
-        s.tt_provider_secret = body.provider_secret.strip()
-        updates["TT_PROVIDER_SECRET"] = s.tt_provider_secret
+        updates["TT_PROVIDER_SECRET"] = body.provider_secret.strip()
     if body.refresh_token is not None:
-        s.tt_refresh_token = body.refresh_token.strip()
-        updates["TT_REFRESH_TOKEN"] = s.tt_refresh_token
+        updates["TT_REFRESH_TOKEN"] = body.refresh_token.strip()
     if updates:
         from app.providers import get_historical_provider
 
-        _upsert_env(_ENV_PATH, updates)
+        try:
+            settings_file.write_env(updates)
+        except settings_file.SettingsReadOnly as exc:
+            raise HTTPException(status_code=409,
+                                detail=f"{settings_file.READ_ONLY_DETAIL} ({exc})") from exc
+        if "TT_PROVIDER_SECRET" in updates:
+            s.tt_provider_secret = updates["TT_PROVIDER_SECRET"]
+        if "TT_REFRESH_TOKEN" in updates:
+            s.tt_refresh_token = updates["TT_REFRESH_TOKEN"]
         reset_tt_session()
         get_historical_provider.cache_clear()
     # Validate the pair against Tastytrade right away: a secret/refresh-token mismatch
