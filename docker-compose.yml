@@ -45,6 +45,9 @@ services:
       APP_SECRET_KEY: ${APP_SECRET_KEY:?set APP_SECRET_KEY in .env}
       # Host names the backend answers to (DNS-rebinding guard); Caddy forwards the site's.
       ALLOWED_HOSTS: ${SITE_ADDRESS:-localhost}
+      # ADR-0008: this backend is the hosted stack's live service, so it may save settings
+      # from the API tab into the mounted ./backend/.env.
+      TS_LIVE_SERVICE: "1"
     volumes:
       # The app reads its settings from /app/.env (anchored next to the app package).
       - ./backend/.env:/app/.env

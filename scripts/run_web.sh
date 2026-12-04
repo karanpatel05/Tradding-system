@@ -27,7 +27,7 @@ if [[ "${RUN_WEB_OPEN:-1}" != "0" ]]; then
 fi
 
 FRONTEND_DIST="$ROOT/frontend/dist" \
-  DATABASE_URL="${DATABASE_URL:-sqlite+aiosqlite:///$ROOT/backend/trading.db}" \
+  DATABASE_URL="${DATABASE_URL:-sqlite+aiosqlite:///$ROOT/backend/dev.db}" \
   HISTORY_CACHE_DIR="${HISTORY_CACHE_DIR:-$ROOT/backend/data_cache}" \
   exec "$ROOT/.venv/bin/python" -m uvicorn app.main:app \
     --host "${RUN_WEB_HOST:-127.0.0.1}" \
