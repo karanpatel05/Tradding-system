@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { useLegsVersion } from "../hooks/useStrategies.js";
 import BacktestResults from "./backtests/BacktestResults.jsx";
 import StrategyPnl from "./StrategyPnl.jsx";
 import {
@@ -58,11 +59,13 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
         setLoadError(null);
       })
       .catch((e) => { if (active()) setLoadError(e.message); });
+  // Refetch when the legs change, not when the live snapshot first arrives.
+  const legs = useLegsVersion(positionSymbols);
   useEffect(() => {
     let alive = true;
     load(() => alive);
     return () => { alive = false; };
-  }, [keyName, positionSymbols]);
+  }, [keyName, legs]);
 
   const ready = detail?.overview?.ready;
 
