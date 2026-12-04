@@ -592,7 +592,13 @@ class QqqSpreadRunner:
 
         Books at most what the ledger says Alpaca removed (``open_qty - ledger_open``)
         and never the same broker fill twice (``broker_liquidation.qty`` accumulates),
-        so the app's own later close is never mistaken for a liquidation."""
+        so the app's own later close is never mistaken for a liquidation.
+
+        If another writer (the expiry reconciler) has already moved the row out of a
+        holding status, the in-memory copy is refreshed and nothing is booked or
+        alerted: True ("handled elsewhere")."""
+        if await self._taken_over(sess):
+            return True
         data = sess["data"]
         open_qty = int(data.get("open_qty") or 0)
         if open_qty - max(0, ledger_open) < 1:
@@ -643,12 +649,40 @@ class QqqSpreadRunner:
             sess["reason"] = (f"{BROKER_LIQUIDATION} at {hhmm} ET @ {debit:.2f} debit; "
                               f"P&L ${sess['realized_pnl']:+,.2f}")
         await self.store.save(sess)
+        if booked == 0 and await self._save_refused(sess):
+            # Expiry settled the row between our check and our save (its save wins and
+            # ours is refused): nothing was booked here, so no "booked" alert.
+            await self._log(f"QQQ spread {sess['session_date']}: Alpaca's liquidation was "
+                            f"already booked by expiry; no alert", level="info")
+            return True
         await self._alert(f"QQQ spread {sess['session_date']}: {qty} spread(s) "
                           f"{BROKER_LIQUIDATION} at {hhmm} ET @ {debit:.2f} debit "
                           f"(short {fs['price']}, long {fl['price']}); booked, P&L "
                           f"${sess['realized_pnl']:+,.2f}"
                           + (f"; {remaining} still open" if remaining else ""),
                           data["broker_liquidation"], info=True)
+        return True
+
+    async def _taken_over(self, sess: dict) -> bool:
+        """True when the stored row has left a holding status since this in-memory copy
+        was read (e.g. the expiry reconciler settled it). The copy is then refreshed
+        in place, so callers see the stored status and stop."""
+        stored = await self.store.get_session(self.key, sess["session_date"])
+        if stored is None or stored["status"] in HOLDING or sess["status"] not in HOLDING:
+            return False
+        for k in ("status", "reason", "realized_pnl", "data"):
+            sess[k] = stored[k]
+        return True
+
+    async def _save_refused(self, sess: dict) -> bool:
+        """True when the stored row's status differs from what was just saved: the store
+        refused our copy because another writer (expiry) already booked the row. The
+        copy is refreshed in place."""
+        stored = await self.store.get_session(self.key, sess["session_date"])
+        if stored is None or stored["status"] == sess["status"]:
+            return False
+        for k in ("status", "reason", "realized_pnl", "data"):
+            sess[k] = stored[k]
         return True
 
     async def _closed_outside(self, sess: dict, lsq: int, llq: int) -> None:
@@ -836,12 +870,23 @@ class QqqSpreadRunner:
                               "expires/settles at the broker - check the account")
 
     async def _resolve_stale(self, old: dict) -> None:
-        if not old["data"].get("signal"):
+        """An earlier day still marked holding. The copy from ``unresolved_before`` may
+        be stale by the time it's saved (the expiry reconciler writes the same row, e.g.
+        ``data["expiry_alerts"]``), so the broker is read FIRST and the row re-read
+        just before any change; a row expiry already resolved is left alone."""
+        has_signal = bool(old["data"].get("signal"))
+        sq = lq = 0
+        if has_signal:
+            s, l = self._syms(old)
+            sq, lq = await self.broker.leg_quantities(s, l)
+        fresh = await self.store.get_session(self.key, old["session_date"])
+        if fresh is None or fresh["status"] not in HOLDING:
+            return                               # resolved elsewhere meanwhile
+        old = fresh                              # never save the stale copy
+        if not has_signal:
             old["status"], old["reason"] = "failed", "interrupted before any order"
             await self.store.save(old)
             return
-        s, l = self._syms(old)
-        sq, lq = await self.broker.leg_quantities(s, l)
         if sq == 0 and lq == 0:
             if await self._book_broker_liquidation(old, s, l):
                 return
