@@ -109,10 +109,21 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
     verify_basis = session.get("status") == "entering" or (session.get("reconciliation") or {}).get("interrupted_entry")
     recorded_cost = Counter()
     net = Counter()
+    broker_ids = set()
+    broker_parent = {}
     for f in session["fills"]:
         sym = by_feed_symbol.get(f.get("symbol"))
         if not sym:
             continue
+        if f.get("broker"):
+            # Alpaca's own expiration risk close, verified by the caller from the
+            # order's origin/broker_reason: no strategy tag, so it skips the ownership
+            # check below, but its FILL activity must still match it exactly.
+            if not f.get("order_id") or f["side"].lower() not in ("buy", "sell"):
+                raise Ambiguous(f"Unattributed broker fill for {sym}")
+            broker_ids.add(f["order_id"])
+            if f.get("parent_id"):
+                broker_parent[f["order_id"]] = f["parent_id"]
         side = f["side"].lower()
         qty = _count(f["qty"])
         if not f.get("order_id") or side not in ("buy", "sell") or qty <= 0:
@@ -130,7 +141,12 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
             raise Ambiguous(f"Session order fills disagree with remaining {sym} quantity")
 
     aliases = {}
-    ids = sorted({order_id for order_id, _, _ in expected})
+    for order_id, sym, _ in expected:
+        if order_id in broker_ids:
+            aliases[order_id, sym] = order_id
+            if order_id in broker_parent:   # a FILL activity may name either id
+                aliases[broker_parent[order_id], sym] = order_id
+    ids = sorted({order_id for order_id, _, _ in expected} - broker_ids)
     orders = await asyncio.gather(*(ac.request("GET", f"/v2/orders/{quote(i, safe='')}",
                                               params={"nested": "true"}) for i in ids))
     for order_id, order in zip(ids, orders):

@@ -268,6 +268,8 @@ async def test_ambiguous_evidence_changes_nothing_and_alerts_once(broker, monkey
 
     after = await store.get_session(KEY, DEC1)
     assert out["status"] == after["status"] == "error"
+    alerts = after["data"].pop("expiry_alerts")             # the one-time alert, persisted
+    assert len(alerts) == 1
     assert after["data"] == sess["data"] and after["realized_pnl"] is None
     assert [t.status for t in await _trades()] == ["open", "open"]
     assert await ledger.app_net_positions() == {P661: -1, P660: 1}

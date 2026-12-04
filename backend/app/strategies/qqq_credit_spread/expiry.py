@@ -65,9 +65,8 @@ def eligible(sess: dict, now: datetime) -> bool:
     return sess["status"] in HOLDING and sess["session_date"] < now.astimezone(L.ET).date()
 
 
-async def _evidence_session(sess: dict, close: datetime) -> tuple[dict, list[dict], dict]:
-    """The session in the shape the shared evidence reader takes: the open legs (from
-    their TradeRecords) and the fills of the session's own recorded orders."""
+async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
+    """The session's open legs, from their TradeRecords."""
     data = sess["data"]
     sig = data.get("signal") or {}
     ids = data.get("trade_ids") or {}
@@ -89,6 +88,48 @@ async def _evidence_session(sess: dict, close: datetime) -> tuple[dict, list[dic
                      "action": action, "trade": tr})
     if not legs:
         raise Ambiguous("No open leg trade records to reconcile")
+    return legs, records
+
+
+async def _liquidated_legs(sess: dict, legs: list[dict]) -> tuple[dict[str, dict], dict]:
+    """Open legs that Alpaca's own expiration risk close (origin "broker",
+    broker_reason "options_expiration") took out entirely, by role:
+    ``{"qty", "price", "filled_at", "order_ids"}``. Alpaca can close only the short and
+    let a far-OTM long expire; the runner books a liquidation only when both legs were
+    closed, so such a leg is still open here. Its exit price is Alpaca's fill. What the
+    runner already booked (``data.broker_liquidation.qty``, taken off both leg records)
+    is not counted again. A leg Alpaca closed only in part is ambiguous. Also returns
+    the raw broker fills by symbol, for the evidence reader."""
+    from app.broker.ledger import broker_expiration_fills
+    try:
+        fills = await broker_expiration_fills({leg["symbol"] for leg in legs})
+    except ValueError as exc:
+        raise Ambiguous(f"Alpaca expiration close without a usable price: {exc}") from exc
+    prior = int(((sess["data"].get("broker_liquidation") or {}).get("qty")) or 0)
+    out = {}
+    for leg in legs:
+        f = fills.get(ac.occ_unpadded(leg["symbol"]))
+        if not f:
+            continue
+        # Alpaca buys back a short (+) and sells a long (-); anything else isn't a close.
+        closed = f["qty"] if leg["action"] == "SELL" else -f["qty"]
+        unbooked = min(max(0, closed - prior), leg["qty"])
+        if unbooked == 0:
+            continue
+        if unbooked < leg["qty"]:
+            raise Ambiguous(f"Alpaca's expiration close took {unbooked} of {leg['qty']} "
+                            f"{leg['role']} contracts; book the rest by hand")
+        out[leg["role"]] = {"qty": leg["qty"], "price": float(f["price"]),
+                            "filled_at": f["filled_at"], "order_ids": f["order_ids"]}
+    return out, fills
+
+
+async def _evidence_session(sess: dict, close: datetime, legs: list[dict],
+                            broker_fills: dict | None = None) -> dict:
+    """The session in the shape the shared evidence reader takes: these open legs and
+    the fills of the session's own recorded orders on them, plus Alpaca's expiration
+    risk-close fills on them (already booked by the runner), marked ``broker``."""
+    data = sess["data"]
     order_ids = list(dict.fromkeys(
         [*((data.get("entry_order") or {}).get("order_ids") or []),
          *(oid for c in data.get("closes") or [] for oid in c.get("order_ids") or [])]))
@@ -116,12 +157,19 @@ async def _evidence_session(sess: dict, close: datetime) -> tuple[dict, list[dic
                     raise Ambiguous(f"Fractional fill on {symbol}")
                 fills.append({"symbol": symbol, "order_id": oid,
                               "side": str(part.get("side") or ""), "qty": int(qty)})
+    for symbol in symbols:
+        for leg in ((broker_fills or {}).get(ac.occ_unpadded(symbol)) or {}).get("legs") or []:
+            if leg["qty"]:
+                fills.append({"symbol": symbol, "order_id": leg["id"], "broker": True,
+                              "parent_id": leg.get("order_id"),
+                              "side": "buy" if leg["qty"] > 0 else "sell",
+                              "qty": abs(int(leg["qty"]))})
     evidence_session = {"ticker": UNDERLYING, "mode": "alpaca_paper", "status": "open",
                         "session_date": sess["session_date"].isoformat(),
                         "close_time": close.isoformat(),
                         "legs": [{k: v for k, v in leg.items() if k != "trade"} for leg in legs],
                         "fills": fills}
-    return evidence_session, legs, records
+    return evidence_session
 
 
 def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dict | None]:
@@ -156,9 +204,16 @@ def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dic
 
 
 async def _alert_once(sess: dict, issue: str) -> None:
+    """One alert per session and issue, ever: remembered in memory and on the session
+    row (``data.expiry_alerts``), so a restart doesn't repeat it."""
     if (sess["id"], issue) in _alerted:
         return
     _alerted.add((sess["id"], issue))
+    try:
+        if not await store.note_expiry_alert(sess["id"], issue):
+            return
+    except Exception:  # noqa: BLE001 - alert anyway rather than stay silent
+        logger.exception("QQQ expiry alert could not be recorded")
     msg = f"QQQ spread {sess['session_date']} expiry needs reconciliation: {issue}"
     logger.warning(msg)
     try:
@@ -183,10 +238,18 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if sess is None or not eligible(sess, now):
         return sess or session
     close = _close(sess["session_date"])
+    liquidated: dict[str, dict] = {}
     try:
-        evidence_session, legs, records = await _evidence_session(sess, close)
-        evidence = await reconcile_expiry(evidence_session, underlying=UNDERLYING,
-                                          owner=KEY, now=now)
+        all_legs, records = await _open_legs(sess)
+        liquidated, broker_fills = await _liquidated_legs(sess, all_legs)
+        legs = [leg for leg in all_legs if leg["role"] not in liquidated]
+        if legs:
+            evidence_session = await _evidence_session(sess, close, legs, broker_fills)
+            evidence = await reconcile_expiry(evidence_session, underlying=UNDERLYING,
+                                              owner=KEY, now=now)
+        else:   # Alpaca closed every open leg itself: nothing left to expire
+            evidence = {"status": "confirmed", "issues": [], "legs": {}, "shares": 0,
+                        "cash": 0.0}
     except (Ambiguous, KeyError, TypeError, ValueError) as exc:
         evidence = {"status": "ambiguous", "issues": [str(exc)]}
     except Exception as exc:  # broker unreadable: a later pass retries
@@ -201,13 +264,29 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         if by_role.keys() != {leg["role"] for leg in legs} or any(
                 by_role[leg["role"]]["quantity"] != leg["qty"] for leg in legs):
             raise Ambiguous("Broker quantities differ from the open leg records")
-        prices, stock = _settlement(legs, evidence)
+        prices, stock = _settlement(legs, evidence) if legs else ({}, None)
     except Ambiguous as exc:
         await _alert_once(sess, str(exc))
         return sess
 
     closes, gross, premium = [], 0.0, 0.0
     proof_legs = {}
+    liquidated_proof = {}
+    for leg in all_legs:
+        liq = liquidated.get(leg["role"])
+        if liq is None:
+            continue
+        tr = leg["trade"]
+        sign = 1 if leg["action"] == "SELL" else -1
+        entry = float(tr["entry_price"] or 0)
+        pnl = round(sign * (entry - liq["price"]) * leg["qty"] * 100, 2)
+        closes.append((tr["id"], liq["price"], pnl))
+        gross += pnl
+        premium += sign * entry * leg["qty"] * 100
+        # Kept apart from ``legs``: the ledger already retires these contracts from
+        # Alpaca's own order, and expiry_adjustments must not retire them again.
+        liquidated_proof[leg["role"]] = {**liq, "symbol": leg["symbol"],
+                                         "action": leg["action"], "trade_id": tr["id"]}
     for leg in legs:
         role, tr = leg["role"], leg["trade"]
         sign = 1 if leg["action"] == "SELL" else -1
@@ -221,6 +300,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     shares = int(evidence["shares"])
     result = deepcopy(sess)
     result["data"]["expiry"] = {**evidence, "legs": proof_legs, "fees": FEES,
+                                "liquidated": liquidated_proof,
                                 "premium_cash": round(premium, 2),
                                 "booked_at": now.astimezone(timezone.utc).isoformat()}
     day = sess["session_date"].isoformat()
@@ -230,9 +310,13 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     else:
         realized = round((sess.get("realized_pnl") or 0.0) + gross - FEES, 2)
         delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
+        liq = "".join(f"; {role} closed by Alpaca's expiration liquidation @ {v['price']:.2f}"
+                      for role, v in liquidated_proof.items())
         result.update(status="settled", realized_pnl=realized,
-                      reason=("Broker confirmed expiration" +
+                      reason=(("Broker confirmed expiration" if proof_legs else
+                               "Closed by Alpaca's expiration liquidation") +
                               (" with offsetting share deliveries" if delivered else "") +
+                              (liq if proof_legs else "") +
                               f"; P&L ${realized:+,.2f}"))
     try:
         row, booked = await store.record_expiry(result, sess["status"], closes, close, stock)

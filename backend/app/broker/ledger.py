@@ -322,7 +322,8 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
 async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
     """Alpaca's own expiration risk-close fills on these option symbols, per symbol:
     ``{"qty": signed contracts (buy +), "price": qty-weighted avg fill price,
-    "filled_at": latest fill time, "order_ids": [...]}``. For booking a position the
+    "filled_at": latest fill time, "order_ids": [...], "legs": [{"id": the leg's own
+    order id (what a FILL activity names), "order_id": parent, "qty": signed}]}``. For booking a position the
     ledger shows closed by Alpaca (the fill prices are on its order). The quantities are
     the broker's whole fill on the shared account: cap them at the app's own position."""
     want = {occ_unpadded(s) for s in symbols}
@@ -338,7 +339,7 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
             if raw in (None, "") or not isfinite(price) or price <= 0:
                 raise ValueError(f"broker close {o.get('id')} {sym} has no fill price")
             row = out.setdefault(sym, {"qty": 0.0, "notional": 0.0, "filled_at": "",
-                                       "order_ids": []})
+                                       "order_ids": [], "legs": []})
             if row["qty"] * fill < 0:
                 raise ValueError(f"broker closes on {sym} both bought and sold; no single "
                                  f"fill price")
@@ -346,9 +347,13 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
             row["notional"] += abs(fill) * price
             row["filled_at"] = max(row["filled_at"], leg.get("filled_at") or o.get("filled_at") or "")
             row["order_ids"].append(o.get("id"))
+            # A FILL activity names the leg's own order id, not the parent's.
+            row["legs"].append({"id": leg.get("id") or o.get("id"), "order_id": o.get("id"),
+                                "qty": int(round(fill))})
     return {sym: {"qty": int(round(r["qty"])),
                   "price": round(r["notional"] / abs(r["qty"]), 4) if r["qty"] else None,
-                  "filled_at": r["filled_at"], "order_ids": r["order_ids"]}
+                  "filled_at": r["filled_at"], "order_ids": r["order_ids"],
+                  "legs": r["legs"]}
             for sym, r in out.items()}
 
 
