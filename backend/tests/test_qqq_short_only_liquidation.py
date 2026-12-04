@@ -117,7 +117,12 @@ async def test_partial_liquidation_booked_by_the_runner_then_the_rest_expires(br
     assert out["realized_pnl"] == 5.0 + 50.0              # + 2 lots of the 0.25 credit
     assert out["data"]["expiry"]["liquidated"] == {}
     short, long = await _trades()
-    assert (short.status, short.quantity, long.status, long.quantity) == ("closed", 2, "closed", 2)
+    # The closed rows hold all 3 lots again, at the exit blended across the runner's
+    # 1-lot booking and the 2 lots that expired, so qty x (entry - exit) matches the P&L.
+    assert (short.status, short.quantity, long.status, long.quantity) == ("closed", 3, "closed", 3)
+    for tr, sign in ((short, 1), (long, -1)):
+        assert tr.pnl == pytest.approx(sign * (tr.entry_price - tr.exit_price) * 300, abs=0.02)
+    assert short.pnl + long.pnl == pytest.approx(55.0)
     net, issues, discrepancies = await _clean_recovery(AFTER_DEC1)
     assert net == {} and issues == [] and discrepancies == []
     assert broker["alerts"] == []
