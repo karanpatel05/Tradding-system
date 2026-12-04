@@ -1,6 +1,7 @@
 # ADR-0009: Tastytrade session isolation
 
-Status: **Proposed** (design for QA open gap 2; the user approved fixing it on 2026-12-03)
+Status: **Approved, not built** (design for QA open gap 2; the user approved it on 2026-12-03,
+along with ADR-0008's preview decision: no Tastytrade data in the preview by default)
 Date: 2026-12-03 · Follows: ADR-0005, ADR-0008
 
 ## Context: what is actually shared (checked on `origin/main` 8bc18fa)

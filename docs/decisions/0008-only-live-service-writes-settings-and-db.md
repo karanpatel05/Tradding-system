@@ -1,6 +1,7 @@
 # ADR-0008: Only the live service writes the real `.env` and `trading.db`
 
-Status: **Proposed** (design for QA open gap 1; the user approved fixing it on 2026-12-03)
+Status: **Approved, not built** (design for QA open gap 1; the user approved the design and
+its three decisions on 2026-12-03; see "User decisions")
 Date: 2026-12-03 · Follows: ADR-0005 (single-trader lock)
 
 ## Context
@@ -131,7 +132,7 @@ This phase carries no live risk.
 - `backend/scripts/run_xsp_fly_backtest.py` already uses a temp DB, and no scheduled
   refresh script opens the app DB.
 
-### Phase 2b (optional, the user decides): trading gate
+### Phase 2b: trading gate (approved, staged)
 
 - A sqlite database whose file name is `trading.db` is opened as **trader** only when
   `TS_LIVE_SERVICE=1`. Otherwise the process starts as an **observer**, reusing #42's
@@ -166,6 +167,17 @@ This phase carries no live risk.
      Without it, a live service that came up as an observer would fail silently.
 
    Check `trader: true` after the restart.
+
+## User decisions (2026-12-03, relayed by the PM)
+
+1. **Save gate: yes.** Only the live service and the hosted stack save routing and
+   Tastytrade credentials. A manual run without `TS_LIVE_SERVICE=1` gets 409.
+2. **Preview Tastytrade data: yes, none by default.** A developer who needs it adds a
+   private pair to `backend/.env.preview`.
+3. **Phase 2b: yes, staged.** It ships only after at least one day on which `/health`
+   on the live service showed `settings_writable: true`. The review of this ADR added a
+   second precondition: the observer-start alert follow-up from #42 is on main. Both
+   preconditions apply (Migration step 4).
 
 ## Consequences
 
