@@ -1,7 +1,11 @@
 # ADR-0008: Only the live service writes the real `.env` and `trading.db`
 
-Status: **Approved, not built** (design for QA open gap 1; the user approved the design and
-its three decisions on 2026-12-03; see "User decisions")
+Status: **Accepted** for phases 1 and 2a. They merged as #61 (7cf4e69) and #62 (7314c3f) and
+went live at the restart of 2026-12-03 23:42 ET onto 7b2f6c9, where `/health` showed
+`trader: true` and `settings_writable: true`.
+Phase 2b is **approved, not built**. It waits for one full day of
+`settings_writable: true` on the live service. Its other precondition, the observer-start
+alert (#57, a10dae7), is already on main.
 Date: 2026-12-03 · Follows: ADR-0005 (single-trader lock)
 
 ## Context

@@ -1,7 +1,11 @@
 # ADR-0009: Tastytrade session isolation
 
-Status: **Approved, not built** (design for QA open gap 2; the user approved it on 2026-12-03,
-along with ADR-0008's preview decision: no Tastytrade data in the preview by default)
+Status: **Accepted**. The dead settings were removed in #61 (7cf4e69), the
+`SESSION_STORE_PATH` export in #62 (7314c3f), and QA corrected gap 2 in
+`docs/process/testing.md` in #58 (5730835). All of it has been live since the restart of
+2026-12-03 23:42 ET.
+Item 5, the concurrent-session check, is planned as a user-run script at the open; the
+result is pending.
 Date: 2026-12-03 · Follows: ADR-0005, ADR-0008
 
 ## Context: what is actually shared (checked on `origin/main` 8bc18fa)
