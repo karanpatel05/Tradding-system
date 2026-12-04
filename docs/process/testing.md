@@ -173,60 +173,70 @@ Each gets a catalog row and a pinning test once its fix lands.
 
 ### Manual check: concurrent Tastytrade sessions (ADR-0009 item 5)
 
-**Status:** planned, not run. It uses the live OAuth pair, so it runs only with the
-user's OK, relayed by the PM.
+**Status:** scheduled for Fri 2026-12-04, 09:30–09:42 ET (the user approved the first
+15 minutes of the session, when the app holds no position). It isn't run yet.
 
-**Question:** does a second process on the live pair affect the live service's session
-or stream? The second process mints an access token and opens a DXLink stream.
+**Who runs it:** the script reads the live OAuth pair, which auto mode doesn't let QA
+read. So the user runs it, or allows it in their own permission settings. QA never
+works around that block. `com.karan.spreadlive` is stopped, so Tastytrade is used by
+the app only. If it's running again, the script refuses: stop and ask the PM. Never
+start or restart it.
 
-**Rules:**
-- Weekday, 17:15–19:30 ET. QQQ/SPY extended-hours quotes flow until 20:00, so gaps are
-  measurable, and the whole run (about 35 min) must fit before then. Not earlier than
-  17:15: XSP reads its 16:00 settlement value through the live DXLink stream from
-  about 16:01, retrying until about 17:01 (`settlement_delay_seconds`,
-  `settlement_timeout_minutes`), and the backtests publish at 17:00. A disturbed
-  stream must not delay either.
-- `com.karan.spreadlive` (real money) also uses Tastytrade: its own `live/.env`
-  (`TT_SECRET`, `TT_REFRESH`) and its own DXLink stream. Before running, the user
-  confirms whether it is on the same OAuth pair. If it is, the run also exercises
-  that login, and its log is watched too (read-only); if its stream drops, abort.
-- The script reads credentials, which auto mode doesn't allow QA to do. Either the user
-  runs it, or the user allows it in their own permission settings. QA never works
-  around that.
-- Read-only. The second process is a standalone script using only the `tastytrade`
-  SDK. It doesn't import `app`, has no Alpaca keys, no `DATABASE_URL` and no order
-  code. It never places an order.
-- The script reads the pair from the live `.env` at runtime and never prints or logs
-  it. QA doesn't copy the pair anywhere.
-- Never touch, inspect or restart `com.karan.spreadlive`, nor `com.tradingsystem.web`.
-  Observe the live service only through its read-only HTTP and WebSocket endpoints
-  and its log files.
+**Question:** does a second process on the live pair disturb the live service's session
+or stream?
 
-**What to measure on the live service, every 30 s:**
-- `GET http://127.0.0.1:8765/api/auth/status`: Tastytrade connected, no probe error;
-- tick rate: a read-only client on `ws://127.0.0.1:8765/ws/market?symbols=QQQ,SPY`
-  counts ticks per minute and the longest gap between ticks;
-- new `tastytrade`, `dxlink`, `401`, `reconnect` lines in
-  `~/Library/Logs/trading-system.err.log` (read with `tail`/`grep` only).
+**Command**, from the main checkout's root, started between 09:30:00 and 09:31:00 ET:
 
-**Steps:**
-1. Baseline, 10 min.
-2. The second process mints an access token only (`Session(...)`). Watch 5 min.
-3. The second process opens a `DXLinkStreamer` and subscribes to QQQ/SPY `Quote`.
-   Record whether its own stream works, and any Tastytrade error (for example a 429,
-   or a session limit). Watch 10 min.
-4. Close the second process. Watch 10 min.
+```bash
+.venv/bin/python scripts/qa/tt_concurrent_session_check.py --env /Users/karanpatel/Tradding-system/backend/.env --report ~/tt_check.json
+```
 
-**Pass:** the live service stays connected, its tick rate and longest gap stay within
-the baseline, and its log shows no new auth or reconnect lines.
+**Script:** `scripts/qa/tt_concurrent_session_check.py`, standalone, using only the
+`tastytrade` SDK. It doesn't import the app, has no Alpaca keys or DB, places no
+orders, and never prints the pair. It refuses to start if any of these hold:
+- `/health` trader isn't true;
+- an app position is open;
+- spreadlive is running;
+- it's outside 09:30:00–09:31:00 ET on a weekday.
 
-**Fail:**
-- Stop the second process at once.
-- If the live stream doesn't recover by itself within 5 min, report it to the PM. Any
-  restart goes through SYSTEM MAINTAINENCE with the user's approval.
-- A failure triggers ADR-0009's follow-up: observers skip the shared streamer.
+**Schedule:**
 
-**Record:** the date, the window, the numbers per step and the verdict, here.
+| Phase | Time (ET) | What runs |
+|---|---|---|
+| Baseline | 09:30–09:33 | the live service alone |
+| Token | 09:33–09:35 | the second session mints an access token |
+| Stream | 09:35–09:40 | the second session also opens its own DXLink stream on QQQ/SPY; closed by 09:40 |
+| Recovery | 09:40–09:42 | the XSP index price must have updated within 60 s (XSP enters at 09:45 and skips a stale quote) |
+
+**What it watches on the live service (read-only):**
+- QQQ/SPY bid/ask/last changes from `GET /api/market/quotes`, every 2 s (changes per
+  minute, longest gap);
+- the XSP price;
+- `GET /api/auth/status`, every 15 s;
+- new 401/403/429, invalid_grant, session-limit, DXLink-dropped or reconnect lines in
+  `~/Library/Logs/trading-system.err.log`.
+
+**Abort:** the second session closes at once if any of these happen:
+- live quotes freeze for more than max(30 s, 3× the baseline's longest gap);
+- live auth is down twice in a row;
+- an error line appears.
+
+If the live stream or XSP isn't fresh by 09:42, report to the PM and BACKEND at once.
+**No restart during market hours.**
+
+**Verdict:**
+- **PASS:** no abort; quote changes per minute stay at least half the baseline; the
+  longest gap stays at most max(30 s, 2× the baseline's); XSP is fresh at 09:42.
+- **INCONCLUSIVE:** the baseline had fewer than 5 changes a minute.
+- **FAIL:** anything else. A FAIL triggers ADR-0009's follow-up: observers skip the
+  shared streamer.
+
+**Notes from the dry runs:**
+- `/ws/market` is silent outside regular hours, which is why the script polls quotes.
+- One transient "not connected" auth sample was seen with no second session running,
+  hence two in a row to abort.
+
+Results: not run yet.
 
 ### Adding a row
 
