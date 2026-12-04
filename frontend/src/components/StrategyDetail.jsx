@@ -99,7 +99,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     return () => {
       alive = false;
     };
-  }, [ready, keyName, view, positionSymbols, awaitingSettlement]);
+  }, [ready, keyName, view, legs, awaitingSettlement]);
 
   const act = async (fn) => {
     setMsg(null);
