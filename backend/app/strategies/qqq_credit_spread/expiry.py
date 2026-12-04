@@ -161,6 +161,7 @@ async def _evidence_session(sess: dict, close: datetime, legs: list[dict],
         for leg in ((broker_fills or {}).get(ac.occ_unpadded(symbol)) or {}).get("legs") or []:
             if leg["qty"]:
                 fills.append({"symbol": symbol, "order_id": leg["id"], "broker": True,
+                              "parent_id": leg.get("order_id"),
                               "side": "buy" if leg["qty"] > 0 else "sell",
                               "qty": abs(int(leg["qty"]))})
     evidence_session = {"ticker": UNDERLYING, "mode": "alpaca_paper", "status": "open",

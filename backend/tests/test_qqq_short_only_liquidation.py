@@ -15,7 +15,8 @@ import pytest
 from app.broker import ledger
 from app.strategies.qqq_credit_spread import expiry, store
 from tests.test_qqq_expiry import (AFTER_DEC1, DEC1, KEY, P660, P661, _clean_recovery,
-                                   _nta, _pin_ledger_clock, _session, _trades, broker)  # noqa: F401
+                                   _nta, _pin_ledger_clock, _session, _stock, _trades,
+                                   broker)  # noqa: F401
 
 LIQ_AT = "2026-12-01T20:45:06.781386726Z"
 
@@ -194,3 +195,51 @@ async def test_an_untagged_non_broker_fill_is_still_ambiguous(broker, monkeypatc
     out = await expiry.reconcile_qqq_expiry(sess, now=AFTER_DEC1)
     assert out["status"] == "error"
     assert len(broker["alerts"]) == 1 and "External or broker-initiated" in broker["alerts"][0][1]
+
+
+@pytest.mark.parametrize("names", ["leg", "parent"])
+@pytest.mark.asyncio
+async def test_partial_liquidation_fill_may_name_the_leg_or_the_parent(broker, monkeypatch, names):
+    """Alpaca's FILL activity names the leg's own order id (seen on 2026-12-03); the
+    parent id is accepted too."""
+    _pin_ledger_clock(monkeypatch, AFTER_DEC1)
+    sess = await _sized(broker, 3)
+    broker["orders"]["liq"] = _broker_close("liq", [(P660, "sell", 1, 0.05), (P661, "buy", 1, 0.25)])
+    ref = (lambda i: f"liq-{i}") if names == "leg" else (lambda i: "liq")
+    broker["activities"] += [_fill("liq-l", P660, ref(0), "sell", 1),
+                             _fill("liq-s", P661, ref(1), "buy", 1),
+                             _nta("OPEXP", P661, 2, "exp-short", DEC1),
+                             _nta("OPEXP", P660, -2, "exp-long", DEC1)]
+    await store.close_leg_trades(sess["data"]["trade_ids"], {"sell": 0.25, "buy": 0.05},
+                                 datetime(2026, 12, 1, 20, 45, tzinfo=timezone.utc),
+                                 remaining={"sell": 2, "buy": 2})
+    sess["data"].update(open_qty=2, broker_liquidation={"qty": 1})
+    await store.save(sess)
+    out = await expiry.reconcile_qqq_expiry(await store.get_session(KEY, DEC1), now=AFTER_DEC1)
+    assert out["status"] == "settled" and broker["alerts"] == []
+
+
+@pytest.mark.asyncio
+async def test_short_liquidated_and_long_exercised_keeps_the_shares(broker, monkeypatch):
+    """Pin: Alpaca closes the short; the long put is exercised (sells 100 QQQ)."""
+    _pin_ledger_clock(monkeypatch, AFTER_DEC1)
+    sess = await _sized(broker, 1)
+    broker["orders"]["liq"] = _broker_close("liq", [(P661, "buy", 1, 0.90)])
+    broker["activities"] += [_fill("liq-fill", P661, "liq-0", "buy", 1),
+                             _nta("OPEXC", P660, -1, "exc", DEC1), _stock(-100, 660, "exc", DEC1)]
+    broker["positions"] = [{"symbol": "QQQ", "qty": "100", "side": "short",
+                            "avg_entry_price": "660", "asset_class": "us_equity"}]
+
+    out = await expiry.reconcile_qqq_expiry(sess, now=AFTER_DEC1)
+
+    assert out["status"] == "shares_open" and out["realized_pnl"] is None
+    proof = out["data"]["expiry"]
+    assert set(proof["legs"]) == {"long"} and proof["shares"] == -100
+    assert proof["liquidated"]["short"]["price"] == 0.90
+    short, long, shares = await _trades()
+    assert (short.status, short.exit_price, short.pnl) == ("closed", 0.90, -45.0)
+    assert (long.status, long.exit_price) == ("closed", 0.0)
+    assert (shares.symbol, shares.side, shares.quantity, shares.entry_price) == ("QQQ", "sell", 100, 660.0)
+    assert await ledger.app_net_positions() == {"QQQ": -100}
+    net, issues, discrepancies = await _clean_recovery(AFTER_DEC1)
+    assert issues == [] and discrepancies == []
