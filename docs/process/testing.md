@@ -180,9 +180,19 @@ user's OK, relayed by the PM.
 or stream? The second process mints an access token and opens a DXLink stream.
 
 **Rules:**
-- Weekday, 16:30–19:30 ET: outside regular hours, inside extended hours, so QQQ/SPY
-  quotes still flow and gaps are measurable. Avoid 17:00 ± 10 min, when the backtests
-  publish.
+- Weekday, 17:15–19:30 ET. QQQ/SPY extended-hours quotes flow until 20:00, so gaps are
+  measurable, and the whole run (about 35 min) must fit before then. Not earlier than
+  17:15: XSP reads its 16:00 settlement value through the live DXLink stream from
+  about 16:01, retrying until about 17:01 (`settlement_delay_seconds`,
+  `settlement_timeout_minutes`), and the backtests publish at 17:00. A disturbed
+  stream must not delay either.
+- `com.karan.spreadlive` (real money) also uses Tastytrade: its own `live/.env`
+  (`TT_SECRET`, `TT_REFRESH`) and its own DXLink stream. Before running, the user
+  confirms whether it is on the same OAuth pair. If it is, the run also exercises
+  that login, and its log is watched too (read-only); if its stream drops, abort.
+- The script reads credentials, which auto mode doesn't allow QA to do. Either the user
+  runs it, or the user allows it in their own permission settings. QA never works
+  around that.
 - Read-only. The second process is a standalone script using only the `tastytrade`
   SDK. It doesn't import `app`, has no Alpaca keys, no `DATABASE_URL` and no order
   code. It never places an order.
