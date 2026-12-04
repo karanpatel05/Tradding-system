@@ -7,6 +7,8 @@ decision, write a new ADR that supersedes the old one; don't edit the old one.
 
 Status values:
 
+- **Proposed**: designed, waiting for the user's OK.
+- **Approved, not built**: the user approved the design; the build is not on `main` yet.
 - **Accepted**: on `main`.
 - **Accepted, pending PR #N**: approved by the user and implemented in an open PR, not yet on `main`.
 - **Superseded by ADR-NNNN**.
@@ -20,6 +22,8 @@ Status values:
 | [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted (#42) |
 | [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30, XSP #43) |
 | [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
+| [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Approved, not built |
+| [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Approved, not built |
 
 Template:
 
