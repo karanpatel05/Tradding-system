@@ -19,8 +19,8 @@ LaunchAgent service, or a hosted Docker stack.
 - Main SHA `193402b1b3ec3929e4afb82531b1198cdbb51dc1`, fetched December 4 at 22:48 ET.
   Backend and frontend CI passed on this commit.
 - Open PR #67 at `345a386a0baffef6fe4574b8a6c9215deff333d5` has green CI and
-  a changes-requested review recorded below. The README handoff is on
-  `codex/pm-handoff-2026-12-04`.
+  a changes-requested review recorded below. Open PR #68 contains this README
+  handoff on `codex/pm-handoff-2026-12-04`, pending its review and CI.
 - Pending user decisions include the QQQ option B proposal (start staged closing
   at 15:40 ET, with 15:50 as the backstop), and eventual merge, deployment and live
   repair approvals. QQQ currently uses the 15:50/15:55 schedule and $1.00 close cap.
@@ -35,6 +35,18 @@ LaunchAgent service, or a hosted Docker stack.
   omits recent QQQ broker-liquidation handling, and the regression catalog still
   lists shipped settings and liquidation fixes as open gaps. The handoff places
   the Tastytrade rerun on hold despite the catalog's December 7 pending entry.
+
+### 2026-12-04 22:49 ET — README handoff PR opened
+
+- What: VERSION CONTROL opened PR #68 from `codex/pm-handoff-2026-12-04`.
+  Initial documentation commit `e56461e` is based on main `193402b`.
+- Why: Give the team a current handoff and preserve the independent PR #67 review
+  in the requested work log.
+- Status: Open. Independent review and CI will be pinned to the final PR head.
+  Merge awaits the user's explicit approval.
+- Live impact: None. Documentation only, with no restart required.
+- Follow-ups: VERSION CONTROL records final review and CI in the PR description
+  and presents the exact commit for the user's merge decision.
 
 ### 2026-12-04 22:49 ET — PR #67 review requires changes
 
