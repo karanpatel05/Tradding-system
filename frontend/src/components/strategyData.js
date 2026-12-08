@@ -167,6 +167,20 @@ export function fundTotals(strategies) {
 // a live row (not tracked here, or not polled yet) it falls back to the realized
 // figure only and says so. ``approximate`` follows the server's flag for an unquoted
 // long leg; ``pending`` means some contracts still await their expiration outcome.
+// Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
+// failing, as opposed to not having answered yet.
+export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {
+  if (!today.live) {
+    if (externalRunner) return "Tracked by the external runner, not this app";
+    return liveFailed ? "Realized P&L today. Live P&L unavailable" : "Realized P&L today; live open P&L not loaded yet";
+  }
+  const parts = ["Realized today plus open P&L marked to the current mid"];
+  if (today.value == null && today.open == null) parts.push("Open P&L is unavailable until every open leg has a quote");
+  if (today.reason) parts.push(today.reason);
+  if (today.pending) parts.push("Excludes contracts awaiting their expiration outcome");
+  return parts.join(". ");
+}
+
 export function todayPnl(liveRow, realizedFallback = null) {
   if (!liveRow) {
     const realized = Number.isFinite(realizedFallback) ? realizedFallback : null;

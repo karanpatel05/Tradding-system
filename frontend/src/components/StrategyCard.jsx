@@ -1,6 +1,6 @@
 // One strategy as a card: status, today/month/year P&L, fund and position. Shared by
 // the Strategies list (with Start/Pause) and the Overview (read-only, with a link).
-import { allocationBudget, fundSizing, todayPnl, unitsText } from "./strategyData.js";
+import { allocationBudget, fundSizing, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -19,19 +19,12 @@ export function cardSizing(s) {
 }
 
 // Today's P&L for a card: live (realized + open, from the live-positions row) when the
-// caller has that row, else the directory's realized figure.
-export const todayOf = (s, liveRow) => todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl);
-
-function todayTitle(today, s) {
-  if (!today.live) {
-    return s.external_runner ? "Tracked by the external runner, not this app" : "Realized P&L today; live open P&L not loaded yet";
-  }
-  const parts = ["Realized today plus open P&L marked to the current mid"];
-  if (today.value == null && today.open == null) parts.push("Open P&L is unavailable until every open leg has a quote");
-  if (today.reason) parts.push(today.reason);
-  if (today.pending) parts.push("Excludes contracts awaiting their expiration outcome");
-  return parts.join(". ");
-}
+// caller has that row, else the directory's realized figure. `liveFailed` marks a
+// failing live-positions poll, so the tooltip says so instead of "not loaded yet".
+export const todayOf = (s, liveRow, liveFailed = false) => ({
+  ...todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl),
+  liveFailed: Boolean(liveFailed),
+});
 
 export default function StrategyCard({ s, today, selected = false, onSelect, children }) {
   today = today || todayOf(s);
@@ -64,7 +57,7 @@ export default function StrategyCard({ s, today, selected = false, onSelect, chi
         <StatusMark s={s} />
       </div>
       <dl className="strat-card-pnl">
-        <div className="strat-card-today" title={todayTitle(today, s)}>
+        <div className="strat-card-today" title={todayTitle(today, { externalRunner: s.external_runner, liveFailed: today.liveFailed })}>
           <dt>{today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
           <dd className={tone(today.value)}>
             {signedUsd(today.value)}

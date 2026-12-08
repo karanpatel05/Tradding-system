@@ -160,7 +160,7 @@ export default function Dashboard({
         ) : (
           <div className="strat-cards">
             {cards.map((s) => (
-              <StrategyCard key={s.key} s={s} today={todayOf(s, liveRow(s.key))}>
+              <StrategyCard key={s.key} s={s} today={todayOf(s, liveRow(s.key), Boolean(live.error))}>
                 <button className="strat-report-link" onClick={() => onOpenStrategy(s.key)}>
                   Open strategy <span aria-hidden="true">→</span>
                 </button>
