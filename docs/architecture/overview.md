@@ -1,6 +1,6 @@
 # Architecture overview
 
-Status: current as of `origin/main` 7b2f6c9, 2026-12-03.
+Status: current as of `origin/main` 193402b, 2026-12-07.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
 Recent changes: #42 (single-trader lock and safe preview) and #43 (XSP broker stops)
@@ -142,7 +142,8 @@ Key rules:
 - **App ledger (`broker/ledger.py`).** Positions come from the fills of the app's own
   tagged orders, never from the account's raw positions. Expired legs are retired by
   the ledger: cash-settled index roots such as XSP are dropped at expiry, and SPY and QQQ
-  legs are retired from broker expiry evidence.
+  legs are retired from broker expiry evidence. The one untagged order the ledger
+  counts is Alpaca's own expiration-day risk close (see §5.1).
 - **Mleg sign convention.** On a multi-leg order, a negative `limit_price` is the least
   net credit accepted, and a positive one is the most debit paid. Alpaca paper confirmed
   this.
@@ -199,6 +200,8 @@ open legs.
   15:55. On half days these times are 12:50 and 12:55.
 - The session row (`qqq_spread_sessions`) is written before any order. Every open or
   closed decision reads the fills of the app's own tagged orders.
+- If Alpaca liquidates the spread at 15:45 ET, the runner books it at Alpaca's fill
+  prices (§5.1).
 - `logic.py` is a port of the external runner's rules. Parity with it is checked by
   `tests/test_qqq_spread_logic.py`. There is no ML exit.
 
@@ -222,6 +225,46 @@ evidence**, never from intrinsic value:
 - An unresolved SPY delivery keeps that session's final P&L pending and blocks the next
   SPY entry.
 - XSP needs none of this: it is cash-settled and handled by the runner.
+
+### 5.1 Alpaca's expiration-day liquidation (#52, #51, #56, #65)
+
+From 15:45 ET on expiration day, Alpaca itself closes near-the-money expiring options on
+broad-based ETFs when the account can't carry the assignment. It sends an untagged
+market order with `origin: "broker"` and `broker_reason: "options_expiration"`. On
+2026-12-03 it closed the app's 51 QQQ spreads this way. That happens before the QQQ
+runner's 15:50 flat exit.
+
+- **Ledger (#52, `broker/ledger.py`).** `_order_history` collects these broker closes
+  in the same paging pass as the tagged orders. `app_net_positions()` applies them last:
+  - reduce-only, capped at the app's own net position, never opening or flipping one
+    (the account is shared);
+  - option legs filled on the contract's own expiration day only;
+  - replayed per symbol in fill-time order with the app's tagged fills, and applied
+    after confirmed expiry proofs. If a proof and a broker close overlap, the symbol is
+    held at 0.
+
+  `app_orders()` and `app_open_orders()` still return tagged orders only, so the app
+  never cancels or adopts Alpaca's order. Any other untagged order, such as a margin
+  call or another `broker_reason`, is still ignored and so still raises a
+  reconciliation alert. Each broker-close log line is written once per process (#65).
+- **QQQ booking (#51, `qqq_credit_spread/runner.py`).** `_book_broker_liquidation()`
+  books the leg records at Alpaca's per-leg fill prices (`ledger.broker_expiration_fills`),
+  capped at the session's own `open_qty`. A partial liquidation leaves the rest open.
+  It runs before every flat or unpriced path: the 15:50 close, the intent-mismatch
+  re-check, the watcher's flat path and `_resolve_stale` on a later start. A broker fill
+  with no price sets the session to `error`, sends one alert and leaves the records open:
+  they are never closed unpriced.
+- **Expiry booking (#56, `qqq_credit_spread/expiry.py`).** In a short-only liquidation,
+  Alpaca closes only the short and lets a far-out-of-the-money long expire.
+  `_liquidated_legs` books, at expiry, a leg that Alpaca's expiration close took out
+  entirely, at Alpaca's fill price. Any quantity the runner already booked
+  (`broker_liquidation.qty`) is subtracted first. The remaining long goes through the
+  normal expiry evidence. A partial one-leg close, or a close without a usable price,
+  stays Ambiguous, with one alert that persists across restarts (`data.expiry_alerts`).
+- **Not yet on main:** blended exit prices and full quantity on partly closed leg rows
+  (PR #67, open).
+- Deploy rule: the ledger and the booking change must always ship together. The ledger
+  alone would make the runner book a liquidation at its own last limit, or unpriced.
 
 ## 6. Fund allocation (09:30 snapshot)
 
@@ -316,7 +359,10 @@ See ADR-0001.
 Operational rules, which are team rules rather than code:
 
 - Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
-- Never restart during 09:30–16:00 ET, and never in 09:45–09:50 ET.
+- Never restart during **09:30–17:05 ET**; restarts are allowed from 17:05 ET. The
+  window was widened from 16:00 on 2026-12-04, because XSP reads its settlement value
+  from the live stream until about 17:01 and the backtests publish at 17:00.
+- No live interaction at all in 09:45–09:50 ET (the XSP entry).
 - After a restart, check `/health`:
   - `live_orders_enabled` is unchanged;
   - `"trader": true`. `false` means the live server came up as a read-only observer and
