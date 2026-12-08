@@ -975,6 +975,41 @@ async def test_partial_liquidation_books_its_part_and_closes_the_rest_at_1550():
 
 
 
+@pytest.mark.asyncio
+async def test_two_liquidation_sweeps_each_book_at_their_own_price():
+    """Alpaca reports its liquidation fills as one running average per leg. Sweep 1
+    closes 1 of 3 at 0.14/0.06; sweep 2 closes the other 2 at 0.26/0.12, reported as
+    3 at avg 0.22/0.10. Sweep 2 is booked at 0.26/0.12, not at the running average."""
+    clock, feed, broker, r = await open_spread_before_the_close(max_contracts=3)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
+    broker.net = {SHORT: -2, LONG: 2}
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]},
+        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]}}
+    feed.quotes = dict(ITM_QUOTES)                       # the app's close for 2 rests
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=1))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["broker_liquidation"]["qty"] == 1           # sweep 1, at 15:50
+    assert sess["realized_pnl"] == pytest.approx(17.0, abs=0.01)    # (0.32 - 0.15) x 100
+    resting = [o for o in broker.orders.values() if o["status"] == "new" and not o["opening"]]
+    assert len(resting) == 1 and resting[0]["qty"] == 2
+    resting[0]["status"] = "canceled"                    # Alpaca cancels it to liquidate
+    broker.net = {SHORT: 0, LONG: 0}
+    broker.broker_fills = {
+        SHORT: {"qty": 3, "price": 0.22, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]},
+        LONG: {"qty": -3, "price": 0.10, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]}}
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["broker_liquidation"]["qty"] == 3
+    assert [o["qty"] for o in closing_submits(broker)] == [2]       # only the rested close
+    # 17 + 2 x ((0.46 - 0.26) - (0.21 - 0.12)) x 100 = 17 + 22 (the average would give 43)
+    assert sess["realized_pnl"] == pytest.approx(39.0, abs=0.01)
+    rows = await trades()
+    assert [(t.quantity, t.exit_price) for t in rows] == [(3.0, 0.22), (3.0, 0.1)]
+    assert sum(t.pnl for t in rows) == pytest.approx(39.0, abs=0.01)
+    assert len(alerts_with(r, "@ 0.14 debit")) == 1                 # sweep 2: 0.26 - 0.12
+
+
 # --- CODE REVIEWER probe on #51 (pr51-probe.md, verbatim) ----------------------------
 @pytest.mark.asyncio
 async def test_partial_liquidation_then_app_close_books_each_part_at_its_own_price():
