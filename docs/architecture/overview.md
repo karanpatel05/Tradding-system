@@ -226,7 +226,7 @@ evidence**, never from intrinsic value:
   SPY entry.
 - XSP needs none of this: it is cash-settled and handled by the runner.
 
-### 5.1 Alpaca's expiration-day liquidation (#52, #51, #65)
+### 5.1 Alpaca's expiration-day liquidation (#52, #51, #56, #65)
 
 From 15:45 ET on expiration day, Alpaca itself closes near-the-money expiring options on
 broad-based ETFs when the account can't carry the assignment. It sends an untagged
@@ -254,9 +254,15 @@ runner's 15:50 flat exit.
   re-check, the watcher's flat path and `_resolve_stale` on a later start. A broker fill
   with no price sets the session to `error`, sends one alert and leaves the records open:
   they are never closed unpriced.
-- **Not yet on main:** a short-only liquidation (Alpaca closes only the short and lets
-  a far-out-of-the-money long expire) and blended exit prices on partly closed leg rows.
-  Both are in PR #67, which is open.
+- **Expiry booking (#56, `qqq_credit_spread/expiry.py`).** In a short-only liquidation,
+  Alpaca closes only the short and lets a far-out-of-the-money long expire.
+  `_liquidated_legs` books, at expiry, a leg that Alpaca's expiration close took out
+  entirely, at Alpaca's fill price. Any quantity the runner already booked
+  (`broker_liquidation.qty`) is subtracted first. The remaining long goes through the
+  normal expiry evidence. A partial one-leg close, or a close without a usable price,
+  stays Ambiguous, with one alert that persists across restarts (`data.expiry_alerts`).
+- **Not yet on main:** blended exit prices and full quantity on partly closed leg rows
+  (PR #67, open).
 - Deploy rule: the ledger and the booking change must always ship together. The ledger
   alone would make the runner book a liquidation at its own last limit, or unpriced.
 
