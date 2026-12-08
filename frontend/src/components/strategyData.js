@@ -167,6 +167,26 @@ export function fundTotals(strategies) {
 // a live row (not tracked here, or not polled yet) it falls back to the realized
 // figure only and says so. ``approximate`` follows the server's flag for an unquoted
 // long leg; ``pending`` means some contracts still await their expiration outcome.
+// The booked entry credit for today's session, as the card shows it:
+// "Net credit 3.32 × 10 = $3,320". Reads the summary's session.entry_credit
+// ({per_unit, quantity, multiplier, total}); null when the server gives none.
+// Nothing is inferred from P&L or legs: per_unit is the actual fill.
+export function netCreditText(entry) {
+  if (!entry) return null;
+  const { per_unit: perUnit, quantity, multiplier, total } = entry;
+  if (!Number.isFinite(perUnit) || !Number.isFinite(quantity) || quantity <= 0) return null;
+  const amount = Number.isFinite(total)
+    ? total
+    : Number.isFinite(multiplier) ? Math.round(perUnit * quantity * multiplier * 100) / 100 : null;
+  if (amount == null) return null;
+  const qty = Number.isInteger(quantity) ? String(quantity) : String(Number(quantity.toFixed(4)));
+  const cents = Number.isInteger(Math.round(amount * 100) / 100) ? 0 : 2;
+  const dollars = amount.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: cents, maximumFractionDigits: cents });
+  // At least cents, up to four places, so a sub-cent combo fill is not rounded away.
+  const price = perUnit.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
+  return `Net credit ${price} × ${qty} = ${dollars}`;
+}
+
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.
 export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {
