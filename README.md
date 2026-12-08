@@ -18,54 +18,61 @@ LaunchAgent service, or a hosted Docker stack.
   `trader=true` and `settings_writable=true`. The endpoint exposes no running SHA.
 - Main SHA `193402b1b3ec3929e4afb82531b1198cdbb51dc1`, fetched December 4 at 22:48 ET.
   Backend and frontend CI passed on this commit.
-- Open PR #67 at `345a386a0baffef6fe4574b8a6c9215deff333d5` has green CI and
-  a changes-requested review recorded below. Open PR #68 contains this README
+- Open PR #67 at `345a386a0baffef6fe4574b8a6c9215deff333d5` has green CI. Codex
+  (acting as reviewer) requested changes; its five findings are recorded below and
+  are not yet verified by the team's CODE REVIEWER. Open PR #68 contains this README
   handoff on `codex/pm-handoff-2026-12-04`, pending its review and CI.
 - Pending user decisions include the QQQ option B proposal (start staged closing
   at 15:40 ET, with 15:50 as the backstop), and eventual merge, deployment and live
   repair approvals. QQQ currently uses the 15:50/15:55 schedule and $1.00 close cap.
 - On hold are ADR-0008 phase 2b and the concurrent Tastytrade-session rerun.
+  The rerun did **not** run in its Mon 2026-12-07 17:15 ET slot: the team was
+  paused and the PM disabled the kickoff. Status: on hold, to be rescheduled with
+  the user.
   The first documented writable-settings observation was December 3 at 23:42 ET.
-  Today's two health observations do not establish continuous full-day evidence.
+  The two health observations on 2026-12-04 (17:40 and 22:48 ET) do not establish
+  continuous full-day evidence.
   The observer-start alert prerequisite is deployed.
 - Known follow-ups are the PR #67 findings below, duplicate `.strat-approx` CSS,
   the poll-error tooltip wording "Live P&L unavailable", the dead preview-test
   xfail branch, and the QA script's CLOSE-pairing nit.
 - Documentation follow-ups belong to ARCHITECT and QA. The architecture overview
   omits recent QQQ broker-liquidation handling, and the regression catalog still
-  lists shipped settings and liquidation fixes as open gaps. The handoff places
-  the Tastytrade rerun on hold despite the catalog's December 7 pending entry.
+  lists shipped settings and liquidation fixes as open gaps. QA aligns the
+  catalog's Tastytrade rerun entry with the on-hold status above.
 
 ### 2026-12-04 22:49 ET — README handoff PR opened
 
 - What: VERSION CONTROL opened PR #68 from `codex/pm-handoff-2026-12-04`.
   Initial documentation commit `e56461e` is based on main `193402b`.
-- Why: Give the team a current handoff and preserve the independent PR #67 review
-  in the requested work log.
+- Why: Give the team a current handoff and preserve Codex's PR #67 review in the
+  requested work log.
 - Status: Open. Independent review and CI will be pinned to the final PR head.
   Merge awaits the user's explicit approval.
 - Live impact: None. Documentation only, with no restart required.
 - Follow-ups: VERSION CONTROL records final review and CI in the PR description
   and presents the exact commit for the user's merge decision.
 
-### 2026-12-04 22:49 ET — PR #67 review requires changes
+### 2026-12-04 22:49 ET — Codex's review of PR #67 requests changes (not yet verified)
 
-- What: CODE REVIEWER independently reviewed PR #67, branch
+- What: Codex (acting as reviewer) reviewed PR #67, branch
   `fix/qqq-trade-rows-blended-exit`, at
   `345a386a0baffef6fe4574b8a6c9215deff333d5`. Five findings are listed below.
+  The team's CODE REVIEWER has **not yet verified** them; it will verify them on
+  QQQ LIVE STRATEGY's new commit.
 - Why: Partial fills, historical rows and reversible repair need consistent
   quantities, prices and returns before the change can be approved.
-- Status: Open, changes requested. CI passed with 1,215 backend tests and 52
+- Status: Open; Codex requested changes. CI passed with 1,215 backend tests and 52
   frontend tests, plus the frontend build. The focused local QQQ run passed
   82 tests using an isolated worktree, scratch database, blank credentials and
-  no settings file. Reviewers reproduced the findings using synthetic data.
+  no settings file. Codex reproduced the findings using synthetic data.
 - Live impact: None from this review. Deployment of a corrected PR would require
   an approved restart. Historical repair requires its own user approval.
 - Follow-ups: QQQ STRATEGY and BACKEND address the findings and add regression
-  cases. QA verifies them and updates the catalog. CODE REVIEWER reviews the new
-  exact commit before a merge is proposed.
+  cases. QA verifies them and updates the catalog. CODE REVIEWER verifies the five
+  findings and reviews the new exact commit before a merge is proposed.
 
-#### Review findings at `345a386`
+#### Codex's review findings at `345a386` (not yet verified by CODE REVIEWER)
 
 1. **Major — split-row quantity inflation.** `store.py:124` infers the row's
    original quantity from the whole session whenever a partial close has booked
@@ -96,7 +103,7 @@ LaunchAgent service, or a hosted Docker stack.
    an intervening return correction. Guard the full relevant state and verify
    that a mismatch rolls back every row in the transaction.
 
-The review also identified a pre-existing limitation for QQQ STRATEGY to assess.
+Codex's review also identified a pre-existing limitation for QQQ STRATEGY to assess.
 Successive broker-liquidation sweeps supply cumulative average fill prices, which
 the runner applies to each newly closed quantity. A derived journal exit can
 therefore differ from the actual fill-weighted exit. Add a two-sweep regression
