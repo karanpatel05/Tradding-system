@@ -117,17 +117,24 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
     - A stale quote waits 0.25 s and doesn't count as a try.
     - It gives up and skips the day at the first of: 20 tries, the 120 s entry grace,
       or a pause.
-    - Proposed by the XSP session, **pending the user's OK:** skip the day if the mid
-      falls more than 0.30 below the signal's mid ("credit moved away").
+    - **Declined by the user (2026-12-08, "No guard"):** the XSP session's proposed rule
+      to skip the day if the mid falls more than 0.30 below the signal's mid. If the
+      parameter is kept in code, it is off by default.
     - Quote priming at 09:44 waits for a fresh spot tick.
     - Alpaca's records of all 18 XSP combo orders show every fill 0.06–0.96 s after
       submit (one at 2.93 s), and every miss unfilled for the whole window. Expected
       time from signal to fill is about 1.5–3 s, against today's median of 11.9 s.
-  - **QQQ:** pending, from QQQ LIVE.
+  - **QQQ:** the exact rule is pending from QQQ LIVE. The user confirmed on 2026-12-08
+    that the entry and the close both stay on the mid rule. They declined the
+    natural-credit entry, even though it was measured at about $0 per spread.
 - **Accepted trade-off: speed for price.** A limit at the mid fills only when someone
   takes it, so **under 1 s is not guaranteed**. It will be measured against the goal
   (task 1, TRADING MONITOR). The $0.10 bound can leave an order unfilled when the mid
   moves away, or on a wide book.
+- **Deep in the money (QQQ close).** When the mid debit is itself above $1.00, the
+  cap wins over the mid rule. The close is sent at $1.00 and rests there, so the $0.10
+  bound has no effect. If the debit never comes inside the cap, the spread expires with
+  both legs in the money, which costs the same as closing at $1.00 (12-02).
 - **Accepted risk (QQQ close).** A mid-priced close may not fill before Alpaca's own
   expiration liquidation at 15:45 ET. Overview §5.1 covers how the app books that
   liquidation. It also may not fill at all when the takeable debit stays above the

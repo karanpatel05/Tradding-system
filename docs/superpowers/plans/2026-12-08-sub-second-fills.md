@@ -67,7 +67,12 @@ The baseline's "iron fly entry" rows include three archived SPY x1 sessions (11-
 - **XSP entry:** every attempt at the current mid, quick cancel-confirm and resend at the
   recomputed mid, maximum concession **$0.10** (was $0.30).
 - **QQQ entry and close:** the same mid rule, with the close's **$1.00 cap kept**.
-- **Not chosen:** X1a (marketable) and Q1a (natural).
+- **Not chosen:** X1a (marketable) and Q1a (natural). The user confirmed the QQQ entry
+  stays on the mid even at Q1a's measured cost of about $0.
+- **Declined:** XSP's drift guard ("No guard"). If the parameter is kept, it is off by
+  default.
+- **Approved as infrastructure:** task 4b (explicit open intent skips the per-submit
+  ledger scan).
 - **Accepted:** under 1 s isn't guaranteed at the mid and will be measured, and a
   mid-priced QQQ close may not fill before Alpaca's 15:45 liquidation.
 
