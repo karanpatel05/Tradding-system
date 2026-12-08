@@ -157,7 +157,8 @@ def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> No
             "_requested": _requested.get() or now, "_submit": None, "_ack": None,
             "_observed": None, "_mono_submit": None,
             "broker_submitted_at": None, "broker_filled_at": None, "status": "submitting",
-            "filled_qty": None, "reads": 0, "read_ms_total": 0.0, "post_ms": None,
+            "filled_qty": None, "reads": 0, "read_ms_total": 0.0, "list_reads": 0,
+            "post_ms": None,
             "logged_final": False,
         }
         while len(_records) > MAX_ORDERS:
@@ -223,21 +224,31 @@ def on_http(method: str, path: str, ms: float, status: int | None) -> None:
 
 
 def on_order_read(result, ms: float) -> None:
-    """A successful GET /v2/orders* response: update every known order it contains."""
+    """A successful GET /v2/orders* response: update every known order it contains.
+
+    Counts are per order and stop once its final status was seen (a finished order
+    keeps appearing in every ledger history page afterwards):
+    ``reads``/``read_ms_total`` = single-order reads of it (GET /v2/orders/{id} or by
+    client id) and their round trips; ``list_reads`` = listing pages that included
+    it (a listing's time is shared by all its orders, so it isn't charged to any)."""
     try:
-        orders = result if isinstance(result, list) else [result] if isinstance(result, dict) else []
+        listing = isinstance(result, list)
+        orders = result if listing else [result] if isinstance(result, dict) else []
         for o in orders:
             if not isinstance(o, dict):
                 continue
             ref = _by_order_id.get(str(o.get("id") or "")) or _ref_of(o)
             rec = _records.get(ref) if ref else None
-            if rec is None:
-                continue
+            if rec is None or rec["logged_final"]:
+                continue                   # unknown, or already finished: frozen
             if not rec["order_id"] and o.get("id"):
                 rec["order_id"] = str(o["id"])
                 _by_order_id[rec["order_id"]] = ref
-            rec["reads"] += 1
-            rec["read_ms_total"] = round(rec["read_ms_total"] + ms, 1)
+            if listing:
+                rec["list_reads"] += 1
+            else:
+                rec["reads"] += 1
+                rec["read_ms_total"] = round(rec["read_ms_total"] + ms, 1)
             rec["broker_submitted_at"] = o.get("submitted_at") or rec["broker_submitted_at"]
             rec["broker_filled_at"] = o.get("filled_at") or rec["broker_filled_at"]
             rec["filled_qty"] = o.get("filled_qty", rec["filled_qty"])
@@ -279,6 +290,7 @@ def view(rec: dict) -> dict:
         "broker_submitted_at": rec["broker_submitted_at"],
         "broker_filled_at": rec["broker_filled_at"],
         "reads": rec["reads"], "read_ms_total": rec["read_ms_total"],
+        "list_reads": rec["list_reads"],
         # local clock only
         "decision_to_request_ms": _ms(dec, req),
         "request_to_submit_ms": _ms(req, sub),
