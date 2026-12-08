@@ -1,7 +1,6 @@
 """The QQQ mid rule (user decision 2026-12-08, ADR-0010), for the entry and the close:
 each try is priced at the CURRENT mid, conceding 0, 0.02, 0.05, then at most 0.10. The first
-4 tries (one per step) rest 1 s each (cancel-confirm-resend on a miss); later tries
-every 15 s. The
+3 tries rest 1 s each (cancel-confirm-resend on a miss); later tries every 15 s. The
 close never goes above the spread width (the user's $1.00 cap)."""
 from datetime import timedelta
 
@@ -80,10 +79,10 @@ async def _work(r, broker, quotes, deadline_s, opening=True):
 
 @pytest.mark.asyncio
 async def test_three_quick_tries_then_15s_at_the_bound():
-    """Unfilled: 0.36, 0.34, 0.31, 0.26 one second apart (one quick try per step), each
-    after a confirmed cancel; the 0.10 bound then rests - same price, no replacement -
-    in 15 s windows until the deadline."""
-    clock, r = _runner(quick_tries=4)
+    """Unfilled: 0.36, 0.34, 0.31 one second apart, each after a confirmed cancel, then
+    0.26 (the 0.10 bound) at 3 s, which rests - same price, no replacement - in 15 s
+    windows until the deadline."""
+    clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)
     work = await _work(r, b, ENTRY_Q, deadline_s=31)
     assert [(round((t - START).total_seconds(), 2), p) for t, p in b.submits] == [
@@ -100,7 +99,7 @@ async def test_three_quick_tries_then_15s_at_the_bound():
 @pytest.mark.asyncio
 async def test_a_quick_miss_then_fill_at_the_second_try():
     """The order fills 0.5 s into try 2: seen at the 0.75 s read, about 1.75 s in."""
-    clock, r = _runner(quick_tries=4)
+    clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)                               # try 1 never fills
     real_submit = b.submit_spread
 
@@ -118,7 +117,7 @@ async def test_a_quick_miss_then_fill_at_the_second_try():
 @pytest.mark.asyncio
 async def test_the_mid_is_followed_at_every_try():
     """A fresh quote each try: the limit follows the new mid less the try's concession."""
-    clock, r = _runner(quick_tries=4)
+    clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)
     quotes = dict(ENTRY_Q)
     mids = iter([1.80, 1.79, 1.78])                       # the short leg's mid falls
@@ -136,7 +135,7 @@ async def test_the_mid_is_followed_at_every_try():
 @pytest.mark.asyncio
 async def test_deep_itm_close_rests_at_the_cap_without_churn():
     """Mid debit 1.26 > the $1.00 width: every try prices 1.00, so one order rests."""
-    clock, r = _runner(quick_tries=4)
+    clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)
     itm = {SHORT: {"bid": 5.20, "ask": 5.40}, LONG: {"bid": 3.95, "ask": 4.13}}
     work = await _work(r, b, itm, deadline_s=20, opening=False)
@@ -146,7 +145,7 @@ async def test_deep_itm_close_rests_at_the_cap_without_churn():
 
 @pytest.mark.asyncio
 async def test_a_missing_quote_keeps_the_resting_order():
-    clock, r = _runner(quick_tries=4)
+    clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)
     r.broker = b
 
