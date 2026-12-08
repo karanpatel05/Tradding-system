@@ -190,6 +190,8 @@ async def test_broker_expiration_fills_give_per_leg_prices(monkeypatch):
     fills = await ledger.broker_expiration_fills({"QQQ   261203P00669000", LONG, "XSP"})
     assert fills[SHORT].pop("legs") == [{"id": "4604fa14", "order_id": "4604fa14", "qty": 51}]
     assert fills[LONG].pop("legs") == [{"id": "4604fa14", "order_id": "4604fa14", "qty": -51}]
+    assert fills[SHORT].pop("notional") == pytest.approx(51 * 0.14)   # unrounded |qty| x price
+    assert fills[LONG].pop("notional") == pytest.approx(51 * 0.06)
     assert fills == {SHORT: {"qty": 51, "price": 0.14, "filled_at": AT, "order_ids": ["4604fa14"]},
                      LONG: {"qty": -51, "price": 0.06, "filled_at": AT, "order_ids": ["4604fa14"]}}
     assert await ledger.broker_expiration_fills({"QQQ261204P00669000"}) == {}

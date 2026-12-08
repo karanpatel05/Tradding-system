@@ -28,6 +28,7 @@ from app.broker import alpaca_client as ac
 from app.strategies.iron_fly.expiry_evidence import Ambiguous, reconcile_expiry
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread import store
+from app.strategies.qqq_credit_spread.sweeps import sweep_price
 
 logger = logging.getLogger("trading.qqq_spread.expiry")
 
@@ -105,7 +106,8 @@ async def _liquidated_legs(sess: dict, legs: list[dict]) -> tuple[dict[str, dict
         fills = await broker_expiration_fills({leg["symbol"] for leg in legs})
     except ValueError as exc:
         raise Ambiguous(f"Alpaca expiration close without a usable price: {exc}") from exc
-    prior = int(((sess["data"].get("broker_liquidation") or {}).get("qty")) or 0)
+    booked = sess["data"].get("broker_liquidation") or {}
+    prior = int(booked.get("qty") or 0)
     out = {}
     for leg in legs:
         f = fills.get(ac.occ_unpadded(leg["symbol"]))
@@ -119,7 +121,9 @@ async def _liquidated_legs(sess: dict, legs: list[dict]) -> tuple[dict[str, dict
         if unbooked < leg["qty"]:
             raise Ambiguous(f"Alpaca's expiration close took {unbooked} of {leg['qty']} "
                             f"{leg['role']} contracts; book the rest by hand")
-        out[leg["role"]] = {"qty": leg["qty"], "price": float(f["price"]),
+        # After a sweep the runner booked, Alpaca's average also covers that sweep:
+        # this remainder is priced at its own sweep's fill, not the running average.
+        out[leg["role"]] = {"qty": leg["qty"], "price": sweep_price(f, booked, leg["role"]),
                             "filled_at": f["filled_at"], "order_ids": f["order_ids"]}
     return out, fills
 

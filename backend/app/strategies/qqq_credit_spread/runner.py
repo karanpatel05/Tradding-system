@@ -29,6 +29,7 @@ from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_q
                                                      leg_fill_prices, net_fill_price,
                                                      order_status)
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+from app.strategies.qqq_credit_spread.sweeps import sweep_price
 
 logger = logging.getLogger("trading.qqq_spread")
 
@@ -63,18 +64,6 @@ class RealClock:
         await asyncio.sleep(max(0.0, seconds))
 
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
-
-
-def _sweep_price(fill: dict, prior_price, prior_qty) -> float:
-    """This sweep's own fill price for one leg. ``fill`` is Alpaca's running total of
-    its liquidation fills (abs qty, qty-weighted average price); ``prior_*`` is that
-    total as last booked. One sweep: the average itself."""
-    q_now, p_now = abs(int(fill["qty"])), float(fill["price"])
-    q_prior = abs(int(prior_qty or 0))
-    if prior_price is None or q_prior <= 0 or q_now <= q_prior:
-        return p_now
-    price = (p_now * q_now - float(prior_price) * q_prior) / (q_now - q_prior)
-    return round(max(0.0, price), 4)
 
 
 class QqqSpreadRunner:
@@ -640,8 +629,7 @@ class QqqSpreadRunner:
         now = self.clock.now()
         # Alpaca's fills are cumulative across its sweeps (one qty-weighted average per
         # leg), so a later sweep's own price is backed out of the running totals.
-        sp = _sweep_price(fs, prior.get("short_price"), prior.get("short_qty", prior.get("qty")))
-        lp = _sweep_price(fl, prior.get("long_price"), prior.get("long_qty", prior.get("qty")))
+        sp, lp = sweep_price(fs, prior, "short"), sweep_price(fl, prior, "long")
         booked = await self.store.close_leg_trades(
             data.get("trade_ids") or {}, {"sell": sp, "buy": lp}, now,
             remaining={"sell": remaining, "buy": remaining} if remaining else None,
@@ -660,6 +648,8 @@ class QqqSpreadRunner:
                                       "long_price": fl["price"], "debit": debit,
                                       "short_qty": abs(int(fs["qty"])),
                                       "long_qty": abs(int(fl["qty"])),
+                                      "short_notional": fs.get("notional"),
+                                      "long_notional": fl.get("notional"),
                                       "filled_at": when,
                                       "order_ids": sorted(set(fs.get("order_ids", []) +
                                                               fl.get("order_ids", [])))}
