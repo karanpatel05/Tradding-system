@@ -25,7 +25,7 @@ class QqqSpreadParams:
     # The first quick_tries tries rest quick_seconds each; later ones reprice_seconds.
     mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.05, 0.10)
     quick_seconds: float = 1.0
-    quick_tries: int = 3
+    quick_tries: int = 4            # one quick 1 s try per concession step (ADR-0010)
 
     @classmethod
     def from_settings(cls) -> "QqqSpreadParams":
