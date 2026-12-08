@@ -146,3 +146,118 @@ async def test_a_missing_quote_keeps_the_resting_order():
     await r._work_order(SHORT, LONG, 54, r._entry_price(ENTRY_Q, SHORT, LONG, 0), True,
                         START + timedelta(seconds=5), reprice, cancel_at_deadline=True)
     assert [p for _, p in b.submits] == [0.36] and b.cancels == [5.0]
+
+
+# --- the 15:55 last resort (user decision 2026-12-08) ------------------------------------
+from tests.test_qqq_spread_runner import (DAY, KEY, PLAN, FakeBroker, FakeClock,  # noqa: E402
+                                          FakeFeed, alerts_with, closing_submits,
+                                          day_bars, make, run_until, store)
+from tests.test_qqq_spread_runner import clean_db  # noqa: E402,F401  (autouse: fresh rows)
+
+
+class _TakeableBroker(FakeBroker):
+    """Fills a close only at the takeable debit (short ask - long bid) or better, and
+    never when the long has no bid (nothing to sell it into). ``hold`` keeps every
+    close unfilled."""
+    hold = False
+
+    def _maybe_fill(self, o):
+        if o["opening"] or o["status"] != "new":
+            return super()._maybe_fill(o)
+        q = self.feed.quotes
+        sa, lb = q[o["s"]]["ask"], q[o["l"]]["bid"]
+        if self.hold or lb <= 0 or o["price"] < round(sa - lb, 2) - 1e-9:
+            return
+        o.update(status="filled", filled_qty=str(o["qty"]), filled_avg_price=str(o["price"]),
+                 legs=[{"symbol": o["s"], "filled_avg_price": str(sa)},
+                       {"symbol": o["l"], "filled_avg_price": str(round(sa - o["price"], 4))}])
+        self.net[o["s"]] += o["qty"]
+        self.net[o["l"]] -= o["qty"]
+
+
+# Half-spread 0.20 > 0.10: mid 0.40, takeable 0.60; mid + 0.10 = 0.50 never fills.
+WIDE = {SHORT: {"bid": 0.50, "ask": 0.80, "mid": 0.65}, LONG: {"bid": 0.20, "ask": 0.30, "mid": 0.25}}
+DEEP_ITM = {SHORT: {"bid": 5.20, "ask": 5.40, "mid": 5.30}, LONG: {"bid": 3.95, "ask": 4.13, "mid": 4.04}}
+NO_LONG_BID = {SHORT: {"bid": 0.0, "ask": 0.02, "mid": 0.01}, LONG: {"bid": 0.0, "ask": 0.01, "mid": 0.005}}
+
+
+async def _held_to_the_close(quotes, hold=False):
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = _TakeableBroker(feed)
+    broker.hold = hold
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    feed.quotes = {k: dict(v) for k, v in quotes.items()}
+    return clock, feed, broker, r
+
+
+@pytest.mark.asyncio
+async def test_last_resort_closes_at_the_takeable_price_at_1555():
+    clock, feed, broker, r = await _held_to_the_close(WIDE)
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    prices = [c["price"] for c in closing_submits(broker)]
+    assert prices[:3] == [0.40, 0.45, 0.50]                 # the mid rule from 15:50
+    assert max(prices[:-1]) <= 0.50 and prices[-1] == 0.60  # then the takeable at 15:55
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["exit_debit"] == 0.60
+    assert sess["data"]["last_resort"]["at"] >= PLAN.close_deadline.isoformat()
+    last = sess["data"]["closes"][-1]["tries"][-1]
+    assert (last["takeable"], last["limit"]) == (0.60, 0.60)
+
+
+@pytest.mark.asyncio
+async def test_last_resort_reprices_to_the_current_takeable():
+    """Unfilled at 0.60, the takeable moves to 0.70: cancel-confirm, resend at 0.70."""
+    clock, feed, broker, r = await _held_to_the_close(WIDE, hold=True)
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=800)
+    assert closing_submits(broker)[-1]["price"] == 0.60
+    feed.quotes[SHORT].update(ask=0.90)                     # takeable 0.70
+    broker.hold = False
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    assert [c["price"] for c in closing_submits(broker)][-2:] == [0.60, 0.70]
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["data"]["exit_debit"] == 0.70
+
+
+@pytest.mark.asyncio
+async def test_deep_itm_keeps_resting_at_the_cap():
+    """Takeable 1.27 > the $1.00 width: the resting 1.00 close is kept (no churn); it
+    expires both ITM if it never fills, costing the same $1.00."""
+    clock, feed, broker, r = await _held_to_the_close(DEEP_ITM)
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    prices = [c["price"] for c in closing_submits(broker)]
+    assert prices == [1.00] and all(p <= 1.00 for p in prices)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["last_resort"]["kept_resting"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_long_with_no_bid_still_cannot_fill_and_expires():
+    clock, feed, broker, r = await _held_to_the_close(NO_LONG_BID)
+    await run_until(r, clock, PLAN.close + timedelta(minutes=5), max_steps=900)
+    prices = [c["price"] for c in closing_submits(broker)]
+    assert prices[-1] == 0.02 and max(prices) <= 1.00       # the takeable = the short's ask
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and "still open after the close" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_sent_when_alpaca_already_liquidated():
+    clock, feed, broker, r = await _held_to_the_close(WIDE, hold=True)
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
+    broker.liquidate()
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    assert closing_submits(broker) == []
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and "last_resort" not in sess["data"]
+
+
+@pytest.mark.asyncio
+async def test_pin_alerts_still_fire_with_the_last_resort_working():
+    clock, feed, broker, r = await _held_to_the_close(WIDE, hold=True)
+    feed.spot_price = 649.40
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
+    pins = alerts_with(r, "PIN RISK")
+    assert len(pins) == 2 and "15:55" in pins[0] and "15:59" in pins[1]

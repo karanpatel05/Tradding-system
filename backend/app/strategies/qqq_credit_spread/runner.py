@@ -404,6 +404,18 @@ class QqqSpreadRunner:
         return {"limit": L.mid_close_limit(mid, give, width), "mid": round(mid, 4),
                 "concession": give, "decided_at": self.clock.now().isoformat()}
 
+    def _last_resort_price(self, quotes: dict, s: str, l: str, width: float) -> dict | None:
+        """From 15:55 (user decision 2026-12-08): close at the takeable debit (short ask
+        - long bid), never above the width. A long with no bid makes the takeable the
+        short's ask, which still can't fill (nothing to sell the long into): both legs
+        then expire worthless, as before."""
+        takeable = L.takeable_debit(quotes, s, l)
+        if takeable is None:
+            return None
+        return {"limit": L.last_resort_limit(takeable, width), "mid": L.mid_debit(quotes, s, l),
+                "concession": None, "takeable": round(takeable, 4),
+                "decided_at": self.clock.now().isoformat()}
+
     async def _poll_order(self, oid: str, window: float) -> dict | None:
         """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
         terminal, or ``window`` seconds pass; returns the last read (None if it
@@ -445,7 +457,8 @@ class QqqSpreadRunner:
             out["tries"].append({"attempt": attempt, "order_id": oid,
                                  "submitted_at": self.clock.now().isoformat(),
                                  **{k: info.get(k) for k in
-                                    ("limit", "mid", "concession", "decided_at")}})
+                                    ("limit", "mid", "concession", "takeable",
+                                     "decided_at")}})
         fills: list[tuple[int, float | None, dict]] = []
 
         def record(o: dict | None) -> int:
@@ -611,6 +624,8 @@ class QqqSpreadRunner:
 
         async def limit(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
+            if self.clock.now() >= plan.close_deadline:      # the 15:55 last resort
+                return self._last_resort_price(q, s, l, width)
             return self._close_price(q, s, l, attempt, width)
 
         first = await limit(0)
@@ -934,17 +949,65 @@ class QqqSpreadRunner:
             return
         if (min(sq, lq) > 0 and now < plan.close - timedelta(seconds=30)
                 and self._close_rejects < CLOSE_MAX_REJECTS
-                and (self._close_retry_at is None or now >= self._close_retry_at)
-                and not await self.broker.working_orders({s, l})):
-            # Still open and nothing working (the last attempt was rejected or failed):
-            # try again at the marketable price until the bell.
-            await self._log("QQQ spread still open after 15:55 with no working close; "
-                            "re-attempting", level="warning")
-            await self._close(plan, sess,
-                              deadline=plan.close - timedelta(seconds=20),
-                              cancel_at_deadline=False)
-            return
+                and (self._close_retry_at is None or now >= self._close_retry_at)):
+            # The 15:55 last resort (user decision 2026-12-08): close at the takeable
+            # debit, capped at the width. First pass: replace the resting mid-rule close.
+            # Later passes: resend when nothing is working (the last attempt was
+            # rejected or failed), or re-price when the takeable limit has moved.
+            working = await self.broker.working_orders({s, l})
+            first = not sess["data"].get("last_resort")
+            if first and working and not await self._last_resort_moved(plan, sess):
+                # Already resting at the takeable limit (e.g. deep ITM: both at the cap).
+                sess["data"]["last_resort"] = {"at": now.isoformat(), "kept_resting": True}
+                await self.store.save(sess)
+            elif first or not working or await self._last_resort_moved(plan, sess):
+                if not first and not working:
+                    await self._log("QQQ spread still open after 15:55 with no working "
+                                    "close; re-attempting", level="warning")
+                await self._last_resort(plan, sess, now)
+                return
         await self.clock.sleep(self.p.reprice_seconds)
+
+    async def _last_resort_moved(self, plan: L.SessionPlan, sess: dict) -> bool:
+        """True when the takeable limit now differs by a cent or more from the resting
+        last-resort order's limit."""
+        data = sess["data"]
+        s, l = self._syms(sess)
+        width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
+        q = await self.feed.option_quotes([s, l], plan.day)
+        new = self._last_resort_price(q, s, l, width)
+        last = (data.get("closes") or [{}])[-1].get("last_limit")
+        return new is not None and last is not None and round(new["limit"], 2) != round(last, 2)
+
+    async def _last_resort(self, plan: L.SessionPlan, sess: dict, now: datetime) -> None:
+        """Still open at 15:55: replace the resting mid-rule close with one at the
+        takeable debit, capped at the width (user decision 2026-12-08). The resting
+        order is cancelled and confirmed first and any fill it got is settled at its
+        own prices; a cancel that isn't confirmed sends nothing (next pass retries)."""
+        data = sess["data"]
+        work = (data.get("closes") or [{}])[-1]
+        oid = work.get("working_order_id")
+        if oid:
+            final = await self.broker.cancel_confirmed(oid)
+            if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
+                return
+            work.pop("working_order_id", None)
+            if filled_qty(final) > 0:
+                await self._settle_close(sess, {**work, "fill_price": net_fill_price(final, False),
+                                                "leg_prices": leg_fill_prices(final)}, "final")
+                if sess["status"] not in HOLDING:
+                    return
+        if not data.get("last_resort"):
+            data["last_resort"] = {"at": now.isoformat()}
+            await self._log("QQQ spread still open at 15:55: closing at the takeable "
+                            "price, capped at the width", level="warning")
+        # The quick tries only, then the order is left working: the watcher keeps
+        # running (pin alerts, Alpaca's liquidation booking) and re-prices it.
+        quick = self.p.quick_seconds * max(1, self.p.quick_tries) + 1
+        await self._close(plan, sess,
+                          deadline=min(plan.close - timedelta(seconds=20),
+                                       self.clock.now() + timedelta(seconds=quick)),
+                          cancel_at_deadline=False)
 
     async def _after_close(self, plan: L.SessionPlan | None) -> None:
         """Once the session is over, a day still holding is an incident."""

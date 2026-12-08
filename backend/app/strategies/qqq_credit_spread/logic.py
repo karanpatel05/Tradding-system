@@ -238,30 +238,22 @@ def mid_close_limit(mid: float, give: float, width: float) -> float:
     return min(round(width, 2), max(0.01, _floor_cent(mid + give)))
 
 
-def closing_limit_debit(quotes: dict, short_occ: str, long_occ: str, width: float,
-                        progress: float) -> float:
-    """Walk from the mid toward ask(short) - bid(long), capped at the spread width.
-    Kept only as the parity reference for the external daemon's close (see
-    test_qqq_spread_logic); the in-app close uses the mid rule (mid_close_limit) since
-    2026-12-08. Missing/invalid quotes fall back to the full width."""
+def takeable_debit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
+    """What closes the vertical at once: buy the short at its ask, sell the long at its
+    bid. None when a quote is missing or invalid."""
     short, long = quotes.get(short_occ), quotes.get(long_occ)
     if not short or not long:
-        return round(width, 2)
+        return None
     values = [short.get("bid"), short.get("ask"), long.get("bid"), long.get("ask")]
     if any(v is None or not math.isfinite(float(v)) or float(v) < 0 for v in values):
-        return round(width, 2)
+        return None
     sb, sa, lb, la = map(float, values)
     if sa < sb or la < lb or sa <= 0:
-        return round(width, 2)
-    mid = max(0., (sb + sa - lb - la) / 2)
-    marketable = max(.01, sa - lb)
-    price = mid + min(1., max(0., progress)) * max(0., marketable - mid)
-    return min(round(width, 2), max(.01, math.ceil((price - 1e-10) * 100) / 100))
+        return None
+    return max(0.0, sa - lb)
 
 
-def close_progress(now: datetime, plan: SessionPlan, final_close_seconds: int = 600,
-                   close_deadline_seconds: int = 300) -> float:
-    """0 at 15:50, 1 when the closing limit should be fully marketable (runner parity)."""
-    start = plan.close - timedelta(seconds=final_close_seconds)
-    duration = max(1., final_close_seconds - close_deadline_seconds - 60.)
-    return max(0., min(1., (now - start).total_seconds() / duration))
+def last_resort_limit(takeable: float, width: float) -> float:
+    """The 15:55 last resort (user decision 2026-12-08): the takeable debit, rounded up
+    to the cent, never above the spread width (the $1.00 cap) nor below 0.01."""
+    return min(round(width, 2), max(0.01, _ceil_cent(takeable)))
