@@ -139,14 +139,18 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
     confirmed that the entry and the close both stay on the mid rule, declining the
     natural-credit entry even at its measured cost of about $0 per spread.
     - **Pricing.** Try k uses the current mid from a fresh quote, with a concession of
-      **0.00, 0.02, then 0.10** for every later try. The user chose this on 2026-12-08
-      over 0 / 0.05 / 0.10, because QQQ's usual gap from mid to takeable is 0.01–0.03.
+      **0.00, 0.02, 0.05, then 0.10** for every later try. The user first chose
+      0 / 0.02 / 0.10 on 2026-12-08, because QQQ's usual gap from mid to takeable is
+      0.01–0.03. They then added the 0.05 step after QQQ LIVE's replay: on 3 of 10 days
+      the gap was 0.025–0.03, so 0.02 missed and the next try conceded the full 0.10.
+      With 0.05 those days fill at mid − 0.05: about −0.001 to −0.005 per spread
+      against today, instead of −0.016 to −0.020, for about 1.3 s more on those days.
       XSP keeps 0 / 0.05 / 0.10.
       - Entry limit = mid credit − c, rounded up to the cent; never below min_credit
         (0.02).
       - Close limit = mid debit + c, rounded down to the cent, clamped to [0.01, 1.00].
       - Rounding only moves toward the mid, so the concession never exceeds 0.10.
-    - **Quick phase.** 3 tries resting 1.0 s each, with reads at 0.15, 0.45, 0.75 and
+    - **Quick phase.** 4 tries resting 1.0 s each (one per step), with reads at 0.15, 0.45, 0.75 and
       1.0 s. A miss means cancel, confirm, fresh quote, resend.
     - **Slow phase.** One try every 15 s at the current mid ∓ 0.10, read 0.15→0.3→1 s.
       The order is replaced only when its limit moves by at least 1¢. A missing quote
