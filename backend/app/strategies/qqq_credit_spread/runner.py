@@ -379,6 +379,26 @@ class QqqSpreadRunner:
         await self._settle_entry(sess, {"status": "interrupted", "detail": "restart"})
 
     # ------------------------------------------------------------------ order work
+    async def _poll_order(self, oid: str, window: float) -> dict | None:
+        """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
+        terminal, or ``window`` seconds pass; returns the last read (None if it
+        failed). Only observes: repricing, cancel-confirm and resend stay with the
+        caller at the window's end, so the reprice cadence is unchanged."""
+        end = self.clock.now() + timedelta(seconds=window)
+        steps = self.p.poll_steps or (window,)
+        reads, slow = 0, False
+        while True:
+            left = (end - self.clock.now()).total_seconds()
+            step = steps[-1] if slow else steps[min(reads, len(steps) - 1)]
+            await self.clock.sleep(max(0.0, min(step, left)))
+            reads += 1
+            o = await self.broker.get_order(oid)
+            if o is None:
+                slow = True                  # rate-limited or unreachable: back off
+            st = order_status(o)
+            if st == "filled" or st in TERMINAL_UNFILLED or self.clock.now() >= end:
+                return o
+
     async def _work_order(self, s: str, l: str, qty: int, price: float, opening: bool,
                           deadline: datetime, reprice, *, cancel_at_deadline: bool) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
@@ -420,8 +440,7 @@ class QqqSpreadRunner:
         try:
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
-                await self.clock.sleep(max(0.0, min(self.p.reprice_seconds, left)))
-                o = await self.broker.get_order(oid)
+                o = await self._poll_order(oid, max(0.0, min(self.p.reprice_seconds, left)))
                 st = order_status(o)
                 if st == "filled":
                     record(o)
