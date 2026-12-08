@@ -3,6 +3,7 @@ orders carry a `tsys-` client_order_id prefix so they can be told apart from oth
 shared account. Keys are only ever sent as request headers — never logged or returned."""
 from __future__ import annotations
 
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -82,9 +83,17 @@ async def request(method: str, path: str, *, params: dict | None = None,
         raise ValueError(f"Alpaca path must start with /v2/: {path!r}")
     write = write or method.upper() != "GET"
     base = trading_base() if write else base_url()
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-        r = await client.request(method, f"{base}{path}", params=params, json=json,
-                                 headers=headers())
+    from app.broker import latency
+    started = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            r = await client.request(method, f"{base}{path}", params=params, json=json,
+                                     headers=headers())
+    except Exception:
+        latency.on_http(method, path, (time.monotonic() - started) * 1000.0, None)
+        raise
+    ms = (time.monotonic() - started) * 1000.0
+    latency.on_http(method, path, ms, r.status_code)
     if not 200 <= r.status_code < 300:
         try:
             msg = str(r.json().get("message") or r.text)
@@ -93,7 +102,10 @@ async def request(method: str, path: str, *, params: dict | None = None,
         raise AlpacaError(r.status_code, msg[:300])
     if r.status_code == 204 or not r.content:
         return None
-    return r.json()
+    data = r.json()
+    if method.upper() == "GET" and path.startswith("/v2/orders"):
+        latency.on_order_read(data, ms)          # measurement only
+    return data
 
 
 def tag(ref: str) -> str:
