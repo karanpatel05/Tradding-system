@@ -286,3 +286,24 @@ def test_an_incomplete_session_exits_cleanly_for_the_next_run_to_retry(monkeypat
     calls = _schedule(monkeypatch, _at(d, 18, 0), complete=False)            # no exception
     assert [c[0] for c in calls] == [d]
     assert "not complete yet" in capsys.readouterr().out
+
+
+def test_a_market_hours_restart_does_not_even_read_the_calendar(monkeypatch):
+    d = date(2026, 12, 9)
+    clock = _Clock(_at(d, 9, 46))
+    reads = []
+
+    def fake(_client, start, end):
+        reads.append(clock.now())
+        return [_session(d)]
+    monkeypatch.setattr(R, "_exchange_sessions", fake)
+    calls = []
+    R.refresh_after_close(lambda through, _c: calls.append(clock.now()) or True, None,
+                          scheduled=True, now_fn=clock.now, sleep_fn=clock.sleep)
+    assert reads and all(r >= _at(d, 14, 15) for r in reads)         # nothing before 14:15
+    assert calls and all(c >= _at(d, 17, 15) for c in calls)
+    reads.clear()
+    clock.t = _at(d, 10, 0)
+    R.refresh_after_close(lambda *a: True, None, scheduled=False, now_fn=clock.now,
+                          sleep_fn=clock.sleep)
+    assert reads == []                                                  # manual: refuses, no read
