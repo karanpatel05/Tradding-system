@@ -66,6 +66,9 @@ DROP = re.compile(r"DXLink connection dropped|DXLink connect failed", re.IGNOREC
 CLOSE = re.compile(r"WebSocketDisconnect: \(<CloseReason\.(\w+): (\d+)>")
 SERVICE_RESTART = "1012"
 CLOSE_WAIT_S = 15.0       # a drop whose close reason isn't seen by then counts as a failure
+# A new log record ("WARNING:trading.x:..."). Python logging writes a record and its
+# traceback in one block, so a drop's own close reason comes before the next record.
+RECORD = re.compile(r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL):")
 
 
 def log(msg: str) -> None:
@@ -94,7 +97,7 @@ class Watch:
         self.auth: list[tuple[float, bool, str]] = []
         self.log_hits: list[tuple[float, str]] = []
         self.service_restarts: list[tuple[float, str]] = []   # 1012 drops: recorded only
-        self._pending_drops: list[tuple[float, str]] = []
+        self._open_drop: tuple[float, str] | None = None      # drop whose traceback we're in
         self.second_quotes = 0
         self.second_error: str | None = None
 
@@ -145,24 +148,33 @@ class Watch:
             await asyncio.sleep(5)
 
     def scan(self, lines: list[str], now: float) -> None:
-        """Classify new log lines. A DXLink drop waits for its close reason: 1012 Service
-        Restart is recorded only; any other reason, or none within CLOSE_WAIT_S, counts."""
+        """Classify new log lines. A DXLink drop takes its close reason only from its own
+        traceback (the lines before the next log record): 1012 Service Restart is
+        recorded only; any other reason, none in its traceback, or none within
+        CLOSE_WAIT_S counts. A close line outside a drop's traceback is ignored."""
         for line in lines:
-            m = CLOSE.search(line)
-            if m and self._pending_drops:
-                t, drop = self._pending_drops.pop(0)
-                name, code = m.group(1), m.group(2)
-                if code == SERVICE_RESTART:
-                    self.service_restarts.append((t, f"{drop[:100]} [close {name} {code}]"))
-                else:
-                    self.log_hits.append((t, f"{drop[:100]} [close {name} {code}]"))
-            elif DROP.search(line):
-                self._pending_drops.append((now, line[:140]))
+            if self._open_drop is not None:
+                t, drop = self._open_drop
+                m = CLOSE.search(line)
+                if m:
+                    name, code = m.group(1), m.group(2)
+                    note = f"{drop[:100]} [close {name} {code}]"
+                    (self.service_restarts if code == SERVICE_RESTART
+                     else self.log_hits).append((t, note))
+                    self._open_drop = None
+                    continue
+                if not RECORD.match(line):
+                    continue                          # still inside the drop's traceback
+                self.log_hits.append((t, f"{drop[:100]} [no close reason in its traceback]"))
+                self._open_drop = None                # then handle this new record below
+            if DROP.search(line):
+                self._open_drop = (now, line[:140])
             elif STRONG.search(line) and TT_LINE.search(line):
                 self.log_hits.append((now, line[:140]))
-        while self._pending_drops and now - self._pending_drops[0][0] > CLOSE_WAIT_S:
-            t, drop = self._pending_drops.pop(0)
+        if self._open_drop is not None and now - self._open_drop[0] > CLOSE_WAIT_S:
+            t, drop = self._open_drop
             self.log_hits.append((t, f"{drop[:100]} [no close reason found]"))
+            self._open_drop = None
 
     def window(self, start: float, end: float) -> dict:
         ts = [t for t in self.changes if start <= t < end]
