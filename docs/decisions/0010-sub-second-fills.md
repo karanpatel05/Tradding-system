@@ -96,10 +96,22 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
   same rule (current mid, quick reprice, at most $0.10 concession).
   - The close **keeps the $1.00 width cap**.
   - The close no longer walks from the mid toward the marketable price over 10 minutes.
-- **Exact rules.** The cadence of a "quick" miss, and what the $0.10 is measured
-  against, come from each strategy session (XSP for `iron_fly`, QQQ LIVE for
-  `qqq_credit_spread`) and are pinned in their PRs. Each PR states the rule and its
-  replay results.
+- **Exact rules.** Each strategy session states its rule and its replay results in its PR.
+  - **XSP (from the XSP session, 2026-12-08):**
+    - Try n is priced at round_down(current mid credit − min(0.05·n, 0.10)). The
+      concession goes 0.00, 0.05, 0.10, then stays at 0.10 off each new mid.
+    - Each try rests 1.0 s (read at about 0, 0.5 and 1.0 s), then cancel-confirm. Any
+      partial fill is booked, and the next try goes out at once, for the remainder.
+    - A stale quote waits 0.25 s and doesn't count as a try.
+    - It gives up and skips the day at the first of: 20 tries, the 120 s entry grace,
+      or a pause.
+    - Proposed by the XSP session, **pending the user's OK:** skip the day if the mid
+      falls more than 0.30 below the signal's mid ("credit moved away").
+    - Quote priming at 09:44 waits for a fresh spot tick.
+    - Alpaca's records of all 18 XSP combo orders show every fill 0.06–0.96 s after
+      submit (one at 2.93 s), and every miss unfilled for the whole window. Expected
+      time from signal to fill is about 1.5–3 s, against today's median of 11.9 s.
+  - **QQQ:** pending, from QQQ LIVE.
 - **Accepted trade-off: speed for price.** A limit at the mid fills only when someone
   takes it, so **under 1 s is not guaranteed**. It will be measured against the goal
   (task 1, TRADING MONITOR). The $0.10 bound can leave an order unfilled when the mid
