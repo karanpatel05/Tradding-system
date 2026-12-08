@@ -65,6 +65,18 @@ class RealClock:
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
 
 
+def _sweep_price(fill: dict, prior_price, prior_qty) -> float:
+    """This sweep's own fill price for one leg. ``fill`` is Alpaca's running total of
+    its liquidation fills (abs qty, qty-weighted average price); ``prior_*`` is that
+    total as last booked. One sweep: the average itself."""
+    q_now, p_now = abs(int(fill["qty"])), float(fill["price"])
+    q_prior = abs(int(prior_qty or 0))
+    if prior_price is None or q_prior <= 0 or q_now <= q_prior:
+        return p_now
+    price = (p_now * q_now - float(prior_price) * q_prior) / (q_now - q_prior)
+    return round(max(0.0, price), 4)
+
+
 class QqqSpreadRunner:
     def __init__(self, key: str, params: QqqSpreadParams, feed, broker, clock, *,
                  store, alert_fn, log_fn,
@@ -626,8 +638,12 @@ class QqqSpreadRunner:
             return False
         remaining = open_qty - qty
         now = self.clock.now()
+        # Alpaca's fills are cumulative across its sweeps (one qty-weighted average per
+        # leg), so a later sweep's own price is backed out of the running totals.
+        sp = _sweep_price(fs, prior.get("short_price"), prior.get("short_qty", prior.get("qty")))
+        lp = _sweep_price(fl, prior.get("long_price"), prior.get("long_qty", prior.get("qty")))
         booked = await self.store.close_leg_trades(
-            data.get("trade_ids") or {}, {"sell": fs["price"], "buy": fl["price"]}, now,
+            data.get("trade_ids") or {}, {"sell": sp, "buy": lp}, now,
             remaining={"sell": remaining, "buy": remaining} if remaining else None,
             originals=data.setdefault("leg_quantity", {}))
         sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
@@ -638,9 +654,12 @@ class QqqSpreadRunner:
         except ValueError:
             hhmm = "?"
         data["open_qty"] = remaining
+        sweep_debit = round(sp - lp, 4)
         data["broker_liquidation"] = {"qty": int(prior.get("qty") or 0) + qty,
                                       "short_price": fs["price"],
                                       "long_price": fl["price"], "debit": debit,
+                                      "short_qty": abs(int(fs["qty"])),
+                                      "long_qty": abs(int(fl["qty"])),
                                       "filled_at": when,
                                       "order_ids": sorted(set(fs.get("order_ids", []) +
                                                               fl.get("order_ids", [])))}
@@ -657,8 +676,8 @@ class QqqSpreadRunner:
                             f"already booked by expiry; no alert", level="info")
             return True
         await self._alert(f"QQQ spread {sess['session_date']}: {qty} spread(s) "
-                          f"{BROKER_LIQUIDATION} at {hhmm} ET @ {debit:.2f} debit "
-                          f"(short {fs['price']}, long {fl['price']}); booked, P&L "
+                          f"{BROKER_LIQUIDATION} at {hhmm} ET @ {sweep_debit:.2f} debit "
+                          f"(short {sp}, long {lp}); booked, P&L "
                           f"${sess['realized_pnl']:+,.2f}"
                           + (f"; {remaining} still open" if remaining else ""),
                           data["broker_liquidation"], info=True)
