@@ -356,6 +356,16 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
   half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
   max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
+- **Entry pricing (ADR-0010, user decision 2026-12-08).** Every try is priced from the
+  **current** mid credit: the mid, then mid − $0.05, then mid − $0.10, then mid − $0.10 off
+  each fresh mid (never more than $0.10 below the live mid). Each try rests 1 second at
+  Alpaca; an unfilled try is cancelled and confirmed terminal before the next goes out, so
+  only one combo is ever working. A stale or missing leg quote waits and doesn't count as a
+  try. The day is skipped after 20 tries or at the end of the 2-minute entry window. There
+  is no drift guard (user decision): tries follow the live mid wherever it moves, while
+  sizing and max loss stay as fixed at the signal. At 09:44 the app looks up the chain and
+  subscribes the spot plus the strikes around the expected body (body ±2, each wing ±2),
+  so 09:45 finds live quotes; priming is best effort and changes no freshness check.
 - **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).
   Right after the entry fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY
   order. It triggers $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`); its limit

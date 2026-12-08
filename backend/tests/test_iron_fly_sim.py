@@ -284,7 +284,8 @@ async def test_quiet_day_holds_to_expiry_and_books_the_credit(monkeypatch):
     assert s["body_strike"] == 600.0
     assert [(l["role"], l["strike"]) for l in s["legs"]] == [
         ("short_call", 600.0), ("short_put", 600.0), ("long_call", 610.0), ("long_put", 590.0)]
-    # Walks mid -> natural in 0.05 steps every 5 s; fills at the second concession.
+    # Prices each 1 s try from the live mid (0.00, 0.05, 0.10 off it); the fake's natural
+    # is 0.08 below the mid, so the third try fills.
     assert at(D, 9, 45) <= s["entry_time"] <= at(D, 9, 45, 35)
     assert all(l["status"] == "open" for l in s["legs"])
     assert {f["kind"] for f in s["fills"]} == {"entry"}            # nothing closed by order
