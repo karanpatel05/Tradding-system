@@ -1,9 +1,11 @@
 """Parity of the in-app QQQ spread rules with the external runner.
 
 ``fixtures/qqq_spread_golden.json`` was produced by running the runner's OWN functions
-(live_strategy.first_hour_signal / closing_limit_debit / spread_limit_credit,
+(live_strategy.first_hour_signal / spread_limit_credit,
 qqq_options_backtest.iter_sessions) on synthetic sessions, under
-its own venv. (The in-app strategy has no model exit, so no model parity is checked.)"""
+its own venv. (The in-app strategy has no model exit, so no model parity is checked.
+Its close no longer follows the daemon's walk toward the takeable price: since
+2026-12-08 it uses the mid rule, tested in test_qqq_mid_rule.)"""
 import json
 import math
 from datetime import date, datetime
@@ -42,12 +44,6 @@ def test_first_hour_signal_matches_runner(case):
             assert got[k] == pytest.approx(v, rel=1e-12, abs=1e-9), k
         else:
             assert got[k] == v, k
-
-
-@pytest.mark.parametrize("row", GOLD["debits"])
-def test_closing_limit_debit_matches_runner(row):
-    assert L.closing_limit_debit(row["quotes"], "S", "L", row["width"], row["progress"]) \
-        == pytest.approx(row["debit"])
 
 
 @pytest.mark.parametrize("row", GOLD["credits"])
