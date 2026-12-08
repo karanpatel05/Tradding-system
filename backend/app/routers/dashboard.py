@@ -174,3 +174,12 @@ def _num(value) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+@router.get("/orders/latency")
+async def order_latency(limit: int = 50) -> dict:
+    """Read-only order-execution timings (ADR-0010 task 1): the last orders the app sent
+    with each stage's duration, per strategy/intent percentiles, and per-endpoint Alpaca
+    HTTP timings. In memory since the process started; nothing is sent to Alpaca."""
+    from app.broker import latency
+    return latency.snapshot(limit=max(0, min(int(limit), latency.MAX_ORDERS)))

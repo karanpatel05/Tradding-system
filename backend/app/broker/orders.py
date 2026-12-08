@@ -31,6 +31,12 @@ from app.config import get_settings
 
 logger = logging.getLogger("trading.broker.orders")
 
+
+def _latency_request(fn):
+    """Measure the order layer's own time before the POST (broker.latency)."""
+    from app.broker.latency import timed_request
+    return timed_request(fn)
+
 BLOCKED_DETAIL = "blocked: Alpaca live endpoint locked (paper only)"
 NO_KEYS_DETAIL = "blocked: Alpaca paper keys not configured"
 MAX_COMBO_LEGS = 4          # Alpaca mleg limit; never split a combo
@@ -141,6 +147,15 @@ async def _resolve_duplicate(ref: str, what: str) -> dict:
 
 
 async def _transmit(body: dict, ref: str, what: str) -> dict:
+    """``_transmit_order`` with its timing recorded (broker.latency; measurement only)."""
+    from app.broker import latency
+    latency.on_submit_start(ref, what)
+    out = await _transmit_order(body, ref, what)
+    latency.on_submit_done(ref, out)
+    return out
+
+
+async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     """POST a tagged order. Rejections and transport errors become transmitted: False
     (never paper) so the worker stays flat; the intent row keeps the ref for recon.
     A transport error or 5xx is flagged `unknown_state` (the POST may have landed): retry with
@@ -385,6 +400,7 @@ async def _submit_before_cutoff(body: dict, ref: str, what: str, cutoff: datetim
     return await _transmit(body, ref, what)
 
 
+@_latency_request
 async def submit_option_order(symbol: str, side: str, quantity: int, *,
                               limit_price: float | None = None,
                               position_intent: str, strategy_key: str = "",
@@ -437,6 +453,7 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
     return out
 
 
+@_latency_request
 async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: float | None = None,
                              action: str = "BUY", reason: str = "", quantity: int = 1,
                              strategy_key: str = "", submit_before: datetime | None = None) -> dict:
