@@ -629,7 +629,7 @@ class QqqSpreadRunner:
         booked = await self.store.close_leg_trades(
             data.get("trade_ids") or {}, {"sell": fs["price"], "buy": fl["price"]}, now,
             remaining={"sell": remaining, "buy": remaining} if remaining else None,
-            total_qty=data.get("entry_quantity"))
+            originals=data.setdefault("leg_quantity", {}))
         sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
         debit = round(float(fs["price"]) - float(fl["price"]), 4)
         when = fs.get("filled_at") or fl.get("filled_at") or ""
@@ -721,7 +721,7 @@ class QqqSpreadRunner:
             booked = await self.store.close_leg_trades(
                 data.get("trade_ids") or {}, exit_prices, self.clock.now(),
                 remaining={"sell": sq, "buy": lq} if (sq or lq) else None,
-                total_qty=data.get("entry_quantity"))
+                originals=data.setdefault("leg_quantity", {}))
             sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
             data["open_qty"] = now_open
         if sq == 0 and lq == 0:

@@ -103,7 +103,8 @@ async def test_partial_liquidation_booked_by_the_runner_then_the_rest_expires(br
     booked = await store.close_leg_trades(sess["data"]["trade_ids"],
                                           {"sell": 0.25, "buy": 0.05},
                                           datetime(2026, 12, 1, 20, 45, tzinfo=timezone.utc),
-                                          remaining={"sell": 2, "buy": 2})
+                                          remaining={"sell": 2, "buy": 2},
+                                          originals=sess["data"].setdefault("leg_quantity", {}))
     assert booked == 5.0                                  # (0.45-0.25 - (0.20-0.05)) * 100
     sess["realized_pnl"] = booked
     sess["data"].update(open_qty=2, broker_liquidation={"qty": 1, "short_price": 0.25,
