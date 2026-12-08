@@ -50,7 +50,10 @@ class IronFlyParams:
     max_entry_concession: float = 0.10      # max credit given up vs the live mid, points
     entry_window_seconds: float = 1.0       # how long each try rests at Alpaca
     entry_max_tries: int = 20               # then skip the day (~25-35 s; <=120 Alpaca requests)
-    entry_max_drift: float = 0.30           # stop if the live mid falls this far below the signal's
+    # Optional drift guard: stop if the live mid falls this far below the signal's mid.
+    # OFF (None) by user decision 2026-12-08 ("No guard"): tries follow the live mid
+    # wherever it goes. Sizing and max loss stay as fixed at the signal.
+    entry_max_drift: float | None = None
     entry_quote_wait_seconds: float = 0.25  # stale/missing leg quote: wait, not a try
     # Quote priming: this long before entry_time, look up the chain, subscribe the spot,
     # then (once a fresh spot arrives) the body +-prime_strike_band strikes and the wings

@@ -361,8 +361,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   each fresh mid (never more than $0.10 below the live mid). Each try rests 1 second at
   Alpaca; an unfilled try is cancelled and confirmed terminal before the next goes out, so
   only one combo is ever working. A stale or missing leg quote waits and doesn't count as a
-  try. The day is skipped after 20 tries, at the end of the 2-minute entry window, or if
-  the mid falls $0.30 below the signal's. At 09:44 the app looks up the chain and
+  try. The day is skipped after 20 tries or at the end of the 2-minute entry window. There
+  is no drift guard (user decision): tries follow the live mid wherever it moves, while
+  sizing and max loss stay as fixed at the signal. At 09:44 the app looks up the chain and
   subscribes the spot plus the strikes around the expected body (body ±2, each wing ±2),
   so 09:45 finds live quotes; priming is best effort and changes no freshness check.
 - **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).

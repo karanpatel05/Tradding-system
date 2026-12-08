@@ -1307,8 +1307,8 @@ class IronFlyRunner:
         and rests entry_window_seconds. An unfilled try is cancelled and confirmed terminal
         inside ``ex.combo`` before the next is sent: one combo at a time, never a replace.
         Gives up after entry_max_tries, at the end of the entry grace window, when
-        entries are paused, or when the live mid drifts entry_max_drift below the
-        signal's mid. A stale or missing leg quote waits; it is not a try."""
+        entries are paused, or (only if entry_max_drift is set; off by default) when
+        the live mid drifts that far below the signal's mid. A stale or missing leg quote waits; it is not a try."""
         p = self.p
         target, filled, tries = plan["qty"], 0, 0
         signal_mid = float(plan["mid_credit"])
@@ -1331,12 +1331,14 @@ class IronFlyRunner:
                 await self.clock.sleep(p.entry_quote_wait_seconds)
                 continue
             mid_c, _ = L.combo_credits(quotes)
-            if mid_c < signal_mid - p.entry_max_drift - L.EPS:
+            if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
                 self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "
                                    f"at the signal (> {p.entry_max_drift:.2f})")
                 break
             concession = min(tries * p.entry_reprice_step, p.max_entry_concession)
-            limit = L.round_to_tick(mid_c - concession, p.tick, "down")
+            # Rounded UP to the tick: the concession never exceeds the cap (a down-rounded
+            # half-cent mid would give up to 0.0099 more than max_entry_concession).
+            limit = L.round_to_tick(mid_c - concession, p.tick, "up")
             res = await self.ex.combo(s["legs"], target - filled, limit,
                                       max_age=p.max_quote_age, window=p.entry_window_seconds)
             tries += 1

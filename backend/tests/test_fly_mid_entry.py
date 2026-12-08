@@ -91,7 +91,7 @@ async def test_tries_step_from_the_live_mid_and_fill_inside_the_cap():
     conc = [round(x["mid"] - x["limit"], 2) for x in seen]
     assert all(c >= 0 for c in conc)
     for x, want in zip(seen, (0.00, 0.05, 0.10)):
-        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "down"), abs=1e-9)
+        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "up"), abs=1e-9)
     # One combo at a time: every earlier combo was terminal when the next went out.
     assert all(not x["earlier_open"] for x in seen)
     assert [o["status"] for o in alp.orders.values()
@@ -128,7 +128,28 @@ async def test_each_try_is_priced_from_the_mid_at_that_moment():
     assert len({round(x["mid"], 4) for x in seen}) > 1               # the mid moved
     for n, x in enumerate(seen):
         want = min(n * 0.05, 0.10)
-        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "down"), abs=1e-9)
+        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "up"), abs=1e-9)
+
+
+@pytest.mark.asyncio
+async def test_drift_guard_is_off_by_default_and_tries_follow_the_mid():
+    def prep(clock, feed, alp):
+        sym = feed.sym(D, "C", 600)
+
+        def short_call(t):
+            if t < at(D, 9, 45, 3):
+                return None
+            feed.overrides.pop(sym)
+            q = feed.quote(sym)
+            feed.overrides[sym] = short_call
+            return (round(q.bid - 0.50, 2), round(q.ask - 0.50, 2))
+        feed.overrides[sym] = short_call
+    assert IronFlyParams().entry_max_drift is None
+    s, seen, _, _ = await _run(half_spread=0.05, prep=prep)
+    assert s["status"] == "skipped" and "credit moved away" not in s["reason"], s["reason"]
+    assert len(seen) == 20                                   # kept repricing at the live mid
+    late = [x for x in seen if x["t"] >= at(D, 9, 45, 3)]
+    assert late and all(x["mid"] - x["limit"] <= 0.10 + 1e-9 for x in late)
 
 
 @pytest.mark.asyncio
@@ -145,7 +166,8 @@ async def test_stops_chasing_when_the_mid_drifts_0_30_below_the_signal():
             feed.overrides[sym] = short_call
             return (round(q.bid - 0.50, 2), round(q.ask - 0.50, 2))
         feed.overrides[sym] = short_call
-    s, seen, _, _ = await _run(half_spread=0.05, prep=prep)
+    s, seen, _, _ = await _run(half_spread=0.05, prep=prep,
+                               params=replace(PA, entry_max_drift=0.30))   # opt-in only
     assert s["status"] == "skipped", s["reason"]
     assert "credit moved away" in s["reason"], s["reason"]
     assert len(seen) < 20
