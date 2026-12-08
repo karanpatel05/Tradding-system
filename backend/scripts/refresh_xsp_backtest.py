@@ -150,11 +150,25 @@ def _rebuild(out: Path) -> None:
                          "--md", str(out / "report.md")], check=True, env=env, cwd=cwd)
 
 
+def _published_through(out: Path) -> str | None:
+    """Last day the served files include: the marker a successful publish writes, else
+    (before the first refresh) the published summary's period."""
+    marker = out / "published.json"
+    if marker.exists():
+        return json.loads(marker.read_text()).get("through")
+    summary = out / "summary.json"
+    if summary.exists():
+        return (json.loads(summary.read_text()).get("period") or {}).get("last")
+    return None
+
+
 def refresh(through: date, calendar_client, data_client=None, *, app_client=None,
             dry_run: bool = False, rebuild=_rebuild, fetch=None) -> bool:
     """Add every complete session after the stored spot's last day, through ``through``,
-    then republish. True when ``through`` is in the published backtest (or isn't a
-    session). ``data_client`` is unused (option bars go through scripts.xsp_full_bt_data)."""
+    then republish. Also republishes when the served files are behind the stored spot (a
+    previous rebuild failed) or a stored day just got its official settlement. True when
+    ``through`` is published with its official settlement (or isn't a session).
+    ``data_client`` is unused (option bars go through scripts.xsp_full_bt_data)."""
     out = data.OUT
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".refresh.lock").open("a") as lock:
@@ -164,62 +178,72 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
             print("An XSP backtest refresh is already running.")
             return False
         spot = data.load_spot()
-        last = date.fromisoformat(max(spot))
-        sessions = _exchange_sessions(calendar_client, last + timedelta(days=1), through)
+        last = max(spot)
+        sessions = _exchange_sessions(calendar_client, date.fromisoformat(last) + timedelta(days=1),
+                                      through)
         saved = json.loads(data.SETTLE_STORE.read_text()) if data.SETTLE_STORE.exists() else {}
         unsettled = _unsettled(spot, saved)
-        if not sessions and not unsettled:
+        published = _published_through(out)
+        behind = published is None or published < last
+        need_through = any(s["date"] == through.isoformat() for s in sessions)
+        if not sessions and not unsettled and not behind:
             print(f"XSP backtest already through {last}; nothing to add through {through}.")
             return True
-        own = app_client is None
-        app_client = app_client or httpx.Client(base_url=APP_URL, timeout=30)
-        try:
-            xsp = app_bars(app_client, "XSP", "5m")
-            settles = daily_settles(app_bars(app_client, "SPX", "1d"))
-        finally:
-            if own:
-                app_client.close()
-        # Stored days still settled at the 15:55 bar (their SPX close wasn't out yet).
-        filled = {d: settles[d] for d in unsettled if d in settles}
-        new_days, added = [], []
-        for sess in sessions:
-            bars, why = session_bars(xsp, sess)
-            if bars is None:
-                print(f"{sess['date']}: skipped ({why}); later days wait for it", flush=True)
-                break
-            new_days.append(bars)
-            added.append(sess["date"])
-        if not added and not filled:
+        added, new_days, filled, settles = [], [], {}, {}
+        if sessions or unsettled:
+            own = app_client is None
+            app_client = app_client or httpx.Client(base_url=APP_URL, timeout=30)
+            try:
+                xsp = app_bars(app_client, "XSP", "5m")
+                settles = daily_settles(app_bars(app_client, "SPX", "1d"))
+            finally:
+                if own:
+                    app_client.close()
+            # Stored days still settled at the 15:55 bar (their SPX close wasn't out yet).
+            filled = {d: settles[d] for d in unsettled if d in settles}
+            for sess in sessions:
+                bars, why = session_bars(xsp, sess)
+                if bars is None:
+                    print(f"{sess['date']}: skipped ({why}); later days wait for it", flush=True)
+                    break
+                new_days.append(bars)
+                added.append(sess["date"])
+        missing_settle = [d for d in added if d not in settles]
+        still_unsettled = [d for d in unsettled if d not in filled]
+        complete = ((not need_through or through.isoformat() in added)
+                    and not missing_settle and not still_unsettled)
+        if not added and not filled and not behind:
             return False
         if added:
             print(f"adding {', '.join(added)}" + (" (dry run: nothing written)" if dry_run else ""),
                   flush=True)
         if filled:
             print(f"official settlement now available for {', '.join(sorted(filled))}", flush=True)
+        if behind and not added:
+            print(f"served files end at {published}, the stored spot at {last}: republishing",
+                  flush=True)
         if dry_run:
-            return (through.isoformat() in added or not sessions) and len(filled) == len(unsettled)
-        if not added:                       # only settlements to correct
-            saved.update(filled)
+            return complete
+        if added:
+            append_spot(data.SPOT_STORE, data.SEED_CSV, new_days)
+        if added or filled:
+            # The official settlement for every stored day the app has a daily close for
+            # (the earlier cache only covers days through 2026-11-20).
+            days_known = set(spot) | set(added)
+            saved.update({d: v for d, v in settles.items() if d in days_known})
             _atomic(data.SETTLE_STORE, json.dumps(saved, indent=1, sort_keys=True))
-            rebuild(out)
-            print("XSP backtest republished with the official settlements.", flush=True)
-            return len(filled) == len(unsettled)
-        append_spot(data.SPOT_STORE, data.SEED_CSV, new_days)
-        missing_settle = [d for d in added if d not in settles]
-        # The official settlement for every stored day the app has a daily close for (the
-        # earlier cache only covers days through 2026-11-20).
-        days_known = set(spot) | set(added)
-        saved.update({d: v for d, v in settles.items() if d in days_known})
-        _atomic(data.SETTLE_STORE, json.dumps(saved, indent=1, sort_keys=True))
         if missing_settle:
             print(f"no SPX daily close yet for {missing_settle}: settling those days at the "
                   "XSP 15:55 bar close until a later run", flush=True)
-        # Option bars for the new days (5-minute for entry, 1-minute for the stop test).
-        fetch = fetch or _fetch_options
-        fetch()
+        # Option bars for any stored day without them (5-minute entry, 1-minute stops), then
+        # republish. The marker is written only after a successful rebuild, so a failed one
+        # is retried by the next run even though the day is already stored.
+        (fetch or _fetch_options)()
         rebuild(out)
-        print(f"XSP backtest published through {added[-1]}.", flush=True)
-        return through.isoformat() in added and not missing_settle
+        now_through = added[-1] if added else last
+        _atomic(out / "published.json", json.dumps({"through": now_through}))
+        print(f"XSP backtest published through {now_through}.", flush=True)
+        return complete
 
 
 def _unsettled(spot: dict, saved: dict, recent: int = 15) -> list[str]:
@@ -244,12 +268,21 @@ def _fetch_options() -> None:
 
 
 # --------------------------------------------------------------------------- schedule
-def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool) -> None:
-    """Like scripts.daily_backtest.refresh_after_close, but publishes 75 minutes after the
-    close so the fly's 16:00-17:01 settlement read is never disturbed."""
+QUIET_BEFORE_CLOSE = timedelta(minutes=5)
+CATCH_UP_MARGIN = timedelta(minutes=10)
+
+
+def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=None,
+                        sleep_fn=sleep) -> None:
+    """Like scripts.daily_backtest.refresh_after_close, but no work at all (app reads, Alpaca
+    fetches, rebuilds) from 5 minutes before the close until close + 75 min: the XSP fly
+    reads its settlement in that window (close to close + 61 min). A catch-up for the
+    previous session runs only when it can finish well before that window; otherwise the
+    run waits for close + 75 min and publishes today's session (catching up first)."""
     from scripts.daily_backtest import ET
+    now_fn = now_fn or (lambda: datetime.now(ET))
     while True:
-        now = datetime.now(ET)
+        now = now_fn()
         day = now.date()
         sessions = _exchange_sessions(calendar_client, day, day)
         if not sessions:
@@ -257,17 +290,23 @@ def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool) -> None
             return
         close = datetime.combine(day, time.fromisoformat(sessions[0]["close"]), ET)
         due = close + PUBLISH_DELAY
+        quiet = close - QUIET_BEFORE_CLOSE
         if now >= due:
             complete = refresh_fn(day, calendar_client)
             if scheduled and not complete:
                 raise RuntimeError(f"The {day} XSP backtest is pending a complete session.")
             return
-        refresh_fn(day - timedelta(days=1), calendar_client)
+        if now < quiet - CATCH_UP_MARGIN:
+            refresh_fn(day - timedelta(days=1), calendar_client)
+        elif not scheduled:
+            print(f"Inside the XSP settlement window ({quiet:%H:%M}-{due:%H:%M} ET): not "
+                  "refreshing now; run again after it.", flush=True)
+            return
         if not scheduled:
             return
         print(f"Waiting to publish the {day} session at {due:%H:%M %Z}.", flush=True)
-        while (remaining := (due - datetime.now(ET)).total_seconds()) > 0:
-            sleep(min(remaining, 60))
+        while (remaining := (due - now_fn()).total_seconds()) > 0:
+            sleep_fn(min(remaining, 60))
 
 
 def main() -> None:

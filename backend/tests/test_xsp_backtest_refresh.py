@@ -170,3 +170,97 @@ def test_the_store_is_read_at_call_time(root):
     R.append_spot(data.SPOT_STORE, data.SEED_CSV, [])
     assert data.spot_csv() == data.SPOT_STORE
     assert sorted(data.load_spot()) == ["2026-12-01", "2026-12-02"]
+
+
+# --- the settlement window, a failed rebuild, the installed job ------------------------
+class _Clock:
+    def __init__(self, start):
+        self.t = start
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += timedelta(seconds=s)
+
+
+def _schedule(monkeypatch, start, *, scheduled=True, close="16:00"):
+    clock = _Clock(start)
+    _calendar(monkeypatch, [_session(start.date(), close)])
+    calls = []
+
+    def refresh_fn(through, _cal):
+        calls.append((through, clock.now()))
+        return True
+    R.refresh_after_close(refresh_fn, None, scheduled=scheduled, now_fn=clock.now,
+                          sleep_fn=clock.sleep)
+    return calls
+
+
+def test_a_start_inside_the_settlement_window_does_nothing_until_close_plus_75(monkeypatch):
+    d = date(2026, 12, 9)
+    calls = _schedule(monkeypatch, datetime.combine(d, datetime.min.time(), ET).replace(hour=16, minute=30))
+    # No catch-up at 16:30: the only work is today's publish, at 17:15 or later.
+    assert len(calls) == 1
+    through, at_ = calls[0]
+    assert through == d and at_ >= datetime.combine(d, datetime.min.time(), ET).replace(hour=17, minute=15)
+
+
+def test_a_manual_run_inside_the_window_refuses(monkeypatch):
+    d = date(2026, 12, 9)
+    start = datetime.combine(d, datetime.min.time(), ET).replace(hour=15, minute=57)
+    assert _schedule(monkeypatch, start, scheduled=False) == []
+
+
+def test_a_morning_start_catches_up_then_publishes_after_the_window(monkeypatch):
+    d = date(2026, 12, 9)
+    calls = _schedule(monkeypatch, datetime.combine(d, datetime.min.time(), ET).replace(hour=6, minute=15))
+    assert [c[0] for c in calls] == [d - timedelta(days=1), d]
+    assert calls[0][1].hour == 6                                         # catch-up right away
+    assert calls[1][1] >= datetime.combine(d, datetime.min.time(), ET).replace(hour=17, minute=15)
+
+
+def test_no_catch_up_close_to_the_window_and_early_closes_shift_it(monkeypatch):
+    d = date(2026, 11, 27)
+    start = datetime.combine(d, datetime.min.time(), ET).replace(hour=12, minute=50)
+    calls = _schedule(monkeypatch, start, close="13:00")                 # half day
+    assert [c[0] for c in calls] == [d]
+    assert calls[0][1] >= datetime.combine(d, datetime.min.time(), ET).replace(hour=14, minute=15)
+
+
+def test_a_failed_rebuild_is_republished_by_the_next_run(root, monkeypatch):
+    d3 = date(2026, 12, 3)
+    _calendar(monkeypatch, [_session(d3)])
+
+    def broken(out):
+        raise RuntimeError("alpaca 500 during the fetch")
+    with pytest.raises(RuntimeError):
+        R.refresh(d3, None, app_client=_app(_bars(d3), {d3: 7405.98}), rebuild=broken,
+                  fetch=lambda: None)
+    assert "2026-12-03" in data.load_spot()                 # stored, but not published
+    assert not (data.OUT / "published.json").exists()
+    calls = []
+
+    def boom(req):
+        raise AssertionError("no new day: the app isn't needed to republish")
+    client = httpx.Client(base_url="http://app", transport=httpx.MockTransport(boom))
+    assert R.refresh(d3, None, app_client=client, rebuild=lambda out: calls.append("rebuild"),
+                     fetch=lambda: calls.append("fetch")) is True
+    assert calls == ["fetch", "rebuild"]
+    assert json.loads((data.OUT / "published.json").read_text()) == {"through": "2026-12-03"}
+    # And then it's quiet.
+    assert R.refresh(d3, None, app_client=client, rebuild=lambda out: calls.append("again"),
+                     fetch=lambda: None) is True and "again" not in calls
+
+
+def test_the_installed_job_starts_in_the_morning_with_the_served_data_folder(tmp_path):
+    from scripts import install_xsp_backtest_refresh as I
+    p = I.build_plist(python=tmp_path / "py", workdir=tmp_path / "live", cache=tmp_path / "cache",
+                      logs=tmp_path / "logs")
+    assert p["Label"] == "com.tradingsystem.xsp-backtest-refresh"
+    assert p["ProgramArguments"][-2:] == ["scripts.refresh_xsp_backtest", "--scheduled"]
+    assert p["StartCalendarInterval"] == {"Hour": 6, "Minute": 15}
+    assert p["EnvironmentVariables"] == {"HISTORY_CACHE_DIR": str(tmp_path / "cache"),
+                                         "PYTHONDONTWRITEBYTECODE": "1"}
+    assert "DATABASE_URL" not in p["EnvironmentVariables"]
+    assert p["KeepAlive"] == {"SuccessfulExit": False} and p["ThrottleInterval"] == 1800
