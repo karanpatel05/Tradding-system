@@ -439,11 +439,22 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
 
 async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: float | None = None,
                              action: str = "BUY", reason: str = "", quantity: int = 1,
-                             strategy_key: str = "", submit_before: datetime | None = None) -> dict:
+                             strategy_key: str = "", submit_before: datetime | None = None,
+                             position_intent: str | None = None) -> dict:
     """Multi-leg options order (Alpaca `mleg`). Each leg = {expiry(date), strike, right,
     action}. Per-leg position_intent: (buy|sell) + (_to_close if the APP'S OWN net
     position in that OCC symbol is on the opposite side, else _to_open) — never the shared
-    account's positions. Limit at the net price if given (signed, see below), else market."""
+    account's positions. Limit at the net price if given (signed, see below), else market.
+
+    ``position_intent="open"`` (ADR-0010 step 4b): the caller states every leg OPENS, so
+    the app ledger is not read (a full order-history scan per try). Only a caller that
+    always opens may pass it (the XSP entry); a wrong claim has no ledger safety net,
+    and Alpaca's explicit intent check refuses a mismatch. Closes, unwinds and the kill
+    switch never pass it. The gate, paper lock, observer check and intent row are
+    unchanged."""
+    if position_intent not in (None, "open"):
+        return {"transmitted": False,
+                "detail": f"rejected: position_intent must be 'open' or omitted, got {position_intent!r}"}
     if not legs:
         return {"transmitted": False, "detail": "no legs"}
     if len(legs) > MAX_COMBO_LEGS:
@@ -463,18 +474,21 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
     from app.broker.ledger import app_net_positions
     from app.engine.order_store import record_intent
     q = max(1, int(quantity))
-    try:
-        app_net = await app_net_positions()
-    except (AlpacaError, httpx.HTTPError) as exc:
-        logger.error("Combo %s: app position lookup failed: %r", underlying, exc)
-        return {"transmitted": False, "legs": len(legs),
-                "detail": f"app position lookup failed: {exc}"}
+    if position_intent == "open":
+        app_net: dict = {}                     # caller-stated opening: no ledger scan
+    else:
+        try:
+            app_net = await app_net_positions()
+        except (AlpacaError, httpx.HTTPError) as exc:
+            logger.error("Combo %s: app position lookup failed: %r", underlying, exc)
+            return {"transmitted": False, "legs": len(legs),
+                    "detail": f"app position lookup failed: {exc}"}
     alp_legs = []
     for spec in legs:
         occ = occ_symbol_for(underlying, spec["expiry"], spec["strike"], spec["right"])
         side = "buy" if spec["action"].upper() == "BUY" else "sell"
         held = app_net.get(occ, 0)
-        closing = held < 0 if side == "buy" else held > 0
+        closing = position_intent != "open" and (held < 0 if side == "buy" else held > 0)
         alp_legs.append({"symbol": occ, "ratio_qty": "1", "side": side,
                          "position_intent": f"{side}_to_{'close' if closing else 'open'}"})
     body: dict = {"order_class": "mleg", "qty": str(q),
