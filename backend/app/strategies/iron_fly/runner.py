@@ -1186,11 +1186,18 @@ class IronFlyRunner:
             if self._old_stop_refs(leg):
                 await self._sweep_old_refs(s, leg)
         elif st in TERMINAL and st != "filled" and not bs.get("retiring"):
-            msg = (f"broker stop for {leg['role']} ended {st} with "
-                   f"{int(leg['qty']) - int(leg.get('exit_qty') or 0)} still open; the app's "
-                   "own stop takes over")
-            await self._log(msg, level="warning")
-            await self._alert(f"{self._alert_prefix}_broker_stop", f"{self.p.ticker} fly: {msg}")
+            left = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
+            if st == "expired" and s.get("close_time") and self.clock.now() >= s["close_time"]:
+                # The DAY stop lapsing at the bell is the normal end of its day, not a
+                # problem: the leg is held to settlement / broker expiry as designed.
+                await self._log(f"broker stop for {leg['role']} expired at the close (DAY "
+                                f"order) with {left} still open; held to settlement")
+            else:
+                msg = (f"broker stop for {leg['role']} ended {st} with {left} still open; "
+                       "the app's own stop takes over")
+                await self._log(msg, level="warning")
+                await self._alert(f"{self._alert_prefix}_broker_stop",
+                                  f"{self.p.ticker} fly: {msg}")
         if new > 0 or st in TERMINAL:
             await store.save(s)
         return bs["status"]
@@ -1950,6 +1957,7 @@ class IronFlyRunner:
         for leg in self._legs_open(s):
             if self._broker_stop_working(leg):
                 await self._sync_broker_stop(s, leg)      # a last fill before the close
+        await self._await_broker_stops_after_close(s)
         for leg in self._legs_open(s):
             if leg["status"] == "stopping":
                 await self._log(f"stop close for {leg['role']} incomplete at the end of "
@@ -1960,6 +1968,38 @@ class IronFlyRunner:
         if s["status"] != "open":
             return
         await self._settle(s)
+
+    async def _await_broker_stops_after_close(self, s: dict) -> None:
+        """Alpaca expires a DAY broker stop a few seconds after the close (16:00:10 on
+        2026-12-08), after the app's last in-session read. Keep reading any stop still
+        "working" every broker_stop_poll_seconds until Alpaca shows it terminal, for up to
+        broker_stop_close_wait_seconds, so a late fill is booked before settlement and the
+        record ends "expired" instead of staying "working"."""
+        p = self.p
+        if s["status"] != "open" or not s.get("close_time") or self.clock.now() < s["close_time"]:
+            return
+        deadline = self.clock.now() + timedelta(seconds=p.broker_stop_close_wait_seconds)
+        while True:
+            working = [l for l in self._legs_open(s) if self._broker_stop_working(l)]
+            if not working:
+                return
+            for leg in working:
+                await self._sync_broker_stop(s, leg)
+                if s["status"] == "error":
+                    return
+            working = [l for l in self._legs_open(s) if self._broker_stop_working(l)]
+            if not working:
+                return
+            remaining = (deadline - self.clock.now()).total_seconds()
+            if remaining <= 0:
+                for leg in working:
+                    await self._log(
+                        f"broker stop {leg['broker_stop']['order_id']} for {leg['role']} still "
+                        f"working {p.broker_stop_close_wait_seconds:g}s after the close; "
+                        "settlement goes ahead (read it back if it later shows a fill)",
+                        level="warning")
+                return
+            await self.clock.sleep(min(p.broker_stop_poll_seconds, remaining))
 
     # ------------------------------------------------------------------ settlement
     async def _settle(self, s: dict) -> None:
