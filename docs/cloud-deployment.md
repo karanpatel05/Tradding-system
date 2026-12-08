@@ -111,11 +111,13 @@ EOF
 `backend/data_cache/` is not in Git. Copy it once from the Mac, so the backtest pages
 start with their full history.
 
-- **XSP needs it.** Its daily refresh can't start without its saved 5-minute XSP data:
-  at least `xsp_full_bt/spot_5m.csv` and `xsp_full_bt/settle.json`. The app keeps only
-  about six trading days of XSP bars, so a first run on the server can't rebuild it.
-  The alternative is a one-time seed from the original 5-minute XSP export
-  (`XSP_5M_CSV`), if you have that file.
+- **XSP needs it. Copy the whole folder (about 140 MB).**
+  - XSP can't start without `xsp_full_bt/spot_5m.csv`, or the original 5-minute export
+    `xsp_5mins_3years.csv` (`XSP_5M_CSV`). The app keeps only about six trading days of
+    XSP bars, so a first run on the server can't rebuild them.
+  - Without the rest of the folder (`xsp_full_bt/days`, `xsp_bt_alpaca/days`,
+    `settle.json`), the refresh re-downloads about three years of option bars, and the
+    older days lose their official settlement values.
 - **QQQ and SPY can rebuild** from Alpaca's historical data on their first run, but
   copying is faster.
 
@@ -171,7 +173,7 @@ Mac's LaunchAgent schedules. It uses the backend's image, with the scripts mount
   2. each run catches up through the previous session, then waits and publishes the
      current one: QQQ and SPY at the close + 60 min, XSP at the close + 75 min (after
      the XSP fly's settlement read). XSP also does no work from 10 minutes before the
-     open;
+     open until the close + 75 min;
   3. a failed run retries every 30 minutes (`REFRESH_RETRY_SECONDS`).
 
   `REFRESH_JOBS` picks the jobs (default `qqq spy xsp`).
@@ -192,12 +194,15 @@ Mac's LaunchAgent schedules. It uses the backend's image, with the scripts mount
 
 ```bash
 docker compose logs --tail=50 refresher
-docker compose exec -T refresher python -c "import httpx; print(httpx.get('http://backend:8000/api/market/bars', params={'symbol': 'XSP', 'interval': '5m'}).status_code)"
+docker compose exec -T refresher python -c "import httpx; r = httpx.get('http://backend:8000/api/market/bars', params={'symbol': 'XSP', 'interval': '5m'}); b = r.json(); print(r.status_code, len(b.get('bars') or []), b.get('detail') or b.get('note'))"
 ```
 
 The log shows each job starting, finishing and its next run at 06:15 ET. The second
-command must print **200**. A **400** means `backend` is missing from `ALLOWED_HOSTS`.
-XSP bars need Tastytrade connected (step 6).
+command prints the status, the number of bars and any message:
+- **`200` and a number above 0:** working.
+- **`400 … Untrusted Host header`:** `backend` is missing from `ALLOWED_HOSTS`.
+- **`200 0` with a note:** the feed returned no bars. Connect Tastytrade (step 6) and
+  check again.
 
 ## After deployment
 
