@@ -53,6 +53,30 @@ def holdings_block(snapshot) -> dict | None:
             "realized_pnl": snapshot.get("realized_pnl")}
 
 
+async def entry_credit_of(strat, today) -> dict | None:
+    """The strategy's ``entry_credit`` hook with the total added; None when it has no
+    entry today, the hook fails, or a value is missing or not a positive number."""
+    if not strat.ready:
+        return None
+    try:
+        ec = await strat.entry_credit(today)
+    except Exception as exc:  # noqa: BLE001 - one strategy's store must not blank the list
+        logger.warning("Entry credit unavailable for %s: %s", strat.key, exc)
+        return None
+    if not ec:
+        return None
+    try:
+        per_unit, qty = float(ec["per_unit"]), int(ec["quantity"])
+        mult = int(ec.get("multiplier", 100))
+    except (KeyError, TypeError, ValueError):
+        logger.warning("Entry credit for %s is malformed: %r", strat.key, ec)
+        return None
+    if not (per_unit > 0 and qty > 0 and mult > 0) or per_unit != per_unit:
+        return None
+    return {"per_unit": round(per_unit, 4), "quantity": qty, "multiplier": mult,
+            "total": round(per_unit * qty * mult, 2)}
+
+
 async def blocks(strat, state, running: bool, as_of: datetime, *, holdings=_UNSET,
                  blocked=_UNSET) -> dict:
     """The directory's structured blocks for one strategy. ``holdings`` and
@@ -71,7 +95,8 @@ async def blocks(strat, state, running: bool, as_of: datetime, *, holdings=_UNSE
         "sizing": sizing,
         "holdings": holdings,
         "session": {"phase": phase(strat, status, running, holdings),
-                    "realized_pnl": holdings["realized_pnl"] if holdings else None},
+                    "realized_pnl": holdings["realized_pnl"] if holdings else None,
+                    "entry_credit": await entry_credit_of(strat, as_of.date())},
         "links": links(strat.key) if strat.ready else None,
     }
 

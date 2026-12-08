@@ -87,6 +87,13 @@ class BaseStrategy(ABC):
         """Realized P&L today from the strategy's own records, or None for the ledger."""
         return None
 
+    async def entry_credit(self, today) -> dict | None:
+        """Today's entry as ``{"per_unit": net credit per unit as filled, "quantity":
+        units entered (not what is still open), "multiplier": 100}``, or None when there
+        was no entry today. Never derived from realized P&L. Strategies that sell for a
+        credit override it; the directory adds the total."""
+        return None
+
     async def session_rows(self) -> list[dict] | None:
         """Every session row from the strategy's own store (one per day), for the
         year/month/day P&L view; None to use the trade ledger instead."""
