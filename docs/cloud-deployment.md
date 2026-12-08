@@ -178,7 +178,9 @@ Mac's LaunchAgent schedules. It uses the backend's image, with the scripts mount
 - **Data only.** The refresher reads Alpaca's historical data and the running app's
   market bars. It places no orders, uses a throwaway database, never writes `.env`
   (mounted read-only), and has no `TS_LIVE_SERVICE`. It writes only the report files
-  in `backend/data_cache/`, which the app serves.
+  in `backend/data_cache/`, which the app serves. Both services set
+  `HISTORY_CACHE_DIR=/app/data_cache`, and the refresher also sets
+  `TZ=America/New_York`. Keep these if you edit the override.
 - **XSP reads bars from the app** at `XSP_APP_URL=http://backend:8000`, the backend's
   name inside the Compose network, so it never opens a second Tastytrade session. The
   backend's host-name guard must accept that name: the shipped Compose file sets
@@ -209,4 +211,4 @@ XSP bars need Tastytrade connected (step 6).
   ```
 
 - **Update the app.** Choose a time with no active trading session and back up first. Run `git pull --ff-only` in `/opt/trading-system`. Regenerate `deploy/Caddyfile.public` with the `sed` command from step 4. Run `docker compose up -d --build`, then `docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`. Repeat the HTTPS and Connections checks. Keep the existing `.env` files and the same project directory.
-- **Backtest reports.** The `refresher` service (step 7) publishes the QQQ, XSP and SPY reports daily. The history comes from the one-time copy of `backend/data_cache/` in step 4. To run one by hand: `docker compose exec -T refresher python -m scripts.refresh_xsp_backtest` (or `refresh_qqq_backtest`, `refresh_spy_backtest`). The one-minute market archive runs inside the backend automatically when data is connected.
+- **Backtest reports.** The `refresher` service (step 7) publishes the QQQ, XSP and SPY reports daily. The history comes from the one-time copy of `backend/data_cache/` in step 4. To run one by hand: `docker compose exec -T refresher python -m scripts.refresh_xsp_backtest` (or `refresh_qqq_backtest`, `refresh_spy_backtest`). On a trading day, a manual XSP run between 10 minutes before the open and 75 minutes after the close prints "Inside the XSP quiet window" and exits. It prints "already running" if the scheduled loop is running that job. The one-minute market archive runs inside the backend automatically when data is connected.
