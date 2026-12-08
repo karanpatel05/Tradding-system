@@ -71,7 +71,10 @@ export default function StrategyCard({ s, today, selected = false, onSelect, chi
             </p>
           )}
           {credit && (
-            <p className="strat-card-credit" title="Booked entry credit: fill price per unit × quantity × 100">
+            <p
+              className="strat-card-credit"
+              title={`Booked entry credit: fill price per unit × quantity${Number.isFinite(s.session?.entry_credit?.multiplier) ? ` × ${s.session.entry_credit.multiplier}` : ""}`}
+            >
               {credit}
             </p>
           )}
