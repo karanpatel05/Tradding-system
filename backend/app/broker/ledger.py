@@ -370,6 +370,9 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
                                 "qty": int(round(fill))})
     return {sym: {"qty": int(round(r["qty"])),
                   "price": round(r["notional"] / abs(r["qty"]), 4) if r["qty"] else None,
+                  # Unrounded sum of |qty| x price: lets a caller price one later sweep
+                  # exactly from two running totals (qqq_credit_spread.sweeps).
+                  "notional": r["notional"],
                   "filled_at": r["filled_at"], "order_ids": r["order_ids"],
                   "legs": r["legs"]}
             for sym, r in out.items()}
