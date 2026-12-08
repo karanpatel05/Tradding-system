@@ -130,52 +130,34 @@ watching the test fail.
 | 1 | **Stub-quote false stops** (2026-11-25). Stub offers on XSP shorts (bid 4.52 / ask 9.99 vs stop 7.875 at 09:46; bid 4.54 / ask 10.00 vs stop 5.70 at 12:08) would have stopped out shorts that weren't past their stop. | #17 (`3036acb`, `7ae30a9`); the stop-close cap moved to the nickel in `7923e2e` | `tests/test_iron_fly_stop_guard.py`: `test_todays_recorded_quote_does_not_fire`, `test_the_midday_stub_does_not_fire`, `test_a_real_gap_with_a_wide_spread_still_fires_on_the_bid`, `test_stale_and_one_sided_quotes_never_fire`, `test_a_wide_stub_quote_after_entry_does_not_stop_the_short`, `test_a_stub_whose_mid_is_past_the_stop_does_not_fire`, `test_a_stale_quote_past_the_stop_does_not_fire`, `test_todays_three_replays_unchanged`; XSP pricing: `tests/test_xsp_fly_sim.py::test_xsp_stop_close_is_priced_on_the_nickel_within_the_cap` | Pinned, verified red (bid→ask on a wide quote; stale check removed) |
 | 2 | **`sell_short` expiry mismatch** (2026-12-02/03). Alpaca's FILL activity labels an opening short sale `sell_short`, but the order leg says `sell`. Expiry evidence didn't match, so settled legs stayed open. | #34 (`f25122c`) | `tests/test_spy_expiry_evidence.py::test_opening_short_sale_activity_matches_its_sell_leg`; `tests/test_qqq_expiry.py` (the fixture uses `sell_short`, so `test_dec1_…`, `test_dec2_…` and others fail too) | Pinned, verified red |
 | 3 | **Kill-switch naked short** (2026-11-24). The kill switch could sell an index long wing while its short was still open (unfilled, skipped, or capped by a lagging account read), leaving a naked short. | #14 (`ac4a2cb`, `50b52d6`) | `tests/test_iron_fly_kill_switch.py`: `test_short_skipped_before_closing_holds_every_long`, `test_short_with_account_mismatch_holds_every_long`, `test_short_capped_by_a_lagging_account_read_still_holds_the_longs`, `test_partial_then_cancelled_reports_the_remainder`, `test_spy_short_partial_fill_holds_spy_wing_but_allows_index_and_stock` | Pinned, verified red (wing hold removed; lagging-read check removed) |
-| 4 | **Stray preview trading the real DB** (2026-12-02 → 12-03). A Claude-app preview of `.claude/launch.json` "backend" ran from the main checkout with the real `.env` and `trading.db`. It placed its own QQQ order on the paper account and overwrote the session row. | #42 (`1245b95`): single-trader `flock` lock; a second backend runs as a read-only observer; safe preview config | Lock: `tests/test_trader_lock.py`: `test_second_instance_is_observer`, `test_observer_refuses_every_order_path`, `test_observer_never_starts_a_worker`, `test_other_process_sees_observer_while_first_instance_trades`, `test_first_instance_takes_lock_and_releases_it_on_shutdown`. Preview config: `tests/test_preview_config.py` (builds the app's `Settings` from the preview's env over a live-looking `.env`: no Alpaca keys, routing off, never `trading.db`) | Pinned, verified red (`flock` removed; preview's Alpaca-key override dropped; preview pointed at `trading.db`). The preview's `.env` write path is still open: see open gap 1. |
+| 4 | **Stray preview trading the real DB** (2026-12-02 → 12-03). A Claude-app preview of `.claude/launch.json` "backend" ran from the main checkout with the real `.env` and `trading.db`. It placed its own QQQ order on the paper account and overwrote the session row. | #42 (`1245b95`): single-trader `flock` lock; a second backend runs as a read-only observer; safe preview config | Lock: `tests/test_trader_lock.py`: `test_second_instance_is_observer`, `test_observer_refuses_every_order_path`, `test_observer_never_starts_a_worker`, `test_other_process_sees_observer_while_first_instance_trades`, `test_first_instance_takes_lock_and_releases_it_on_shutdown`. Preview config: `tests/test_preview_config.py` (builds the app's `Settings` from the preview's env over a live-looking `.env`: no Alpaca keys, routing off, never `trading.db`) | Pinned, verified red (`flock` removed; preview's Alpaca-key override dropped; preview pointed at `trading.db`). The preview's `.env` write path: row #9. |
 | 5 | **A test wrote `ENABLE_LIVE_ORDERS` to the real `.env`** (2026-11-24). A test run through a symlinked `backend/.env` used the app's settings writer and switched order routing off for the live server. | #16 (`3adb592`) | `tests/test_paper_routing_default.py`: `test_env_writers_are_redirected_during_tests`, `test_guard_refuses_a_symlinked_env`, `test_guard_refuses_the_main_checkout_env`, `test_tests_never_see_real_credentials_or_routing`; plus the import-time guards in `tests/__init__.py` | Pinned, verified red (conftest redirect removed) |
 | 6 | **Expired legs not retired** (2026-12-01/02). Expired in-app QQQ spread legs stayed `open` in the ledger after expiry, so the kill switch and reconciliation saw positions that no longer existed. | #32 (`7ab2cd0`) | `tests/test_qqq_expiry.py`: `test_dec1_worthless_put_spread_settles_and_leaves_the_ledger`, `test_dec2_both_itm_call_spread_nets_zero_shares`, `test_pin_case_keeps_delivered_shares_in_the_ledger_and_alerts_once`, `test_kill_switch_sees_nothing_to_close_after_confirmed_expiry`, `test_startup_recovery_books_confirmed_expiry_before_comparing` | Pinned, verified red (expiry eligibility disabled) |
 | 7 | **QQQ close capped at width** (2026-12-02). The 15:50 final close of a deep-ITM call spread (QQQ261202C00663000/C00664000) went out at a $1.00 debit, the spread width. It didn't fill by 15:55, the watcher then hit a ConnectTimeout, and the spread was held to expiry. | Cap kept by design (ARCHITECT's recommendation). Backstops: #33 (`c5d1297`, quiet watcher retry and pin-risk alert) and #32/#34 (expiry settlement) | `tests/test_qqq_spread_runner.py::test_a_close_capped_at_the_width_that_cannot_fill_alerts_not_flat_once` (close never above $1.00, left working at 15:55, exactly one `NOT flat at 15:55` alert, never repeated). Cap: `tests/test_qqq_spread_logic.py::test_closing_limit_debit_matches_runner`. Backstops: `test_qqq_spread_runner.py::test_watcher_timeout_then_recovery_does_not_alert`, `::test_sustained_watcher_failure_alerts_once`, `::test_pin_between_strikes_alerts_once_per_checkpoint`, `tests/test_qqq_expiry.py::test_dec2_both_itm_call_spread_nets_zero_shares` | Pinned, verified red (alert removed; final close cancelled at the deadline) |
-| 8 | **Alpaca's expiration liquidation** (2026-12-03, 15:45:06 ET). Alpaca itself closed the app's 51 QQQ 669/668P 0DTE spreads with a market order (`origin: "broker"`, `broker_reason: "options_expiration"`). The ledger counts only `tsys-` tagged orders, so the legs stayed in `app_net_positions()` (−51/+51): reconciliation failed on restart, the kill switch reported "Flatten incomplete", and drift warnings came every minute. The runner would have booked the legs unpriced or at its own last limit. | #52 (`f234576`): the ledger counts Alpaca's expiration closes, reduce-only and capped at the app's position. #51 (`8bc18fa`): the runner books them at Alpaca's per-leg fill prices. Deploy both in the same restart. | Ledger: `tests/test_ledger_broker_closes.py`: `test_dec3_liquidation_retires_the_app_spread`, `test_recovery_snapshot_is_clean_for_the_dec3_case`, `test_broker_close_larger_than_the_app_position_is_capped`, `test_partial_broker_close_leaves_the_rest`, `test_broker_close_is_applied_after_a_confirmed_expiry`. Runner: `tests/test_qqq_spread_runner.py`: `test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exactly`, `test_liquidation_before_the_close_is_booked_at_alpacas_fill_prices`, `test_liquidation_while_watching_is_booked_not_at_the_last_limit`, `test_a_liquidation_fill_without_a_price_is_alerted_and_never_closed_unpriced`, `test_a_whole_account_liquidation_is_capped_at_the_apps_own_position` | Pinned, verified red (ledger ignoring broker closes: 11 tests; runner never booking a liquidation: 8 tests). Short-only liquidation is **unpinned**: see open gap 3. |
+| 8 | **Alpaca's expiration liquidation** (2026-12-03, 15:45:06 ET). Alpaca itself closed the app's 51 QQQ 669/668P 0DTE spreads with a market order (`origin: "broker"`, `broker_reason: "options_expiration"`). The ledger counts only `tsys-` tagged orders, so the legs stayed in `app_net_positions()` (−51/+51): reconciliation failed on restart, the kill switch reported "Flatten incomplete", and drift warnings came every minute. The runner would have booked the legs unpriced or at its own last limit. | #52 (`f234576`): the ledger counts Alpaca's expiration closes, reduce-only and capped at the app's position. #51 (`8bc18fa`): the runner books them at Alpaca's per-leg fill prices. Deploy both in the same restart. | Ledger: `tests/test_ledger_broker_closes.py`: `test_dec3_liquidation_retires_the_app_spread`, `test_recovery_snapshot_is_clean_for_the_dec3_case`, `test_broker_close_larger_than_the_app_position_is_capped`, `test_partial_broker_close_leaves_the_rest`, `test_broker_close_is_applied_after_a_confirmed_expiry`. Runner: `tests/test_qqq_spread_runner.py`: `test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exactly`, `test_liquidation_before_the_close_is_booked_at_alpacas_fill_prices`, `test_liquidation_while_watching_is_booked_not_at_the_last_limit`, `test_a_liquidation_fill_without_a_price_is_alerted_and_never_closed_unpriced`, `test_a_whole_account_liquidation_is_capped_at_the_apps_own_position` | Pinned, verified red (ledger ignoring broker closes: 11 tests; runner never booking a liquidation: 8 tests). Short-only liquidation: row #11. |
+| 9 | **A preview could rewrite the live service's `.env`** (found 2026-12-03, #4 follow-up). Any backend started from the main checkout loaded the real `backend/.env`. Its routing switch (`PUT /api/system/live-orders`) and Tastytrade credential save wrote that same file, so a preview could change the live `ENABLE_LIVE_ORDERS` at its next restart, or overwrite the OAuth pair. | ADR-0008 phases 1 and 2a: #61 (`7cf4e69`), one settings writer allowed only when `TS_LIVE_SERVICE=1` and the process is the trader; #62 (`7314c3f`), only the live launcher sets the flag, and preview and manual runs stay off the real `.env` and `trading.db` | `tests/test_settings_file.py`: `test_without_the_flag_both_routes_refuse_and_change_nothing`, `test_observer_may_never_write_even_with_the_flag`, `test_the_flag_in_the_settings_file_is_ignored`, `test_route_level_observer_gets_503_and_nothing_is_written`, `test_only_settings_file_can_write_the_settings_file`, `test_the_writer_scan_would_have_caught_the_old_writer`, `test_default_database_is_never_trading_db`. `tests/test_preview_config.py`: `test_the_preview_is_never_the_live_service`, `test_the_preview_loads_its_own_settings_file` | Pinned, verified red (`writes_allowed()` forced true: 5 tests). The launcher flag lives in a shell script with no unit test; on the live service it shows as `/health` `settings_writable: true`. |
+| 10 | **Tastytrade session isolation** (ADR-0009, found 2026-12-03). Correction to an earlier gap: no code used a shared `.session_store.json`. Each process keeps its own SDK session in memory, and the SDK never replaces the refresh token. Dead `persist_session` / `session_store_path` settings implied otherwise. | #61 (`7cf4e69`) removed the dead settings; the pair's file write is #9 | `tests/test_settings_file.py::test_dead_session_store_settings_are_gone`, `tests/test_tt_session_isolation.py::test_building_the_session_is_process_local_and_writes_no_file` | Pinned, verified red (a session write to `.session_store.json` added). Whether Tastytrade limits concurrent use of one pair is a manual check: open gap 1. |
+| 11 | **Short-only expiration liquidation** (#8 follow-up). Alpaca may close only the short and leave a far-OTM long to expire. The QQQ expiry evidence then turned Ambiguous on the broker fill, the expired long stayed in the ledger, and the same false alerts followed. | #56 (`073b4f9`): the expiry reconciler books Alpaca's short-only `options_expiration` fill and alerts any real ambiguity once | `tests/test_qqq_short_only_liquidation.py`: `test_short_only_liquidation_settles_short_at_alpacas_fill`, `test_partial_liquidation_booked_by_the_runner_then_the_rest_expires`, `test_both_legs_liquidated_and_never_booked`, `test_partial_close_of_one_leg_alerts_exactly_once_across_restarts`, `test_broker_close_without_a_price_is_ambiguous`, `test_short_liquidated_and_long_exercised_keeps_the_shares` | Pinned, verified red (#56's app changes reverted: 8 of 9 fail) |
 
 ### Open gaps
 
-These are known risks that no test pins yet, because the fix itself hasn't been made.
-Each gets a catalog row and a pinning test once its fix lands.
+Known risks that no test pins yet, because the fix or the check hasn't been done.
 
-1. **A preview can rewrite the live service's `.env`** (#4 follow-up, ADR-0005). The
-   preview still loads the main checkout's real `backend/.env` (`config.py`
-   `env_file`). Its order-routing switch (`PUT /api/system/live-orders`) and its
-   Tastytrade-credential save write that same file (`_ENV_PATH`). Toggling routing in a
-   preview changes the live service's `ENABLE_LIVE_ORDERS` at its next restart: the
-   same class of incident as #5. `tests/test_preview_config.py` only pins the
-   preview's database, routing and Alpaca-key overrides. This needs an app change
-   (BACKEND / ARCHITECT). The design is ADR-0008 (approved, not built). Until it
-   lands, never use those controls in a preview.
-2. **Two processes on one Tastytrade OAuth pair** (ADR-0009). Correction: no code uses
-   `.session_store.json`, so there is no shared session file. Each process builds its
-   own SDK session in memory, and the SDK never replaces the refresh token. What is
-   shared:
-   - **The pair in the real `.env`.** The preview loads the live OAuth pair from the
-     real `.env` and could overwrite it through the credential save. ADR-0008 closes
-     this (approved, not built). It is the same write path as gap 1.
-   - **Concurrent use of one pair at Tastytrade is unverified.** A preview or observer on
-     the live pair mints its own access tokens and opens its own DXLink stream. Whether
-     Tastytrade limits that per grant is unknown. It's checked by hand: see "Manual
-     check: concurrent Tastytrade sessions" below.
-
-   When BACKEND removes the dead `persist_session` / `session_store_path` settings
-   (ADR-0009), QA pins two things: no `session_store` reference in `backend/app`, and
-   no file written when building `get_tt_session()`.
-3. **Short-only expiration liquidation** (#8 follow-up, from #52). Alpaca may close
-   only the short and leave a long more than 0.5% OTM to expire. The QQQ expiry
-   evidence then turns Ambiguous on the broker fill and no confirmed proof arrives, so
-   the expired long stays in the ledger and causes the same false alerts. Fix: the
-   expiry reconciler accepts broker `options_expiration` fills.
+1. **Concurrent use of one Tastytrade OAuth pair is unverified** (ADR-0009 item 5).
+   A preview or observer on the live pair mints its own access tokens and could open its
+   own DXLink stream. Whether Tastytrade limits that per grant is unknown. The manual
+   check below was inconclusive on 2026-12-04, and the rerun is **on hold until the
+   user decides**.
+2. **The restart-window gap for `trading.db`** (ADR-0008 phase 2b, approved and staged,
+   not built). A manual run from the main checkout while the live service is down
+   still takes the trader lock and can trade. Phase 2b makes any process without
+   `TS_LIVE_SERVICE=1` an observer on `trading.db`. QA pins it when it lands.
 
 ### Manual check: concurrent Tastytrade sessions (ADR-0009 item 5)
 
-**Status:** first run on Fri 2026-12-04 was inconclusive (results below). A rerun is
-scheduled for **Mon 2026-12-07, starting 17:15–17:20 ET**, focused on the stream phase.
-The user approved it ("rerun Monday after hours").
+**Status:** first run on Fri 2026-12-04 was inconclusive (results below). A rerun of
+the stream phase was prepared for Mon 2026-12-07, 17:15–17:20 ET, and is **on hold until
+the user decides** (team pause, 2026-12-04).
 
 **Who runs it:** the script reads the live OAuth pair, which auto mode only allows
 through the user's exact-command permission rule. Any other command reading
@@ -221,7 +203,9 @@ bid/ask keep updating after hours, overnight included, so the run stays measurab
     counted, but doesn't abort. That's Tastytrade restarting its streaming server: all
     eight drops in the log before Friday's run were 1012, with no second session.
   - A drop with any other close reason, or with no reason found within 15 s, still
-    aborts.
+    aborts. The close reason is taken only from the drop's own traceback (the lines
+    before the next log record), so another websocket's close line can't relabel it.
+    `tests/test_qa_tt_check_scan.py` pins this in CI.
 
 **Abort:** the second session closes at once if any of these happen:
 - live quotes freeze for more than max(60 s, 3× the baseline's longest gap);
@@ -251,7 +235,7 @@ bid/ask keep updating after hours, overnight included, so the run stays measurab
 
   XSP was fresh at 09:42. No evidence the second session disturbed the live service,
   but the stream phase was never tested.
-- **2026-12-07:** pending.
+- **Rerun:** on hold until the user decides.
 
 ### Adding a row
 
