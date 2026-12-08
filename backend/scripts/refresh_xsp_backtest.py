@@ -9,8 +9,9 @@ Read-only market data, no orders, no app DB or .env writes:
   * the exchange calendar and 0DTE option bars from Alpaca (read-only GETs).
 Days are added in order. A day whose bars are missing or incomplete is skipped and logged,
 never filled in, and nothing after it is added until a later run finds it (the app keeps
-about six trading days of 5-minute bars). Publishing waits until 75 minutes after the
-close, after the XSP fly's settlement read.
+about six trading days of 5-minute bars). On a session day no work happens from 10 minutes
+before the open until 75 minutes after the close (the entry, market hours and the fly's
+settlement read); an incomplete day exits 0 with a warning and the next run retries.
 
     cd backend && ../.venv/bin/python -m scripts.refresh_xsp_backtest --dry-run
     cd backend && ../.venv/bin/python -m scripts.refresh_xsp_backtest            # catch up now
@@ -268,17 +269,22 @@ def _fetch_options() -> None:
 
 
 # --------------------------------------------------------------------------- schedule
-QUIET_BEFORE_CLOSE = timedelta(minutes=5)
-CATCH_UP_MARGIN = timedelta(minutes=10)
+OPEN_MARGIN = timedelta(minutes=10)
 
 
 def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=None,
                         sleep_fn=sleep) -> None:
-    """Like scripts.daily_backtest.refresh_after_close, but no work at all (app reads, Alpaca
-    fetches, rebuilds) from 5 minutes before the close until close + 75 min: the XSP fly
-    reads its settlement in that window (close to close + 61 min). A catch-up for the
-    previous session runs only when it can finish well before that window; otherwise the
-    run waits for close + 75 min and publishes today's session (catching up first)."""
+    """Like scripts.daily_backtest.refresh_after_close, with two differences.
+
+    No work at all (app reads, Alpaca fetches, rebuilds) on a session day from 10 minutes
+    before the open until close + 75 min: that covers the 09:45 entry, market hours and
+    the fly's settlement read (close to close + 61 min). A catch-up for the previous
+    session runs only before that window (the 06:15 start); a start inside it waits for
+    close + 75 min (scheduled) or refuses (manual).
+
+    A session still incomplete at publish time (bars delayed, aged out, or no SPX close
+    yet) is logged loudly and the run exits 0: launchd's KeepAlive then restarts only real
+    crashes, and the next 06:15 run retries."""
     from scripts.daily_backtest import ET
     now_fn = now_fn or (lambda: datetime.now(ET))
     while True:
@@ -288,19 +294,19 @@ def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=
         if not sessions:
             refresh_fn(day, calendar_client)        # catch up through the last session
             return
+        open_t = datetime.combine(day, time.fromisoformat(sessions[0]["open"]), ET)
         close = datetime.combine(day, time.fromisoformat(sessions[0]["close"]), ET)
         due = close + PUBLISH_DELAY
-        quiet = close - QUIET_BEFORE_CLOSE
         if now >= due:
-            complete = refresh_fn(day, calendar_client)
-            if scheduled and not complete:
-                raise RuntimeError(f"The {day} XSP backtest is pending a complete session.")
+            if not refresh_fn(day, calendar_client):
+                print(f"WARNING: the {day} XSP backtest session is not complete yet (see "
+                      "above); the next scheduled run retries it.", flush=True)
             return
-        if now < quiet - CATCH_UP_MARGIN:
+        if now < open_t - OPEN_MARGIN:
             refresh_fn(day - timedelta(days=1), calendar_client)
         elif not scheduled:
-            print(f"Inside the XSP settlement window ({quiet:%H:%M}-{due:%H:%M} ET): not "
-                  "refreshing now; run again after it.", flush=True)
+            print(f"Inside the XSP quiet window ({open_t - OPEN_MARGIN:%H:%M}-{due:%H:%M} ET: "
+                  "entry, market hours, settlement): not refreshing now.", flush=True)
             return
         if not scheduled:
             return

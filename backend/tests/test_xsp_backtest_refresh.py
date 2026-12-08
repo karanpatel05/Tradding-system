@@ -184,14 +184,14 @@ class _Clock:
         self.t += timedelta(seconds=s)
 
 
-def _schedule(monkeypatch, start, *, scheduled=True, close="16:00"):
+def _schedule(monkeypatch, start, *, scheduled=True, close="16:00", complete=True):
     clock = _Clock(start)
     _calendar(monkeypatch, [_session(start.date(), close)])
     calls = []
 
     def refresh_fn(through, _cal):
         calls.append((through, clock.now()))
-        return True
+        return complete
     R.refresh_after_close(refresh_fn, None, scheduled=scheduled, now_fn=clock.now,
                           sleep_fn=clock.sleep)
     return calls
@@ -264,3 +264,25 @@ def test_the_installed_job_starts_in_the_morning_with_the_served_data_folder(tmp
                                          "PYTHONDONTWRITEBYTECODE": "1"}
     assert "DATABASE_URL" not in p["EnvironmentVariables"]
     assert p["KeepAlive"] == {"SuccessfulExit": False} and p["ThrottleInterval"] == 1800
+
+
+def _at(d, hh, mm):
+    return datetime.combine(d, datetime.min.time(), ET).replace(hour=hh, minute=mm)
+
+
+def test_a_restart_during_the_entry_and_market_hours_does_no_work(monkeypatch):
+    # e.g. KeepAlive restarting a crash at 09:46: no app or Alpaca work until close + 75.
+    d = date(2026, 12, 9)
+    calls = _schedule(monkeypatch, _at(d, 9, 46))
+    assert len(calls) == 1 and calls[0][0] == d and calls[0][1] >= _at(d, 17, 15)
+    for hh, mm in ((9, 25), (11, 0), (14, 30)):
+        calls = _schedule(monkeypatch, _at(d, hh, mm))
+        assert all(c[1] >= _at(d, 17, 15) for c in calls) and len(calls) == 1
+    assert _schedule(monkeypatch, _at(d, 9, 46), scheduled=False) == []     # manual: refuses
+
+
+def test_an_incomplete_session_exits_cleanly_for_the_next_run_to_retry(monkeypatch, capsys):
+    d = date(2026, 12, 9)
+    calls = _schedule(monkeypatch, _at(d, 18, 0), complete=False)            # no exception
+    assert [c[0] for c in calls] == [d]
+    assert "not complete yet" in capsys.readouterr().out

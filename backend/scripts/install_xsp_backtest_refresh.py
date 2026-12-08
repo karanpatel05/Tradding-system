@@ -1,10 +1,12 @@
 """The launchd job that keeps the XSP full backtest current (scripts.refresh_xsp_backtest).
 
-It starts at 06:15 ET (catches up on any missed session well before the close), then waits
-and publishes the day's session at close + 75 min, after the XSP fly's settlement read.
-The refresh itself never works between 5 minutes before the close and close + 75 min, so
-a start at login or after sleep inside that window just waits. A non-zero exit (a day not
-complete yet) is retried every 30 minutes.
+It starts at 06:15 ET (catches up on any missed session before the open), then waits and
+publishes the day's session at close + 75 min, after the XSP fly's settlement read. On a
+session day the refresh does no work from 10 minutes before the open until close + 75 min
+(the entry, market hours, the settlement read), so a start or restart inside that window
+just waits. An incomplete day exits 0 with a warning (retried by the next 06:15 run);
+KeepAlive restarts only real crashes, every 30 minutes, and those land in the quiet window
+harmlessly.
 
     python -m scripts.install_xsp_backtest_refresh            # print the plist (default)
     python -m scripts.install_xsp_backtest_refresh --install  # write it and load it

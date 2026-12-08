@@ -504,9 +504,10 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   app's `GET /api/market/bars` (Tastytrade, about six trading days back); option bars from
   Alpaca. A day with missing or incomplete bars is skipped and logged, never filled in, and
   later days wait for it. `--dry-run` shows what would be added without writing. The spot
-  store (`spot_5m.csv`) is seeded once from the IBKR export via `XSP_5M_CSV=<file>`. No work
-  happens from 5 minutes before the close until close + 75 min (the fly's settlement read); a
-  failed rebuild is retried by the next run. The job (`com.tradingsystem.xsp-backtest-refresh`,
+  store (`spot_5m.csv`) is seeded once from the IBKR export via `XSP_5M_CSV=<file>`. On a
+  session day no work happens from 10 minutes before the open until close + 75 min (the entry,
+  market hours, the fly's settlement read); an incomplete day exits 0 with a warning and the
+  next 06:15 run retries; a failed rebuild is republished by the next run. The job (`com.tradingsystem.xsp-backtest-refresh`,
   06:15 start, `--scheduled`) is written by `python -m scripts.install_xsp_backtest_refresh`
   (prints the plist; `--install` writes and loads it).
 - From `backend/`, run
