@@ -75,6 +75,13 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
    - QQQ: subscribe a ±4-strike band at about 10:29, plus a bounded wait for the first
      10:30 candle that falls back to today's path.
    - The completed-bar rule stays.
+4b. **No ledger scan on opening combos.** Today `orders.submit_combo_order` pages the
+   whole order history (`app_net_positions()`) on every submit, to choose open or close
+   per leg. A caller that knows it is opening passes `position_intent="open"`; the XSP
+   entry always opens. Then the scan is skipped, while the gate, paper lock, observer
+   check and durable intent stay exactly as today. Callers that don't pass it
+   (unwinds, closes, the kill switch) keep the ledger check. It ships in BACKEND's own
+   PR, because it changes behaviour.
 5. **Persistent Alpaca HTTP client.** It saves the TLS handshake on every request, which
    matters against a 1 s budget.
 6. **Pricing, per the user's decisions below:** mid-price repricing for the XSP entry,
@@ -188,6 +195,11 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
   because of the 1 s confirmation guard. After a gap past the cap, its capped limit
   isn't sub-second either (decision X3). Both are deliberate safety costs.
 - More GET requests to Alpaca, bounded by condition 5.
+- **Explicit open intent (step 4b) moves a check to the caller.** A caller that wrongly
+  claims "open" on a leg the app holds the opposite way gets no ledger safety net.
+  Alpaca rejects an intent that doesn't match the position, so it fails closed. Only
+  callers that are always opening (the XSP entry) may pass it, and that contract is
+  pinned by tests.
 
 ## Where in the code (planned)
 
