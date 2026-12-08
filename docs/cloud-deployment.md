@@ -114,6 +114,8 @@ start with their full history.
 - **XSP needs it.** Its daily refresh can't start without its saved 5-minute XSP data:
   at least `xsp_full_bt/spot_5m.csv` and `xsp_full_bt/settle.json`. The app keeps only
   about six trading days of XSP bars, so a first run on the server can't rebuild it.
+  The alternative is a one-time seed from the original 5-minute XSP export
+  (`XSP_5M_CSV`), if you have that file.
 - **QQQ and SPY can rebuild** from Alpaca's historical data on their first run, but
   copying is faster.
 
