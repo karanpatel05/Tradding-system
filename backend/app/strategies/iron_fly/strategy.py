@@ -50,6 +50,16 @@ class IronFlyStrategy(BaseStrategy):
         from app.strategies.iron_fly import store
         return await store.recent_sessions(self.key, 5000)
 
+    async def entry_credit(self, today) -> dict | None:
+        """Today's filled entry: the combo's booked net credit per fly (from the leg fill
+        prices) x the flies filled. None before the fill or when there was no entry."""
+        from app.strategies.iron_fly import store
+        sess = await store.get_session(self.key, today)
+        if not sess or not sess.get("entry_time") or not sess.get("net_credit"):
+            return None
+        return {"per_unit": sess["net_credit"], "quantity": sess.get("contracts") or 0,
+                "multiplier": self.params.multiplier}
+
     async def session_pnl_today(self, today) -> float | None:
         """Today's session realized_pnl (exact: includes unwind P&L and fees that no
         TradeRecord carries). While the fly is still open it is not set yet, and the
