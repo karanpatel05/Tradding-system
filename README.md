@@ -19,12 +19,23 @@ LaunchAgent service, or a hosted Docker stack.
   Live state was not rechecked during this planning task.
 - Open PR #67 needs accounting corrections. PR #68 contains the previous handoff
   and full review findings. Preserve its work-log entries when combining these docs.
-- Faster execution has a proposed plan and ADR-0010. Claude Code will implement it
+- Draft PR #69 contains the faster-execution plan and proposed ADR-0010. Claude Code will implement it
   following user review. The independent planning review remains pending after a
   reviewer usage-limit interruption.
 - Pending decisions include plan acceptance, QQQ option B, and explicit approval
   of each merge, deployment, strategy-rule change and live repair.
 - ADR-0008 phase 2b and the concurrent Tastytrade-session rerun remain on hold.
+
+### 2026-12-07 20:48 ET — Planning draft PR opened
+
+- What: Opened draft PR #69 on `codex/order-execution-plan`, initial commit
+  `98c3f60`, with the proposed ADR, implementation plan and Claude Code checklist.
+- Why: Provide a versioned planning handoff for the user's designated builder.
+- Status: Draft, pending independent design review and user acceptance. CI status
+  is available on the PR. The reviewer encountered a usage limit.
+- Live impact: None. Documentation only, with no restart required.
+- Follow-ups: Claude Code implements after acceptance. VERSION CONTROL preserves
+  both this log and PR #68's history when integrating the documentation.
 
 ### 2026-12-07 20:43 ET — Faster execution planning for Claude Code
 
