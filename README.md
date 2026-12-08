@@ -9,6 +9,37 @@ The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron 
 fly, cash-settled); the SPY 0DTE iron fly is archived (history only). Runs as a local web app, a macOS
 LaunchAgent service, or a hosted Docker stack.
 
+## Team work log (Codex)
+
+### Current state
+
+- Main SHA `193402b1b3ec3929e4afb82531b1198cdbb51dc1`, fetched December 7.
+- Last verified live SHA `193402b`, supported by the December 4 checkout and launcher
+  evidence. December 4 at 22:48 ET health showed trader and settings_writable true.
+  Live state was not rechecked during this planning task.
+- Open PR #67 needs accounting corrections. PR #68 contains the previous handoff
+  and full review findings. Preserve its work-log entries when combining these docs.
+- Faster execution has a proposed plan and ADR-0010. Claude Code will implement it
+  following user review. The independent planning review remains pending after a
+  reviewer usage-limit interruption.
+- Pending decisions include plan acceptance, QQQ option B, and explicit approval
+  of each merge, deployment, strategy-rule change and live repair.
+- ADR-0008 phase 2b and the concurrent Tastytrade-session rerun remain on hold.
+
+### 2026-12-07 20:43 ET — Faster execution planning for Claude Code
+
+- What: Proposed ADR-0010, tasks/plan.md and tasks/todo.md on
+  `codex/order-execution-plan`, based on main `193402b`.
+- Why: The user requested faster execution planning and designated Claude Code
+  to build it. Code inspection found per-request HTTP clients, delayed QQQ order
+  observation, sequential quote waits and repeated ledger-history reads.
+- Status: Planning documents prepared. Independent review and user acceptance
+  are pending. Targets are provisional until baseline measurements exist.
+- Live impact: None. This change contains planning documentation only.
+- Follow-ups: Claude Code follows the ordered checklist, beginning with measurements
+  and connection reuse. ARCHITECT reviews the proposal. CODE REVIEWER reviews each
+  implementation at its exact head. PM coordinates user approvals and README edits.
+
 ## Architecture
 
 ```
