@@ -35,8 +35,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from scripts.xsp_full_bt_data import (ET, OLD_CACHE, OUT, day_file, leg_symbols, load_spot,
-                                      spot_945)
+from scripts.xsp_full_bt_data import (ET, OLD_CACHE, OUT, SETTLE_STORE, day_file, leg_symbols,
+                                      load_spot, spot_945)
 
 MULT = 100
 WING = 10
@@ -57,6 +57,7 @@ def _bars(contract: dict) -> list[dict]:
 
 def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
     """Width-independent per-day inputs (or a skip with its reason and kind)."""
+    settles = json.loads(SETTLE_STORE.read_text()) if SETTLE_STORE.exists() else {}
     days = []
     for d, sbars in sorted(spot_days.items()):
         row = {"date": d, "year": d[:4]}
@@ -82,6 +83,8 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
         old = OLD_CACHE / f"{d.replace('-', '')}.json"
         if old.exists():
             official = json.loads(old.read_text()).get("settle")
+        if not official:
+            official = settles.get(d)       # SPX close / 10 saved by the daily refresh
         row.update(body=k, settle=official if official else settle_bar["c"],
                    settle_src="official SPX/10" if official else "IBKR 15:55 close",
                    ibkr_close=settle_bar["c"])

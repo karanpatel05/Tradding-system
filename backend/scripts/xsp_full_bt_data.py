@@ -28,16 +28,27 @@ os.environ.setdefault("DATABASE_URL",
 ET, CT = ZoneInfo("America/New_York"), ZoneInfo("America/Chicago")
 DATA = "https://data.alpaca.markets"
 BACKEND = Path(__file__).resolve().parent.parent
-# Data root (git-ignored): XSP_BT_DATA overrides backend/data_cache, e.g. to use the main
-# checkout's cache from a worktree. XSP_5M_CSV points at the IBKR XSP 5-minute export.
-DATA_ROOT = Path(os.environ.get("XSP_BT_DATA") or BACKEND / "data_cache")
-CSV = Path(os.environ.get("XSP_5M_CSV") or DATA_ROOT / "xsp_5mins_3years.csv")
+# Data root (git-ignored): XSP_BT_DATA, else HISTORY_CACHE_DIR (what the live app and its
+# scheduled jobs use), else backend/data_cache.
+DATA_ROOT = Path(os.environ.get("XSP_BT_DATA") or os.environ.get("HISTORY_CACHE_DIR")
+                 or BACKEND / "data_cache")
 OLD_CACHE = DATA_ROOT / "xsp_bt_alpaca" / "days"
 OUT = DATA_ROOT / "xsp_full_bt"
+# The XSP 5-minute index bars, in the IBKR export's format (US/Central timestamps). The
+# daily refresh (scripts.refresh_xsp_backtest) keeps SPOT_STORE current, and once it exists
+# it is the source. Before that: XSP_5M_CSV (the original export), else
+# data_cache/xsp_5mins_3years.csv.
+SPOT_STORE = OUT / "spot_5m.csv"
+SETTLE_STORE = OUT / "settle.json"      # {date: official XSP settlement (SPX close / 10)}
+SEED_CSV = Path(os.environ.get("XSP_5M_CSV") or DATA_ROOT / "xsp_5mins_3years.csv")
+def spot_csv() -> Path:
+    """The spot source right now (checked at call time: the refresh creates the store)."""
+    return SPOT_STORE if SPOT_STORE.exists() else SEED_CSV
 
 
-def load_spot(path: Path = CSV) -> dict[str, list[dict]]:
+def load_spot(path: Path | None = None) -> dict[str, list[dict]]:
     """{YYYY-MM-DD (ET): [bar...]} with bar = {t (ET datetime of bar start), o, h, l, c}."""
+    path = path or spot_csv()
     days: dict[str, list[dict]] = {}
     with open(path) as f:
         rows = [ln for ln in f if ln.strip() and not ln.startswith("#")]
