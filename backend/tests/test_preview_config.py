@@ -117,10 +117,9 @@ def test_the_preview_is_never_the_live_service():
 
 def test_the_preview_loads_its_own_settings_file(monkeypatch, tmp_path):
     """ADR-0008: the preview's APP_ENV_FILE is backend/.env.preview, never the live
-    backend/.env, and nothing live-looking loads from its environment."""
+    backend/.env."""
     env = _preview_env()
-    if "APP_ENV_FILE" not in env:
-        pytest.xfail("waiting for SYSTEM MAINTAINENCE's launch.json change (ADR-0008 step 3)")
+    assert "APP_ENV_FILE" in env, "the backend preview must set APP_ENV_FILE (ADR-0008)"
     from app import settings_file
     monkeypatch.setenv("APP_ENV_FILE", env["APP_ENV_FILE"])
     path = settings_file.env_path()
