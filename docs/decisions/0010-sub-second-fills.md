@@ -150,9 +150,11 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
         (0.02).
       - Close limit = mid debit + c, rounded down to the cent, clamped to [0.01, 1.00].
       - Rounding only moves toward the mid, so the concession never exceeds 0.10.
-    - **Quick phase.** One 1.0 s try per step (0.00, 0.02, 0.05, 0.10;
-      `quick_tries = 4`), with reads at 0.15, 0.45, 0.75 and 1.0 s. A miss means cancel,
-      confirm, fresh quote, resend. QQQ LIVE's replay gives 0.9–2.8 s to fill.
+    - **Quick phase.** Three 1.0 s tries (0.00, 0.02, 0.05; `quick_tries = 3`), with
+      reads at 0.15, 0.45, 0.75 and 1.0 s. A miss means cancel, confirm, fresh quote,
+      resend. The 0.10 try goes out at about 3 s and rests in the 15 s windows of the
+      slow phase. QQQ LIVE's replay gives 0.9–2.8 s to fill. (The PM decided this on
+      2026-12-08.)
     - **Slow phase.** One try every 15 s at the current mid ∓ 0.10, read 0.15→0.3→1 s.
       The order is replaced only when its limit moves by at least 1¢. A missing quote
       means no reprice.
