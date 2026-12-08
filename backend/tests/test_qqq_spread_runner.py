@@ -964,7 +964,14 @@ async def test_partial_liquidation_books_its_part_and_closes_the_rest_at_1550():
     # 1 lot: (0.25 - 0.08) x 100 = 17; the other: (0.25 - its own close debit) x 100.
     own = sess["data"]["exit_debit"]
     assert sess["realized_pnl"] == pytest.approx(17.0 + (0.25 - own) * 100, abs=0.02)
-    assert [t.status for t in await trades()] == ["closed", "closed"]
+    rows = await trades()
+    assert [t.status for t in rows] == ["closed", "closed"]
+    # Both tranches on one row each: full 2 lots at the blended exit, P&L consistent.
+    assert [t.quantity for t in rows] == [2.0, 2.0]
+    assert sess["data"]["leg_quantity"] == {str(t.id): 2 for t in rows}
+    for t, sign in zip(rows, (1, -1)):
+        assert t.pnl == pytest.approx(sign * (t.entry_price - t.exit_price) * 200, abs=0.02)
+    assert sum(t.pnl for t in rows) == pytest.approx(sess["realized_pnl"], abs=0.01)
 
 
 
