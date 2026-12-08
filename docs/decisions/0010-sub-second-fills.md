@@ -204,9 +204,17 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
 - More GET requests to Alpaca, bounded by condition 5.
 - **Explicit open intent (step 4b) moves a check to the caller.** A caller that wrongly
   claims "open" on a leg the app holds the opposite way gets no ledger safety net.
-  Alpaca rejects an intent that doesn't match the position, so it fails closed. Only
-  callers that are always opening (the XSP entry) may pass it, and that contract is
-  pinned by tests.
+  **It is unverified that Alpaca rejects that.** What has been observed is a
+  `buy_to_close` refused while flat. If Alpaca accepted a wrong `*_to_open`, it would
+  add to the opposite position instead of closing it. So the 4b PR must do one of two
+  things:
+  - verify the rejection on paper and pin it;
+  - or keep a cheap guard instead of the full scan: one `GET /v2/positions` read for the
+    combo's symbols, falling back to the full ledger check if the account holds any of
+    them.
+
+  Only callers that are always opening (the XSP entry) may pass the intent, and that
+  contract is pinned by tests.
 
 ## Where in the code (planned)
 
