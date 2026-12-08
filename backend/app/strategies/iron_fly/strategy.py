@@ -281,7 +281,9 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "Once per trading day, select the PM-settled XSP options expiring that day "
         "(skip the day if none is listed).",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
+        "Enter all four legs as one net-credit limit order priced from the live mid: the mid, then "
+        "$0.05 and $0.10 below it, each try resting 1 second and re-priced from a fresh mid; never "
+        "more than $0.10 below the mid. Skip after 20 tries or when prices, spread or risk checks fail.",
         "Each short's stop is 1.5× its entry fill, on the ask. Right after entry, Alpaca holds "
         "a buy-to-close stop-limit for it on XSP's price step: trigger about $0.10 below the "
         "stop, limit at the stop plus max($0.30, 10%), never above that cap.",

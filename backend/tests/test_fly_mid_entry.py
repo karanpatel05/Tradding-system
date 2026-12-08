@@ -1,0 +1,249 @@
+"""ADR-0010 iron fly entry (user decision 2026-12-08): every try is priced from the CURRENT
+mid credit, conceding 0.05 per try up to 0.10 (0.00, 0.05, 0.10, 0.10, ...); each try
+rests 1 s at Alpaca, then is cancelled and confirmed terminal before the next (one
+combo at a time); give up after 20 tries, the entry grace window, or a 0.30 drift of
+the mid below the signal's. Plus 09:44 quote priming. Fake Alpaca, simulated clock.
+
+Run: DATABASE_URL=sqlite+aiosqlite:///./_t_mid.db ../.venv/bin/python -m pytest tests/test_fly_mid_entry.py
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+import pytest_asyncio
+
+from app.strategies.iron_fly import logic as L
+from app.strategies.iron_fly.params import IronFlyParams
+from tests import fly_fakes
+from tests.fly_fakes import stub_expiry
+from tests.test_iron_fly_alpaca import PA, _bound_fake, _clean, _runner
+from tests.test_iron_fly_sim import D, FakeFeed, SimClock, at, flat
+
+ROLES = ("short_call", "short_put", "long_call", "long_put")
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _db(monkeypatch):
+    from app.db.base import init_db
+    await init_db()
+    fly_fakes.reset()
+    stub_expiry(monkeypatch)
+    await _clean()
+    yield
+    await _clean()
+
+
+def _watch(alp, clock, feed):
+    """Record, for every combo sent: the sim time, its limit credit, the live mid credit
+    at that instant, and whether every earlier combo was already terminal."""
+    seen = []
+    real = alp.submit
+
+    async def submit(body, intent, qty):
+        if body.get("order_class") == "mleg":
+            quotes = {}
+            for leg in body["legs"]:
+                sym = next(s for s, (r, k, e) in feed.meta.items()
+                           if fly_fakes.ac.occ_unpadded(fly_fakes.occ_for(e, r, k)) == leg["symbol"])
+                q = feed.quote(sym)
+                quotes[leg["side"], sym] = (q.bid, q.ask)
+            sells = [v for (side, _), v in quotes.items() if side == "sell"]
+            buys = [v for (side, _), v in quotes.items() if side == "buy"]
+            mid = sum((b + a) / 2 for b, a in sells) - sum((b + a) / 2 for b, a in buys)
+            earlier_open = [o["id"] for o in alp.orders.values()
+                            if o["body"].get("order_class") == "mleg"
+                            and o["status"] in ("new", "partially_filled")]
+            seen.append({"t": clock.now(), "limit": -float(body["limit_price"]),
+                         "mid": mid, "earlier_open": earlier_open})
+        return await real(body, intent, qty)
+    alp.submit = submit
+    return seen
+
+
+async def _run(params=PA, *, half_spread=0.02, path=None, prep=None):
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, path or flat(600.2), half_spread=half_spread)
+    alp = await _bound_fake(clock, feed)
+    seen = _watch(alp, clock, feed)
+    if prep:
+        prep(clock, feed, alp)
+    s = await _runner(clock, feed, alp, params).run_session(D)
+    return s, seen, alp, feed
+
+
+def test_defaults_are_the_user_decision():
+    p = IronFlyParams()
+    assert (p.max_entry_concession, p.entry_reprice_step, p.entry_window_seconds,
+            p.entry_reprice_seconds, p.entry_max_tries) == (0.10, 0.05, 1.0, 0.0, 20)
+    assert not IronFlyParams(max_entry_concession=-0.1).validate() == []
+    assert not IronFlyParams(entry_window_seconds=0).validate() == []
+
+
+@pytest.mark.asyncio
+async def test_tries_step_from_the_live_mid_and_fill_inside_the_cap():
+    # Fake natural = mid - 0.08 (4 legs x 0.02 half-spread): mid and mid-0.05 rest
+    # unfilled, mid-0.10 crosses and fills on the third try.
+    s, seen, alp, _ = await _run()
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert len(seen) == 3
+    conc = [round(x["mid"] - x["limit"], 2) for x in seen]
+    assert all(c >= 0 for c in conc)
+    for x, want in zip(seen, (0.00, 0.05, 0.10)):
+        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "down"), abs=1e-9)
+    # One combo at a time: every earlier combo was terminal when the next went out.
+    assert all(not x["earlier_open"] for x in seen)
+    assert [o["status"] for o in alp.orders.values()
+            if o["body"].get("order_class") == "mleg"] == ["canceled", "canceled", "filled"]
+    # Each miss rests ~1 s (plus cancel-confirm), not 4 s + a 5 s sleep.
+    gaps = [(b["t"] - a["t"]).total_seconds() for a, b in zip(seen, seen[1:])]
+    assert all(1.0 <= g <= 2.5 for g in gaps), gaps
+    assert (s["entry_time"] - at(D, 9, 45)).total_seconds() <= 6.0
+
+
+@pytest.mark.asyncio
+async def test_never_concedes_more_than_0_10_and_gives_up_after_max_tries():
+    # Natural = mid - 0.20: nothing inside 0.10 of the mid ever fills.
+    s, seen, alp, _ = await _run(half_spread=0.05)
+    assert s["status"] == "skipped" and s["contracts"] == 0
+    assert "not filled within 0.10 of mid" in s["reason"] and "20 tries" in s["reason"], s["reason"]
+    assert len(seen) == 20
+    assert max(round(x["mid"] - x["limit"], 2) for x in seen) <= 0.10 + 1e-9
+    assert all(not x["earlier_open"] for x in seen)
+    assert all(o["status"] == "canceled" for o in alp.orders.values())
+    # 20 tries finish well inside the 120 s entry grace window.
+    assert (seen[-1]["t"] - seen[0]["t"]).total_seconds() < 60
+
+
+@pytest.mark.asyncio
+async def test_each_try_is_priced_from_the_mid_at_that_moment():
+    # Spot drifts 0.6 points over the first minute, so every try sees a new mid.
+    def path(t):
+        start = at(D, 9, 45)
+        return 600.2 + max(0.0, min((t - start).total_seconds(), 60.0)) * 0.01
+    s, seen, _, _ = await _run(half_spread=0.05, path=path,
+                               params=replace(PA, entry_max_tries=6))
+    assert len(seen) == 6
+    assert len({round(x["mid"], 4) for x in seen}) > 1               # the mid moved
+    for n, x in enumerate(seen):
+        want = min(n * 0.05, 0.10)
+        assert x["limit"] == pytest.approx(L.round_to_tick(x["mid"] - want, 0.01, "down"), abs=1e-9)
+
+
+@pytest.mark.asyncio
+async def test_stops_chasing_when_the_mid_drifts_0_30_below_the_signal():
+    def prep(clock, feed, alp):
+        sym = feed.sym(D, "C", 600)
+
+        def short_call(t):
+            if t < at(D, 9, 45, 3):
+                return None
+            # Short call quotes drop by 0.50 from 09:45:03 (the fly's credit falls 0.50).
+            feed.overrides.pop(sym)
+            q = feed.quote(sym)
+            feed.overrides[sym] = short_call
+            return (round(q.bid - 0.50, 2), round(q.ask - 0.50, 2))
+        feed.overrides[sym] = short_call
+    s, seen, _, _ = await _run(half_spread=0.05, prep=prep)
+    assert s["status"] == "skipped", s["reason"]
+    assert "credit moved away" in s["reason"], s["reason"]
+    assert len(seen) < 20
+
+
+@pytest.mark.asyncio
+async def test_a_stale_leg_quote_waits_and_is_not_a_try():
+    def prep(clock, feed, alp):
+        sym = feed.sym(D, "P", 590)
+        feed.overrides[sym] = (lambda t: (0.10, 0.12, t - timedelta(seconds=20))
+                               if t < at(D, 9, 45, 3) else None)
+    s, seen, _, _ = await _run(prep=prep)
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert len(seen) == 3                                   # the wait wasn't counted
+    assert seen[0]["t"] >= at(D, 9, 45, 3)
+
+
+@pytest.mark.asyncio
+async def test_quotes_are_primed_at_0944_around_the_body():
+    calls = []
+
+    def prep(clock, feed, alp):
+        real = feed.subscribe
+
+        async def subscribe(symbols):
+            calls.append((clock.now(), list(symbols)))
+            await real(symbols)
+        feed.subscribe = subscribe
+    s, seen, _, feed = await _run(prep=prep)
+    primed = [(t, syms) for t, syms in calls if at(D, 9, 44) <= t < at(D, 9, 45)
+              and any(x.startswith(".") for x in syms)]
+    assert primed, calls[:5]
+    t, syms = primed[0]
+    body = 600
+    want = ({feed.sym(D, r, k) for r in "CP" for k in range(body - 2, body + 3)}
+            | {feed.sym(D, "C", k) for k in range(body + 8, body + 13)}
+            | {feed.sym(D, "P", k) for k in range(body - 12, body - 7)})
+    assert set(syms) == want                                  # 20 symbols
+    legs = {l["symbol"] for l in s["legs"]}
+    assert legs <= set(syms)                                   # the rule legs were primed
+    assert seen[0]["t"] == at(D, 9, 45)                         # no warm-up at 09:45
+
+
+@pytest.mark.asyncio
+async def test_priming_failure_never_blocks_entry():
+    def prep(clock, feed, alp):
+        real = feed.contracts
+        state = {"n": 0}
+
+        async def contracts(ticker, expiry):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise RuntimeError("chain lookup down at 09:44")
+            return await real(ticker, expiry)
+        feed.contracts = contracts
+    s, seen, _, _ = await _run(prep=prep)
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert seen and seen[0]["t"] >= at(D, 9, 45)
+
+
+@pytest.mark.asyncio
+async def test_priming_off_keeps_the_old_path():
+    s, seen, _, _ = await _run(params=replace(PA, prime_seconds_before=0))
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert len(seen) == 3
+
+
+# --- replay of the real Alpaca entries -----------------------------------------------
+# From Alpaca's own records of every XSP combo since 11-24 (GET /v2/orders): the
+# concession from the live mid at which each day's entry filled quickly (<= 1 s after
+# submit), what the old ladder actually took, and its booked credit vs the signal mid.
+#   11-25: misses at 0.00..0.20, filled at 0.25 (0.19 s)       -> beyond the 0.10 cap
+#   12-03: miss at 0.00; filled at 0.05 only after 2.93 s     -> assume 0.10 is instant
+#          (natural was 0.08 below mid at the signal)
+#   12-04: misses at 0.00 and 0.05; filled at 0.10 in 0.06 s
+#   12-07: miss at 0.00; filled at 0.05 in 0.09 s
+#   12-08: miss at 0.00; filled at 0.05 in 0.15 s
+# Old ladder: seconds from the first combo to the fill / booked credit minus signal mid.
+REPLAY = [  # day, concession that fills fast, old seconds, old credit-mid, new tries
+    ("2026-11-25", 0.25, 60.1, -0.23, None),
+    ("2026-12-03", 0.10, 13.3, +0.01, 3),
+    ("2026-12-04", 0.10, 20.8, -0.01, 3),
+    ("2026-12-07", 0.05, 10.8, -0.07, 2),
+    ("2026-12-08", 0.05, 10.3, -0.09, 2),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("day,fill_at,old_s,old_vs_mid,want_tries", REPLAY)
+async def test_replay_of_past_alpaca_entries(day, fill_at, old_s, old_vs_mid, want_tries):
+    # The fake fills a combo once its credit limit reaches the natural; a half-spread of
+    # fill_at/4 per leg puts the natural exactly fill_at below the mid.
+    s, seen, _, _ = await _run(half_spread=round(fill_at / 4, 4))
+    if want_tries is None:
+        assert s["status"] == "skipped" and len(seen) == 20     # 11-25 would be skipped
+        return
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert len(seen) == want_tries
+    secs = (s["entry_time"] - at(D, 9, 45)).total_seconds()
+    assert secs < old_s                                           # always faster than before
+    assert secs <= 4.0

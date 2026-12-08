@@ -32,7 +32,8 @@ class Executor(Protocol):
     supports_combo: bool
 
     async def combo(self, legs: list[dict], qty: int, limit_credit: float, *,
-                    max_age: float | None = None) -> OrderResult: ...
+                    max_age: float | None = None,
+                    window: float | None = None) -> OrderResult: ...
 
     async def single(self, leg: dict, side: str, qty: int, limit: float, *,
                      max_age: float | None = None) -> OrderResult: ...
@@ -47,7 +48,7 @@ class LiveExecutorUnavailable:
               "Alpaca paper (XSP_FLY_MODE=alpaca_paper) and never sends orders to "
               "Tastytrade")
 
-    async def combo(self, legs, qty, limit_credit, *, max_age=None) -> OrderResult:
+    async def combo(self, legs, qty, limit_credit, *, max_age=None, window=None) -> OrderResult:
         return OrderResult("rejected", detail=self.REASON)
 
     async def single(self, leg, side, qty, limit, *, max_age=None) -> OrderResult:

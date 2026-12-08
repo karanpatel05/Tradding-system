@@ -242,11 +242,11 @@ class AlpacaFlyExecutor:
             return None, f"{why} ({last}; ref {ref})", True, ref
         return None, str(out.get("detail") or "not transmitted"), False, ref
 
-    async def _settle_order(self, order_id: str) -> dict | None:
-        """Poll until terminal or the window ends, then cancel and re-read the final
-        state (a fill can land during the cancel)."""
+    async def _settle_order(self, order_id: str, window: float | None = None) -> dict | None:
+        """Poll until terminal or the window ends (``window`` overrides the default),
+        then cancel and re-read the final state (a fill can land during the cancel)."""
         self._working.add(order_id)
-        deadline = self.clock.now().timestamp() + self.window
+        deadline = self.clock.now().timestamp() + (self.window if window is None else window)
         o = None
         while True:
             o = await self.port.get_order(order_id) or o
@@ -273,7 +273,11 @@ class AlpacaFlyExecutor:
 
     # --- executor protocol -----------------------------------------------------
     async def combo(self, legs: list[dict], qty: int, limit_credit: float, *,
-                    max_age: float | None = None) -> OrderResult:
+                    max_age: float | None = None,
+                    window: float | None = None) -> OrderResult:
+        """One 4-leg net-credit mleg DAY limit. It rests ``window`` seconds (default: the
+        executor's), then is cancelled and re-read until terminal, so the caller never
+        has two combos working."""
         mids = self._mids(legs, max_age)
         if isinstance(mids, str):
             return OrderResult("unfilled", detail=mids)
@@ -294,7 +298,7 @@ class AlpacaFlyExecutor:
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
                                detail=f"combo not placed: {why}")
-        o = await self._settle_order(oid)
+        o = await self._settle_order(oid, window)
         if o is None:
             return OrderResult("unknown", detail=f"combo {oid}: order unreadable; state "
                                                  f"unknown (reconcile before trading)")
