@@ -22,6 +22,25 @@ FEES_NOTE = ("Alpaca Brokerage Fee Schedule (revised 2026-11-17): $0 commission,
              "($0.07 from 10), CAT and SEC fees under a cent: about $0.55 per contract per fill.")
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    """Write next to the target, fsync, then rename over it: the served files are never
+    seen half-written (the app re-reads them when their mtime/size changes)."""
+    import os
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, suffix=".tmp",
+                                     encoding="utf-8") as f:
+        tmp = Path(f.name)
+        try:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    os.replace(tmp, path)
+
+
 def _money(x) -> str:
     return "—" if x is None else (f"+${x:,.0f}" if x >= 0 else f"−${-x:,.0f}")
 
@@ -76,6 +95,9 @@ def trades_by_day(traded: list[dict]) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--md", type=Path, default=REPORT,
+                    help="where the readable report is written (the daily refresh writes it "
+                         "next to summary.json, never into a code checkout)")
     ap.add_argument("--dest", type=Path, default=OUT,
                     help="where summary.json and the per-day CSV are published")
     a = ap.parse_args()
@@ -117,9 +139,9 @@ def main() -> None:
     a.dest.mkdir(parents=True, exist_ok=True)
     pub_csv = a.dest / "xsp_full_backtest_days.csv"
     if pub_csv.resolve() != src_csv.resolve():
-        pub_csv.write_text(src_csv.read_text())
+        _atomic_write(pub_csv, src_csv.read_text())
     pub_trades = a.dest / "xsp_full_backtest_trades.json"
-    pub_trades.write_text(json.dumps(trades_by_day(traded)))
+    _atomic_write(pub_trades, json.dumps(trades_by_day(traded)))
     first_traded = traded[0]["date"] if traded else None
     summary = {
         "strategy": "xsp_iron_fly", "kind": "full_backtest", "schema": 1,
@@ -166,7 +188,7 @@ def main() -> None:
         "files": {"days_csv": pub_csv.name, "trades_json": pub_trades.name,
                   "report": "report.md"},
     }
-    (a.dest / "summary.json").write_text(json.dumps(summary, indent=1))
+    _atomic_write(a.dest / "summary.json", json.dumps(summary, indent=1))
 
     m = {(r["run"], r["width"], r["fee_per_contract"]): r for r in matrix}
     py = agg["per_year"]
@@ -351,9 +373,9 @@ def main() -> None:
       "`backend/data_cache/xsp_full_bt/<run>/`")
     w("- Code: `backend/scripts/xsp_full_bt_data.py` (data), `xsp_full_bt.py` (backtest), "
       "`xsp_full_bt_reconcile.py`, `xsp_full_bt_report.py`.")
-    REPORT.parent.mkdir(parents=True, exist_ok=True)
-    REPORT.write_text("\n".join(L) + "\n")
-    print("wrote", a.dest / "summary.json", pub_csv, "and", REPORT)
+    a.md.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(a.md, "\n".join(L) + "\n")
+    print("wrote", a.dest / "summary.json", pub_csv, "and", a.md)
 
 
 if __name__ == "__main__":
