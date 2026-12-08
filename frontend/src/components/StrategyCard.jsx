@@ -1,6 +1,6 @@
 // One strategy as a card: status, today/month/year P&L, fund and position. Shared by
 // the Strategies list (with Start/Pause) and the Overview (read-only, with a link).
-import { allocationBudget, fundSizing, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { allocationBudget, fundSizing, netCreditText, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -29,6 +29,7 @@ export const todayOf = (s, liveRow, liveFailed = false) => ({
 export default function StrategyCard({ s, today, selected = false, onSelect, children }) {
   today = today || todayOf(s);
   const size = cardSizing(s);
+  const credit = netCreditText(s.session?.entry_credit);
   const select = onSelect ? () => onSelect(s.key) : undefined;
   return (
     <article
@@ -67,6 +68,11 @@ export default function StrategyCard({ s, today, selected = false, onSelect, chi
             <p className="strat-card-breakdown">
               Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>
               {" · "}Open <span className={tone(today.open)}>{signedUsd(today.open)}</span>
+            </p>
+          )}
+          {credit && (
+            <p className="strat-card-credit" title="Booked entry credit: fill price per unit × quantity × 100">
+              {credit}
             </p>
           )}
         </div>
