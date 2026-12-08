@@ -147,20 +147,6 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.strategies.qqq_credit_spread import store
         return await store.recent_sessions(self.key, 5000)
 
-    async def entry_credit(self, today) -> dict | None:
-        """Today's filled entry: the net credit per spread as filled x the spreads
-        entered (entry_quantity, not open_qty, so it stays after the close). None when
-        the entry recorded no fill price (never the limit) or there was no entry."""
-        from app.strategies.qqq_credit_spread import store
-        sess = await store.get_session(self.key, today)
-        data = (sess or {}).get("data") or {}
-        if (data.get("entry_order") or {}).get("fill_price") is None:
-            return None
-        if data.get("filled_credit") is None or not data.get("entry_quantity"):
-            return None
-        return {"per_unit": data["filled_credit"], "quantity": data["entry_quantity"],
-                "multiplier": 100}
-
     async def session_pnl_today(self, today) -> float | None:
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, today)
