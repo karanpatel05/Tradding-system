@@ -442,14 +442,19 @@ async def _no_account_position(occs: list[str]) -> bool:
     /v2/positions read, not the paged order history). Any position in a leg, or a
     failed read, sends the caller back to the full ledger check, so an "open" claim can
     never add to or reverse an existing position."""
-    from app.broker.ledger import account_positions
     try:
-        held = await account_positions()
+        # Strict read: only a JSON list proves the account's positions (an empty or
+        # malformed reply must not read as "flat").
+        rows = await ac.request("GET", "/v2/positions")
+        if not isinstance(rows, list):
+            raise ValueError(f"unexpected /v2/positions reply: {type(rows).__name__}")
+        held = {ac.occ_unpadded(str(r.get("symbol") or "")) for r in rows
+                if isinstance(r, dict) and float(r.get("qty") or 0) != 0}
     except Exception as exc:  # noqa: BLE001 - unreadable: use the ledger, never assume flat
         logger.warning("Combo explicit open: account positions unreadable (%r); "
                        "using the ledger check", exc)
         return False
-    busy = [o for o in occs if (held.get(ac.occ_unpadded(o)) or {}).get("qty")]
+    busy = [o for o in occs if ac.occ_unpadded(o) in held]
     if busy:
         logger.warning("Combo explicit open: the account already holds %s; using the "
                        "ledger check", busy)

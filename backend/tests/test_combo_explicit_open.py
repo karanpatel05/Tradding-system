@@ -53,7 +53,7 @@ class PosBroker(Broker):
 
     def __init__(self, positions=None, positions_status=200, **kw):
         super().__init__(**kw)
-        self.positions = positions or []
+        self.positions = [] if positions is None else positions
         self.positions_status = positions_status
 
     def __call__(self, req):
@@ -61,12 +61,15 @@ class PosBroker(Broker):
             self.requests.append(req)
             if self.positions_status != 200:
                 return httpx.Response(self.positions_status, json={"message": "down"})
+            if self.positions is None:
+                return httpx.Response(200, content=b"")           # empty 200
             return httpx.Response(200, json=self.positions)
         return super().__call__(req)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["held_opposite", "held_same_side", "unreadable"])
+@pytest.mark.parametrize("how", ["held_opposite", "held_same_side", "unreadable",
+                                 "empty_body", "not_a_list"])
 async def test_explicit_open_falls_back_to_the_ledger_when_a_leg_is_not_flat(monkeypatch, how):
     """A wrong "open" claim can never add to an existing position: if the account holds
     a leg (or positions can't be read), the full ledger check decides, as before."""
@@ -76,6 +79,9 @@ async def test_explicit_open_falls_back_to_the_ledger_when_a_leg_is_not_flat(mon
             "legs": [{"symbol": OCC_A, "side": "buy", "filled_qty": "1"}]}
     if how == "unreadable":
         broker = PosBroker(positions_status=500, orders=[held])
+    elif how in ("empty_body", "not_a_list"):
+        broker = PosBroker(orders=[held])
+        broker.positions = None if how == "empty_body" else {"positions": []}
     else:
         qty, side = ("1", "long") if how == "held_opposite" else ("-1", "short")
         broker = PosBroker(positions=[{"symbol": OCC_A, "qty": qty, "side": side,
