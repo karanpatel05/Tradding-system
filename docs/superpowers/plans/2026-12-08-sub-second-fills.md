@@ -61,6 +61,18 @@ the spread before 15:50 (ADR overview §5.1). The pending "option B" (staged clo
 
 ## 2. Pricing decision sheet (for the user; the ARCHITECT does not decide these)
 
+**The user decided on 2026-12-08:**
+- **XSP entry:** every attempt at the current mid, quick cancel-confirm and resend at the
+  recomputed mid, maximum concession **$0.10** (was $0.30).
+- **QQQ entry and close:** the same mid rule, with the close's **$1.00 cap kept**.
+- **Not chosen:** X1a (marketable) and Q1a (natural).
+- **Accepted:** under 1 s isn't guaranteed at the mid and will be measured, and a
+  mid-priced QQQ close may not fill before Alpaca's 15:45 liquidation.
+
+ADR-0010's "User pricing decisions" section has the details. The exact rules come from
+the XSP and QQQ LIVE sessions. The options below are kept as the record of what was
+offered, and for a later revisit if the measurements fall short.
+
 The figures come from the strategy sessions' measurements above. Small samples: 10 QQQ
 sessions and 5 XSP entries.
 
@@ -124,7 +136,7 @@ rule).
 | 3 | XSP faster executor polling (no faster than about 0.25 s, within the request budget) and broker-stop readback every 1–2 s, or near the trigger | **XSP session** | 1 | Keeps the window and pause lengths (those are X2). |
 | 4 | Quote priming: at 09:44, XSP spot (a fresh tick required: on 12-08 the spot carried the previous day's value) plus 0DTE strikes K±2 and the wings, about 20 symbols. QQQ band at 10:29, with a bounded candle wait. | **XSP session** and **QQQ LIVE** | 1 | A priming failure falls back to today's path and never delays an action. Priming never makes a stale quote count as fresh. |
 | 5 | Persistent Alpaca client | **BACKEND** | 1 | ADR-0010 condition 3, including the test hook. |
-| 6 | Pricing per the user's decisions (Q1, Q2, X1, X2, X3) | **QQQ LIVE** (Q1, Q2) and **XSP session** (X1, X2, X3) | 1, the user's decision, and a replay or backtest rerun | One PR per decision. |
+| 6 | Mid-price repricing per the user's 2026-12-08 decision: the XSP entry with a $0.10 maximum concession; the QQQ entry and close, with the close capped at $1.00 | **XSP session** (iron_fly) and **QQQ LIVE** (qqq_credit_spread) | 1, plus a replay against stored quotes | One PR per strategy. Each states its exact rule (the quick-miss cadence, and what the $0.10 is measured against) and its replay results. Keep the X3 capped backstop. |
 | 7 | `trade_updates` listener | BACKEND, with XSP consuming it | 1–6 and a measured gap | Only if needed. **Its first use case is booking XSP broker-stop fills in about 0.1 s** (detection only; the fill is already fast). Also confirming XSP cancels (X2). It's a wakeup only, per ADR-0010 condition 2. |
 | 8 | Ledger read reuse | BACKEND | 1 and a measured cost | Only if needed. |
 | – | Tests | **QA** | each task | Covers the observer, the paper lock, cancel/fill races, partial fills, 429s and uncertain writes. Mutation-checks each guard. Adds latency metrics to the catalog. |

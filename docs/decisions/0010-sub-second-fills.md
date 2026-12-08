@@ -2,8 +2,9 @@
 
 Status: **Approved, not built.** The user set the goal on 2026-12-08 ("i want both
 startegy to fill orders under 1 sec"), relayed by the PM. That accepts the revised order
-and the conditions below. Pricing changes are **not** decided: they are listed as user
-decisions in the plan.
+and the conditions below. On 2026-12-08 the user also chose the pricing: **mid-price
+repricing for both strategies** (see "User pricing decisions"). The exact per-strategy
+rules come from the XSP and QQQ LIVE sessions.
 Date: 2026-12-08 · Supersedes: Codex's draft "Reduce avoidable order-execution latency"
 (PR #69) · Plan: [`docs/superpowers/plans/2026-12-08-sub-second-fills.md`](../superpowers/plans/2026-12-08-sub-second-fills.md)
 
@@ -76,11 +77,37 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
    - The completed-bar rule stays.
 5. **Persistent Alpaca HTTP client.** It saves the TLS handshake on every request, which
    matters against a 1 s budget.
-6. **Pricing, per the user's decisions** in the plan's decision sheet: QQQ entry, QQQ
-   close, XSP entry pricing and step cadence.
+6. **Pricing, per the user's decisions below:** mid-price repricing for the XSP entry,
+   the QQQ entry and the QQQ close.
 7. **`trade_updates` listener.** Only if steps 1–6 leave a measured detection gap.
 8. **Ledger read reuse.** Only if measured. It must hold one complete paging pass and
    keep #52's time-ordered replay of broker closes.
+
+### User pricing decisions (2026-12-08, relayed by the PM)
+
+- **XSP entry.** In the user's words: "change limit from o.30 to 0.10 and to fill quickly
+  always use mid price and chnage mid price if not filled quickly".
+  - The maximum concession from the mid drops from $0.30 to **$0.10**.
+  - Every attempt is priced at the **current mid**.
+  - If an attempt doesn't fill quickly, it is cancelled (cancel confirmed, any racing
+    fill booked) and resent at the **recomputed mid**, within the $0.10 bound.
+  - The marketable-limit option (natural − $0.05) was **not** chosen.
+- **QQQ entry (10:30) and close (15:50).** The user chose "QQQ entry and close": the
+  same rule (current mid, quick reprice, at most $0.10 concession).
+  - The close **keeps the $1.00 width cap**.
+  - The close no longer walks from the mid toward the marketable price over 10 minutes.
+- **Exact rules.** The cadence of a "quick" miss, and what the $0.10 is measured
+  against, come from each strategy session (XSP for `iron_fly`, QQQ LIVE for
+  `qqq_credit_spread`) and are pinned in their PRs. Each PR states the rule and its
+  replay results.
+- **Accepted trade-off: speed for price.** A limit at the mid fills only when someone
+  takes it, so **under 1 s is not guaranteed**. It will be measured against the goal
+  (task 1, TRADING MONITOR). The $0.10 bound can leave an order unfilled when the mid
+  moves away, or on a wide book.
+- **Accepted risk (QQQ close).** A mid-priced close may not fill before Alpaca's own
+  expiration liquidation at 15:45 ET. Overview §5.1 covers how the app books that
+  liquidation. It also may not fill at all when the takeable debit stays above the
+  $1.00 cap, or when the long leg has no bid. Expiring is then the outcome, as today.
 
 ### Invariants (conditions of acceptance)
 
@@ -122,9 +149,12 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
   0.5 s, and XSP's attempt overhead from about 10 s down toward 1–2 s. **It does not by
   itself make fills happen in under 1 s.** A limit at the mid can rest for many seconds
   whatever the app does.
-- Reaching the goal for entries needs prices that can be filled immediately (step 6).
-  The measured cost is about $0 per QQQ spread compared with today's realized fills,
-  and about $5 per XSP fly per day. The decision sheet covers this.
+- The user chose mid-price repricing over immediately fillable prices. Entries and
+  closes therefore reach under 1 s only when the mid is taken quickly. The measured
+  history: first QQQ mid limits filled in 1.0–7.3 s on half the days, and most XSP
+  entries missed at the mid. The faster reprice cadence and detection shorten each miss,
+  and task 1 measures how close this gets to the goal. If it falls short, the
+  immediately fillable options stay on the decision sheet for the user to revisit.
 - **QQQ closes can't all be fast under the $1.00 cap.** 0 of 8 worked closes filled in
   under 1 s. About half are bound by the cap, or by a long leg with no bid, by
   construction. Keeping the cap means those closes keep resting or expire.
