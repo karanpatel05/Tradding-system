@@ -289,7 +289,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
               <StrategyCard
                 key={s.key}
                 s={s}
-                today={todayOf(s, live.error ? undefined : live.snapshot?.strategies?.[s.key])}
+                today={todayOf(s, live.error ? undefined : live.snapshot?.strategies?.[s.key], Boolean(live.error))}
                 selected={s.key === selectedKey}
                 onSelect={setSelectedKey}
               >

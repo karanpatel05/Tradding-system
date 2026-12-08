@@ -13,6 +13,7 @@ import {
   settlementPending,
   strategyStatus,
   todayPnl,
+  todayTitle,
   unitsText,
   withReplacements,
 } from "./strategyData.js";
@@ -143,4 +144,15 @@ test("today is realized plus open P&L from the live row", () => {
   assert.equal(todayPnl({ realized_pnl: -59, unrealized_pnl: 0, expiry_unconfirmed: true }).pending, true);
   // No live row: realized only, marked as not live.
   assert.deepEqual(todayPnl(undefined, 75), { value: 75, realized: 75, open: null, live: false, approximate: false, reason: null, pending: false });
+});
+
+test("today tooltip separates a failing live poll from one not answered yet", () => {
+  const fallback = todayPnl(undefined, 75);
+  assert.equal(todayTitle(fallback), "Realized P&L today; live open P&L not loaded yet");
+  assert.equal(todayTitle(fallback, { liveFailed: true }), "Realized P&L today. Live P&L unavailable");
+  assert.equal(todayTitle(fallback, { externalRunner: true, liveFailed: true }), "Tracked by the external runner, not this app");
+  const live = todayPnl({ realized_pnl: 10, unrealized_pnl: 5 });
+  assert.equal(todayTitle(live, { liveFailed: true }), "Realized today plus open P&L marked to the current mid");
+  const pending = todayPnl({ realized_pnl: -59, unrealized_pnl: 0, expiry_unconfirmed: true });
+  assert.match(todayTitle(pending), /Excludes contracts awaiting their expiration outcome$/);
 });
