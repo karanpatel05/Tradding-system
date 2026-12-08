@@ -140,15 +140,22 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
       means no reprice.
     - **Deadlines.**
       - Entry: cancel at 10:40, as today; a partial fill is kept.
-      - Close: from 15:50. At 15:55 the last limit (mid + 0.10, capped at 1.00) is left
-        working and watched to the bell. The pin-risk alerts at 15:55 and 15:59 stay.
+      - Close: from 15:50 on the mid rule. At 15:55 the close switches to the last
+        resort below and is watched to the bell. The pin-risk alerts at 15:55 and 15:59
+        stay.
     - **Close walk dropped.** The 10-minute walk toward the takeable debit is no
-      longer used. A near-the-money spread whose half-spread is above 0.10 may then
-      still be open at the bell (pin risk; the alerts fire). The user accepted this
-      with "always use mid".
-    - **Not built: a 15:55 last resort,** taking the immediate price capped at $1.00.
-      Expiring with both legs in the money costs exactly $1.00 anyway, so it would cap
-      the loss and remove pin risk. **It is the user's decision.**
+      longer used. Between 15:50 and 15:55 the close stays on the mid rule ("always use
+      mid"). The 15:55 last resort handles a near-the-money spread that is still open
+      at that point.
+    - **15:55 last resort: decided by the user on 2026-12-08 ("Yes, build it").** From
+      the 15:55 close deadline, a spread still open is closed at the takeable debit
+      (short ask − long bid), capped at $1.00. Expiring with both legs in the money
+      costs exactly $1.00 anyway, so this caps the loss and removes pin risk.
+      - It still follows the one-order-at-a-time, cancel-confirm-resend and no-PATCH
+        rules.
+      - It can still not fill when the takeable debit is above $1.00 (deep in the
+        money; it expires at the same cost) or when the long leg has no bid (it
+        expires worthless).
     - **Budget.** About 25 requests in about 5 s once per action, then about 75 a minute
       or fewer, within the shared 200 a minute.
 - **Accepted trade-off: speed for price.** A limit at the mid fills only when someone

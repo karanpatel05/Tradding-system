@@ -71,6 +71,8 @@ The baseline's "iron fly entry" rows include three archived SPY x1 sessions (11-
   stays on the mid even at Q1a's measured cost of about $0.
 - **Declined:** XSP's drift guard ("No guard"). If the parameter is kept, it is off by
   default.
+- **QQQ 15:55 last resort: yes** ("Yes, build it"). From 15:55, a spread still open is
+  closed at the takeable debit, capped at $1.00, to remove pin risk.
 - **Approved as infrastructure:** task 4b (explicit open intent skips the per-submit
   ledger scan).
 - **Accepted:** under 1 s isn't guaranteed at the mid and will be measured, and a
