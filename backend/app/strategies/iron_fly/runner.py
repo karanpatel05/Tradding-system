@@ -646,6 +646,7 @@ class IronFlyRunner:
             await self.clock.sleep(1.0)
 
         self._last_miss = ""
+        self._entry_stats = None
         plan["deadline"] = deadline
         legs = [dict(l, qty=0, exit_qty=0, status="pending") for l in plan["legs"]]
         s = await store.create_session(
@@ -1280,10 +1281,10 @@ class IronFlyRunner:
     def _quotes_for(self, legs: list[dict], max_age: float | None = None) -> dict | None:
         return self._fresh_quotes(legs, max_age)[0]
 
-    def _fresh_quotes(self, legs: list[dict],
-                      max_age: float | None = None) -> tuple[dict | None, str]:
-        """((bid, ask) per role, "") or (None, why): a leg with no valid quote or (with
-        ``max_age``) a quote older than that."""
+    def _fresh_quotes(self, legs: list[dict], max_age: float | None = None,
+                      max_spread: float | None = None) -> tuple[dict | None, str]:
+        """((bid, ask) per role, "") or (None, why): a leg with no valid quote, or (with
+        ``max_age``) a quote older than that, or (with ``max_spread``) wider than that."""
         out = {}
         now = self.clock.now()
         for l in legs:
@@ -1294,6 +1295,9 @@ class IronFlyRunner:
                 age = q.age(now)
                 if age is None or age > max_age:
                     return None, f"stale quote for {l['symbol']} (age {age}s > {max_age:g}s)"
+            if max_spread is not None and q.ask - q.bid > max_spread + L.EPS:
+                return None, (f"{l['role']} spread {q.ask - q.bid:.2f} > max_leg_spread "
+                              f"{max_spread:.2f}")
             out[l["role"]] = (q.bid, q.ask)
         return out, ""
 
@@ -1318,7 +1322,10 @@ class IronFlyRunner:
             if deadline is not None and now >= deadline:
                 self._last_miss = self._last_miss or "entry window closed"
                 break
-            quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age)
+            # Same per-leg guards as the signal, on every try: a widened leg would drag
+            # the mid down and the 0.10 cap with it.
+            quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age,
+                                             max_spread=p.max_leg_spread)
             if quotes is None:
                 self._last_miss = why
                 await self.clock.sleep(p.entry_quote_wait_seconds)

@@ -247,3 +247,24 @@ async def test_replay_of_past_alpaca_entries(day, fill_at, old_s, old_vs_mid, wa
     secs = (s["entry_time"] - at(D, 9, 45)).total_seconds()
     assert secs < old_s                                           # always faster than before
     assert secs <= 4.0
+
+
+@pytest.mark.asyncio
+async def test_a_leg_that_widens_mid_entry_pauses_the_tries():
+    # 09:45:01-09:45:06 the short put's spread widens to 0.30 (> max_leg_spread 0.15):
+    # no combo goes out while it is wide, and the waits don't count as tries.
+    def prep(clock, feed, alp):
+        sym = feed.sym(D, "P", 600)
+
+        def wide(t):
+            if not at(D, 9, 45, 1) <= t < at(D, 9, 45, 6):
+                return None
+            feed.overrides.pop(sym)
+            q = feed.quote(sym)
+            feed.overrides[sym] = wide
+            return (round(q.bid - 0.26, 2), q.ask)
+        feed.overrides[sym] = wide
+    s, seen, _, _ = await _run(prep=prep)
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert not any(at(D, 9, 45, 1) <= x["t"] < at(D, 9, 45, 6) for x in seen)
+    assert len(seen) == 3
