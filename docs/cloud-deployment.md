@@ -1,6 +1,6 @@
 # Deploy the trading system to DigitalOcean
 
-This guide brings up a fresh, single-operator installation at a hostname you own. One always-on Ubuntu server runs the repository’s three Docker Compose services. Caddy handles HTTPS and the operator password, FastAPI serves the React dashboard and runs the strategy workers, and PostgreSQL stores strategy state, journals, and archived minutes. You can verify the deployment before supplying any broker credentials.
+This guide brings up a fresh, single-operator installation at a hostname you own. One always-on Ubuntu server runs the repository’s four Docker Compose services. Caddy handles HTTPS and the operator password, FastAPI serves the React dashboard and runs the strategy workers, and PostgreSQL stores strategy state, journals, and archived minutes. A `refresher` service publishes the daily QQQ, XSP and SPY backtest reports (see step 7). You can verify the deployment before supplying any broker credentials.
 
 ## 1. Create the server, firewall, and DNS record
 
@@ -85,7 +85,7 @@ chmod 600 .env backend/.env
 
 ## 4. Enable public HTTPS, persistent storage, and automatic restarts
 
-The shipped Caddyfile uses `tls internal` for localhost. Make a server-local copy that omits that directive and preserves Basic Auth and the reverse proxy. Caddy will request and renew a browser-trusted certificate for your domain. The Compose override below mounts this copy, persists file-based reports, makes the report refresh commands available, and restarts the services after a reboot. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)
+The shipped Caddyfile uses `tls internal` for localhost. Make a server-local copy that omits that directive and preserves Basic Auth and the reverse proxy. Caddy will request and renew a browser-trusted certificate for your domain. The Compose override below mounts this copy, makes the report refresh commands available in the backend, and restarts the services after a reboot. The shipped Compose file already mounts `backend/data_cache` into both the backend and the `refresher`, so the backtest reports persist on the server. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/)
 
 ```bash
 cd /opt/trading-system
@@ -98,13 +98,29 @@ services:
   backend:
     restart: unless-stopped
     volumes:
-      - ./backend/data_cache:/app/data_cache
       - ./backend/scripts:/app/scripts:ro
   caddy:
     restart: unless-stopped
     volumes:
       - ./deploy/Caddyfile.public:/etc/caddy/Caddyfile:ro
 EOF
+```
+
+### Copy the backtest history from the Mac (before the first start)
+
+`backend/data_cache/` is not in Git. Copy it once from the Mac, so the backtest pages
+start with their full history.
+
+- **XSP needs it.** Its daily refresh can't start without its saved 5-minute XSP data:
+  at least `xsp_full_bt/spot_5m.csv` and `xsp_full_bt/settle.json`. The app keeps only
+  about six trading days of XSP bars, so a first run on the server can't rebuild it.
+- **QQQ and SPY can rebuild** from Alpaca's historical data on their first run, but
+  copying is faster.
+
+On your **Mac**, from the repository folder (replace the hostname):
+
+```bash
+rsync -av backend/data_cache/ root@trade.example.com:/opt/trading-system/backend/data_cache/
 ```
 
 ## 5. Start the stack and verify access
@@ -141,6 +157,44 @@ Open **Connections → Test connection** on each provider card. A healthy `/heal
 
 Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to transmit paper orders, use the routing switch in **Connections**, then configure and activate the desired strategy in **Strategies**. This project routes orders only to Alpaca paper. Tastytrade supplies data.
 
+## 7. Daily backtest refreshes (the `refresher` service)
+
+The `refresher` service runs the three report refreshes on the server, replacing the
+Mac's LaunchAgent schedules. It uses the backend's image, with the scripts mounted from
+`./backend/scripts`. It starts with `docker compose up -d` and restarts after a reboot.
+
+- **Schedule.** `deploy/backtest-refresher.sh` runs one loop per job (QQQ, SPY, XSP):
+  1. once at container start, then daily at **06:15 ET** (it works in New York time
+     itself), it runs `python -m scripts.refresh_<job>_backtest --scheduled`;
+  2. each run catches up through the previous session, then waits and publishes the
+     current one: QQQ and SPY at the close + 60 min, XSP at the close + 75 min (after
+     the XSP fly's settlement read). XSP also does no work from 10 minutes before the
+     open;
+  3. a failed run retries every 30 minutes (`REFRESH_RETRY_SECONDS`).
+
+  `REFRESH_JOBS` picks the jobs (default `qqq spy xsp`).
+- **Data only.** The refresher reads Alpaca's historical data and the running app's
+  market bars. It places no orders, uses a throwaway database, never writes `.env`
+  (mounted read-only), and has no `TS_LIVE_SERVICE`. It writes only the report files
+  in `backend/data_cache/`, which the app serves.
+- **XSP reads bars from the app** at `XSP_APP_URL=http://backend:8000`, the backend's
+  name inside the Compose network, so it never opens a second Tastytrade session. The
+  backend's host-name guard must accept that name: the shipped Compose file sets
+  `ALLOWED_HOSTS: ${SITE_ADDRESS:-localhost},backend`. If you override `ALLOWED_HOSTS`
+  on this server, keep `backend` in the list and use this server's own names, not the
+  Mac's. The name only resolves inside the Compose network.
+
+**Check it after the first start:**
+
+```bash
+docker compose logs --tail=50 refresher
+docker compose exec -T refresher python -c "import httpx; print(httpx.get('http://backend:8000/api/market/bars', params={'symbol': 'XSP', 'interval': '5m'}).status_code)"
+```
+
+The log shows each job starting, finishing and its next run at 06:15 ET. The second
+command must print **200**. A **400** means `backend` is missing from `ALLOWED_HOSTS`.
+XSP bars need Tastytrade connected (step 6).
+
 ## After deployment
 
 - **Back up the database.** On the Droplet, run the commands below from `/opt/trading-system`. Keep an encrypted copy off the VM, together with both `.env` files, the Compose override, public Caddyfile, and any reports you need. Docker’s `pgdata` volume survives normal updates. `docker compose down -v` deletes it.
@@ -153,4 +207,4 @@ Keep **one backend container and one Uvicorn worker**. The backend starts and re
   ```
 
 - **Update the app.** Choose a time with no active trading session and back up first. Run `git pull --ff-only` in `/opt/trading-system`. Regenerate `deploy/Caddyfile.public` with the `sed` command from step 4. Run `docker compose up -d --build`, then `docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`. Repeat the HTTPS and Connections checks. Keep the existing `.env` files and the same project directory.
-- **Bring over historical reports if needed.** The Mac’s `backend/data_cache/` and LaunchAgent schedules are outside Git. You can copy saved report files into the corresponding directories under `/opt/trading-system/backend/data_cache/`. With Alpaca historical-data access configured, you can also run `docker compose exec -T backend python -m scripts.refresh_spy_backtest` and `docker compose exec -T backend python -m scripts.refresh_qqq_backtest`. Schedule those commands on the Linux host if you want daily refreshes. The one-minute market archive runs inside the backend automatically when data is connected.
+- **Backtest reports.** The `refresher` service (step 7) publishes the QQQ, XSP and SPY reports daily. The history comes from the one-time copy of `backend/data_cache/` in step 4. To run one by hand: `docker compose exec -T refresher python -m scripts.refresh_xsp_backtest` (or `refresh_qqq_backtest`, `refresh_spy_backtest`). The one-minute market archive runs inside the backend automatically when data is connected.
