@@ -46,11 +46,12 @@ class _TimedBroker:
 
 
 def _runner(**params):
+    """quick_tries=0 by default: these tests check the polling inside the 15 s
+    windows; the mid rule's quick tries are covered in test_qqq_mid_rule."""
     clock = FakeClock(START)
     feed = FakeFeed(clock, day_bars())
     r = make(clock, feed, FakeBroker(feed))
-    if params:
-        r.p = QqqSpreadParams(**params)
+    r.p = QqqSpreadParams(**{"quick_tries": 0, **params})
     return clock, r
 
 
@@ -58,7 +59,7 @@ async def _work(r, broker, deadline_s=60, prices=(0.45,)):
     r.broker = broker
     it = iter(prices)
 
-    async def reprice():
+    async def reprice(attempt=0):
         return next(it, prices[-1])
     return await r._work_order(SHORT, LONG, 2, 0.45, True, START + timedelta(seconds=deadline_s),
                                reprice, cancel_at_deadline=True)

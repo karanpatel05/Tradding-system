@@ -373,7 +373,8 @@ async def test_reprice_is_cancel_then_resubmit():
     broker.on_submit = market_moves
     await r.startup()
     await r.step()
-    assert [o["price"] for o in broker.submits] == [0.25, 0.21]
+    # Mid rule: try 2 is the NEW mid (0.21) less the first 0.05 concession step.
+    assert [o["price"] for o in broker.submits] == [0.25, 0.16]
     assert broker.cancels[0] == "o1"
     assert (await store.get_session(KEY, DAY))["status"] == "open"
 
@@ -618,7 +619,7 @@ async def test_split_fill_leg_prices_are_quantity_weighted(opening):
     r.broker = _SplitFillBroker()
     prices = iter([0.25, 0.22])
 
-    async def reprice():
+    async def reprice(attempt=0):
         return next(prices, 0.22)
     work = await r._work_order(SHORT, LONG, 3, 0.25, opening,
                                PLAN.entry + timedelta(minutes=10), reprice,

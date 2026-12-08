@@ -187,10 +187,63 @@ def spread_limit_credit(quotes: dict, short_occ: str, long_occ: str,
     return credit, None
 
 
+# --- the mid rule (user decision 2026-12-08, ADR-0010): every try is priced at the
+# CURRENT mid, conceding 0, 0.05, then at most 0.10 from it, for the entry and the close.
+def _ceil_cent(x: float) -> float:
+    return math.ceil(round(x * 100, 6)) / 100
+
+
+def _floor_cent(x: float) -> float:
+    return math.floor(round(x * 100, 6)) / 100
+
+
+def mid_credit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
+    """The vertical's current mid credit (short mid - long mid), unrounded."""
+    short, long = quotes.get(short_occ), quotes.get(long_occ)
+    if not short or not long or short.get("mid") is None or long.get("mid") is None:
+        return None
+    return float(short["mid"]) - float(long["mid"])
+
+
+def mid_debit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
+    """The vertical's current mid debit to close, (ask+bid short - ask+bid long) / 2,
+    or None when a quote is missing or invalid."""
+    short, long = quotes.get(short_occ), quotes.get(long_occ)
+    if not short or not long:
+        return None
+    values = [short.get("bid"), short.get("ask"), long.get("bid"), long.get("ask")]
+    if any(v is None or not math.isfinite(float(v)) or float(v) < 0 for v in values):
+        return None
+    sb, sa, lb, la = map(float, values)
+    if sa < sb or la < lb or sa <= 0:
+        return None
+    return max(0.0, (sb + sa - lb - la) / 2)
+
+
+def concession(attempt: int, step: float, cap: float) -> float:
+    """How far try ``attempt`` (0-based) prices from the mid: 0, step, 2 x step ...,
+    never more than ``cap``."""
+    return round(min(cap, step * max(0, attempt)), 4)
+
+
+def mid_entry_limit(mid: float, give: float, min_credit: float) -> float:
+    """Credit limit: mid - give, rounded UP to the cent (toward the mid, so the
+    concession never exceeds ``give``); never below ``min_credit``."""
+    return max(round(min_credit, 2), _ceil_cent(mid - give))
+
+
+def mid_close_limit(mid: float, give: float, width: float) -> float:
+    """Debit limit: mid + give, rounded DOWN to the cent (toward the mid); never above
+    the spread width (the user's $1.00 cap) nor below 0.01."""
+    return min(round(width, 2), max(0.01, _floor_cent(mid + give)))
+
+
 def closing_limit_debit(quotes: dict, short_occ: str, long_occ: str, width: float,
                         progress: float) -> float:
-    """Walk from the mid toward ask(short) - bid(long), capped at the spread width
-    (runner parity). Missing/invalid quotes fall back to the full width."""
+    """Walk from the mid toward ask(short) - bid(long), capped at the spread width.
+    Kept only as the parity reference for the external daemon's close (see
+    test_qqq_spread_logic); the in-app close uses the mid rule (mid_close_limit) since
+    2026-12-08. Missing/invalid quotes fall back to the full width."""
     short, long = quotes.get(short_occ), quotes.get(long_occ)
     if not short or not long:
         return round(width, 2)
