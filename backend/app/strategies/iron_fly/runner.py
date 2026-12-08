@@ -1351,6 +1351,7 @@ class IronFlyRunner:
             if not res.filled_qty:
                 self._last_miss = res.detail
             if res.filled_qty:
+                asked = target - filled
                 for l in s["legs"]:
                     px, m = res.prices[l["role"]], res.mids.get(l["role"])
                     self._add_entry(l, res.filled_qty, px, m)
@@ -1358,6 +1359,13 @@ class IronFlyRunner:
                                       order_id=res.order_id)
                 filled += res.filled_qty
                 await store.save(s)
+                if res.filled_qty > asked:
+                    # Never more flies than sized: each try asks only for the remainder and
+                    # the next waits for the previous to be terminal, so this means Alpaca
+                    # reported more than the order's quantity. Book what it says and halt.
+                    await self._fatal(s, f"combo {res.order_id} filled {res.filled_qty} on a "
+                                         f"try for {asked}: over the sized {target} flies")
+                    break
                 credit = L.net_credit(res.prices)
                 elapsed = (self.clock.now() - started).total_seconds()
                 self._entry_stats["seconds"] = round(elapsed, 3)

@@ -268,3 +268,58 @@ async def test_a_leg_that_widens_mid_entry_pauses_the_tries():
     assert s["status"] in ("open", "expiry_pending"), s["reason"]
     assert not any(at(D, 9, 45, 1) <= x["t"] < at(D, 9, 45, 6) for x in seen)
     assert len(seen) == 3
+
+
+# --- never more flies than sized, even when a large order fills in pieces -------------
+@pytest.mark.asyncio
+async def test_partial_fills_at_different_prices_never_exceed_the_sized_quantity():
+    from tests.test_iron_fly_alpaca import ex_for
+    from tests.test_iron_fly_sim import make
+
+    def path(t):                       # the spot drifts, so each piece fills at a new price
+        return 600.2 + max(0.0, (t - at(D, 9, 45)).total_seconds()) * 0.25
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, path)
+    alp = await _bound_fake(clock, feed)
+    alp.fill_cap = 4                    # Alpaca fills at most 4 flies of an order...
+    alp.fill_once = True                # ...and nothing more of that order after a partial
+    asked = []
+    real = alp.submit
+
+    async def submit(body, intent, qty):
+        if body.get("order_class") == "mleg":
+            asked.append(int(body["qty"]))
+        return await real(body, intent, qty)
+    alp.submit = submit
+    s = await make(clock, feed, PA, executor=ex_for(clock, feed, alp),
+                   equity=50_000).run_session(D)
+    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    target = s["contracts"]
+    assert target == 10
+    entry = [f for f in s["fills"] if f["kind"] == "entry" and f["role"] == "short_call"]
+    assert sum(f["qty"] for f in entry) == 10                    # exactly the sized flies
+    assert len({f["price"] for f in entry}) > 1                   # filled in pieces, new prices
+    # Every try asked only for what was still unfilled, never more: misses ask 10, then
+    # each 4-fly piece shrinks the next ask (10 -> 6 -> 2).
+    assert asked[-3:] == [10, 6, 2] and all(q <= 10 for q in asked)
+    assert all(int(l["qty"]) == 10 for l in s["legs"])
+    # The stop uses the size-weighted entry price of the pieces.
+    sc = next(l for l in s["legs"] if l["role"] == "short_call")
+    avg = sum(f["price"] * f["qty"] for f in entry) / 10
+    assert sc["entry_price"] == pytest.approx(avg)
+
+
+@pytest.mark.asyncio
+async def test_an_over_fill_report_halts_instead_of_trading_extra_flies():
+    def prep(clock, feed, alp):
+        real = alp._try_fill
+
+        def over(o):                     # Alpaca reports one more fly than the order asked
+            real(o)
+            if int(o["filled_qty"]) and o["body"].get("order_class") == "mleg":
+                o["filled_qty"] = str(int(o["body"]["qty"]) + 1)
+                for leg in o["legs"]:
+                    leg["filled_qty"] = o["filled_qty"]
+        alp._try_fill = over
+    s, seen, _, _ = await _run(prep=prep)
+    assert s["status"] == "error" and "over the sized" in s["reason"], s["reason"]
