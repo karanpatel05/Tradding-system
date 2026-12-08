@@ -1,5 +1,5 @@
 """The QQQ mid rule (user decision 2026-12-08, ADR-0010), for the entry and the close:
-each try is priced at the CURRENT mid, conceding 0, 0.02, then at most 0.10. The first
+each try is priced at the CURRENT mid, conceding 0, 0.02, 0.05, then at most 0.10. The first
 3 tries rest 1 s each (cancel-confirm-resend on a miss); later tries every 15 s. The
 close never goes above the spread width (the user's $1.00 cap)."""
 from datetime import timedelta
@@ -20,16 +20,16 @@ ENTRY_Q = {SHORT: {"bid": 1.82, "ask": 1.84, "mid": 1.83},
 STEPS = QqqSpreadParams().mid_concessions
 
 
-def test_concession_schedule_is_0_002_then_010():
-    assert STEPS == (0.0, 0.02, 0.10)                     # user decision 2026-12-08
-    assert [L.concession(k, STEPS) for k in range(5)] == [0, 0.02, 0.10, 0.10, 0.10]
+def test_concession_schedule_is_0_002_005_then_010():
+    assert STEPS == (0.0, 0.02, 0.05, 0.10)               # user decision 2026-12-08
+    assert [L.concession(k, STEPS) for k in range(6)] == [0, 0.02, 0.05, 0.10, 0.10, 0.10]
 
 
 def test_entry_limit_rounds_toward_the_mid_and_never_concedes_more_than_010():
     mid = L.mid_credit(ENTRY_Q, SHORT, LONG)
     assert mid == pytest.approx(0.355)
-    limits = [L.mid_entry_limit(mid, L.concession(k, STEPS), 0.02) for k in range(4)]
-    assert limits == [0.36, 0.34, 0.26, 0.26]
+    limits = [L.mid_entry_limit(mid, L.concession(k, STEPS), 0.02) for k in range(5)]
+    assert limits == [0.36, 0.34, 0.31, 0.26, 0.26]
     assert all(mid - x <= 0.10 + 1e-9 for x in limits)
     assert L.mid_entry_limit(0.05, 0.10, 0.02) == 0.02          # never below min_credit
 
@@ -79,18 +79,20 @@ async def _work(r, broker, quotes, deadline_s, opening=True):
 
 @pytest.mark.asyncio
 async def test_three_quick_tries_then_15s_at_the_bound():
-    """Unfilled: 0.36, 0.34, 0.26 one second apart, each after a confirmed cancel; then
-    the bound (0.26) rests - same price, so no replacement - until the deadline."""
+    """Unfilled: 0.36, 0.34, 0.31 one second apart, each after a confirmed cancel, then
+    0.26 (the 0.10 bound) at 3 s, which rests - same price, no replacement - in 15 s
+    windows until the deadline."""
     clock, r = _runner(quick_tries=3)
     b = _TimedBroker(clock)
     work = await _work(r, b, ENTRY_Q, deadline_s=31)
     assert [(round((t - START).total_seconds(), 2), p) for t, p in b.submits] == [
-        (0, 0.36), (1.0, 0.34), (2.0, 0.26)]
-    assert b.cancels == [1.0, 2.0, 31.0]
+        (0, 0.36), (1.0, 0.34), (2.0, 0.31), (3.0, 0.26)]
+    assert b.cancels == [1.0, 2.0, 3.0, 31.0]
     assert work["status"] == "unfilled_by_deadline"
     tries = work["tries"]
     assert [(t["attempt"], t["limit"], t["concession"], t["mid"]) for t in tries] == [
-        (0, 0.36, 0, 0.355), (1, 0.34, 0.02, 0.355), (2, 0.26, 0.10, 0.355)]
+        (0, 0.36, 0, 0.355), (1, 0.34, 0.02, 0.355), (2, 0.31, 0.05, 0.355),
+        (3, 0.26, 0.10, 0.355)]
     assert all(t["decided_at"] and t["submitted_at"] for t in tries)
 
 
@@ -126,8 +128,8 @@ async def test_the_mid_is_followed_at_every_try():
     r.broker = b
     await r._work_order(SHORT, LONG, 54, r._entry_price(ENTRY_Q, SHORT, LONG, 0), True,
                         START + timedelta(seconds=3), reprice, cancel_at_deadline=True)
-    # mids 0.325, 0.315: 0.325 - 0.02 -> 0.31; 0.315 - 0.10 -> 0.22 (up to the cent)
-    assert [p for _, p in b.submits] == [0.36, 0.31, 0.22]
+    # mids 0.325, 0.315: 0.325 - 0.02 -> 0.31; 0.315 - 0.05 -> 0.27 (up to the cent)
+    assert [p for _, p in b.submits] == [0.36, 0.31, 0.27]
 
 
 @pytest.mark.asyncio
@@ -204,7 +206,7 @@ async def test_last_resort_closes_at_the_takeable_price_at_1555():
     clock, feed, broker, r = await _held_to_the_close(WIDE)
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
     prices = [c["price"] for c in closing_submits(broker)]
-    assert prices[:3] == [0.40, 0.42, 0.50]                 # the mid rule from 15:50
+    assert prices[:4] == [0.40, 0.42, 0.45, 0.50]           # the mid rule from 15:50
     assert max(prices[:-1]) <= 0.50 and prices[-1] == 0.60  # then the takeable at 15:55
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "closed" and sess["data"]["exit_debit"] == 0.60

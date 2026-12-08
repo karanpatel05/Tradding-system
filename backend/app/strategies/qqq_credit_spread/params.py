@@ -23,7 +23,7 @@ class QqqSpreadParams:
     # The mid rule (user decision 2026-12-08, ADR-0010), entry and close alike: try k
     # is priced at the CURRENT mid conceding mid_concessions[k], the last repeating.
     # The first quick_tries tries rest quick_seconds each; later ones reprice_seconds.
-    mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.10)
+    mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.05, 0.10)
     quick_seconds: float = 1.0
     quick_tries: int = 3
 
