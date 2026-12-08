@@ -17,8 +17,8 @@ Its fill times are when the **app saw** the fill:
 | --- | --- | --- | --- | --- |
 | QQQ entry, submit → fill seen | 9 | 16.3 s | 48.2 s | The order is read only at the end of each 15 s reprice window. Even fills at the limit show 15.8–16.3 s. |
 | QQQ 15:50 close, submit → fill seen | 6 | 56 s | 247 s | The same 15 s windows, plus a limit that walks from the mid. |
-| XSP entry, signal → combo fill | 6 | 11.9 s | 21.8 s | About 10.3 s per missed combo attempt (4 s working, cancel-confirm, 5 s reprice). 4 of 6 entries needed 2–3 attempts. |
-| XSP app stop, trigger → fill seen | 5 | 0.52 s | 5.05 s | Already close to the goal. |
+| Iron fly entry (XSP x10 12-03 to 12-07; archived SPY x1 11-30 to 12-02), signal → combo fill | 6 | 11.9 s | 21.8 s | About 10.3 s per missed combo attempt (4 s working, cancel-confirm, 5 s reprice). 4 of 6 entries needed 2–3 attempts. |
+| Iron fly app stop (4 SPY, 1 XSP), trigger → fill seen | 5 | 0.52 s | 5.05 s | Already close to the goal. |
 | XSP broker stop-limit | 3 | 0.29 s | 0.33 s | XSP session, from Alpaca's records and OPRA prints: filled 0.19–0.33 s after the first print at or over the stop price, at +0.00 to +0.03 over the 1.5× level. **Alpaca triggers option stops on trade prints, not the ask.** The app sees the fill only on its 5 s readback. |
 
 Before the change, nothing records request durations or Alpaca's own timestamps.
@@ -79,7 +79,12 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
    matters against a 1 s budget.
 6. **Pricing, per the user's decisions below:** mid-price repricing for the XSP entry,
    the QQQ entry and the QQQ close.
-7. **`trade_updates` listener.** Only if steps 1–6 leave a measured detection gap.
+7. **`trade_updates` listener.** Only if steps 1–6 leave a measured detection gap. Its
+   first use: an event for a resting XSP broker stop **wakes an immediate REST readback
+   of that order**, and the fill is booked from the readback, never from the event
+   payload (condition 2). Today the app sees a broker-stop fill only on its 5 s
+   readback. On 12-04 and 12-08 the backstop fired after Alpaca had already filled,
+   and its cancel got a 422. A prompt readback would stop that needless firing.
 8. **Ledger read reuse.** Only if measured. It must hold one complete paging pass and
    keep #52's time-ordered replay of broker closes.
 
@@ -151,7 +156,8 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
    - XSP's 1 s stop confirmation stays (the 2026-11-25 stub stop);
    - XSP never sends a market order;
    - QQQ's close stays capped at the $1.00 width;
-   - the kill switch still serializes with every close.
+   - the kill switch stops the workers and cancels the app's resting orders before any
+     close.
 
    Changing any of these is a new user decision, not part of this ADR.
 

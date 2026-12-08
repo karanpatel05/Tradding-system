@@ -44,6 +44,8 @@ the spread before 15:50 (ADR overview §5.1). The pending "option B" (staged clo
 
 ### XSP entry (09:45, 4-leg combo, starts at the mid credit, concedes $0.05 per attempt up to $0.30)
 
+The baseline's "iron fly entry" rows include three archived SPY x1 sessions (11-30 to 12-02). The XSP-only figures come from the XSP session's analysis of the four x10 entries.
+
 | | Today | After infrastructure | After pricing |
 | --- | --- | --- | --- |
 | Pre-signal | 1.5–3.9 s waiting for quotes | about 0 (priming at 09:44) | same |
@@ -55,7 +57,7 @@ the spread before 15:50 (ADR overview §5.1). The pending "option B" (staged clo
 
 | | Today | After infrastructure |
 | --- | --- | --- |
-| Broker stop-limit | **Already under 1 s:** filled 0.19–0.33 s after the first OPRA print at or over the stop, at +0.00 to +0.03 over the level (n=3, XSP session from Alpaca's records). Alpaca triggers on prints, not the ask. On 12-04 and 12-08 it filled 1.6 s and 1.0 s before the app backstop decided; the backstop's cancel then got a 422. | Booking from the 5 s readback is replaced by a 1–2 s readback, or by the order-update stream (about 0.1 s). Then the backstop doesn't fire after a broker fill, with no spurious warning and no cancel/422 round trip. Safety is unchanged: the cancel is already confirmed before any close. |
+| Broker stop-limit | **Already under 1 s:** filled 0.19–0.33 s after the first OPRA print at or over the stop, at +0.00 to +0.03 over the level (n=3, XSP session from Alpaca's records). Alpaca triggers on prints, not the ask. On 12-04 and 12-08 it filled 1.6 s and 1.0 s before the app backstop decided; the backstop's cancel then got a 422. | Booking from the 5 s readback is replaced by a 1–2 s readback, or by an order-update event that **wakes an immediate REST readback of that order** (about 0.1 s). The fill is booked from the readback, never from the event payload (ADR-0010 condition 2). Then the backstop doesn't fire after a broker fill, with no spurious warning and no cancel/422 round trip. Safety is unchanged: the cancel is already confirmed before any close. |
 | App backstop | Median 0.52 s from trigger to fill seen (n=5); the worst case was 5.05 s, when the first limit didn't fill | Unchanged. Its 1 s stub-quote confirmation stays, so a backstop can't be under 1 s from its first trigger quote. **After a gap past the cap, its capped limit (never a market order on XSP) isn't sub-second.** |
 | Needs | – | Tasks 1 and 3: readback every 1–2 s, or the order-update stream. **The broker stop is the sub-second path.** Only the backstop after a gap needs a pricing decision (X3). |
 
@@ -137,7 +139,7 @@ rule).
 | 4 | Quote priming: at 09:44, XSP spot (a fresh tick required: on 12-08 the spot carried the previous day's value) plus 0DTE strikes K±2 and the wings, about 20 symbols. QQQ band at 10:29, with a bounded candle wait. | **XSP session** and **QQQ LIVE** | 1 | A priming failure falls back to today's path and never delays an action. Priming never makes a stale quote count as fresh. |
 | 5 | Persistent Alpaca client | **BACKEND** | 1 | ADR-0010 condition 3, including the test hook. |
 | 6 | Mid-price repricing per the user's 2026-12-08 decision: the XSP entry with a $0.10 maximum concession; the QQQ entry and close, with the close capped at $1.00 | **XSP session** (iron_fly) and **QQQ LIVE** (qqq_credit_spread) | 1, plus a replay against stored quotes | One PR per strategy. Each states its exact rule (the quick-miss cadence, and what the $0.10 is measured against) and its replay results. Keep the X3 capped backstop. |
-| 7 | `trade_updates` listener | BACKEND, with XSP consuming it | 1–6 and a measured gap | Only if needed. **Its first use case is booking XSP broker-stop fills in about 0.1 s** (detection only; the fill is already fast). Also confirming XSP cancels (X2). It's a wakeup only, per ADR-0010 condition 2. |
+| 7 | `trade_updates` listener | BACKEND, with XSP consuming it | 1–6 and a measured gap | Only if needed. **Its first use case: an event for a resting XSP broker stop wakes an immediate REST readback of that order, and the fill is booked from that readback, never from the payload.** This is detection only; the fill is already fast. Also confirming XSP cancels (X2). It's a wakeup only, per ADR-0010 condition 2. |
 | 8 | Ledger read reuse | BACKEND | 1 and a measured cost | Only if needed. |
 | – | Tests | **QA** | each task | Covers the observer, the paper lock, cancel/fill races, partial fills, 429s and uncertain writes. Mutation-checks each guard. Adds latency metrics to the catalog. |
 | – | Before/after measurement | **TRADING MONITOR** | 1 deployed | Reports p50, p90 and max action fill time per order type, with depth shortfalls, after each deploy. Read-only. |
