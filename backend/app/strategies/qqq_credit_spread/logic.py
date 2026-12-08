@@ -188,7 +188,7 @@ def spread_limit_credit(quotes: dict, short_occ: str, long_occ: str,
 
 
 # --- the mid rule (user decision 2026-12-08, ADR-0010): every try is priced at the
-# CURRENT mid, conceding 0, 0.05, then at most 0.10 from it, for the entry and the close.
+# CURRENT mid, conceding 0, 0.02, then at most 0.10 from it, for the entry and the close.
 def _ceil_cent(x: float) -> float:
     return math.ceil(round(x * 100, 6)) / 100
 
@@ -220,10 +220,12 @@ def mid_debit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
     return max(0.0, (sb + sa - lb - la) / 2)
 
 
-def concession(attempt: int, step: float, cap: float) -> float:
-    """How far try ``attempt`` (0-based) prices from the mid: 0, step, 2 x step ...,
-    never more than ``cap``."""
-    return round(min(cap, step * max(0, attempt)), 4)
+def concession(attempt: int, steps: tuple[float, ...]) -> float:
+    """How far try ``attempt`` (0-based) prices from the mid: ``steps[attempt]``, the
+    last step repeating (user decision 2026-12-08: 0, 0.02, then 0.10)."""
+    if not steps:
+        return 0.0
+    return round(float(steps[min(max(0, attempt), len(steps) - 1)]), 4)
 
 
 def mid_entry_limit(mid: float, give: float, min_credit: float) -> float:

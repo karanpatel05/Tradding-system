@@ -21,10 +21,9 @@ class QqqSpreadParams:
     # () reads once per window, at its end (the cadence before step 2).
     poll_steps: tuple[float, ...] = (0.15, 0.3, 0.3, 0.3, 1.0)
     # The mid rule (user decision 2026-12-08, ADR-0010), entry and close alike: try k
-    # is priced at the CURRENT mid conceding min(mid_max_concession, mid_step x k).
+    # is priced at the CURRENT mid conceding mid_concessions[k], the last repeating.
     # The first quick_tries tries rest quick_seconds each; later ones reprice_seconds.
-    mid_step: float = 0.05
-    mid_max_concession: float = 0.10
+    mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.10)
     quick_seconds: float = 1.0
     quick_tries: int = 3
 
@@ -45,8 +44,9 @@ class QqqSpreadParams:
             errs.append("max_contracts must be >= 0")
         if self.reprice_seconds < 1:
             errs.append("reprice_seconds must be >= 1")
-        if not 0 <= self.mid_step <= self.mid_max_concession <= 0.5:
-            errs.append("need 0 <= mid_step <= mid_max_concession <= 0.5")
+        c = self.mid_concessions
+        if not c or any(not 0 <= x <= 0.10 for x in c) or list(c) != sorted(c):
+            errs.append("mid_concessions must rise from >= 0 and never exceed 0.10")
         if not 0.5 <= self.quick_seconds <= self.reprice_seconds or self.quick_tries < 0:
             errs.append("need 0.5 <= quick_seconds <= reprice_seconds and quick_tries >= 0")
         if any(not 0.1 <= x <= self.reprice_seconds for x in self.poll_steps):

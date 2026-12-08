@@ -387,7 +387,7 @@ class QqqSpreadRunner:
         mid = L.mid_credit(quotes, s, l)
         if mid is None:
             return None
-        give = L.concession(attempt, self.p.mid_step, self.p.mid_max_concession)
+        give = L.concession(attempt, self.p.mid_concessions)
         return {"limit": L.mid_entry_limit(mid, give, self.p.min_credit),
                 "mid": round(mid, 4), "concession": give,
                 "decided_at": self.clock.now().isoformat()}
@@ -400,7 +400,7 @@ class QqqSpreadRunner:
         mid = L.mid_debit(quotes, s, l)
         if mid is None:
             return None
-        give = L.concession(attempt, self.p.mid_step, self.p.mid_max_concession)
+        give = L.concession(attempt, self.p.mid_concessions)
         return {"limit": L.mid_close_limit(mid, give, width), "mid": round(mid, 4),
                 "concession": give, "decided_at": self.clock.now().isoformat()}
 
