@@ -109,18 +109,29 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
   - The close **keeps the $1.00 width cap**.
   - The close no longer walks from the mid toward the marketable price over 10 minutes.
 - **Exact rules.** Each strategy session states its rule and its replay results in its PR.
-  - **XSP (from the XSP session, 2026-12-08):**
-    - Try n is priced at round_down(current mid credit − min(0.05·n, 0.10)). The
-      concession goes 0.00, 0.05, 0.10, then stays at 0.10 off each new mid.
+  - **XSP (from the XSP session, 2026-12-08; built in PR #84):**
+    - Try n is priced at the **recomputed live mid** credit minus min(0.05·n, 0.10),
+      **rounded up to the cent** (toward the mid), so the concession never exceeds
+      0.10. The concession goes 0.00, 0.05, 0.10, then stays at 0.10 off each new mid.
+      Spread and freshness are re-checked on every try.
     - Each try rests 1.0 s (read at about 0, 0.5 and 1.0 s), then cancel-confirm. Any
-      partial fill is booked, and the next try goes out at once, for the remainder.
+      partial fill is booked, and the next try goes out at once, for the remainder
+      (X2: a 1 s window and no pause).
+    - **Never more flies than sized** (the user's addition): each try asks only for the
+      unfilled remainder, and an over-fill report halts the strategy.
     - A stale quote waits 0.25 s and doesn't count as a try.
     - It gives up and skips the day at the first of: 20 tries, the 120 s entry grace,
-      or a pause.
+      or a pause. No order is left resting after a skip. A partial fill trades the
+      filled quantity.
     - **Declined by the user (2026-12-08, "No guard"):** the XSP session's proposed rule
       to skip the day if the mid falls more than 0.30 below the signal's mid. If the
       parameter is kept in code, it is off by default.
-    - Quote priming at 09:44 waits for a fresh spot tick.
+    - Quote priming at 09:44 waits for a fresh spot tick (also built in #84).
+    - **Still open:** reading back resting broker stops every 1–2 s instead of every
+      5 s (task 3). It's a small follow-up after #84; with the order-update listener it
+      becomes an event-woken REST readback.
+    - Each try passes #79's explicit open intent once #79 merges. Until then, each try
+      also runs the full ledger scan.
     - Alpaca's records of all 18 XSP combo orders show every fill 0.06–0.96 s after
       submit (one at 2.93 s), and every miss unfilled for the whole window. Expected
       time from signal to fill is about 1.5–3 s, against today's median of 11.9 s.
