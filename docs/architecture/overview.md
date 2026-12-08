@@ -353,7 +353,10 @@ See ADR-0001.
 Operational rules, which are team rules rather than code:
 
 - Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
-- Never restart during 09:30–16:00 ET, and never in 09:45–09:50 ET.
+- Never restart during **09:30–17:05 ET**; restarts are allowed from 17:05 ET. The
+  window was widened from 16:00 on 2026-12-04, because XSP reads its settlement value
+  from the live stream until about 17:01 and the backtests publish at 17:00.
+- No live interaction at all in 09:45–09:50 ET (the XSP entry).
 - After a restart, check `/health`:
   - `live_orders_enabled` is unchanged;
   - `"trader": true`. `false` means the live server came up as a read-only observer and

@@ -34,7 +34,8 @@ independent review before deploy.
   `git fetch origin && git worktree add -b <branch> <path> origin/main`.
   No backend preview runs from the main checkout. (Team rule, PM, 2026-12-03.)
 - A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, outside
-  09:30–16:00 ET and with the user's approval.
+  09:30–17:05 ET (widened from 16:00 on 2026-12-04: XSP settlement reads and the 17:00
+  backtest publish) and with the user's approval.
 
 ## Consequences
 

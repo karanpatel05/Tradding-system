@@ -90,7 +90,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | --- | --- | --- |
 | `scripts/` (`run_live.sh`, `run_web.sh`, `install_autostart.sh`, `uninstall_autostart.sh`, `install_spy_backtest_refresh.py`) | SYSTEM MAINTAINENCE | The installed copy of the launcher must come from an `origin/main` checkout. |
 | `deploy/`, `docker-compose.yml`, `docs/cloud-deployment.md` | SYSTEM MAINTAINENCE | |
-| LaunchAgent `com.tradingsystem.web`, the `-live` worktree, live restarts | SYSTEM MAINTAINENCE | Never 09:30–16:00 ET; user approval required. |
+| LaunchAgent `com.tradingsystem.web`, the `-live` worktree, live restarts | SYSTEM MAINTAINENCE | Never 09:30–17:05 ET (since 2026-12-04); user approval required. |
 | `com.karan.spreadlive` (outside the repo) | **Nobody** | Never touched by any session. |
 | `.claude/launch.json` | SYSTEM MAINTAINENCE | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
 | `.gitignore` | SYSTEM MAINTAINENCE | |
