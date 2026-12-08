@@ -128,7 +128,9 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
     confirmed that the entry and the close both stay on the mid rule, declining the
     natural-credit entry even at its measured cost of about $0 per spread.
     - **Pricing.** Try k uses the current mid from a fresh quote, with a concession of
-      min(0.10, 0.05·k).
+      **0.00, 0.02, then 0.10** for every later try. The user chose this on 2026-12-08
+      over 0 / 0.05 / 0.10, because QQQ's usual gap from mid to takeable is 0.01–0.03.
+      XSP keeps 0 / 0.05 / 0.10.
       - Entry limit = mid credit − c, rounded up to the cent; never below min_credit
         (0.02).
       - Close limit = mid debit + c, rounded down to the cent, clamped to [0.01, 1.00].
