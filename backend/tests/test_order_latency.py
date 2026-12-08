@@ -119,13 +119,33 @@ async def test_refused_or_unknown_posts_are_recorded_and_unchanged(monkeypatch, 
     assert rec["status"] == expect and rec["post_ms"] is not None and rec["order_id"] is None
 
 
+async def _run_order(monkeypatch, handler):
+    _mock(monkeypatch, handler)
+    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    from app.broker import alpaca_client as ac
+    if out.get("order_id"):
+        await ac.request("GET", f"/v2/orders/{out['order_id']}")
+    return out
+
+
 @pytest.mark.asyncio
 async def test_a_broken_recorder_never_changes_an_order(monkeypatch):
-    """Measurement must not affect trading: even a recorder in a bad state lets the
-    order through with the same result."""
+    """Measurement must not affect trading: with every recorder internal raising, the
+    order, its readback and the result are identical to a healthy run."""
     await init_db()
-    broker = ReadBroker()
-    _mock(monkeypatch, broker)
+    healthy = ReadBroker()
+    healthy.state["alp-1"] = {"id": "alp-1", "status": "filled"}
+    good = await _run_order(monkeypatch, healthy)
+
+    latency.reset()
+    broken = ReadBroker()
+    broken.state["alp-1"] = {"id": "alp-1", "status": "filled"}
+
+    def boom(*a, **k):
+        raise RuntimeError("recorder broken")
+    for name in ("view", "_template", "_iso", "_ref_of", "_depth_short"):
+        monkeypatch.setattr(latency, name, boom)
+    monkeypatch.setattr(latency.logger, "info", boom)
 
     class Broken(dict):
         def __setitem__(self, *a):
@@ -134,20 +154,114 @@ async def test_a_broken_recorder_never_changes_an_order(monkeypatch):
         def get(self, *a, **k):
             raise RuntimeError("boom")
     monkeypatch.setattr(latency, "_records", Broken())
-    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
-    assert out["transmitted"] is True and out["order_id"].startswith("alp-")
-    assert len(broker.posts) == 1
+    monkeypatch.setattr(latency, "_http", Broken())
+    bad = await _run_order(monkeypatch, broken)
+    assert {k: v for k, v in bad.items() if k != "ref"} == \
+        {k: v for k, v in good.items() if k != "ref"}            # the ref is a fresh uuid
+    assert bad["ref"].startswith("-QQQ-")
+    assert len(broken.posts) == len(healthy.posts) == 1
+    assert [r.method for r in broken.requests] == [r.method for r in healthy.requests]
 
 
 @pytest.mark.asyncio
-async def test_decided_marks_the_strategy_decision(monkeypatch):
+async def test_a_transport_error_is_still_raised_and_classified_the_same(monkeypatch):
+    await init_db()
+
+    def timeout(req):
+        if req.method == "POST":
+            raise httpx.ConnectTimeout("no route", request=req)
+        return ReadBroker()(req)
+    _mock(monkeypatch, timeout)
+    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    assert out["transmitted"] is False and out["unknown_state"] is True
+    assert "ConnectTimeout" in out["detail"]
+    rec = latency.snapshot()["orders"][0]
+    assert rec["status"] == "unknown"
+    assert latency.snapshot()["http"]["POST /v2/orders"]["errors"] == {"transport_error": 1}
+    from app.broker import alpaca_client as ac
+    with pytest.raises(httpx.ConnectTimeout):
+        await ac.request("POST", "/v2/orders", json={})
+
+
+@pytest.mark.asyncio
+async def test_post_ms_is_the_post_round_trip_only(monkeypatch):
+    """The perm-id DB write after the POST is not counted as Alpaca's time."""
     await init_db()
     _mock(monkeypatch, ReadBroker())
-    with latency.decided("stop trigger short_put"):
-        await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    import asyncio
+    from app.engine import order_store
+    real = order_store.mark_perm_id
+
+    async def slow_mark(*a, **k):
+        await asyncio.sleep(0.2)
+        return await real(*a, **k)
+    monkeypatch.setattr(order_store, "mark_perm_id", slow_mark)
+    await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
     rec = latency.snapshot()["orders"][0]
-    assert rec["decision"] == "stop trigger short_put"
+    assert rec["post_ms"] is not None and rec["post_ms"] < 150
+
+
+@pytest.mark.asyncio
+async def test_an_observer_refusal_is_not_sent(monkeypatch):
+    await init_db()
+    broker = ReadBroker()
+    _mock(monkeypatch, broker)
+    monkeypatch.setattr(ord_mod, "_observer_blocked", lambda: None)
+    real_transmit = ord_mod._transmit_order
+
+    async def refused(body, ref, what):
+        return {"transmitted": False, "detail": "observer", "ref": ref}
+    monkeypatch.setattr(ord_mod, "_transmit_order", refused)
+    await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    rec = latency.snapshot()["orders"][0]
+    assert rec["status"] == "not_sent" and rec["post_ms"] is None
+    assert broker.posts == []
+
+
+@pytest.mark.asyncio
+async def test_decided_and_order_context_are_recorded(monkeypatch):
+    await init_db()
+    _mock(monkeypatch, ReadBroker())
+    legs = [{"symbol": "QQQ260807C00725000", "side": "sell", "bid": 1.0, "ask": 1.1,
+             "bid_size": 1, "ask_size": 40},
+            {"symbol": "QQQ260904C00725000", "side": "buy", "bid": 0.5, "ask": 0.6,
+             "bid_size": 30, "ask_size": 30}]
+    with latency.decided("xsp_entry/2026-12-09"), \
+            latency.order_context(limit=1.0, mid_at_send=1.02, natural_at_send=0.9,
+                                  attempt=3, legs=legs, secret="never-kept"):
+        await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, quantity=5)
+    rec = latency.snapshot()["orders"][0]
+    assert rec["action_id"] == "xsp_entry/2026-12-09"
     assert rec["decision_to_request_ms"] is not None and rec["decision_to_request_ms"] >= 0
+    assert rec["context"]["mid_at_send"] == 1.02 and rec["context"]["attempt"] == 3
+    assert "secret" not in rec["context"]
+    assert rec["depth_short"] == ["QQQ260807C00725000"]       # sold leg: bid size 1 < 5
+
+
+def test_annotate_adds_context_later():
+    latency.on_intent("r1", "s", "XSP", "x", 2)
+    latency.annotate("r1", limit=3.2, bogus=1)
+    rec = latency.snapshot()["orders"][0]
+    assert rec["context"] == {"limit": 3.2}
+
+
+def test_http_errors_and_429s_are_counted_per_template():
+    latency.on_http("GET", "/v2/orders/0123456789abcdef0123", 5.0, 429)
+    latency.on_http("GET", "/v2/orders/0123456789abcdef0124", 5.0, 404)
+    latency.on_http("GET", "/v2/orders/0123456789abcdef0125", 5.0, 200)
+    latency.on_http("GET", "/v2/orders/0123456789abcdef0126", 5.0, 503)
+    assert latency.snapshot()["http"]["GET /v2/orders/{id}"]["errors"] == {
+        "429": 1, "4xx": 1, "5xx": 1}
+
+
+def test_a_replaced_order_is_final_and_a_late_ack_never_unfinishes_it():
+    latency.on_intent("r1", "s", "QQQ", "spread_close", 1)
+    latency.on_submit_start("r1", "close")
+    latency.on_order_read({"id": "o1", "client_order_id": latency._records["r1"]["_coid"],
+                           "status": "replaced"}, 3.0)
+    latency.on_submit_done("r1", {"transmitted": True, "order_id": "o1"})
+    rec = latency.snapshot()["orders"][0]
+    assert rec["status"] == "replaced" and rec["observed_at_local"] is not None
 
 
 def test_http_paths_are_grouped_by_template():
@@ -159,12 +273,17 @@ def test_http_paths_are_grouped_by_template():
     assert http["DELETE /v2/orders/{id}"]["n"] == 1
 
 
-def test_only_the_last_orders_are_kept():
+def test_only_the_last_orders_are_kept_finished_ones_first():
+    latency.on_intent("resting-stop", "xsp_iron_fly", "XSP", "stop", 1)   # never finishes
     for i in range(latency.MAX_ORDERS + 25):
         latency.on_intent(f"r{i}", "s", "QQQ", "x", 1)
+        if i < 30:
+            latency._records[f"r{i}"]["logged_final"] = True
     snap = latency.snapshot(limit=latency.MAX_ORDERS)
+    refs = {o["ref"] for o in snap["orders"]}
     assert len(snap["orders"]) == latency.MAX_ORDERS
-    assert snap["orders"][-1]["ref"] == "r25"
+    assert "resting-stop" in refs                      # the open stop survived
+    assert "r0" not in refs and "r30" in refs           # finished ones went first
 
 
 def test_the_endpoint_is_read_only_and_serves_the_snapshot():
@@ -172,5 +291,7 @@ def test_the_endpoint_is_read_only_and_serves_the_snapshot():
 
     from app.main import app
     latency.on_intent("r1", "xsp_iron_fly", "XSP", "combo_buy", 2)
-    body = TestClient(app).get("/api/orders/latency?limit=5").json()
+    client = TestClient(app)
+    body = client.get("/api/orders/latency?limit=5").json()
     assert body["orders"][0]["ref"] == "r1" and "summary" in body and "http" in body
+    assert client.post("/api/orders/latency").status_code == 405     # GET only

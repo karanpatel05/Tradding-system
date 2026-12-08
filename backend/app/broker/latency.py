@@ -37,16 +37,25 @@ logger = logging.getLogger("trading.latency")
 
 MAX_ORDERS = 500
 HTTP_SAMPLES = 200
-FINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "done_for_day"}
+FINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced"}
+CONTEXT_FIELDS = ("limit", "mid_at_send", "natural_at_send", "legs", "attempt")
+# legs: [{symbol, side ("buy"/"sell"), bid, ask, bid_size, ask_size}]
 
 _requested: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "order_requested_at", default=None)
 _decided: contextvars.ContextVar[tuple[float, str] | None] = contextvars.ContextVar(
     "order_decided_at", default=None)
+_context: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "order_price_context", default=None)
+# (wall time the POST returned, its round-trip ms), set by the HTTP client for the
+# order POST running in this task; read by on_submit_done.
+_last_post: contextvars.ContextVar[tuple[float, float] | None] = contextvars.ContextVar(
+    "order_last_post", default=None)
 _records: "OrderedDict[str, dict]" = OrderedDict()
 _by_order_id: dict[str, str] = {}
 _by_coid: dict[str, str] = {}
 _http: dict[str, deque] = {}
+_http_codes: dict[str, dict[str, int]] = {}      # path template -> {"429": n, "4xx": n, ...}
 _started = datetime.now(timezone.utc)
 _wall = time.time            # test hooks
 _mono = time.monotonic
@@ -98,14 +107,38 @@ def timed_request(fn):
 
 
 @contextmanager
-def decided(label: str):
-    """Optional, for strategy runners: wrap the code that turns a decision into an order
-    so ``decided_at`` records when the strategy decided (e.g. the stop trigger)."""
-    token = _decided.set((_wall(), label))
+def decided(action_id: str, at: float | None = None):
+    """For strategy runners: wrap the code that turns one decision into orders.
+    ``action_id`` links every attempt of that action (e.g. "xsp_entry/2026-12-09"), so
+    action fill time = last broker_filled_at - decided_at; ``at`` (epoch seconds)
+    when the decision was made earlier than this call."""
+    token = _decided.set((at if at is not None else _wall(), action_id))
     try:
         yield
     finally:
         _decided.reset(token)
+
+
+@contextmanager
+def order_context(**fields):
+    """For callers that know the prices: ``limit``, ``mid_at_send``,
+    ``natural_at_send``, ``attempt`` and ``legs`` ([{symbol, bid, ask, bid_size,
+    ask_size}]), captured with the order sent inside the block."""
+    token = _context.set({k: v for k, v in fields.items() if k in CONTEXT_FIELDS})
+    try:
+        yield
+    finally:
+        _context.reset(token)
+
+
+def annotate(ref: str, **fields) -> None:
+    """Add price context to an order already recorded (by its client ref)."""
+    try:
+        rec = _records.get(ref)
+        if rec is not None:
+            rec["context"].update({k: v for k, v in fields.items() if k in CONTEXT_FIELDS})
+    except Exception:  # noqa: BLE001
+        logger.debug("latency: annotate failed", exc_info=True)
 
 
 def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> None:
@@ -119,7 +152,8 @@ def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> No
         _records[ref] = {
             "ref": ref, "_coid": coid, "order_id": None, "strategy": strategy or "", "symbol": symbol,
             "intent": intent, "qty": int(qty), "what": None,
-            "decided_at": _iso(dec[0]) if dec else None, "decision": dec[1] if dec else None,
+            "decided_at": _iso(dec[0]) if dec else None, "action_id": dec[1] if dec else None,
+            "context": dict(_context.get() or {}),
             "_requested": _requested.get() or now, "_submit": None, "_ack": None,
             "_observed": None, "_mono_submit": None,
             "broker_submitted_at": None, "broker_filled_at": None, "status": "submitting",
@@ -127,7 +161,10 @@ def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> No
             "logged_final": False,
         }
         while len(_records) > MAX_ORDERS:
-            old_ref, old = _records.popitem(last=False)
+            # Finished orders go first, so a long-resting stop keeps its record.
+            old_ref = next((r for r, v in _records.items() if v["logged_final"]),
+                           next(iter(_records)))
+            old = _records.pop(old_ref)
             if old.get("order_id"):
                 _by_order_id.pop(old["order_id"], None)
             _by_coid.pop(old.get("_coid", ""), None)
@@ -137,6 +174,7 @@ def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> No
 
 def on_submit_start(ref: str, what: str) -> None:
     try:
+        _last_post.set(None)
         rec = _records.get(ref)
         if rec is not None:
             rec["_submit"] = _wall()
@@ -152,14 +190,17 @@ def on_submit_done(ref: str, out: dict) -> None:
         rec = _records.get(ref)
         if rec is None or rec["_mono_submit"] is None:
             return
-        rec["_ack"] = _wall()
-        rec["post_ms"] = round((_mono() - rec["_mono_submit"]) * 1000.0, 1)
+        post = _last_post.get()            # the POST's own round trip, if one was sent
+        if post is not None:
+            rec["_ack"], rec["post_ms"] = post[0], round(post[1], 1)
         oid = str(out.get("order_id") or "")
         if oid:
             rec["order_id"] = oid
             _by_order_id[oid] = ref
-        rec["status"] = ("accepted" if out.get("transmitted") else
-                         "unknown" if out.get("unknown_state") else "refused")
+        if not rec["logged_final"]:        # a read may already have seen it finish
+            rec["status"] = ("accepted" if out.get("transmitted") else
+                             "unknown" if out.get("unknown_state") else
+                             "refused" if post is not None else "not_sent")
         _log("submit", rec)
     except Exception:  # noqa: BLE001
         logger.debug("latency: on_submit_done failed", exc_info=True)
@@ -170,6 +211,13 @@ def on_http(method: str, path: str, ms: float, status: int | None) -> None:
     try:
         key = f"{method.upper()} {_template(path)}"
         _http.setdefault(key, deque(maxlen=HTTP_SAMPLES)).append(ms)
+        code = ("transport_error" if status is None else "429" if status == 429 else
+                "4xx" if 400 <= status < 500 else "5xx" if status >= 500 else None)
+        if code:
+            counts = _http_codes.setdefault(key, {})
+            counts[code] = counts.get(code, 0) + 1
+        if method.upper() == "POST" and _template(path) == "/v2/orders":
+            _last_post.set((_wall(), ms))
     except Exception:  # noqa: BLE001
         logger.debug("latency: on_http failed", exc_info=True)
 
@@ -224,7 +272,8 @@ def view(rec: dict) -> dict:
         "ref": rec["ref"], "order_id": rec["order_id"], "strategy": rec["strategy"],
         "symbol": rec["symbol"], "intent": rec["intent"], "what": rec["what"],
         "qty": rec["qty"], "status": rec["status"], "filled_qty": rec["filled_qty"],
-        "decision": rec["decision"], "decided_at": rec["decided_at"],
+        "action_id": rec["action_id"], "decided_at": rec["decided_at"],
+        "context": rec["context"], "depth_short": _depth_short(rec),
         "requested_at": _iso(req), "submitted_at_local": _iso(sub),
         "acked_at_local": _iso(ack), "observed_at_local": _iso(obs),
         "broker_submitted_at": rec["broker_submitted_at"],
@@ -241,6 +290,26 @@ def view(rec: dict) -> dict:
         # Alpaca's clock only
         "broker_fill_ms": _ms(bsub, bfill),
     }
+
+
+def _depth_short(rec: dict) -> list[str] | None:
+    """Legs whose displayed size at the touch was below the order quantity: the ask
+    size for a leg bought, the bid size for a leg sold (both when the side is not
+    given). None when no leg context was recorded."""
+    legs = (rec.get("context") or {}).get("legs")
+    if not legs:
+        return None
+    short = []
+    for leg in legs:
+        try:
+            side = str(leg.get("side") or "").lower()
+            keys = ("ask_size",) if side == "buy" else ("bid_size",) if side == "sell" \
+                else ("bid_size", "ask_size")
+            if any(leg.get(k) is not None and float(leg[k]) < rec["qty"] for k in keys):
+                short.append(str(leg.get("symbol")))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return short
 
 
 def _log(event: str, rec: dict) -> None:
@@ -272,7 +341,8 @@ def snapshot(limit: int = 50) -> dict:
         "orders": list(reversed(views))[:max(0, int(limit))],
         "summary": {g: {f: _stats([v[f] for v in vs]) for f in _DERIVED}
                     for g, vs in sorted(groups.items())},
-        "http": {k: _stats(list(d)) for k, d in sorted(_http.items())},
+        "http": {k: {**_stats(list(d)), "errors": dict(_http_codes.get(k, {}))}
+                 for k, d in sorted(_http.items())},
         "notes": ("_ms fields mixing the local clock and Alpaca's timestamps "
                   "(submit_to_broker_ms, fill_to_observed_ms) include any clock skew; "
                   "in memory only, reset on restart; ORDER_LATENCY log lines are durable."),
@@ -285,3 +355,4 @@ def reset() -> None:
     _by_order_id.clear()
     _by_coid.clear()
     _http.clear()
+    _http_codes.clear()

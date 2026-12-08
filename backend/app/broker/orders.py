@@ -196,6 +196,7 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
 
 
 # --- public order API ---------------------------------------------------------
+@_latency_request
 async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
                               reason: str = "", ref: str | None = None) -> dict:
     """`ref`: reuse an existing order-store ref (retry after an unknown-state failure) so
@@ -228,6 +229,7 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     return out
 
 
+@_latency_request
 async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
     """MARKET DAY order closing SPY shares delivered to the SPY iron fly by exercise or
     assignment: SELL a long lot, BUY back a short one. Attributed to the fly (intent
@@ -261,6 +263,7 @@ async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
     return out
 
 
+@_latency_request
 async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_price: float,
                                stop: float, target: float, *, reason: str = "") -> dict:
     if quantity <= 0:

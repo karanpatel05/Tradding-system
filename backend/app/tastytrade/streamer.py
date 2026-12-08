@@ -221,7 +221,10 @@ class TTStreamer:
             async for ev in self._dx.listen(cls):
                 if cls is Quote:
                     self._quotes[ev.event_symbol] = {
-                        "bid": _num(ev.bid_price), "ask": _num(ev.ask_price)}
+                        "bid": _num(ev.bid_price), "ask": _num(ev.ask_price),
+                        # sizes at the touch (ADR-0010 depth measurement)
+                        "bid_size": _num(getattr(ev, "bid_size", None)),
+                        "ask_size": _num(getattr(ev, "ask_size", None))}
                     self._quote_ts[ev.event_symbol] = time.time()
                 elif cls is Trade:
                     p = _num(ev.price)
