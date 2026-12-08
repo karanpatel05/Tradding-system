@@ -187,6 +187,23 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             out.update(percent=pv["percent"], equity=pv["equity"])
         return out
 
+    async def entry_credit(self, today) -> dict | None:
+        """Today's entry for the P&L cards (BACKEND's ``session.entry_credit``): the net
+        credit per spread that filled, and the contracts entered (not what's still
+        open, so it survives the close). None when the day has no filled entry, or its
+        fill had no price."""
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, today)
+        d = (sess or {}).get("data") or {}
+        credit, qty = d.get("filled_credit"), d.get("entry_quantity")
+        if credit is None or not qty:
+            return None
+        # Only an actual fill: with no fill price the runner stores the LIMIT as
+        # filled_credit (filled_credit_source "limit"), which is not what was received.
+        if (d.get("entry_order") or {}).get("fill_price") is None:
+            return None
+        return {"per_unit": float(credit), "quantity": int(qty), "multiplier": 100}
+
     async def status_view(self) -> dict:
         from app.strategies.qqq_credit_spread import store
         sessions = []
@@ -202,6 +219,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                             "short_strike": sig.get("short_strike"),
                             "long_strike": sig.get("long_strike")} if sig else None),
                 "quantity": d.get("open_qty", d.get("quantity")),
+                # Contracts entered: stays after the close (quantity is what's open).
+                "entry_quantity": d.get("entry_quantity"),
                 "filled_credit": d.get("filled_credit"),
                 "exit_debit": d.get("exit_debit"),
             })

@@ -50,6 +50,16 @@ class IronFlyStrategy(BaseStrategy):
         from app.strategies.iron_fly import store
         return await store.recent_sessions(self.key, 5000)
 
+    async def entry_credit(self, today) -> dict | None:
+        """Today's filled entry: the combo's booked net credit per fly (from the leg fill
+        prices) x the flies filled. None before the fill or when there was no entry."""
+        from app.strategies.iron_fly import store
+        sess = await store.get_session(self.key, today)
+        if not sess or not sess.get("entry_time") or not sess.get("net_credit"):
+            return None
+        return {"per_unit": sess["net_credit"], "quantity": sess.get("contracts") or 0,
+                "multiplier": self.params.multiplier}
+
     async def session_pnl_today(self, today) -> float | None:
         """Today's session realized_pnl (exact: includes unwind P&L and fees that no
         TradeRecord carries). While the fly is still open it is not set yet, and the
@@ -281,7 +291,9 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "Once per trading day, select the PM-settled XSP options expiring that day "
         "(skip the day if none is listed).",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
+        "Enter all four legs as one net-credit limit order priced from the live mid: the mid, then "
+        "$0.05 and $0.10 below it, each try resting 1 second and re-priced from a fresh mid; never "
+        "more than $0.10 below the mid. Skip after 20 tries or when prices, spread or risk checks fail.",
         "Each short's stop is 1.5× its entry fill, on the ask. Right after entry, Alpaca holds "
         "a buy-to-close stop-limit for it on XSP's price step: trigger about $0.10 below the "
         "stop, limit at the stop plus max($0.30, 10%), never above that cap.",

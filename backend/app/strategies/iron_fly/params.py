@@ -41,9 +41,26 @@ class IronFlyParams:
     tick: float = 0.01
     fees_per_contract: float = 1.00         # $ per contract per fill (open or close)
     limit_through: float = 0.05             # marketable-limit offset through the touch
-    entry_reprice_step: float = 0.05        # combo credit concession per reprice
-    entry_reprice_seconds: float = 5.0
-    max_entry_concession: float = 0.30      # max credit given up vs the mid, points
+    # Entry (ADR-0010, user decision 2026-12-08): every try is priced from the CURRENT mid,
+    # conceding entry_reprice_step per try up to max_entry_concession (0.00, 0.05, 0.10,
+    # 0.10, ...). Each try rests entry_window_seconds; an unfilled try is cancelled and
+    # confirmed terminal before the next is sent (one combo at a time).
+    entry_reprice_step: float = 0.05        # combo credit concession per try
+    entry_reprice_seconds: float = 0.0      # pause between tries (cancel-confirm gates them)
+    max_entry_concession: float = 0.10      # max credit given up vs the live mid, points
+    entry_window_seconds: float = 1.0       # how long each try rests at Alpaca
+    entry_max_tries: int = 20               # then skip the day (~25-35 s; <=120 Alpaca requests)
+    # Optional drift guard: stop if the live mid falls this far below the signal's mid.
+    # OFF (None) by user decision 2026-12-08 ("No guard"): tries follow the live mid
+    # wherever it goes. Sizing and max loss stay as fixed at the signal.
+    entry_max_drift: float | None = None
+    entry_quote_wait_seconds: float = 0.25  # stale/missing leg quote: wait, not a try
+    # Quote priming: this long before entry_time, look up the chain, subscribe the spot,
+    # then (once a fresh spot arrives) the body +-prime_strike_band strikes and the wings
+    # +-prime_strike_band, so 09:45 doesn't wait for the first quotes. 0 = off.
+    prime_seconds_before: float = 60.0
+    prime_spot_wait_seconds: float = 30.0
+    prime_strike_band: int = 2
     monitor_interval: float = 1.0           # stop-monitor cadence, seconds
     stop_trigger: str = "ask"               # "ask" (buy-to-close price) | "mark"
     close_retry_seconds: float = 1.0
@@ -122,6 +139,14 @@ class IronFlyParams:
             errs.append("stop_trigger must be 'ask' or 'mark'")
         if self.broker_stop_offset < 0:
             errs.append("broker_stop_offset must be >= 0")
+        if not 0 <= self.max_entry_concession <= 1:
+            errs.append("max_entry_concession must be between 0 and 1")
+        if self.entry_reprice_step < 0 or self.entry_reprice_seconds < 0:
+            errs.append("entry_reprice_step and entry_reprice_seconds must be >= 0")
+        if self.entry_window_seconds <= 0 or self.entry_max_tries < 1:
+            errs.append("entry_window_seconds must be > 0 and entry_max_tries >= 1")
+        if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
+            errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):
             errs.append("mode must be 'alpaca_paper' (or 'live', which is refused)")
         return errs

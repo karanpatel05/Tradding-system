@@ -29,6 +29,7 @@ from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_q
                                                      leg_fill_prices, net_fill_price,
                                                      order_status)
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+from app.strategies.qqq_credit_spread.sweeps import sweep_price
 
 logger = logging.getLogger("trading.qqq_spread")
 
@@ -63,18 +64,6 @@ class RealClock:
         await asyncio.sleep(max(0.0, seconds))
 
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
-
-
-def _sweep_price(fill: dict, prior_price, prior_qty) -> float:
-    """This sweep's own fill price for one leg. ``fill`` is Alpaca's running total of
-    its liquidation fills (abs qty, qty-weighted average price); ``prior_*`` is that
-    total as last booked. One sweep: the average itself."""
-    q_now, p_now = abs(int(fill["qty"])), float(fill["price"])
-    q_prior = abs(int(prior_qty or 0))
-    if prior_price is None or q_prior <= 0 or q_now <= q_prior:
-        return p_now
-    price = (p_now * q_now - float(prior_price) * q_prior) / (q_now - q_prior)
-    return round(max(0.0, price), 4)
 
 
 class QqqSpreadRunner:
@@ -306,18 +295,21 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", f"no_trade:credit {credit:.4f} below the "
                                                 f"{self.p.min_credit:.2f} minimum")
             return
-        data.update(observed_credit=credit, limit_credit=credit)
+        first = self._entry_price(quotes, s, l, 0)
+        credit = first["limit"]
+        data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
+                    decided_at=first["decided_at"])
         sess["status"] = "entering"
         await self.store.save(sess)              # durable BEFORE the order
         side = "put" if signal.right == "P" else "call"
         await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
                         f"(Alpaca paper)", category="signal", data=signal.to_dict())
 
-        async def reprice():
+        async def reprice(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
-            return L.spread_limit_credit(q, s, l)[0]
+            return self._entry_price(q, s, l, attempt)
 
-        work = await self._work_order(s, l, qty, credit, True, deadline, reprice,
+        work = await self._work_order(s, l, qty, first, True, deadline, reprice,
                                       cancel_at_deadline=True)
         data["entry_order"] = work
         await self._settle_entry(sess, work)
@@ -362,6 +354,9 @@ class QqqSpreadRunner:
         ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px,
                                                self.clock.now())
         data.update(trade_ids=ids, entry_quantity=qty, open_qty=qty, filled_credit=round(net, 4),
+                    # "limit" when Alpaca gave no fill price and the limit stands in.
+                    filled_credit_source="fill" if work.get("fill_price") is not None
+                    else "limit",
                     entry_time=self.clock.now().isoformat())
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
         await self.store.save(sess)
@@ -379,12 +374,83 @@ class QqqSpreadRunner:
         await self._settle_entry(sess, {"status": "interrupted", "detail": "restart"})
 
     # ------------------------------------------------------------------ order work
-    async def _work_order(self, s: str, l: str, qty: int, price: float, opening: bool,
+    def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
+        """The mid rule for the entry: current mid credit minus this try's concession."""
+        mid = L.mid_credit(quotes, s, l)
+        if mid is None:
+            return None
+        give = L.concession(attempt, self.p.mid_concessions)
+        return {"limit": L.mid_entry_limit(mid, give, self.p.min_credit),
+                "mid": round(mid, 4), "concession": give,
+                "decided_at": self.clock.now().isoformat()}
+
+    def _close_price(self, quotes: dict, s: str, l: str, attempt: int,
+                     width: float) -> dict | None:
+        """The mid rule for the close: current mid debit plus this try's concession,
+        never above the width (the user's $1.00 cap). None without a usable quote (the
+        resting order then stays as it is)."""
+        mid = L.mid_debit(quotes, s, l)
+        if mid is None:
+            return None
+        give = L.concession(attempt, self.p.mid_concessions)
+        return {"limit": L.mid_close_limit(mid, give, width), "mid": round(mid, 4),
+                "concession": give, "decided_at": self.clock.now().isoformat()}
+
+    def _last_resort_price(self, quotes: dict, s: str, l: str, width: float) -> dict | None:
+        """From 15:55 (user decision 2026-12-08): close at the takeable debit (short ask
+        - long bid), never above the width. A long with no bid makes the takeable the
+        short's ask, which still can't fill (nothing to sell the long into): both legs
+        then expire worthless, as before."""
+        takeable = L.takeable_debit(quotes, s, l)
+        if takeable is None:
+            return None
+        return {"limit": L.last_resort_limit(takeable, width), "mid": L.mid_debit(quotes, s, l),
+                "concession": None, "takeable": round(takeable, 4),
+                "decided_at": self.clock.now().isoformat()}
+
+    async def _poll_order(self, oid: str, window: float) -> dict | None:
+        """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
+        terminal, or ``window`` seconds pass; returns the last read (None if it
+        failed). Only observes: repricing, cancel-confirm and resend stay with the
+        caller at the window's end, so the reprice cadence is unchanged."""
+        end = self.clock.now() + timedelta(seconds=window)
+        steps = self.p.poll_steps or (window,)
+        reads, slow = 0, False
+        while True:
+            left = (end - self.clock.now()).total_seconds()
+            step = steps[-1] if slow else steps[min(reads, len(steps) - 1)]
+            await self.clock.sleep(max(0.0, min(step, left)))
+            reads += 1
+            o = await self.broker.get_order(oid)
+            if o is None:
+                slow = True                  # rate-limited or unreachable: back off
+            st = order_status(o)
+            if st == "filled" or st in TERMINAL_UNFILLED or self.clock.now() >= end:
+                return o
+
+    async def _work_order(self, s: str, l: str, qty: int, price, opening: bool,
                           deadline: datetime, reprice, *, cancel_at_deadline: bool) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
-        (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent."""
+        (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent.
+
+        ``price`` and what ``reprice(attempt)`` returns are a limit, or a pricing dict
+        (``limit``, ``mid``, ``concession``, ``decided_at``) recorded per try. Window
+        ``attempt`` rests ``quick_seconds`` for the first ``quick_tries``, then
+        ``reprice_seconds``; ``reprice`` gets the next window's number."""
+        def limit_of(v):
+            return (v.get("limit"), v) if isinstance(v, dict) else (v, {"limit": v})
+
+        price, info = limit_of(price)
         out = {"status": "rejected", "filled": 0, "order_ids": [], "reprices": [],
-               "fill_price": None, "leg_prices": {}, "last_limit": round(price, 2)}
+               "fill_price": None, "leg_prices": {}, "last_limit": round(price, 2),
+               "tries": []}
+
+        def sent_try(attempt: int, oid: str, info: dict) -> None:
+            out["tries"].append({"attempt": attempt, "order_id": oid,
+                                 "submitted_at": self.clock.now().isoformat(),
+                                 **{k: info.get(k) for k in
+                                    ("limit", "mid", "concession", "takeable",
+                                     "decided_at")}})
         fills: list[tuple[int, float | None, dict]] = []
 
         def record(o: dict | None) -> int:
@@ -417,11 +483,15 @@ class QqqSpreadRunner:
             return done("rejected", sent.get("detail", "not transmitted"))
         oid = sent["order_id"]
         out["order_ids"].append(oid)
+        attempt = 0
+        sent_try(attempt, oid, info)
         try:
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
-                await self.clock.sleep(max(0.0, min(self.p.reprice_seconds, left)))
-                o = await self.broker.get_order(oid)
+                span = (self.p.quick_seconds if attempt < self.p.quick_tries
+                        else self.p.reprice_seconds)
+                o = await self._poll_order(oid, max(0.0, min(span, left)))
+                attempt += 1
                 st = order_status(o)
                 if st == "filled":
                     record(o)
@@ -437,7 +507,7 @@ class QqqSpreadRunner:
                     if order_status(final) == "filled" or sum(n for n, _, _ in fills) >= qty:
                         return done("filled")
                     return done("unfilled_by_deadline", order_status(final))
-                new = await reprice()
+                new, info = limit_of(await reprice(attempt))
                 if self.clock.now() >= deadline:
                     continue                     # never start a late replacement
                 if new is None or round(new, 2) == round(price, 2):
@@ -457,6 +527,7 @@ class QqqSpreadRunner:
                     return done("rejected_on_reprice", sent.get("detail", ""))
                 oid = sent["order_id"]
                 out["order_ids"].append(oid)
+                sent_try(attempt, oid, info)
         except BaseException:
             # Worker stopped or a step failed: never leave an untracked order resting.
             try:
@@ -543,19 +614,23 @@ class QqqSpreadRunner:
             return "nothing_open"
         width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
 
-        async def limit():
+        async def limit(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
-            prog = L.close_progress(self.clock.now(), plan,
-                                    self.p.final_close_seconds, self.p.close_deadline_seconds)
-            return L.closing_limit_debit(q, s, l, width, prog)
+            if self.clock.now() >= plan.close_deadline:      # the 15:55 last resort
+                return self._last_resort_price(q, s, l, width)
+            return self._close_price(q, s, l, attempt, width)
 
-        price = await limit()
+        first = await limit(0)
+        if first is None:                        # no usable quote: close at the width cap
+            first = {"limit": round(width, 2), "mid": None, "concession": None,
+                     "decided_at": self.clock.now().isoformat()}
+        price = first["limit"]
         sess["status"] = "closing"
         await self.store.save(sess)
         label = "final"
         await self._log(f"QQQ {label} close: buy back {qty} x {s}/{l} @ {price:.2f} debit "
                         f"(Alpaca paper)", category="trade")
-        work = await self._work_order(s, l, qty, price, False, deadline, limit,
+        work = await self._work_order(s, l, qty, first, False, deadline, limit,
                                       cancel_at_deadline=cancel_at_deadline)
         data.setdefault("closes", []).append({"stage": label, **work})
         if str(work.get("status", "")).startswith("rejected"):
@@ -640,8 +715,7 @@ class QqqSpreadRunner:
         now = self.clock.now()
         # Alpaca's fills are cumulative across its sweeps (one qty-weighted average per
         # leg), so a later sweep's own price is backed out of the running totals.
-        sp = _sweep_price(fs, prior.get("short_price"), prior.get("short_qty", prior.get("qty")))
-        lp = _sweep_price(fl, prior.get("long_price"), prior.get("long_qty", prior.get("qty")))
+        sp, lp = sweep_price(fs, prior, "short"), sweep_price(fl, prior, "long")
         booked = await self.store.close_leg_trades(
             data.get("trade_ids") or {}, {"sell": sp, "buy": lp}, now,
             remaining={"sell": remaining, "buy": remaining} if remaining else None,
@@ -660,6 +734,8 @@ class QqqSpreadRunner:
                                       "long_price": fl["price"], "debit": debit,
                                       "short_qty": abs(int(fs["qty"])),
                                       "long_qty": abs(int(fl["qty"])),
+                                      "short_notional": fs.get("notional"),
+                                      "long_notional": fl.get("notional"),
                                       "filled_at": when,
                                       "order_ids": sorted(set(fs.get("order_ids", []) +
                                                               fl.get("order_ids", [])))}
@@ -866,17 +942,65 @@ class QqqSpreadRunner:
             return
         if (min(sq, lq) > 0 and now < plan.close - timedelta(seconds=30)
                 and self._close_rejects < CLOSE_MAX_REJECTS
-                and (self._close_retry_at is None or now >= self._close_retry_at)
-                and not await self.broker.working_orders({s, l})):
-            # Still open and nothing working (the last attempt was rejected or failed):
-            # try again at the marketable price until the bell.
-            await self._log("QQQ spread still open after 15:55 with no working close; "
-                            "re-attempting", level="warning")
-            await self._close(plan, sess,
-                              deadline=plan.close - timedelta(seconds=20),
-                              cancel_at_deadline=False)
-            return
+                and (self._close_retry_at is None or now >= self._close_retry_at)):
+            # The 15:55 last resort (user decision 2026-12-08): close at the takeable
+            # debit, capped at the width. First pass: replace the resting mid-rule close.
+            # Later passes: resend when nothing is working (the last attempt was
+            # rejected or failed), or re-price when the takeable limit has moved.
+            working = await self.broker.working_orders({s, l})
+            first = not sess["data"].get("last_resort")
+            if first and working and not await self._last_resort_moved(plan, sess):
+                # Already resting at the takeable limit (e.g. deep ITM: both at the cap).
+                sess["data"]["last_resort"] = {"at": now.isoformat(), "kept_resting": True}
+                await self.store.save(sess)
+            elif first or not working or await self._last_resort_moved(plan, sess):
+                if not first and not working:
+                    await self._log("QQQ spread still open after 15:55 with no working "
+                                    "close; re-attempting", level="warning")
+                await self._last_resort(plan, sess, now)
+                return
         await self.clock.sleep(self.p.reprice_seconds)
+
+    async def _last_resort_moved(self, plan: L.SessionPlan, sess: dict) -> bool:
+        """True when the takeable limit now differs by a cent or more from the resting
+        last-resort order's limit."""
+        data = sess["data"]
+        s, l = self._syms(sess)
+        width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
+        q = await self.feed.option_quotes([s, l], plan.day)
+        new = self._last_resort_price(q, s, l, width)
+        last = (data.get("closes") or [{}])[-1].get("last_limit")
+        return new is not None and last is not None and round(new["limit"], 2) != round(last, 2)
+
+    async def _last_resort(self, plan: L.SessionPlan, sess: dict, now: datetime) -> None:
+        """Still open at 15:55: replace the resting mid-rule close with one at the
+        takeable debit, capped at the width (user decision 2026-12-08). The resting
+        order is cancelled and confirmed first and any fill it got is settled at its
+        own prices; a cancel that isn't confirmed sends nothing (next pass retries)."""
+        data = sess["data"]
+        work = (data.get("closes") or [{}])[-1]
+        oid = work.get("working_order_id")
+        if oid:
+            final = await self.broker.cancel_confirmed(oid)
+            if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
+                return
+            work.pop("working_order_id", None)
+            if filled_qty(final) > 0:
+                await self._settle_close(sess, {**work, "fill_price": net_fill_price(final, False),
+                                                "leg_prices": leg_fill_prices(final)}, "final")
+                if sess["status"] not in HOLDING:
+                    return
+        if not data.get("last_resort"):
+            data["last_resort"] = {"at": now.isoformat()}
+            await self._log("QQQ spread still open at 15:55: closing at the takeable "
+                            "price, capped at the width", level="warning")
+        # The quick tries only, then the order is left working: the watcher keeps
+        # running (pin alerts, Alpaca's liquidation booking) and re-prices it.
+        quick = self.p.quick_seconds * max(1, self.p.quick_tries) + 1
+        await self._close(plan, sess,
+                          deadline=min(plan.close - timedelta(seconds=20),
+                                       self.clock.now() + timedelta(seconds=quick)),
+                          cancel_at_deadline=False)
 
     async def _after_close(self, plan: L.SessionPlan | None) -> None:
         """Once the session is over, a day still holding is an incident."""

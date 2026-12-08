@@ -487,20 +487,20 @@ async def position_detail(key: str) -> dict:
 
 
 async def _trades_today_count(key: str) -> int:
-    """Trades this strategy has taken today (open + closed), by entry/exit date."""
-    from datetime import datetime, timezone
-
+    """Trades this strategy has taken today (open + closed), by entry/exit date on the
+    market (New York) calendar; stored times are UTC."""
     from sqlalchemy import select
 
     from app.db.models import TradeRecord
+    from app.services.strategy_summary import et_date, today_et
 
-    today = datetime.now(timezone.utc).date()
+    today = today_et()
     async with session_scope() as session:
         rows = (await session.execute(
             select(TradeRecord).where(TradeRecord.strategy_key == key)
         )).scalars().all()
     return sum(1 for t in rows if (t.entry_time or t.exit_time)
-               and (t.entry_time or t.exit_time).date() == today)
+               and et_date(t.entry_time or t.exit_time) == today)
 
 
 class AllocationBody(BaseModel):

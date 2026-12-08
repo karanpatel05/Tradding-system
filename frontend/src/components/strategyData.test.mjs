@@ -8,6 +8,7 @@ import {
   fundLine,
   fundSizing,
   fundTotals,
+  netCreditText,
   positionText,
   scheduledMinutes,
   settlementPending,
@@ -155,4 +156,21 @@ test("today tooltip separates a failing live poll from one not answered yet", ()
   assert.equal(todayTitle(live, { liveFailed: true }), "Realized today plus open P&L marked to the current mid");
   const pending = todayPnl({ realized_pnl: -59, unrealized_pnl: 0, expiry_unconfirmed: true });
   assert.match(todayTitle(pending), /Excludes contracts awaiting their expiration outcome$/);
+});
+
+test("net credit shows the booked fill per unit times quantity", () => {
+  // XSP iron fly: combo fill average, not the limit.
+  assert.equal(netCreditText({ per_unit: 3.32, quantity: 10, multiplier: 100, total: 3320 }), "Net credit 3.32 × 10 = $3,320");
+  assert.equal(netCreditText({ per_unit: 4.05, quantity: 10, multiplier: 100, total: 4050 }), "Net credit 4.05 × 10 = $4,050");
+  // QQQ credit spread: actual fill after reprices; total from the server wins.
+  assert.equal(netCreditText({ per_unit: 0.33, quantity: 54, multiplier: 100, total: 1782 }), "Net credit 0.33 × 54 = $1,782");
+  assert.equal(netCreditText({ per_unit: 0.335, quantity: 3, multiplier: 100, total: 100.5 }), "Net credit 0.335 × 3 = $100.50");
+  // Without a total, only an explicit multiplier is used.
+  assert.equal(netCreditText({ per_unit: 0.41, quantity: 52, multiplier: 100 }), "Net credit 0.41 × 52 = $2,132");
+  assert.equal(netCreditText({ per_unit: 0.41, quantity: 52 }), null);
+  // Nothing to show without an entry.
+  assert.equal(netCreditText(null), null);
+  assert.equal(netCreditText(undefined), null);
+  assert.equal(netCreditText({ per_unit: null, quantity: 10, total: 0 }), null);
+  assert.equal(netCreditText({ per_unit: 0.4, quantity: 0, multiplier: 100, total: 0 }), null);
 });

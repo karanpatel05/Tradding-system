@@ -356,6 +356,16 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
   half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
   max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
+- **Entry pricing (ADR-0010, user decision 2026-12-08).** Every try is priced from the
+  **current** mid credit: the mid, then mid − $0.05, then mid − $0.10, then mid − $0.10 off
+  each fresh mid (never more than $0.10 below the live mid). Each try rests 1 second at
+  Alpaca; an unfilled try is cancelled and confirmed terminal before the next goes out, so
+  only one combo is ever working. A stale or missing leg quote waits and doesn't count as a
+  try. The day is skipped after 20 tries or at the end of the 2-minute entry window. There
+  is no drift guard (user decision): tries follow the live mid wherever it moves, while
+  sizing and max loss stay as fixed at the signal. At 09:44 the app looks up the chain and
+  subscribes the spot plus the strikes around the expected body (body ±2, each wing ±2),
+  so 09:45 finds live quotes; priming is best effort and changes no freshness check.
 - **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).
   Right after the entry fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY
   order. It triggers $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`); its limit
@@ -496,6 +506,20 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.
   For the installed macOS service, `python3 scripts/install_spy_backtest_refresh.py` schedules
   the refresh using Alpaca's exchange calendar and catches up at login or after sleep.
+- **XSP full backtest, kept current daily** (`scripts/refresh_xsp_backtest.py`). Each trading
+  day, 75 minutes after the close (after the XSP fly's settlement read), it adds the session to
+  `backend/data_cache/xsp_full_bt/` and republishes `summary.json` (schema 1),
+  `xsp_full_backtest_days.csv`, `xsp_full_backtest_trades.json` and `report.md` atomically.
+  XSP 5-minute bars and the SPX daily close (settlement = SPX close / 10) come from the running
+  app's `GET /api/market/bars` (Tastytrade, about six trading days back); option bars from
+  Alpaca. A day with missing or incomplete bars is skipped and logged, never filled in, and
+  later days wait for it. `--dry-run` shows what would be added without writing. The spot
+  store (`spot_5m.csv`) is seeded once from the IBKR export via `XSP_5M_CSV=<file>`. On a
+  session day no work happens from 10 minutes before the open until close + 75 min (the entry,
+  market hours, the fly's settlement read); an incomplete day exits 0 with a warning and the
+  next 06:15 run retries; a failed rebuild is republished by the next run. The job (`com.tradingsystem.xsp-backtest-refresh`,
+  06:15 start, `--scheduled`) is written by `python -m scripts.install_xsp_backtest_refresh`
+  (prints the plist; `--install` writes and loads it).
 - From `backend/`, run
   `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
   to download historical SPY market data, then use `run` with the same dates to replay it.

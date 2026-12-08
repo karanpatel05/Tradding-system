@@ -373,7 +373,8 @@ async def test_reprice_is_cancel_then_resubmit():
     broker.on_submit = market_moves
     await r.startup()
     await r.step()
-    assert [o["price"] for o in broker.submits] == [0.25, 0.21]
+    # Mid rule: try 2 is the NEW mid (0.21) less the first 0.02 concession step.
+    assert [o["price"] for o in broker.submits] == [0.25, 0.19]
     assert broker.cancels[0] == "o1"
     assert (await store.get_session(KEY, DAY))["status"] == "open"
 
@@ -618,7 +619,7 @@ async def test_split_fill_leg_prices_are_quantity_weighted(opening):
     r.broker = _SplitFillBroker()
     prices = iter([0.25, 0.22])
 
-    async def reprice():
+    async def reprice(attempt=0):
         return next(prices, 0.22)
     work = await r._work_order(SHORT, LONG, 3, 0.25, opening,
                                PLAN.entry + timedelta(minutes=10), reprice,
@@ -930,6 +931,7 @@ async def test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exac
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "open" and sess["data"]["open_qty"] == 51
     assert sess["data"]["filled_credit"] == 0.40
+    assert sess["data"]["filled_credit_source"] == "fill"     # Alpaca reported the fill price
     await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
     broker.liquidate(qty=51, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06.781Z")
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
@@ -984,8 +986,8 @@ async def test_two_liquidation_sweeps_each_book_at_their_own_price():
     await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))   # 15:45
     broker.net = {SHORT: -2, LONG: 2}
     broker.broker_fills = {
-        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]},
-        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]}}
+        SHORT: {"qty": 1, "price": 0.14, "notional": 0.14, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]},
+        LONG: {"qty": -1, "price": 0.06, "notional": 0.06, "filled_at": "2026-11-23T20:45:06Z", "order_ids": ["liq-1"]}}
     feed.quotes = dict(ITM_QUOTES)                       # the app's close for 2 rests
     await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=1))
     sess = await store.get_session(KEY, DAY)
@@ -996,11 +998,13 @@ async def test_two_liquidation_sweeps_each_book_at_their_own_price():
     resting[0]["status"] = "canceled"                    # Alpaca cancels it to liquidate
     broker.net = {SHORT: 0, LONG: 0}
     broker.broker_fills = {
-        SHORT: {"qty": 3, "price": 0.22, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]},
-        LONG: {"qty": -3, "price": 0.10, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]}}
+        SHORT: {"qty": 3, "price": 0.22, "notional": 0.66, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]},
+        LONG: {"qty": -3, "price": 0.10, "notional": 0.30, "filled_at": "2026-11-23T20:47:10Z", "order_ids": ["liq-1", "liq-2"]}}
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "closed" and sess["data"]["broker_liquidation"]["qty"] == 3
+    assert (sess["data"]["broker_liquidation"]["short_notional"],
+            sess["data"]["broker_liquidation"]["long_notional"]) == (0.66, 0.30)
     assert [o["qty"] for o in closing_submits(broker)] == [2]       # only the rested close
     # 17 + 2 x ((0.46 - 0.26) - (0.21 - 0.12)) x 100 = 17 + 22 (the average would give 43)
     assert sess["realized_pnl"] == pytest.approx(39.0, abs=0.01)

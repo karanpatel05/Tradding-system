@@ -20,6 +20,8 @@ async def record_intent(strategy_key: str, symbol: str, intent: str, quantity: i
     async with session_scope() as s:
         s.add(OrderIntent(client_order_ref=ref, strategy_key=strategy_key, symbol=symbol,
                           intent=intent, quantity=int(quantity), status="submitting"))
+    from app.broker import latency
+    latency.on_intent(ref, strategy_key, symbol, intent, quantity)   # measurement only
     return ref
 
 

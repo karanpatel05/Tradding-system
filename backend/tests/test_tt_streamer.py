@@ -44,9 +44,9 @@ async def test_quote_and_trade_from_cache(monkeypatch):
     monkeypatch.setattr(s, "_connect", _fake_connect(fake, s))
     from tastytrade.dxfeed import Quote, Trade
     task = asyncio.create_task(_push_later(fake, Quote, SimpleNamespace(
-        event_symbol="QQQ", bid_price=500.0, ask_price=500.2)))
+        event_symbol="QQQ", bid_price=500.0, ask_price=500.2, bid_size=3.0, ask_size=7.0)))
     q = await s.quote("QQQ", timeout=2.0)
-    assert q == {"bid": 500.0, "ask": 500.2}
+    assert q == {"bid": 500.0, "ask": 500.2, "bid_size": 3.0, "ask_size": 7.0}
     assert ("Quote", ["QQQ"]) in fake.subscribed
     task2 = asyncio.create_task(_push_later(fake, Trade, SimpleNamespace(
         event_symbol="QQQ", price=500.1)))
@@ -222,6 +222,11 @@ def fake_sdk(monkeypatch):
     return _FakeSdk
 
 
+def _bid_ask(q):
+    """The price part of a cached quote (sizes are compared elsewhere)."""
+    return {"bid": q["bid"], "ask": q["ask"]} if q else q
+
+
 async def _quote_in_request(s, fake, symbol, bid):
     """First use from a short-lived task, like an HTTP request handler."""
     from tastytrade.dxfeed import Quote
@@ -236,8 +241,7 @@ async def _quote_in_request(s, fake, symbol, bid):
 async def test_reconnects_after_socket_dies(fake_sdk):
     s = st_mod.TTStreamer()
     await asyncio.create_task(s._ensure())          # connect from a finished "request"
-    assert await _quote_in_request(s, fake_sdk.instances[0], "SPY", 500.0) == {
-        "bid": 500.0, "ask": 500.1}
+    assert _bid_ask(await _quote_in_request(s, fake_sdk.instances[0], "SPY", 500.0)) == {"bid": 500.0, "ask": 500.1}
 
     fake_sdk.instances[0].kill.set()                # server drops the websocket
     for _ in range(50):
@@ -248,8 +252,7 @@ async def test_reconnects_after_socket_dies(fake_sdk):
 
     await asyncio.create_task(s._ensure())          # next read reconnects
     assert len(fake_sdk.instances) == 2
-    assert await _quote_in_request(s, fake_sdk.instances[1], "QQQ", 600.0) == {
-        "bid": 600.0, "ask": 600.1}
+    assert _bid_ask(await _quote_in_request(s, fake_sdk.instances[1], "QQQ", 600.0)) == {"bid": 600.0, "ask": 600.1}
     await s.teardown()
 
 

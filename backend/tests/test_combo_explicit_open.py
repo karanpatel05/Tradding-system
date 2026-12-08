@@ -183,3 +183,22 @@ def test_the_pin_would_catch_a_closing_caller():
            "    await orders.submit_combo_order('XSP', legs, position_intent='open')\n")
     calls = [n for n in ast.walk(ast.parse(src)) if _combo_with_intent(n)]
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_explicit_open_entry_is_timed_including_its_positions_read(monkeypatch):
+    """#81's instrumentation covers this path: the record starts at order-layer entry
+    (so the /v2/positions read counts in request_to_submit_ms) and the read is timed."""
+    from app.broker import latency
+    latency.reset()
+    await init_db()
+    _mock(monkeypatch, PosBroker())
+    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, action="SELL",
+                                           position_intent="open")
+    assert out["transmitted"] is True
+    snap = latency.snapshot()
+    rec = snap["orders"][0]
+    assert rec["request_to_submit_ms"] is not None and rec["post_ms"] is not None
+    assert snap["http"]["GET /v2/positions"]["n"] == 1
+    assert "GET /v2/orders" not in snap["http"]                 # no history paging
+    latency.reset()

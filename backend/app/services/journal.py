@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.db.base import session_scope
 from app.db.models import (BuilderPositionRecord, JournalNote, LogEntry,
                            OptionPositionRecord, TradeRecord)
+from app.services.strategy_summary import et_date   # market (New York) day
 
 logger = logging.getLogger("trading.journal")
 
@@ -85,7 +86,8 @@ async def _option_rows(session) -> list[dict]:
     return rows
 
 async def get_calendar(start: date, end: date) -> list[dict]:
-    """Day-by-day summary between start and end (inclusive).
+    """Day-by-day summary between start and end (inclusive), by market (New York)
+    date: stored times are UTC, and the UTC date rolls over at 19:00/20:00 ET.
 
     Closed trades are bucketed by their ``exit_time`` (realized P&L + win stats);
     still-open trades are bucketed by their ``entry_time`` so a trade shows up on
@@ -102,20 +104,20 @@ async def get_calendar(start: date, end: date) -> list[dict]:
     opt_closed_by_day: dict[date, list[dict]] = defaultdict(list)
     for o in options:
         if o["status"] == "closed" and o["exit_time"]:
-            d = o["exit_time"].date()
+            d = et_date(o["exit_time"])
             if start <= d <= end:
                 opt_closed_by_day[d].append(o)
         elif o["status"] == "open" and o["entry_time"]:
-            d = o["entry_time"].date()
+            d = et_date(o["entry_time"])
             if start <= d <= end:
                 open_by_day[d] += 1
     for t in trades:
         if t.status == "closed" and t.exit_time:
-            d = t.exit_time.date()
+            d = et_date(t.exit_time)
             if start <= d <= end:
                 closed_by_day[d].append(t)
         elif t.status == "open" and t.entry_time:
-            d = t.entry_time.date()
+            d = et_date(t.entry_time)
             if start <= d <= end:
                 open_by_day[d] += 1
 
@@ -157,17 +159,17 @@ async def get_day_detail(day: date) -> dict:
 
     day_trades = [
         t for t in trades
-        if (t.status == "closed" and t.exit_time and t.exit_time.date() == day)
-        or (t.status == "open" and t.entry_time and t.entry_time.date() == day)
+        if (t.status == "closed" and t.exit_time and et_date(t.exit_time) == day)
+        or (t.status == "open" and t.entry_time and et_date(t.entry_time) == day)
     ]
     day_trades.sort(key=lambda t: (t.entry_time or t.exit_time or datetime.min))
     day_opts = [
         o for o in options
-        if (o["status"] == "closed" and o["exit_time"] and o["exit_time"].date() == day)
-        or (o["status"] == "open" and o["entry_time"] and o["entry_time"].date() == day)
+        if (o["status"] == "closed" and o["exit_time"] and et_date(o["exit_time"]) == day)
+        or (o["status"] == "open" and o["entry_time"] and et_date(o["entry_time"]) == day)
     ]
     day_opts.sort(key=lambda o: (o["entry_time"] or o["exit_time"] or datetime.min))
-    day_logs = [r for r in logs if r.ts.date() == day]
+    day_logs = [r for r in logs if et_date(r.ts) == day]
     realized = sum(t.pnl or 0.0 for t in day_trades if t.status == "closed") \
              + sum(o["pnl"] or 0.0 for o in day_opts if o["status"] == "closed")
 

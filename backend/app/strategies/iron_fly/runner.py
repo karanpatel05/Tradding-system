@@ -215,6 +215,12 @@ class IronFlyRunner:
                 return None
             entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
             if now < entry_dt:
+                prime_at = entry_dt - timedelta(seconds=self.p.prime_seconds_before)
+                if self.p.prime_seconds_before:
+                    if now < prime_at:
+                        await self._sleep_until(prime_at)
+                    if not await self._entries_paused():
+                        await self._prime(d, entry_dt)
                 await self._sleep_until(entry_dt)
                 if await self._entries_paused():
                     return None
@@ -480,6 +486,60 @@ class IronFlyRunner:
                              "reconcile broker fills, exercise/assignment and SPY shares")
 
     # ------------------------------------------------------------------ entry
+    async def _prime(self, d: date, entry_dt: datetime) -> list[str]:
+        """Best effort, ahead of entry: look up the 0DTE chain, subscribe the spot and,
+        once a fresh spot arrives, the strikes around it (body +-band, both rights, and
+        each wing +-band), so the 09:45 plan finds live quotes instead of subscribing
+        then. Any failure is logged and entry subscribes on demand as before. Nothing
+        here relaxes a freshness check."""
+        p = self.p
+        try:
+            if not self.feed.data_ready():
+                return []
+            contracts = self._contracts.get(d)
+            if contracts is None:
+                contracts = await self.feed.contracts(p.ticker, d)
+                if contracts is None:
+                    return []
+                self._contracts[d] = contracts
+            if not contracts:
+                return []
+            await self.feed.subscribe([p.ticker])
+            give_up = min(entry_dt, self.clock.now() + timedelta(seconds=p.prime_spot_wait_seconds))
+            spot = None
+            while True:
+                spot = self.feed.spot(p.ticker)
+                age = spot.age(self.clock.now()) if spot is not None else None
+                if age is not None and age <= p.max_quote_age:
+                    break
+                if self.clock.now() >= give_up:
+                    await self._log(f"{d}: quote priming skipped (no fresh {p.ticker} spot "
+                                    f"by {self.clock.now():%H:%M:%S}); entry subscribes on demand")
+                    return []
+                await self.clock.sleep(1.0)
+            calls = sorted(c.strike for c in contracts if c.right == "C")
+            puts = sorted(c.strike for c in contracts if c.right == "P")
+            body = L.select_body_strike(spot.price, sorted(set(calls) & set(puts)))
+            if body is None:
+                return []
+            band, w = p.prime_strike_band, p.wing_width
+            syms = [c.symbol for c in contracts
+                    if abs(c.strike - body) <= band + L.EPS
+                    or (c.right == "C" and abs(c.strike - (body + w)) <= band + L.EPS)
+                    or (c.right == "P" and abs(c.strike - (body - w)) <= band + L.EPS)]
+            await self.feed.subscribe(syms)
+            await self._log(f"{d}: primed {len(syms)} {p.ticker} option quotes around body "
+                            f"{body:g} (spot {spot.price:.2f}) ahead of the "
+                            f"{p.entry_time:%H:%M} entry", data={"symbols": syms})
+            return syms
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - priming must never block entry
+            logger.warning("%s quote priming failed", p.ticker, exc_info=True)
+            await self._log(f"{d}: quote priming failed ({exc!r}); entry subscribes on demand",
+                            level="warning")
+            return []
+
     async def _plan(self, d: date, close_dt: datetime) -> tuple[dict | None, str, bool]:
         """(plan, why_not, permanent). Permanent reasons skip the day immediately;
         the rest are re-checked until the entry grace window ends."""
@@ -586,6 +646,8 @@ class IronFlyRunner:
             await self.clock.sleep(1.0)
 
         self._last_miss = ""
+        self._entry_stats = None
+        plan["deadline"] = deadline
         legs = [dict(l, qty=0, exit_qty=0, status="pending") for l in plan["legs"]]
         s = await store.create_session(
             self.key, d, status="entering", mode=self.p.mode, ticker=self.p.ticker,
@@ -610,7 +672,7 @@ class IronFlyRunner:
             f"{plan['wings'][0]:g}C/{plan['wings'][1]:g}P, x{plan['qty']}, mid credit "
             f"{plan['mid_credit']:.2f} (natural {plan['natural_credit']:.2f})",
             category="signal",
-            data={k: v for k, v in plan.items() if k not in ("legs", "close")}
+            data={k: v for k, v in plan.items() if k not in ("legs", "close", "deadline")}
             | {"legs": [(l["role"], l["strike"], l["symbol"]) for l in legs]})
 
         if self.ex.supports_combo:
@@ -623,7 +685,8 @@ class IronFlyRunner:
         qty = min(int(l["qty"]) for l in s["legs"])
         if qty == 0:
             s["status"] = "skipped" if s["status"] == "entering" else s["status"]
-            s["reason"] = s.get("reason") or "entry not filled within max_entry_concession"
+            s["reason"] = s.get("reason") or (f"entry not filled within "
+                                              f"{self.p.max_entry_concession:.2f} of mid")
             if self._last_miss:
                 s["reason"] += f" (last attempt: {self._last_miss})"
             s["contracts"] = 0
@@ -642,7 +705,8 @@ class IronFlyRunner:
             category="trade",
             data={"net_credit": net, "mid_credit": plan["mid_credit"],
                   "slippage_vs_mid": round(plan["mid_credit"] - net, 4),
-                  "max_loss": s["max_loss"], "legs": s["legs"]})
+                  "max_loss": s["max_loss"], "legs": s["legs"],
+                  "entry": getattr(self, "_entry_stats", None)})
         return s
 
     async def _activate(self, s: dict) -> None:
@@ -1214,51 +1278,111 @@ class IronFlyRunner:
                                    / (q0 + qty))
         leg["qty"] = q0 + qty
 
-    def _quotes_for(self, legs: list[dict]) -> dict | None:
+    def _quotes_for(self, legs: list[dict], max_age: float | None = None) -> dict | None:
+        return self._fresh_quotes(legs, max_age)[0]
+
+    def _fresh_quotes(self, legs: list[dict], max_age: float | None = None,
+                      max_spread: float | None = None) -> tuple[dict | None, str]:
+        """((bid, ask) per role, "") or (None, why): a leg with no valid quote, or (with
+        ``max_age``) a quote older than that, or (with ``max_spread``) wider than that."""
         out = {}
+        now = self.clock.now()
         for l in legs:
             q = self.feed.quote(l["symbol"])
             if q is None or not L.quote_valid(q.bid, q.ask):
-                return None
+                return None, f"no quote for {l['symbol']}"
+            if max_age is not None:
+                age = q.age(now)
+                if age is None or age > max_age:
+                    return None, f"stale quote for {l['symbol']} (age {age}s > {max_age:g}s)"
+            if max_spread is not None and q.ask - q.bid > max_spread + L.EPS:
+                return None, (f"{l['role']} spread {q.ask - q.bid:.2f} > max_leg_spread "
+                              f"{max_spread:.2f}")
             out[l["role"]] = (q.bid, q.ask)
-        return out
+        return out, ""
 
     async def _enter_combo(self, s: dict, plan: dict) -> None:
+        """ADR-0010 entry: each try is priced from the CURRENT mid credit, conceding
+        entry_reprice_step per try up to max_entry_concession (0.00, 0.05, 0.10, 0.10, ...),
+        and rests entry_window_seconds. An unfilled try is cancelled and confirmed terminal
+        inside ``ex.combo`` before the next is sent: one combo at a time, never a replace.
+        Gives up after entry_max_tries, at the end of the entry grace window, when
+        entries are paused, or (only if entry_max_drift is set; off by default) when
+        the live mid drifts that far below the signal's mid. A stale or missing leg quote waits; it is not a try."""
         p = self.p
-        target, filled, k = plan["qty"], 0, 0
-        while filled < target and k * p.entry_reprice_step <= p.max_entry_concession + L.EPS:
-            if await self._entries_paused() or self.clock.now() >= s["close_time"]:
+        target, filled, tries = plan["qty"], 0, 0
+        signal_mid = float(plan["mid_credit"])
+        started = self.clock.now()
+        deadline = plan.get("deadline")
+        self._entry_stats = {"tries": 0, "seconds": None, "limits": []}
+        while filled < target and tries < p.entry_max_tries:
+            now = self.clock.now()
+            if await self._entries_paused() or now >= s["close_time"]:
                 break
-            quotes = self._quotes_for(s["legs"])
-            if quotes is not None:
-                mid_c, _ = L.combo_credits(quotes)
-                limit = L.round_to_tick(mid_c - k * p.entry_reprice_step, p.tick, "down")
-                res = await self.ex.combo(s["legs"], target - filled, limit,
-                                          max_age=p.max_quote_age)
-                if res.status == "unknown":     # a real order may have filled unseen
-                    await self._fatal(s, f"entry order state unknown: {res.detail}")
+            if deadline is not None and now >= deadline:
+                self._last_miss = self._last_miss or "entry window closed"
+                break
+            # Same per-leg guards as the signal, on every try: a widened leg would drag
+            # the mid down and the 0.10 cap with it.
+            quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age,
+                                             max_spread=p.max_leg_spread)
+            if quotes is None:
+                self._last_miss = why
+                await self.clock.sleep(p.entry_quote_wait_seconds)
+                continue
+            mid_c, _ = L.combo_credits(quotes)
+            if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
+                self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "
+                                   f"at the signal (> {p.entry_max_drift:.2f})")
+                break
+            concession = min(tries * p.entry_reprice_step, p.max_entry_concession)
+            # Rounded UP to the tick: the concession never exceeds the cap (a down-rounded
+            # half-cent mid would give up to 0.0099 more than max_entry_concession).
+            limit = L.round_to_tick(mid_c - concession, p.tick, "up")
+            res = await self.ex.combo(s["legs"], target - filled, limit,
+                                      max_age=p.max_quote_age, window=p.entry_window_seconds)
+            tries += 1
+            self._entry_stats["tries"] = tries
+            self._entry_stats["limits"].append(round(limit, 2))
+            if res.status == "unknown":     # a real order may have filled unseen
+                await self._fatal(s, f"entry order state unknown: {res.detail}")
+                break
+            if res.status == "rejected":
+                s["reason"] = f"combo rejected: {res.detail}"
+                break
+            if not res.filled_qty:
+                self._last_miss = res.detail
+            if res.filled_qty:
+                asked = target - filled
+                for l in s["legs"]:
+                    px, m = res.prices[l["role"]], res.mids.get(l["role"])
+                    self._add_entry(l, res.filled_qty, px, m)
+                    self._record_fill(s, l, l["action"], res.filled_qty, px, m, "entry",
+                                      order_id=res.order_id)
+                filled += res.filled_qty
+                await store.save(s)
+                if res.filled_qty > asked:
+                    # Never more flies than sized: each try asks only for the remainder and
+                    # the next waits for the previous to be terminal, so this means Alpaca
+                    # reported more than the order's quantity. Book what it says and halt.
+                    await self._fatal(s, f"combo {res.order_id} filled {res.filled_qty} on a "
+                                         f"try for {asked}: over the sized {target} flies")
                     break
-                if res.status == "rejected":
-                    s["reason"] = f"combo rejected: {res.detail}"
-                    break
-                if not res.filled_qty:
-                    self._last_miss = res.detail
-                if res.filled_qty:
-                    for l in s["legs"]:
-                        px, m = res.prices[l["role"]], res.mids.get(l["role"])
-                        self._add_entry(l, res.filled_qty, px, m)
-                        self._record_fill(s, l, l["action"], res.filled_qty, px, m, "entry",
-                                          order_id=res.order_id)
-                    filled += res.filled_qty
-                    await store.save(s)
-                    await self._log(f"combo fill {res.filled_qty}/{target} at limit credit "
-                                    f"{limit:.2f} ({res.detail})", category="trade",
-                                    data={"limit": limit, "mid_credit": mid_c,
-                                          "prices": res.prices})
-            if filled < target:
-                k += 1
+                credit = L.net_credit(res.prices)
+                elapsed = (self.clock.now() - started).total_seconds()
+                self._entry_stats["seconds"] = round(elapsed, 3)
+                await self._log(f"combo fill {res.filled_qty}/{target} at credit {credit:.2f} "
+                                f"(limit {limit:.2f} = mid {mid_c:.2f} - {concession:.2f}; try "
+                                f"{tries}, {elapsed:.1f}s after the signal; {res.detail})",
+                                category="trade",
+                                data={"limit": limit, "mid_credit": mid_c, "credit": credit,
+                                      "concession": concession, "try": tries,
+                                      "seconds": round(elapsed, 3), "prices": res.prices})
+            if filled < target and p.entry_reprice_seconds:
                 await self.clock.sleep(p.entry_reprice_seconds)
         await self.ex.cancel_all()
+        if filled < target and tries >= p.entry_max_tries and not filled:
+            self._last_miss = f"{tries} tries, none filled within {p.max_entry_concession:.2f} of mid"
         if 0 < filled < target:
             await self._log(f"combo partially filled {filled}/{target}; remainder cancelled, "
                             f"trading {filled}", level="warning")
