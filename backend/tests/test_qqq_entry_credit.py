@@ -33,7 +33,8 @@ def _session(day, status, **data):
 
 def test_closed_session_keeps_its_entry_quantity_and_credit(strat):
     """12-07: sold 52 at 0.41, closed - open_qty is 0 but 52 were entered."""
-    _session(DAY, "closed", filled_credit=0.41, entry_quantity=52, open_qty=0, quantity=52)
+    _session(DAY, "closed", filled_credit=0.41, entry_quantity=52, open_qty=0, quantity=52,
+             entry_order={"status": "filled", "fill_price": 0.41})
     assert asyncio.run(strat.entry_credit(DAY)) == {"per_unit": 0.41, "quantity": 52,
                                                     "multiplier": 100}
     row = asyncio.run(strat.status_view())["sessions"][0]
@@ -47,6 +48,14 @@ def test_closed_session_keeps_its_entry_quantity_and_credit(strat):
 ])
 def test_no_filled_entry_gives_none(strat, data):
     _session(DAY, "skipped", **data)
+    assert asyncio.run(strat.entry_credit(DAY)) is None
+
+
+def test_a_fill_without_a_price_is_not_shown_as_the_credit(strat):
+    """No fill price from Alpaca: the runner stores the limit as filled_credit. That
+    is not what was received, so no credit is reported."""
+    _session(DAY, "closed", filled_credit=0.47, limit_credit=0.47, entry_quantity=52,
+             filled_credit_source="limit", entry_order={"status": "filled", "fill_price": None})
     assert asyncio.run(strat.entry_credit(DAY)) is None
 
 

@@ -930,6 +930,7 @@ async def test_replay_of_2026_12_03_51_spreads_liquidated_at_014_006_booked_exac
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "open" and sess["data"]["open_qty"] == 51
     assert sess["data"]["filled_credit"] == 0.40
+    assert sess["data"]["filled_credit_source"] == "fill"     # Alpaca reported the fill price
     await run_until(r, clock, PLAN.final_close - timedelta(minutes=5))
     broker.liquidate(qty=51, short_px=0.14, long_px=0.06, at="2026-11-23T20:45:06.781Z")
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=600)
