@@ -1,0 +1,150 @@
+# ADR-0010: Sub-second fills for XSP and QQQ
+
+Status: **Approved, not built.** The user set the goal on 2026-12-08 ("i want both
+startegy to fill orders under 1 sec"), relayed by the PM. That accepts the revised order
+and the conditions below. Pricing changes are **not** decided: they are listed as user
+decisions in the plan.
+Date: 2026-12-08 · Supersedes: Codex's draft "Reduce avoidable order-execution latency"
+(PR #69) · Plan: [`docs/superpowers/plans/2026-12-08-sub-second-fills.md`](../superpowers/plans/2026-12-08-sub-second-fills.md)
+
+## Context
+
+TRADING MONITOR measured a baseline from the live database on 2026-12-07 (n is small).
+Its fill times are when the **app saw** the fill:
+
+| Order | n | Median | Worst | Main cost |
+| --- | --- | --- | --- | --- |
+| QQQ entry, submit → fill seen | 9 | 16.3 s | 48.2 s | The order is read only at the end of each 15 s reprice window. Even fills at the limit show 15.8–16.3 s. |
+| QQQ 15:50 close, submit → fill seen | 6 | 56 s | 247 s | The same 15 s windows, plus a limit that walks from the mid. |
+| XSP entry, signal → combo fill | 6 | 11.9 s | 21.8 s | About 10.3 s per missed combo attempt (4 s working, cancel-confirm, 5 s reprice). 4 of 6 entries needed 2–3 attempts. |
+| XSP app stop, trigger → fill seen | 5 | 0.52 s | 5.05 s | Already close to the goal. |
+| XSP broker stop-limit | 2 | not measurable | – | Filled at the stop level (+0.00, +0.01). The app reads it back every 5 s. |
+
+Before the change, nothing records request durations or Alpaca's own timestamps.
+
+Codex's draft (#69) proposed infrastructure only. The daemon's fast-fill spec
+(`live_system_maintenance`, 2026-12-02) showed that a sub-second fill also needs a price
+that can be filled immediately. The ARCHITECT's comparison of the two is in the team's
+shared notes (`architect-adr0010-vs-fast-fill.md`).
+
+## Decision
+
+### Goal and the definition of "fill time"
+
+- **Order fill time** = Alpaca `filled_at` − Alpaca `submitted_at` for an order the app
+  sends. If an order fills in parts, `filled_at` is when it became fully filled.
+- **Action fill time** = Alpaca `filled_at` of the fill that completes the action, minus
+  the app's **decision time**:
+  - an entry: the moment the signal and guards pass, just before the first order's
+    durable intent;
+  - a close: the scheduled close moment the runner acts on;
+  - an app stop: the moment the stop is confirmed.
+
+  It includes any reprices and replacement orders.
+- **Broker stop fill time** = Alpaca `filled_at` − the receive time of the first quote
+  at or over the trigger. A resting stop's `submitted_at` is hours earlier, so it can't
+  be used.
+- **Goal:** for each order type (QQQ entry, QQQ close, XSP entry, XSP stop), action fill
+  time **p90 ≤ 1.0 s over the first 20 actions after the change**, on days with
+  two-sided quotes. The user may tighten this. Reported separately, and not part of the
+  1 s:
+  - schedule → decision (signal readiness);
+  - fill → app detection (target ≤ 0.5 s);
+  - depth shortfalls (size at the touch smaller than the order).
+
+### Build order
+
+The infrastructure changes no prices. Each pricing step needs its own user decision.
+
+1. **Instrumentation (task 1).** Per order, record:
+   - decision time, intent time, POST start and end;
+   - Alpaca `submitted_at` and `filled_at`;
+   - the leg quotes, with bid and ask **sizes**, at send;
+   - the limit, and its distance from the mid.
+
+   Also log per-request durations and 429 counts. All of this stays read-only.
+2. **QQQ fast order-status polling.** A first check about 0.15 s after submit, then every
+   0.3 s for 3 s, then every 1 s. The 15 s reprice cadence and the deadlines are
+   unchanged.
+3. **XSP faster observation.** Executor polls inside the working window at 0.15–0.3 s.
+   A resting broker stop is read every 0.5 s while its leg's quote is near the trigger,
+   and every 5 s otherwise.
+4. **Quote priming.**
+   - XSP: subscribe the at-the-money band and spot at about 09:44.
+   - QQQ: subscribe a ±4-strike band at about 10:29, plus a bounded wait for the first
+     10:30 candle that falls back to today's path.
+   - The completed-bar rule stays.
+5. **Persistent Alpaca HTTP client.** It saves the TLS handshake on every request, which
+   matters against a 1 s budget.
+6. **Pricing, per the user's decisions** in the plan's decision sheet: QQQ entry, QQQ
+   close, XSP entry pricing and step cadence.
+7. **`trade_updates` listener.** Only if steps 1–6 leave a measured detection gap.
+8. **Ledger read reuse.** Only if measured. It must hold one complete paging pass and
+   keep #52's time-ordered replay of broker closes.
+
+### Invariants (conditions of acceptance)
+
+1. **Single trader (#42).** Fast loops, priming and any listener run only inside
+   `_trader_services()`, after the lock is taken. They never run in observer mode, and
+   only with routing on and Alpaca keys set (so not in the preview or in tests). A
+   listener stops before the lock is released.
+2. **Events are wakeups only.** No fill, booking or position change ever comes from an
+   event payload. REST readback of the app's own tagged orders, plus #52's broker-close
+   rules, stays the only source of truth.
+3. **Every request keeps its guards.**
+   - `trading_base()` (observer check and paper lock) and `headers()` are evaluated on
+     every request.
+   - Writes get no retries beyond connect-phase failures.
+   - A failure on a reused connection after the request may have been sent is an
+     **uncertain write**. It goes through the client-id lookup and is never resent.
+   - The client is created lazily per event loop (scripts use `asyncio.run`), with a test
+     hook or reset so tests that patch `httpx.AsyncClient` keep working.
+   - Order traffic gets capacity that dashboard reads can't use up.
+4. **Never replace (PATCH) an order.** A replacement may lose the `tsys-` tag, and its
+   fill would then disappear from the ledger. Every reprice is: cancel, confirm, book any
+   fill that raced the cancel, then a new tagged order.
+5. **Request budget.** Fast polling is capped per working order. 429s are counted (task
+   1) and treated as a failed read, never as an order outcome. Alpaca's limit on
+   concurrent `trade_updates` connections per account must be verified before step 7.
+6. **Unchanged safety rules:**
+   - a durable intent is written before every POST;
+   - the quote freshness and stub-quote guards stay;
+   - XSP's 1 s stop confirmation stays (the 2026-11-25 stub stop);
+   - XSP never sends a market order;
+   - QQQ's close stays capped at the $1.00 width;
+   - the kill switch still serializes with every close.
+
+   Changing any of these is a new user decision, not part of this ADR.
+
+## Consequences
+
+- The infrastructure alone (steps 1–5) brings QQQ detection from about 15 s to under
+  0.5 s, and XSP's attempt overhead from about 10 s down toward 1–2 s. **It does not by
+  itself make fills happen in under 1 s.** A limit at the mid can rest for many seconds
+  whatever the app does.
+- Reaching the goal for entries needs prices that can be filled immediately (step 6).
+  The measured cost is about $0 per QQQ spread compared with today's realized fills,
+  and about $5 per XSP fly per day. The decision sheet covers this.
+- **QQQ closes can't all be fast under the $1.00 cap.** 0 of 8 worked closes filled in
+  under 1 s. About half are bound by the cap, or by a long leg with no bid, by
+  construction. Keeping the cap means those closes keep resting or expire.
+- **Size is a hard limit on the goal.** At 50+ QQQ spreads or 10 XSP flies, the size at
+  the touch may be smaller than the order. Then only part of it fills at the touch, and
+  the rest needs more concession or more time. Task 1's quote-size logging shows how
+  often that happens.
+- **XSP stops:** broker stop-limits already fill at the trigger (n=2). They only need
+  measuring. An app backstop stop can't be under 1 s from its *first* trigger quote,
+  because of the 1 s confirmation guard. After a gap past the cap, its capped limit
+  isn't sub-second either (decision X3). Both are deliberate safety costs.
+- More GET requests to Alpaca, bounded by condition 5.
+
+## Where in the code (planned)
+
+- `backend/app/broker/alpaca_client.py`: client lifecycle and request timing;
+- `broker/orders.py` and `engine/order_store.py`: per-order timestamps;
+- `strategies/qqq_credit_spread/runner.py`, `broker.py`, `feed.py`;
+- `strategies/iron_fly/alpaca_executor.py`, `runner.py`, `feed.py`;
+- `tastytrade/streamer.py`: quote sizes;
+- the tests next to each.
+
+See the plan for owners.
