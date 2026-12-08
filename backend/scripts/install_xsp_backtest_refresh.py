@@ -2,7 +2,7 @@
 
 It starts at 06:15 ET (catches up on any missed session before the open), then waits and
 publishes the day's session at close + 75 min, after the XSP fly's settlement read. On a
-session day the refresh does no work from 10 minutes before the open until close + 75 min
+session day the refresh does no work from 60 minutes before the open (08:30) until close + 75 min
 (the entry, market hours, the settlement read), so a start or restart inside that window
 just waits. An incomplete day exits 0 with a warning (retried by the next 06:15 run);
 KeepAlive restarts only real crashes, every 30 minutes, and those land in the quiet window
