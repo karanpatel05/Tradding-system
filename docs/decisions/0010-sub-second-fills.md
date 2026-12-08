@@ -18,7 +18,7 @@ Its fill times are when the **app saw** the fill:
 | QQQ 15:50 close, submit → fill seen | 6 | 56 s | 247 s | The same 15 s windows, plus a limit that walks from the mid. |
 | XSP entry, signal → combo fill | 6 | 11.9 s | 21.8 s | About 10.3 s per missed combo attempt (4 s working, cancel-confirm, 5 s reprice). 4 of 6 entries needed 2–3 attempts. |
 | XSP app stop, trigger → fill seen | 5 | 0.52 s | 5.05 s | Already close to the goal. |
-| XSP broker stop-limit | 2 | not measurable | – | Filled at the stop level (+0.00, +0.01). The app reads it back every 5 s. |
+| XSP broker stop-limit | 3 | 0.29 s | 0.33 s | XSP session, from Alpaca's records and OPRA prints: filled 0.19–0.33 s after the first print at or over the stop price, at +0.00 to +0.03 over the 1.5× level. **Alpaca triggers option stops on trade prints, not the ask.** The app sees the fill only on its 5 s readback. |
 
 Before the change, nothing records request durations or Alpaca's own timestamps.
 
@@ -41,9 +41,9 @@ shared notes (`architect-adr0010-vs-fast-fill.md`).
   - an app stop: the moment the stop is confirmed.
 
   It includes any reprices and replacement orders.
-- **Broker stop fill time** = Alpaca `filled_at` − the receive time of the first quote
-  at or over the trigger. A resting stop's `submitted_at` is hours earlier, so it can't
-  be used.
+- **Broker stop fill time** = Alpaca `filled_at` − the time of the first OPRA trade print
+  at or over the stop price. Alpaca triggers option stops on prints, not quotes. A
+  resting stop's `submitted_at` is hours earlier, so it can't be used.
 - **Goal:** for each order type (QQQ entry, QQQ close, XSP entry, XSP stop), action fill
   time **p90 ≤ 1.0 s over the first 20 actions after the change**, on days with
   two-sided quotes. The user may tighten this. Reported separately, and not part of the
@@ -132,8 +132,11 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
   the touch may be smaller than the order. Then only part of it fills at the touch, and
   the rest needs more concession or more time. Task 1's quote-size logging shows how
   often that happens.
-- **XSP stops:** broker stop-limits already fill at the trigger (n=2). They only need
-  measuring. An app backstop stop can't be under 1 s from its *first* trigger quote,
+- **XSP stops already meet the goal:** broker stop-limits fill 0.19–0.33 s after the
+  triggering print (n=3). On 12-04 and 12-08 Alpaca filled 1.6 s and 1.0 s before the
+  app backstop even decided. Keep the design: the broker stop is primary, and the
+  ask-based app backstop covers print droughts, where the ask runs past the level with
+  no trades. An app backstop stop can't be under 1 s from its *first* trigger quote,
   because of the 1 s confirmation guard. After a gap past the cap, its capped limit
   isn't sub-second either (decision X3). Both are deliberate safety costs.
 - More GET requests to Alpaca, bounded by condition 5.

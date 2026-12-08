@@ -55,7 +55,7 @@ the spread before 15:50 (ADR overview §5.1). The pending "option B" (staged clo
 
 | | Today | After infrastructure |
 | --- | --- | --- |
-| Broker stop-limit | Filled at the stop level (+0.00, +0.01, n=2). Alpaca's fill time isn't recorded yet. | Measured (task 1). Readback every 0.5 s near the trigger instead of 5 s (task 3). |
+| Broker stop-limit | **Already under 1 s:** filled 0.19–0.33 s after the first OPRA print at or over the stop, at +0.00 to +0.03 over the level (n=3, XSP session from Alpaca's records). Alpaca triggers on prints, not the ask. On 12-04 and 12-08 it filled 1.6 s and 1.0 s before the app backstop decided; the backstop's cancel then got a 422. | Booking from the 5 s readback is replaced by a 1–2 s readback, or by the order-update stream (about 0.1 s). Then the backstop doesn't fire after a broker fill, with no spurious warning and no cancel/422 round trip. Safety is unchanged: the cancel is already confirmed before any close. |
 | App backstop | Median 0.52 s from trigger to fill seen (n=5); the worst case was 5.05 s, when the first limit didn't fill | Unchanged. Its 1 s stub-quote confirmation stays, so a backstop can't be under 1 s from its first trigger quote. **After a gap past the cap, its capped limit (never a market order on XSP) isn't sub-second.** |
 | Needs | – | Tasks 1 and 3: readback every 1–2 s, or the order-update stream. **The broker stop is the sub-second path.** Only the backstop after a gap needs a pricing decision (X3). |
 
@@ -111,7 +111,7 @@ XSP (#43). A sub-second close after a gap would need a marketable or market clos
 brings back the stub-quote risk the cap exists for. **Recommended: keep the cap.** It's
 listed so you can see the one stop path that stays slower.
 
-**Not offered:** replace/PATCH (ADR-0010 condition 4; also unverified for partial fills
+**Not offered:** a wider broker-stop trigger offset (a single noisy XSP print could set it off, and the stub guard watches quotes, not prints), replace/PATCH (ADR-0010 condition 4; also unverified for partial fills
 on multi-leg orders), and removing the 1 s stop confirmation (the stub-quote safety
 rule).
 
@@ -125,7 +125,7 @@ rule).
 | 4 | Quote priming: at 09:44, XSP spot (a fresh tick required: on 12-08 the spot carried the previous day's value) plus 0DTE strikes K±2 and the wings, about 20 symbols. QQQ band at 10:29, with a bounded candle wait. | **XSP session** and **QQQ LIVE** | 1 | A priming failure falls back to today's path and never delays an action. Priming never makes a stale quote count as fresh. |
 | 5 | Persistent Alpaca client | **BACKEND** | 1 | ADR-0010 condition 3, including the test hook. |
 | 6 | Pricing per the user's decisions (Q1, Q2, X1, X2, X3) | **QQQ LIVE** (Q1, Q2) and **XSP session** (X1, X2, X3) | 1, the user's decision, and a replay or backtest rerun | One PR per decision. |
-| 7 | `trade_updates` listener | BACKEND | 1–6 and a measured gap | Only if needed. |
+| 7 | `trade_updates` listener | BACKEND, with XSP consuming it | 1–6 and a measured gap | Only if needed. **Its first use case is booking XSP broker-stop fills in about 0.1 s** (detection only; the fill is already fast). Also confirming XSP cancels (X2). It's a wakeup only, per ADR-0010 condition 2. |
 | 8 | Ledger read reuse | BACKEND | 1 and a measured cost | Only if needed. |
 | – | Tests | **QA** | each task | Covers the observer, the paper lock, cancel/fill races, partial fills, 429s and uncertain writes. Mutation-checks each guard. Adds latency metrics to the catalog. |
 | – | Before/after measurement | **TRADING MONITOR** | 1 deployed | Reports p50, p90 and max action fill time per order type, with depth shortfalls, after each deploy. Read-only. |
