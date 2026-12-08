@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -24,8 +24,10 @@ async def calendar(
     start: date | None = Query(default=None),
     end: date | None = Query(default=None),
 ) -> dict:
-    """Day-by-day P&L. Defaults to the trailing ~3 months when no range given."""
-    today = datetime.utcnow().date()
+    """Day-by-day P&L. Defaults to the trailing ~3 months when no range given.
+    "Today" is the market (New York) date: the UTC date rolls over at 19:00/20:00 ET."""
+    from app.services.strategy_summary import today_et
+    today = today_et()
     start = start or (today - timedelta(days=92))
     end = end or today
     return {"start": start.isoformat(), "end": end.isoformat(), "days": await get_calendar(start, end)}
