@@ -5,6 +5,7 @@ import ast
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app.broker import orders as ord_mod
@@ -35,15 +36,57 @@ def _history_reads(broker):
 @pytest.mark.asyncio
 async def test_explicit_open_skips_the_ledger_scan(monkeypatch):
     await init_db()
-    broker = Broker()
+    broker = PosBroker()                                          # account flat in every leg
     _mock(monkeypatch, broker)
     out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, action="SELL",
                                            strategy_key="xsp_iron_fly", position_intent="open")
     assert out["transmitted"] is True
     assert _history_reads(broker) == []                       # no history paging
+    assert [r.url.path for r in broker.requests if r.method == "GET"] == ["/v2/positions"]
     legs = {l["symbol"]: l["position_intent"] for l in broker.posts[-1]["legs"]}
     assert legs == {OCC_A: "sell_to_open", OCC_B: "buy_to_open"}
     assert broker.posts[-1]["client_order_id"].startswith("tsys-xsp_iron_fly-")   # intent row
+
+
+class PosBroker(Broker):
+    """Broker plus GET /v2/positions."""
+
+    def __init__(self, positions=None, positions_status=200, **kw):
+        super().__init__(**kw)
+        self.positions = positions or []
+        self.positions_status = positions_status
+
+    def __call__(self, req):
+        if req.method == "GET" and req.url.path == "/v2/positions":
+            self.requests.append(req)
+            if self.positions_status != 200:
+                return httpx.Response(self.positions_status, json={"message": "down"})
+            return httpx.Response(200, json=self.positions)
+        return super().__call__(req)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["held_opposite", "held_same_side", "unreadable"])
+async def test_explicit_open_falls_back_to_the_ledger_when_a_leg_is_not_flat(monkeypatch, how):
+    """A wrong "open" claim can never add to an existing position: if the account holds
+    a leg (or positions can't be read), the full ledger check decides, as before."""
+    await init_db()
+    held = {"id": "e1", "client_order_id": "tsys-xsp_iron_fly-QQQ-aaaa", "order_class": "mleg",
+            "status": "filled", "filled_qty": "1", "symbol": "",
+            "legs": [{"symbol": OCC_A, "side": "buy", "filled_qty": "1"}]}
+    if how == "unreadable":
+        broker = PosBroker(positions_status=500, orders=[held])
+    else:
+        qty, side = ("1", "long") if how == "held_opposite" else ("-1", "short")
+        broker = PosBroker(positions=[{"symbol": OCC_A, "qty": qty, "side": side,
+                                        "asset_class": "us_option"}], orders=[held])
+    _mock(monkeypatch, broker)
+    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, action="SELL",
+                                           position_intent="open")
+    assert out["transmitted"] is True
+    assert len(_history_reads(broker)) >= 1                       # ledger consulted
+    legs = {l["symbol"]: l["position_intent"] for l in broker.posts[-1]["legs"]}
+    assert legs[OCC_A] == "sell_to_close"                         # app holds A long: a close
 
 
 @pytest.mark.asyncio
