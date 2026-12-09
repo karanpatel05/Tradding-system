@@ -324,7 +324,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     rounded up to the cent. Every second the app re-reads the quotes and the order, and
     replaces the order (cancel-confirmed, then a new tagged order) only when the limit
     moves by at least $0.01, at most every 3 s.
-  - It keeps working until filled or **15:00 ET**, at the size taken at 10:30, with no
+  - It keeps working until filled or **15:00 ET** (half days: the 12:50 close), at the size
+    taken at 10:30, with no
     concession and no re-cut. A runner that first starts after 10:40 marks the day
     missed.
   - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
@@ -337,7 +338,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     user accepted this; the app books it at Alpaca's fill prices (see the architecture
     overview §5.1).
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
-  cap. If the snapshot is unavailable it retries within the entry window, then skips.
+  cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
+  skips.
   `QQQ_SPREAD_MAX_CONTRACTS` no longer affects live sizing (only the no-fund fallback used by
   tests and replays).
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
