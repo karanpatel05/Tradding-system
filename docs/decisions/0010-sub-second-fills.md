@@ -134,15 +134,15 @@ choices.
     (`_resume_entry`: "never re-enters"). Under a window up to 15:00 that rule now covers
     hours, not seconds. A restart is a SYSTEM MAINTAINENCE action outside 09:30–17:05 ET,
     so it should not happen inside the window.
-- **Open question: risk above the sized maximum loss** (CODE REVIEWER, S1). A fly's real
+- **Accepted risk: a late fill may exceed the sized maximum loss** (CODE REVIEWER, S1;
+  the user decided on 2026-12-08: "keep trying to fill at mid prices every sec at same
+  quantity"). A fly's real
   maximum loss is (wing − credit) × qty × 100, and a credit spread's is
   (width − credit) × qty × 100. If the mid credit shrinks over the hours, a position
   sized at the signal fills with more risk than its fund allowed. For example, a wing of
   10 with a credit of 3.30 at 09:45 is 6.70 a fly; a credit of 1.50 at 14:30 is 8.50 a
-  fly, about 27% over. *Build default:* at each resend, recompute the quantity so that
-  (width − mid credit) × qty × 100 is no more than the maximum loss sized at the signal.
-  The quantity only goes down (remainder only), and the day is skipped if it reaches 0.
-  The user may instead accept the extra risk.
+  fly, about 27% over. **There is no quantity re-cut:** the entry keeps the quantity
+  sized at the signal (remainder only), and the maximum loss may exceed the sizing.
 - **Settings the build changes:**
   - XSP: `xsp_fly_entry_grace_seconds` (today 120) becomes an entry deadline of
     15:00 ET, and `max_entry_concession` becomes 0;

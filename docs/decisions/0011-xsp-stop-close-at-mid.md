@@ -41,9 +41,9 @@ analysis, 2026-12-08).
   - then a marketable limit at the takeable price. That acts as the user's "market
     order", since XSP market orders stay barred.
 
-  The over-fill halt stays: the app never holds more than the sized quantity. S1's
-  sizing bound from ADR-0010 also applies to the completed fly: (wing − credit) ×
-  (filled + remaining) × 100 stays within the max loss sized at the signal.
+  The over-fill halt stays: the app never holds more than the sized quantity. As with
+  late entries (ADR-0010), the quantity isn't re-cut, so a completed fly's maximum loss
+  may exceed the sizing (accepted by the user).
   - **The window:** 5 × mid at 1 s, then marketable until **60 s after the completion
     started** (the existing `_unwind` window). Then unwind and halt at the takeable
     price, with an alert. This replaces CODE REVIEWER's N1 default ("a short's unwind
@@ -59,8 +59,8 @@ analysis, 2026-12-08).
     `_resume_entry`'s "never re-enters" and the restart line in ADR-0010. After a
     restart the signal context and quotes are hours old, and the earlier order has only
     just been reconciled. If the user wants completion on resume too, it must run only
-    after the restart check confirms no working order is resting at Alpaca, with S1's
-    bound applied. That is an open question for the user.
+    after the restart check confirms no working order is resting at Alpaca. That is an
+    open question for the user.
 - **The user's answers to the earlier open questions (2026-12-08):**
   - Q1, the kill switch and the flattens: "Keep them immediate" (marketable);
   - Q2, a partial entry: complete the missing legs, as above (in process; resume keeps
