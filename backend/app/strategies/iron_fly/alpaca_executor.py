@@ -256,6 +256,136 @@ class AlpacaFlyExecutor:
             return None, f"{why} ({last}; ref {ref})", True, ref
         return None, str(out.get("detail") or "not transmitted"), False, ref
 
+    # --- resting orders: place / wait / finish (the mid-priced repricing loops) ---------
+    RATE_LIMIT_HINTS = ("rate limit", "too many requests", "429")
+
+    async def place(self, body: dict, intent: str, qty: int, *,
+                    resolve_seconds: float = 30.0) -> OrderResult:
+        """POST one order and leave it working (no window, no cancel).
+
+        ``placed`` (order_id) | ``rejected`` | ``rate_limited`` (a 429: a refused request,
+        never an order outcome; back off and keep going) | ``not_placed`` | ``unknown``.
+        An ambiguous POST (5xx, timeout, no id: it may have landed) is resolved by its
+        client id before anything else is sent: found -> ``placed`` (adopted); still not
+        found after ``resolve_seconds`` -> ``not_placed`` (safe to send again); lookups
+        that keep failing -> ``unknown`` (the caller halts; the halt sweeps the legs)."""
+        out = await self.port.submit(body, intent, qty)
+        ref = str(out.get("ref") or "")
+        if out.get("transmitted") and out.get("order_id"):
+            oid = str(out["order_id"])
+            self._working.add(oid)
+            return OrderResult("placed", detail=f"placed {oid}", order_id=oid)
+        if out.get("unknown_state") or out.get("transmitted"):
+            if not ref:
+                return OrderResult("unknown", detail=f"order state unknown, no ref: "
+                                                     f"{out.get('detail')}")
+            deadline = self.clock.now().timestamp() + resolve_seconds
+            seen_missing = False
+            while True:
+                kind, o = await self.port.find_by_ref(ref)
+                if kind == "found" and o and o.get("id"):
+                    oid = str(o["id"])
+                    self._working.add(oid)
+                    return OrderResult("placed", detail=f"adopted {oid} (ref {ref})",
+                                       order_id=oid)
+                seen_missing = seen_missing or kind == "missing"
+                if self.clock.now().timestamp() >= deadline:
+                    break
+                await self.clock.sleep(max(self.step, 1.0))
+            if seen_missing:
+                return OrderResult("not_placed", detail=f"ref {ref} not found at Alpaca "
+                                                        f"after {resolve_seconds:g}s")
+            return OrderResult("unknown", detail=f"order state unknown (ref {ref}): "
+                                                 "lookups failed")
+        detail = str(out.get("detail") or "not transmitted")
+        if any(h in detail.lower() for h in self.RATE_LIMIT_HINTS):
+            return OrderResult("rate_limited", detail=detail)
+        return OrderResult("rejected", detail=detail)
+
+    async def wait(self, order_id: str, window: float) -> dict | None:
+        """Read a working order until it is terminal or ``window`` seconds pass; never
+        cancels. A failed read (incl. a 429) just reads again."""
+        deadline = self.clock.now().timestamp() + window
+        o = None
+        while True:
+            o = await self.port.get_order(order_id) or o
+            if o is not None and status_of(o) in TERMINAL:
+                self._working.discard(order_id)
+                return o
+            if self.clock.now().timestamp() >= deadline:
+                return o
+            await self.clock.sleep(self.step)
+
+    async def finish(self, order_id: str) -> dict | None:
+        """Cancel a working order and re-read it until terminal (a fill can land during
+        the cancel). None or non-terminal = state unknown: the caller must not resend."""
+        o = await self._cancel_confirmed(order_id)
+        if o is not None and status_of(o) in TERMINAL:
+            self._working.discard(order_id)
+        return o
+
+    @staticmethod
+    def combo_body(legs: list[dict], qty: int, limit_credit: float) -> dict:
+        return {"order_class": "mleg", "qty": str(int(qty)), "type": "limit",
+                "time_in_force": "day",
+                "limit_price": f"{-round(abs(limit_credit), 2):.2f}",   # negative = credit
+                "legs": [{"symbol": occ(l), "ratio_qty": "1",
+                          "side": "sell" if l["action"] == "SELL" else "buy",
+                          "position_intent": ("sell_to_open" if l["action"] == "SELL"
+                                              else "buy_to_open")} for l in legs]}
+
+    @staticmethod
+    def single_body(leg: dict, side: str, qty: int, limit: float) -> tuple[dict, str]:
+        opening = side == leg["action"]
+        intent = f"{'buy' if side == 'BUY' else 'sell'}_to_{'open' if opening else 'close'}"
+        return ({"symbol": occ(leg), "qty": str(int(qty)), "side": side.lower(),
+                 "type": "limit", "time_in_force": "day", "limit_price": f"{limit:.2f}",
+                 "position_intent": intent}, intent)
+
+    @staticmethod
+    def combo_result(o: dict | None, legs: list[dict], qty: int, mids: dict, oid: str,
+                     limit: float) -> OrderResult:
+        """The final state of a finished (terminal) combo."""
+        if o is None or status_of(o) not in TERMINAL:
+            return OrderResult("unknown", filled_qty=filled_qty(o) if o else 0,
+                               detail=f"combo {oid} "
+                                      f"{'unreadable' if o is None else 'still ' + status_of(o)}"
+                                      "; not sending another order")
+        n = filled_qty(o)
+        by_sym = {ac.occ_unpadded(x.get("symbol") or ""): x for x in o.get("legs") or []}
+        prices = {}
+        for l in legs:
+            px = _f((by_sym.get(occ(l)) or {}).get("filled_avg_price"))
+            if px is not None:
+                prices[l["role"]] = abs(px)
+        if n and len(prices) < len(legs):
+            return OrderResult("unknown", filled_qty=n,
+                               detail=f"combo {oid} filled {n} but leg prices missing: "
+                                      f"{sorted(prices)}; reconcile")
+        status = "filled" if n >= qty else ("partial" if n else "unfilled")
+        return OrderResult(status, n, prices, mids,
+                           f"alpaca combo {oid} {status_of(o)} {n}/{qty} at limit "
+                           f"{-abs(limit):.2f}", order_id=oid)
+
+    @staticmethod
+    def single_result(o: dict | None, leg: dict, qty: int, mids: dict, oid: str,
+                      limit: float) -> OrderResult:
+        if o is None or status_of(o) not in TERMINAL:
+            return OrderResult("unknown", filled_qty=filled_qty(o) if o else 0,
+                               detail=f"order {oid} "
+                                      f"{'unreadable' if o is None else 'still ' + status_of(o)}"
+                                      "; not sending another order")
+        n = filled_qty(o)
+        fill = _f(o.get("filled_avg_price"))
+        if n and fill is None:
+            return OrderResult("unknown", filled_qty=n,
+                               detail=f"order {oid} filled {n} without a price; reconcile")
+        status = "filled" if n >= qty else ("partial" if n else "unfilled")
+        return OrderResult(status, n, {leg["role"]: abs(fill)} if n else {}, mids,
+                           f"alpaca {oid} {status_of(o)} {n}/{qty} @ "
+                           f"{fill if fill is not None else '-'} (limit {limit:.2f})",
+                           order_id=oid)
+
     async def _settle_order(self, order_id: str, window: float | None = None) -> dict | None:
         """Poll until terminal or the window ends (``window`` overrides the default),
         then cancel and re-read the final state (a fill can land during the cancel)."""
@@ -337,7 +467,8 @@ class AlpacaFlyExecutor:
                            f"{body['limit_price']}", order_id=oid)
 
     async def single(self, leg: dict, side: str, qty: int, limit: float, *,
-                     max_age: float | None = None, market: bool = False) -> OrderResult:
+                     max_age: float | None = None, market: bool = False,
+                     window: float | None = None) -> OrderResult:
         """One single-leg DAY order, polled for a few seconds then cancelled (confirmed).
         ``market`` sends a MARKET order (``limit`` is then only the reference price for
         the log); a confirmed stop's close on a sane quote."""
@@ -363,7 +494,7 @@ class AlpacaFlyExecutor:
         if oid is None:
             return OrderResult("unknown" if unknown else "rejected",
                                detail=f"{intent} not placed: {why}")
-        o = await self._settle_order(oid)
+        o = await self._settle_order(oid, window)
         if o is None:
             return OrderResult("unknown", detail=f"{intent} {oid}: order unreadable; state "
                                                  f"unknown (reconcile before trading)")

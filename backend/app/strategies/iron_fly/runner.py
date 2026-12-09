@@ -85,6 +85,8 @@ class IronFlyRunner:
         self._reject_alerted: set = set()
         self._bs_polled: dict = {}        # (date, role) -> last broker-stop read
         self._backstop_since: dict = {}   # (date, role) -> app stop condition first seen
+        self._stop_close_orders: dict = {}  # (date, role) -> resting mid stop close
+        self._stop_close_rejects: dict = {}  # (date, role) -> (rejects, next try at)
         self._last_miss = ""          # why the latest entry order did not fill
 
     # ------------------------------------------------------------------ utilities
@@ -680,20 +682,28 @@ class IronFlyRunner:
         else:
             await self._enter_legged(s, plan)
 
-        if s["status"] == "error":      # an unwind failed
+        if s["status"] == "error":      # an unwind failed, or legs couldn't be completed
+            if not any(int(l.get("qty") or 0) for l in s["legs"]):
+                # Everything was unwound: the day's P&L (the unwind's) is known, so book it.
+                s["contracts"] = 0
+                s["closed_time"] = self.clock.now()
+                s["realized_pnl"] = round(float(s["extra_pnl"]) - float(s["fees"]), 2)
+                await store.save(s)
             return s
         qty = min(int(l["qty"]) for l in s["legs"])
         if qty == 0:
             s["status"] = "skipped" if s["status"] == "entering" else s["status"]
-            s["reason"] = s.get("reason") or (f"entry not filled within "
-                                              f"{self.p.max_entry_concession:.2f} of mid")
+            s["reason"] = s.get("reason") or (
+                "entry not filled at the mid" if not self.p.max_entry_concession else
+                f"entry not filled within {self.p.max_entry_concession:.2f} of mid")
             if self._last_miss:
                 s["reason"] += f" (last attempt: {self._last_miss})"
             s["contracts"] = 0
             s["closed_time"] = self.clock.now()
             s["realized_pnl"] = round(float(s["extra_pnl"]) - float(s["fees"]), 2)
             await store.save(s)
-            await self._log(f"{d}: no fly opened ({s['reason']})", level="warning")
+            await self._log(f"{d}: no fly opened ({s['reason']})", level="warning",
+                            data={"entry": getattr(self, "_entry_stats", None)})
             return s
 
         await self._activate(s)
@@ -1301,36 +1311,111 @@ class IronFlyRunner:
             out[l["role"]] = (q.bid, q.ask)
         return out, ""
 
+    def _entry_cutoff(self, s: dict) -> datetime:
+        d = s["session_date"]
+        return min(s["close_time"], datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
+
     async def _enter_combo(self, s: dict, plan: dict) -> None:
-        """Entry (user rule 2026-12-08): each try is priced from the CURRENT mid credit,
-        at the mid for entry_mid_tries tries, then conceding entry_reprice_step per try up
-        to max_entry_concession and holding there (0 x5, 0.01, 0.02, 0.02, ...); each try
-        rests entry_window_seconds. An unfilled try is cancelled and confirmed terminal
-        inside ``ex.combo`` before the next is sent: one combo at a time, never a replace.
-        Gives up at the end of the entry grace window (or after entry_max_tries, if set), when
-        entries are paused, or (only if entry_max_drift is set; off by default) when
-        the live mid drifts that far below the signal's mid. A stale or missing leg quote waits; it is not a try."""
+        """Entry (user's FINAL rule, ADR-0010): the combo rests at the exact FRESH mid
+        credit (rounded up to the cent; an optional concession ladder is off by default).
+        Every entry_window_seconds the quotes (with the signal's per-leg guards) and the
+        order are read again; the order is cancelled, confirmed terminal and resent for the
+        remainder only when the fresh limit differs by >= 1 cent. Runs until every sized
+        fly fills, entry_fill_cutoff (15:00 ET), the close, or a pause: no skipped day for
+        price, same quantity as sized. A 429 backs off and keeps going; an ambiguous POST
+        is resolved by its client id before anything else is sent; an unknown order state
+        halts (the halt sweeps the day's legs). Never more flies than sized."""
+        from app.broker.alpaca_client import occ_unpadded as ac_occ
+        from app.strategies.iron_fly.alpaca_executor import TERMINAL, occ as occ_of, status_of
         p = self.p
-        target, filled, tries = plan["qty"], 0, 0
+        target, filled, refreshes = plan["qty"], 0, 0
         signal_mid = float(plan["mid_credit"])
         started = self.clock.now()
-        deadline = plan.get("deadline")
-        self._entry_stats = {"tries": 0, "seconds": None, "limits": []}
-        drifted = False
-        while filled < target and (p.entry_max_tries is None or tries < p.entry_max_tries):
+        cutoff = self._entry_cutoff(s)
+        self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
+                             "seconds": None, "limits": []}
+        stats = self._entry_stats
+        drifted, stopping = False, False
+        working: dict | None = None          # {"oid", "limit", "qty", "mids"}
+
+        async def book(o, w, *, final: bool) -> bool:
+            """Book every fill this order has made since the last read (a resting order
+            can fill in pieces; each piece is saved as soon as a read shows it, so a
+            restart always finds Alpaca and the session in agreement). ``final``: the
+            order must be terminal now (after a finish); otherwise it's unknown -> halt."""
+            nonlocal filled
+            from app.strategies.iron_fly.alpaca_executor import _f, filled_qty
+            if o is None or (final and status_of(o) not in TERMINAL):
+                if final:
+                    res = self.ex.combo_result(o, s["legs"], w["qty"], w["mids"], w["oid"],
+                                               w["limit"])
+                    await self._fatal(s, f"entry order state unknown: {res.detail}")
+                    return False
+                return True
+            n = filled_qty(o)
+            new = n - w["booked"]
+            if new <= 0:
+                if n == 0 and status_of(o) in TERMINAL and not (stopping and self._last_miss):
+                    self._last_miss = f"combo {w['oid']} {status_of(o)} unfilled"
+                return True
+            by_sym = {ac_occ(x.get("symbol") or ""): x for x in o.get("legs") or []}
+            prices = {}
+            for l in s["legs"]:
+                avg = _f((by_sym.get(occ_of(l)) or {}).get("filled_avg_price"))
+                if avg is None:
+                    await self._fatal(s, f"combo {w['oid']} filled {n} but {l['role']} has no "
+                                         "fill price; reconcile")
+                    return False
+                total = abs(avg) * n
+                prices[l["role"]] = (total - w["notional"].get(l["role"], 0.0)) / new
+                w["notional"][l["role"]] = total
+            w["booked"] = n
+            for l in s["legs"]:
+                self._add_entry(l, new, prices[l["role"]], w["mids"].get(l["role"]))
+                self._record_fill(s, l, l["action"], new, prices[l["role"]],
+                                  w["mids"].get(l["role"]), "entry", order_id=w["oid"])
+            filled += new
+            await store.save(s)
+            if n > w["qty"] or filled > target:
+                # Each order asks only for the remainder and the next waits for the previous
+                # to be terminal, so this is Alpaca reporting more than asked: halt.
+                await self._fatal(s, f"combo {w['oid']} filled {n} on an order for "
+                                     f"{w['qty']}: over the sized {target} flies")
+                return False
+            credit = L.net_credit(prices)
+            elapsed = (self.clock.now() - started).total_seconds()
+            stats["seconds"] = round(elapsed, 3)
+            await self._log(f"combo fill {new} ({filled}/{target}) at credit {credit:.2f} "
+                            f"(limit {w['limit']:.2f}; {elapsed:.1f}s and {refreshes} refreshes "
+                            f"after the signal; order {w['oid']})", category="trade",
+                            data={"limit": w["limit"], "credit": credit, "refreshes": refreshes,
+                                  "resends": stats["resends"], "seconds": round(elapsed, 3),
+                                  "prices": prices})
+            return True
+
+        while filled < target and (p.entry_max_tries is None or refreshes < p.entry_max_tries):
             now = self.clock.now()
-            if await self._entries_paused() or now >= s["close_time"]:
+            if await self._entries_paused() or now >= cutoff:
+                if now >= cutoff:
+                    prev = self._last_miss
+                    self._last_miss = (f"not filled by the {p.entry_fill_cutoff:%H:%M} ET "
+                                       f"entry cutoff ({refreshes} refreshes, "
+                                       f"{stats['resends']} orders)"
+                                       + (f"; last: {prev}" if prev else ""))
                 break
-            if deadline is not None and now >= deadline:
-                self._last_miss = self._last_miss or "entry window closed"
-                break
-            # Same per-leg guards as the signal, on every try: a widened leg would drag
-            # the mid down and the 0.10 cap with it.
             quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age,
                                              max_spread=p.max_leg_spread)
             if quotes is None:
+                # No guarded quote: never re-price; a resting order keeps resting.
                 self._last_miss = why
-                await self.clock.sleep(p.entry_quote_wait_seconds)
+                if working:
+                    o = await self.ex.wait(working["oid"], p.entry_window_seconds)
+                    if not await book(o, working, final=False):
+                        return
+                    if o is not None and status_of(o) in TERMINAL:
+                        working = None
+                else:
+                    await self.clock.sleep(p.entry_quote_wait_seconds)
                 continue
             mid_c, _ = L.combo_credits(quotes)
             if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
@@ -1338,57 +1423,58 @@ class IronFlyRunner:
                                    f"at the signal (> {p.entry_max_drift:.2f})")
                 drifted = True
                 break
-            concession = L.entry_concession(tries, mid_tries=p.entry_mid_tries,
+            concession = L.entry_concession(refreshes, mid_tries=p.entry_mid_tries,
                                             step=p.entry_reprice_step,
                                             cap=p.max_entry_concession)
-            # Rounded UP to the tick: the concession never exceeds the cap (a down-rounded
-            # half-cent mid would give up to 0.0099 more than max_entry_concession).
             limit = L.round_to_tick(mid_c - concession, p.tick, "up")
-            res = await self.ex.combo(s["legs"], target - filled, limit,
-                                      max_age=p.max_quote_age, window=p.entry_window_seconds)
-            tries += 1
-            self._entry_stats["tries"] = tries
-            self._entry_stats["limits"].append(round(limit, 2))
-            if res.status == "unknown":     # a real order may have filled unseen
-                await self._fatal(s, f"entry order state unknown: {res.detail}")
-                break
-            if res.status == "rejected":
-                s["reason"] = f"combo rejected: {res.detail}"
-                break
-            if not res.filled_qty:
-                self._last_miss = res.detail
-            if res.filled_qty:
-                asked = target - filled
-                for l in s["legs"]:
-                    px, m = res.prices[l["role"]], res.mids.get(l["role"])
-                    self._add_entry(l, res.filled_qty, px, m)
-                    self._record_fill(s, l, l["action"], res.filled_qty, px, m, "entry",
-                                      order_id=res.order_id)
-                filled += res.filled_qty
-                await store.save(s)
-                if res.filled_qty > asked:
-                    # Never more flies than sized: each try asks only for the remainder and
-                    # the next waits for the previous to be terminal, so this means Alpaca
-                    # reported more than the order's quantity. Book what it says and halt.
-                    await self._fatal(s, f"combo {res.order_id} filled {res.filled_qty} on a "
-                                         f"try for {asked}: over the sized {target} flies")
+            refreshes += 1
+            stats["refreshes"] = refreshes
+            if working and abs(limit - working["limit"]) < p.tick - L.EPS:
+                o = await self.ex.wait(working["oid"], p.entry_window_seconds)   # keep resting
+            else:
+                if working:
+                    w, working = working, None
+                    if not await book(await self.ex.finish(w["oid"]), w, final=True):
+                        return
+                    if filled >= target:
+                        break
+                qty = target - filled
+                mids = {l["role"]: L.mid(*quotes[l["role"]]) for l in s["legs"]}
+                res = await self.ex.place(self.ex.combo_body(s["legs"], qty, limit),
+                                          "fly_open", qty)
+                if res.status == "rate_limited":
+                    stats["rate_limited"] += 1
+                    self._last_miss = res.detail
+                    await self.clock.sleep(p.rate_limit_backoff_seconds)
+                    continue
+                if res.status == "not_placed":
+                    self._last_miss = res.detail
+                    await self._log(f"entry order not placed ({res.detail}); sending again",
+                                    level="warning")
+                    continue
+                if res.status == "rejected":
+                    s["reason"] = f"combo rejected: {res.detail}"
                     break
-                credit = L.net_credit(res.prices)
-                elapsed = (self.clock.now() - started).total_seconds()
-                self._entry_stats["seconds"] = round(elapsed, 3)
-                await self._log(f"combo fill {res.filled_qty}/{target} at credit {credit:.2f} "
-                                f"(limit {limit:.2f} = mid {mid_c:.2f} - {concession:.2f}; try "
-                                f"{tries}, {elapsed:.1f}s after the signal; {res.detail})",
-                                category="trade",
-                                data={"limit": limit, "mid_credit": mid_c, "credit": credit,
-                                      "concession": concession, "try": tries,
-                                      "seconds": round(elapsed, 3), "prices": res.prices})
-            if filled < target and p.entry_reprice_seconds:
-                await self.clock.sleep(p.entry_reprice_seconds)
+                if res.status == "unknown":
+                    await self._fatal(s, f"entry order state unknown: {res.detail}")
+                    return
+                working = {"oid": res.order_id, "limit": limit, "qty": qty, "mids": mids,
+                           "booked": 0, "notional": {}}
+                stats["resends"] += 1
+                stats["limits"].append(round(limit, 2))
+                o = await self.ex.wait(working["oid"], p.entry_window_seconds)
+            if not await book(o, working, final=False):
+                return
+            if o is not None and status_of(o) in TERMINAL:
+                working = None
+        if working:                           # stopping: cancel-confirm the resting order
+            w, working = working, None
+            stopping = True                   # keep the cutoff / drift reason already set
+            if not await book(await self.ex.finish(w["oid"]), w, final=True):
+                return
         await self.ex.cancel_all()
-        if not filled and tries and not drifted:
-            self._last_miss = (f"{tries} tries, none filled within "
-                               f"{p.max_entry_concession:.2f} of mid")
+        if not filled and refreshes and not drifted and not self._last_miss:
+            self._last_miss = f"{refreshes} refreshes, not filled at the mid"
         if 0 < filled < target:
             await self._log(f"combo partially filled {filled}/{target}; remainder cancelled, "
                             f"trading {filled}", level="warning")
@@ -1451,32 +1537,103 @@ class IronFlyRunner:
             await self._fatal(s, f"could not unwind {short}x {leg['role']} {leg['symbol']}")
         await store.save(s)
 
+    async def _complete_leg(self, s: dict, leg: dict, side: str, want: int) -> None:
+        """Bring an entry leg up to ``want`` (user 2026-12-08: "try to fill all legs at mid
+        price for another 5 times than market order"): completion_mid_tries at the fresh
+        mid (1 s each, cancel-confirmed), then a marketable limit at the takeable price for
+        up to completion_marketable_seconds. In-process only; never more than ``want``."""
+        from app.strategies.iron_fly.alpaca_executor import option_tick
+        p = self.p
+        tries = 0
+        deadline = None
+        # One overall bound: the mid tries plus the marketable phase (a leg with no usable
+        # quote must never keep the entry waiting until the close).
+        give_up = self.clock.now() + timedelta(
+            seconds=p.completion_mid_tries * (p.entry_window_seconds + 2.0)
+            + p.completion_marketable_seconds)
+        while int(leg.get("qty") or 0) < want and s["status"] != "error":
+            if (await self._entries_paused() or self.clock.now() >= s["close_time"]
+                    or self.clock.now() >= give_up):
+                return
+            need = want - int(leg.get("qty") or 0)
+            q, why = self._fresh_quotes([leg], max_age=p.max_quote_age)
+            if q is None:
+                if deadline is not None and self.clock.now() >= deadline:
+                    return
+                await self.clock.sleep(p.entry_quote_wait_seconds)
+                continue
+            bid, ask = q[leg["role"]]
+            if tries < p.completion_mid_tries:
+                m = L.mid(bid, ask)
+                tick = option_tick(m, self.p.ticker)
+                lim, window = L.round_to_tick(m, tick, "up" if side == "BUY" else "down"), \
+                    p.entry_window_seconds
+            else:
+                if deadline is None:
+                    deadline = self.clock.now() + timedelta(seconds=p.completion_marketable_seconds)
+                if self.clock.now() >= deadline:
+                    return
+                lim = L.marketable_limit(side, bid, ask, p.limit_through, p.tick)
+                window = None
+                if lim is None:
+                    await self.clock.sleep(p.entry_quote_wait_seconds)
+                    continue
+            tries += 1
+            res = await self.ex.single(leg, side, need, lim, max_age=p.max_quote_age,
+                                       window=window)
+            if res.status == "unknown":
+                await self._fatal(s, f"completion order state unknown: {res.detail}", leg=leg)
+                return
+            if not res.filled_qty:
+                await self.clock.sleep(p.entry_quote_wait_seconds)   # time always moves on
+            if res.filled_qty:
+                n = min(res.filled_qty, need)
+                px, mm = res.prices[leg["role"]], res.mids.get(leg["role"])
+                self._add_entry(leg, res.filled_qty, px, mm)
+                self._record_fill(s, leg, side, res.filled_qty, px, mm, "entry",
+                                  order_id=res.order_id)
+                await store.save(s)
+                if res.filled_qty > n:
+                    await self._fatal(s, f"completion of {leg['role']} filled "
+                                         f"{res.filled_qty} for {need}: over the sized qty",
+                                      leg=leg)
+                    return
+
     async def _enter_legged(self, s: dict, plan: dict) -> None:
         """Defensive leg-in: BOTH wings first, then the body, never more body than wings.
-        Anything that does not pair up is unwound (excess body before excess wings)."""
-        attempts = 1 + int(self.p.max_entry_concession / self.p.entry_reprice_step)
+        A leg that comes up short is COMPLETED in-process (fresh mid x5, then marketable
+        for up to 60 s); anything still unpaired is unwound (excess body before excess
+        wings) and the strategy halts with an alert."""
+        attempts = max(1, int(self.p.entry_legged_attempts))
         q = plan["qty"]
         lc, lp = self._leg(s, "long_call"), self._leg(s, "long_put")
         sc, sp = self._leg(s, "short_call"), self._leg(s, "short_put")
         await self._fill_single(s, lc, "BUY", q, attempts)
         await self._fill_single(s, lp, "BUY", q, attempts)
-        w = min(lc["qty"], lp["qty"])
-        await self._unwind(s, lc, lc["qty"] - w)
-        await self._unwind(s, lp, lp["qty"] - w)
         if s["status"] == "error":
             return
-        if w == 0:
+        top = max(lc["qty"], lp["qty"])
+        if top == 0:
             s["reason"] = "wings did not fill; no body sold"
+            return
+        for leg in (lc, lp):                     # complete a lagging wing
+            await self._complete_leg(s, leg, "BUY", top)
+        w = min(lc["qty"], lp["qty"])
+        if s["status"] == "error":
             return
         await self._fill_single(s, sc, "SELL", w, attempts)
         await self._fill_single(s, sp, "SELL", w, attempts)
-        f = min(sc["qty"], sp["qty"])
+        for leg in (sc, sp):                     # complete the body to the wings
+            await self._complete_leg(s, leg, "SELL", w)
+        f = min(sc["qty"], sp["qty"], lc["qty"], lp["qty"])
+        unpaired = any(int(l["qty"]) != f for l in (sc, sp, lc, lp))
         await self._unwind(s, sc, sc["qty"] - f)      # excess short body first
         await self._unwind(s, sp, sp["qty"] - f)
         await self._unwind(s, lc, lc["qty"] - f)      # then excess protection
         await self._unwind(s, lp, lp["qty"] - f)
-        if f == 0 and s["status"] != "error":
-            s["reason"] = "body did not fill; wings unwound"
+        if unpaired and s["status"] != "error":
+            await self._fatal(s, f"entry legs could not be completed to a paired fly "
+                                 f"(trading {f}); excess unwound")
         await store.save(s)
 
     async def _fatal(self, s: dict, msg: str, *, leg: dict | None = None) -> None:
@@ -1677,7 +1834,10 @@ class IronFlyRunner:
                 return
             leg["position_checked"] = True       # nothing of ours rests on it any more
         remaining = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
-        got, px, _ = await self._close_qty(s, leg, remaining, "stop", self.clock.now())
+        if self.p.stop_close_at_mid:
+            got, px = await self._stop_close_mid(s, leg, remaining)
+        else:
+            got, px, _ = await self._close_qty(s, leg, remaining, "stop", self.clock.now())
         if got:
             self._add_exit(leg, got, px, by_order=True)
         if int(leg.get("exit_qty") or 0) < int(leg["qty"]):
@@ -1685,6 +1845,12 @@ class IronFlyRunner:
         if int(leg.get("exit_qty") or 0) >= int(leg["qty"]):
             await self._finish_leg(s, leg, "stopped", "stop")
             px = float(leg["exit_price"])
+            if self.p.stop_close_at_mid and leg.get("stop_triggered_at"):
+                gap = (self.clock.now() - datetime.fromisoformat(leg["stop_triggered_at"])
+                       ).total_seconds()
+                await self._log(f"app stop close for {leg['role']} filled at the mid after "
+                                f"{gap:.1f}s with no broker stop resting", category="trade",
+                                data={"role": leg["role"], "seconds_unprotected": round(gap, 2)})
             await self._log(
                 f"STOPPED {leg['role']} x{leg['qty']} @ {px:.2f} (stop "
                 f"{leg['stop_level']:.2f}, slippage vs stop {px - leg['stop_level']:+.2f}); "
@@ -1703,10 +1869,142 @@ class IronFlyRunner:
                                   "app keeps retrying, one order at a time")
         await store.save(s)
 
+    async def _stop_close_mid(self, s: dict, leg: dict, qty: int) -> tuple[int, float]:
+        """One step of the app's stop close (user's FINAL rule, ADR-0011): a buy-to-close
+        resting at the FRESH mid, rounded up to the cent (to the next nickel at/above
+        $3.00), no price cap. Each call (every monitor tick) re-reads the quote and the
+        order; the order is cancelled, confirmed terminal and resent for the remainder
+        only when the fresh limit moved by >= one tick. A quote that fails the stop's
+        guards never re-prices (a resting order keeps resting). One read per call: the
+        monitor's 1 s cadence paces it, and the other legs are never held up behind it.
+        A rejected close backs off 2, 4 ... 60 s and alerts once. Returns (filled, avg)."""
+        from app.strategies.iron_fly.alpaca_executor import TERMINAL, option_tick, status_of
+        p = self.p
+        key = (s.get("session_date"), leg["role"])
+        w = self._stop_close_orders.get(key)
+        got, notional = 0, 0.0
+
+        async def book(o, w, *, final: bool) -> bool:
+            """Book the fills since the last read (saved at once: a restart finds Alpaca
+            and the session in agreement). ``final``: after a finish, the order must be
+            terminal, else its state is unknown -> halt."""
+            nonlocal got, notional
+            from app.strategies.iron_fly.alpaca_executor import _f, filled_qty
+            if o is None or (final and status_of(o) not in TERMINAL):
+                if final:
+                    await self._fatal(s, f"stop close {w['oid']} for {leg['role']} state "
+                                         "unknown after cancel; not sending another", leg=leg)
+                    return False
+                return True
+            n = filled_qty(o)
+            new = n - w["booked"]
+            if new <= 0:
+                return True
+            avg = _f(o.get("filled_avg_price"))
+            if avg is None:
+                await self._fatal(s, f"stop close {w['oid']} filled {n} without a price", leg=leg)
+                return False
+            total = abs(avg) * n
+            px = (total - w["notional"]) / new
+            w["booked"], w["notional"] = n, total
+            self._record_fill(s, leg, "BUY", new, px, w["mids"].get(leg["role"]), "stop",
+                              order_id=w["oid"])
+            got += new
+            notional += px * new
+            return True
+
+        q = self.feed.quote(leg["symbol"])
+        now = self.clock.now()
+        sane = (q is not None and L.quote_valid(q.bid, q.ask) and q.bid > 0
+                and (q.age(now) is not None and q.age(now) <= p.stop_max_quote_age)
+                and q.ask - q.bid <= max(p.stop_max_spread_abs,
+                                         p.stop_max_spread_pct * L.mid(q.bid, q.ask)) + L.EPS)
+        if not sane:
+            o = await self.ex.wait(w["oid"], 0.0) if w else None
+        else:
+            m = L.mid(q.bid, q.ask)
+            limit = L.round_to_tick(m, option_tick(m, p.ticker), "up")
+            if w and abs(limit - w["limit"]) < option_tick(limit, p.ticker) - L.EPS:
+                o = await self.ex.wait(w["oid"], 0.0)
+            else:
+                if w:
+                    self._stop_close_orders.pop(key, None)
+                    if not await book(await self.ex.finish(w["oid"]), w, final=True):
+                        return got, (notional / got if got else 0.0)
+                    w = None
+                    qty -= got
+                if qty <= 0:
+                    return got, (notional / got if got else 0.0)
+                rejects, retry_at = self._stop_close_rejects.get(key, (0, None))
+                if retry_at is not None and now < retry_at:
+                    return got, (notional / got if got else 0.0)     # backing off a reject
+                body, intent = self.ex.single_body(leg, "BUY", qty, limit)
+                res = await self.ex.place(body, f"leg_{intent}", qty)
+                if res.status in ("rate_limited", "not_placed"):
+                    return got, (notional / got if got else 0.0)     # next tick tries again
+                if res.status == "rejected":
+                    # A persistent reject must not become one POST a second: back off
+                    # 2, 4, 8 ... 60 s and alert on the first one (the short is unprotected).
+                    rejects += 1
+                    wait_s = min(2.0 ** rejects, 60.0)
+                    self._stop_close_rejects[key] = (rejects, now + timedelta(seconds=wait_s))
+                    msg = (f"stop close at the mid rejected for {leg['role']} ({rejects}x): "
+                           f"{res.detail}; retrying in {wait_s:.0f}s")
+                    await self._log(msg, level="error")
+                    if rejects == 1:
+                        await self._alert(f"{self._alert_prefix}_stop_close",
+                                          f"{self.p.ticker} fly: {msg}")
+                    return got, (notional / got if got else 0.0)
+                self._stop_close_rejects.pop(key, None)
+                if res.status == "unknown":
+                    await self._fatal(s, f"stop close for {leg['role']} state unknown: "
+                                         f"{res.detail}", leg=leg)
+                    return got, 0.0
+                w = {"oid": res.order_id, "limit": limit, "qty": qty,
+                     "mids": {leg["role"]: m}, "booked": 0, "notional": 0.0}
+                self._stop_close_orders[key] = w
+                o = await self.ex.wait(w["oid"], 0.0)
+        if w:
+            if not await book(o, w, final=False):
+                return got, 0.0
+            if o is not None and status_of(o) in TERMINAL:
+                self._stop_close_orders.pop(key, None)
+        return got, (notional / got if got else 0.0)
+
+    async def _finish_stop_closes(self, s: dict) -> None:
+        """Cancel-confirm and book any resting mid-priced stop close (before a flatten or
+        any other close of the leg, and at the end of monitoring): never two closes."""
+        for leg in list(s.get("legs") or []):
+            key = (s.get("session_date"), leg["role"])
+            w = self._stop_close_orders.pop(key, None)
+            if not w:
+                continue
+            from app.strategies.iron_fly.alpaca_executor import TERMINAL, _f, filled_qty, status_of
+            o = await self.ex.finish(w["oid"])
+            if o is None or status_of(o) not in TERMINAL:
+                await self._fatal(s, f"stop close {w['oid']} for {leg['role']} state unknown "
+                                     "after cancel", leg=leg)
+                return
+            n = filled_qty(o)
+            new = n - w.get("booked", 0)
+            avg = _f(o.get("filled_avg_price"))
+            if new > 0 and avg is not None:
+                total = abs(avg) * n
+                px = (total - w.get("notional", 0.0)) / new
+                self._record_fill(s, leg, "BUY", new, px, w["mids"].get(leg["role"]), "stop",
+                                  order_id=w["oid"])
+                self._add_exit(leg, new, px, by_order=True)
+                if int(leg.get("exit_qty") or 0) >= int(leg["qty"]):
+                    await self._finish_leg(s, leg, "stopped", "stop")
+            await store.save(s)
+
     async def _flatten(self, s: dict, reason: str) -> None:
         """Close every open leg, shorts first, one attempt per leg per round until all
         are closed or the session close, so a leg with no usable quote never holds up
         the others. A leg nobody bids for is left to broker expiry."""
+        await self._finish_stop_closes(s)     # never two closes on one leg
+        if s["status"] == "error":
+            return
         left = sorted(self._legs_open(s), key=lambda l: l["action"] != "SELL")
         while left and self.clock.now() < s["close_time"]:
             for leg in list(left):
@@ -1956,6 +2254,7 @@ class IronFlyRunner:
         for leg in self._legs_open(s):
             if self._broker_stop_working(leg):
                 await self._sync_broker_stop(s, leg)      # a last fill before the close
+        await self._finish_stop_closes(s)
         for leg in self._legs_open(s):
             if leg["status"] == "stopping":
                 await self._log(f"stop close for {leg['role']} incomplete at the end of "
@@ -2097,4 +2396,5 @@ def _params_dict(p: IronFlyParams) -> dict:
     from dataclasses import asdict
     d = asdict(p)
     d["entry_time"] = p.entry_time.strftime("%H:%M")
+    d["entry_fill_cutoff"] = p.entry_fill_cutoff.strftime("%H:%M")
     return d

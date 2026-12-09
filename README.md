@@ -356,17 +356,24 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
   half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
   max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
-- **Entry pricing (user rule 2026-12-08).** Every try is priced from the **current** mid
-  credit: tries 1–5 at the mid, try 6 at mid − $0.01, then mid − $0.02 held, re-priced to
-  each fresh mid, until the end of the 2-minute entry window (never more than $0.02 below
-  the live mid). Each try rests 1 second at Alpaca; an unfilled try is cancelled and
-  confirmed terminal before the next goes out, so only one combo is ever working (a 429 on
-  the cancel is retried). A stale, missing or wide leg quote waits and doesn't count as a
-  try. The day is skipped if nothing fills by the end of the entry window. There
-  is no drift guard (user decision): tries follow the live mid wherever it moves, while
-  sizing and max loss stay as fixed at the signal. At 09:44 the app looks up the chain and
-  subscribes the spot plus the strikes around the expected body (body ±2, each wing ±2),
-  so 09:45 finds live quotes; priming is best effort and changes no freshness check.
+- **Entry pricing (user's final rule, ADR-0010/0011).** The combo rests at the **exact
+  fresh mid credit**, rounded up to the cent. Every second the app re-reads the four
+  quotes and the order; it cancels, confirms terminal and re-sends for the remainder
+  only when the limit moves by at least $0.01, so only one combo is ever working. It
+  keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
+  price concession, no 2-minute window and no re-cut: the quantity stays as sized at
+  09:45, and never more flies than sized fill (an over-fill halts). A stale, missing or
+  wide leg quote never re-prices; the resting order keeps resting. A 429 backs off and
+  keeps going; an ambiguous POST (5xx or timeout) is resolved by its client id before
+  anything else is sent; an unknown order state halts. A restart mid-window never
+  re-enters. If the entry fills unpaired (legged path), the missing legs go at the fresh
+  mid (5 tries, 1 s each), then at the takeable price for up to 60 s; still unpaired,
+  the excess is unwound and the strategy halts with an alert. There is no drift guard
+  by default (`entry_max_drift` is opt-in): the order follows the live mid wherever it
+  moves, while sizing and max loss stay as fixed at the signal. At 09:44 the app looks
+  up the chain and subscribes the spot plus the strikes around the expected body (body
+  ±2, each wing ±2), so 09:45 finds live quotes; priming is best effort and changes no
+  freshness check.
 - **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).
   Right after the entry fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY
   order. It triggers $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`); its limit
@@ -380,14 +387,21 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   - **XSP price steps:** both prices sit on XSP's tick, each rounded on its own step
     ($0.01 under $3.00, $0.05 from $3.00). The trigger rounds down, so on a nickel it
     can sit up to $0.15 below the stop. A nickel limit rounds down, never above the cap;
-    a penny limit rounds up, like the app's capped stop close. Example: stop $3.39,
+    a penny limit rounds up. Example: stop $3.39,
     trigger $3.25, limit $3.70 (cap $3.729). A price off the tick is never sent: it
     counts as a rejected stop.
-  - **Take-over with the capped limit, never a market order:** if the broker stop is
-    rejected (at once or after Alpaca accepted it), cancelled or expires, or the stop is
-    skipped or gapped past its limit, the app cancels it and buys the short back with
-    its own capped limit near the mid, stepped up per attempt. `XSP_FLY_STOP_CLOSE_MARKET`
-    has no effect on XSP.
+  - **Take-over at the fresh mid, never a market order (user's final rule):** if the
+    broker stop is rejected (at once or after Alpaca accepted it), cancelled or expires,
+    or the stop is skipped or gapped past its limit, the app first cancels it (confirmed
+    terminal, booking any fill that raced the cancel), then rests a buy-to-close at the
+    **fresh mid**, rounded up to the cent (to the next nickel at or above $3.00). Every
+    second it re-reads the quote and the order and re-sends only when the limit moves a
+    tick, until filled, with **no price cap**. A quote that fails the stop's guards
+    never re-prices. While it rests no broker stop is working; the log records how long
+    each mid close ran (`seconds_unprotected`). The broker stop-limit itself is unchanged
+    (trigger $0.10 below the stop, the capped limit above). Kill switch, daily-loss and
+    pre-close flattens stay immediate and marketable. `XSP_FLY_STOP_CLOSE_MARKET` has no
+    effect on XSP.
 - Other differences from SPY: surviving legs are held to the
   4:00 pm cash settlement and booked at intrinsic against the XSP settlement value, read
   60 seconds after the close and retried for an hour. If it is still unavailable, the

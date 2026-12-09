@@ -259,15 +259,17 @@ async def test_unsettled_prior_day_does_not_block_the_next_entry():
 
 @pytest.mark.asyncio
 async def test_unbid_long_wing_is_abandoned_at_zero_during_unwind():
-    """Leg-in: the wings fill, the put body never does, so everything is unwound. The
-    long call has no bid: it is worthless and defined-risk, so it is booked at 0 (left
-    with Alpaca to expire) instead of halting the strategy."""
+    """Leg-in: the wings fill, the put body never does. The leg is completed first (fresh
+    mid x5, then marketable for 60 s); when it still can't pair up, everything is unwound
+    and the strategy halts with an alert (user rule 2026-12-08). The long call has no
+    bid: it is worthless and defined-risk, so the unwind books it at 0 (left with Alpaca
+    to expire) instead of failing on it."""
     clock = SimClock(at(D, 9, 0))
     feed = XspFeed(clock, flat())
     feed.overrides[feed.sym(D, "C", 610)] = lambda t: (0.0, 0.10)
     s = await make(clock, feed, executor=_NoPutBody(feed, clock, supports_combo=False)).run_session(D)
-    assert s["status"] == "skipped" and s["contracts"] == 0, s["reason"]
-    assert await store.halt_reason(key=KEY) is None
+    assert s["status"] == "error" and "could not be completed" in s["reason"], s["reason"]
+    assert "could not be completed" in (await store.halt_reason(key=KEY) or "")
     abandon = [f for f in s["fills"] if f["kind"] == "abandon"]
     assert len(abandon) == 1
     a = abandon[0]

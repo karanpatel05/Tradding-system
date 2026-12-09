@@ -41,19 +41,31 @@ class IronFlyParams:
     tick: float = 0.01
     fees_per_contract: float = 1.00         # $ per contract per fill (open or close)
     limit_through: float = 0.05             # marketable-limit offset through the touch
-    # Entry (user rule 2026-12-08, replacing ADR-0010's 0/0.05/0.10): every try is priced
-    # from the CURRENT mid. The first entry_mid_tries tries are AT the mid; then the
-    # concession grows by entry_reprice_step per try up to max_entry_concession and holds
-    # there (0, 0, 0, 0, 0, 0.01, 0.02, 0.02, ...), re-priced to the fresh mid each try,
-    # until the entry deadline (entry_time + entry_grace_seconds). Each try rests
-    # entry_window_seconds; an unfilled try is cancelled and confirmed terminal before the
-    # next is sent (one combo at a time).
-    entry_mid_tries: int = 5                # tries priced at the mid before any concession
-    entry_reprice_step: float = 0.01        # concession added per try after those
-    entry_reprice_seconds: float = 0.0      # pause between tries (cancel-confirm gates them)
-    max_entry_concession: float = 0.02      # max credit given up vs the live mid ("hold")
-    entry_window_seconds: float = 1.0       # how long each try rests at Alpaca
-    entry_max_tries: int | None = None      # None: keep trying until the entry deadline
+    # Entry (user's FINAL rule 2026-12-08, ADR-0010): the combo is priced at the exact
+    # FRESH mid credit (rounded up to the cent), re-read every entry_window_seconds and
+    # resent only when that moves the limit by >= 1 cent (otherwise the order keeps
+    # resting at the mid), until every sized fly fills or entry_fill_cutoff (15:00 ET).
+    # No concession, no skipped day for an unfilled entry, same quantity as sized at the
+    # signal. (entry_mid_tries / entry_reprice_step / max_entry_concession describe an
+    # optional concession ladder; all off by default.)
+    entry_mid_tries: int = 0
+    entry_reprice_step: float = 0.0
+    entry_reprice_seconds: float = 0.0      # pause between refreshes (none)
+    max_entry_concession: float = 0.0
+    entry_window_seconds: float = 1.0       # refresh cadence: read quotes + the order
+    entry_max_tries: int | None = None      # None: no cap; entry_fill_cutoff bounds it
+    entry_fill_cutoff: time = time(15, 0)   # ET: stop trying to fill the entry
+    rate_limit_backoff_seconds: float = 2.0 # after a 429 on a resend
+    entry_legged_attempts: int = 7          # marketable tries per leg (no-combo executors)
+    # Completing an unpaired entry leg in-process (user 2026-12-08): completion_mid_tries
+    # at the fresh mid (1 s each), then marketable for up to completion_marketable_seconds;
+    # still unpaired -> unwind the excess and halt with an alert.
+    completion_mid_tries: int = 5
+    completion_marketable_seconds: float = 60.0
+    # The app's own stop close at the fresh mid every second until filled, no cap (user
+    # 2026-12-08; XSP only, set by for_xsp). Single legs at/above $3.00 round up to the
+    # next nickel. Emergency exits (kill switch, flattens) stay marketable.
+    stop_close_at_mid: bool = False
     # Optional drift guard: stop if the live mid falls this far below the signal's mid.
     # OFF (None) by user decision 2026-12-08 ("No guard"): tries follow the live mid
     # wherever it goes. Sizing and max loss stay as fixed at the signal.
@@ -168,7 +180,10 @@ class IronFlyParams:
                        stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask",
                        # Archived replays have no broker to hold a resting stop.
                        broker_stops=legacy.broker_stops and not pre_expiry_close,
-                       stop_close_market=legacy.stop_close_market and not pre_expiry_close)
+                       stop_close_market=legacy.stop_close_market and not pre_expiry_close,
+                       # Archived SPY (never enters live) keeps its last entry ladder, so its
+                       # replays stay comparable: mid, -0.05, -0.10 off the live mid.
+                       entry_mid_tries=1, entry_reprice_step=0.05, max_entry_concession=0.10)
 
     @classmethod
     def for_xsp(cls, settings=None):
@@ -181,6 +196,7 @@ class IronFlyParams:
         forced off whatever XSP_FLY_STOP_CLOSE_MARKET says."""
         legacy = cls.from_settings(settings)
         return replace(legacy, ticker="XSP", close_before_settlement=False,
+                       stop_close_at_mid=True,
                        stop_mult=1.5, stop_trigger="ask", broker_stops=legacy.broker_stops,
                        stop_close_market=False)
 
