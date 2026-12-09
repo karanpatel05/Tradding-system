@@ -941,3 +941,28 @@ async def test_status_view_shows_killed_right_after_the_kill_switch():
     await close_open_trades()
     view = await XspIronFlyStrategy(IronFlyParams()).status_view()
     assert view["sessions"][0]["status"] == "killed"
+
+
+@pytest.mark.asyncio
+async def test_leg_fees_come_from_the_booked_fills_when_the_rate_changes_mid_session():
+    """2026-12-09: the entry was booked at $1.00 a contract, a restart switched to $0.61,
+    then a stop filled. Each leg's fees are what its fills were charged, so the legs
+    (TradeRecords, journal) add up to the session's fees and P&L."""
+    clock = SimClock(at(D, 9, 0))
+    path = ramp(at(D, 12, 0), at(D, 13, 0), 600.0, 603.5)
+    await _run_until(make(clock, FakeFeed(clock, path)).run_session(D), clock, at(D, 11, 0))
+    assert (await store.get_session(KEY, D))["status"] == "open"
+    feed2 = FakeFeed(clock, path)
+    await feed2.contracts("XSP", D)
+    s = await make(clock, feed2, replace(P, fees_per_contract=0.61)).run_session(D)
+    assert s["status"] == "settled"
+    q = s["contracts"]
+    sc = leg(s, "short_call")
+    assert sc["status"] == "stopped"
+    assert {f["fee"] for f in entry_fills(s)} == {1.0 * q}                 # old rate
+    stop = [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] == "stop"]
+    assert sum(f["fee"] for f in stop) == pytest.approx(0.61 * q)          # new rate
+    assert sc["fees"] == pytest.approx(1.0 * q + 0.61 * q)
+    assert sum(float(l["fees"]) for l in s["legs"]) == pytest.approx(s["fees"])
+    trs = await trades()
+    assert sum(t.pnl for t in trs) == pytest.approx(s["realized_pnl"], abs=0.02)
