@@ -223,10 +223,48 @@ async def test_eod_reconciliation_flags_a_fill_the_session_never_saw():
     alp.extra[occ((await _legs(clock, feed))[2])] = 1     # a stray long-call fill
     s = await task
     # Every leg was closed by order before the bell, but Alpaca still holds the stray
-    # call: the day's reconciliation flags it (MISMATCH) for a human.
+    # call: the day's reconciliation flags it and the fly halts before the next entry
+    # (user, 2026-12-09), naming the symbol and quantity. Nothing is closed.
     assert all(l["status"] == "closed" for l in s["legs"])
     assert s["status"] == "closed" and not s["reconciliation"]["ok"]
     assert any("Alpaca +1 vs session +0" in i for i in s["reconciliation"]["broker"]["issues"])
+    halt = await store.halt_reason(key=KEY)
+    stray = occ((await _legs(clock, feed))[2])
+    assert halt and stray in halt and "+1" in halt and "order id not identified" in halt
+    assert halt == s["reconciliation"]["halt"]
+
+
+@pytest.mark.asyncio
+async def test_a_stray_order_fill_on_a_closed_day_halts_naming_the_order():
+    """A tagged single-leg order the session never booked fills on a leg: the end-of-day
+    check halts the fly with the symbol, side, quantity and order id, and the next day's
+    entry is refused until a human clears it. No order is sent to close it."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    runner = _runner(clock, feed, alp)
+    task = asyncio.ensure_future(runner.run_session(D))
+    clock.hold_at(at(D, 12, 0))
+    while clock.now() < at(D, 12, 0) and not task.done():
+        await asyncio.sleep(0)
+    sym = occ((await _legs(clock, feed))[2])                 # the long call's contract
+    alp.orders["ostray"] = {"id": "ostray", "status": "filled", "filled_qty": "1",
+                            "filled_avg_price": "0.20", "polls": 0, "legs": [],
+                            "client_order_id": "tsys-xsp_iron_fly-manual",
+                            "body": {"symbol": sym, "side": "buy", "qty": "1",
+                                     "type": "limit", "limit_price": "0.20",
+                                     "position_intent": "buy_to_open"}}
+    sent = len(alp.bodies)
+    s = await task
+    assert s["status"] == "settled" and not s["reconciliation"]["ok"]
+    halt = await store.halt_reason(key=KEY)
+    assert halt and f"{sym} buy 1 (order ostray)" in halt and "until a human clears" in halt
+    assert len(alp.bodies) == sent                           # nothing sent to close it
+    d2 = D + timedelta(days=1)
+    clock.t = at(d2, 9, 0)
+    s2 = await _runner(clock, FakeFeed(clock, flat(600.0)), alp).run_session(d2)
+    assert s2["status"] == "skipped" and "halted until cleared" in s2["reason"]
+    assert "ostray" in s2["reason"]
 
 
 async def _crash_at(coro, clock, when):
@@ -687,7 +725,15 @@ async def test_restart_fails_closed_when_working_orders_cannot_be_listed():
 
 
 @pytest.mark.asyncio
-async def test_error_session_is_booked_only_once_alpaca_matches_it():
+async def test_error_session_is_booked_only_once_alpaca_matches_it(monkeypatch):
+    from app.services import journal
+    logged = []
+    real_log = journal.log_event
+
+    async def log_event(msg, **kw):
+        logged.append((kw.get("level"), msg))
+        return await real_log(msg, **kw)
+    monkeypatch.setattr(journal, "log_event", log_event)
     clock = SimClock(at(D, 9, 0))
     path = ramp(at(D, 10, 0), at(D, 11, 0), 600.0, 603.5)
     feed = FakeFeed(clock, path)
@@ -716,6 +762,8 @@ async def test_error_session_is_booked_only_once_alpaca_matches_it():
     assert s["status"] == "settled" and s["realized_pnl"] is not None
     assert s["reason"].startswith("resolved after error")
     assert len(alp.bodies) == orders_before
+    # Logged clearly for the pre-open check (user: keep auto-booking, log it clearly).
+    assert [m for lvl, m in logged if lvl == "warning" and "ERROR DAY AUTO-BOOKED" in m]
 
 
 @pytest.mark.asyncio
@@ -850,3 +898,51 @@ async def test_real_port_open_orders_uses_the_terminal_filter(monkeypatch):
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     got = [o["status"] for o in await AlpacaPort(KEY).open_orders()]
     assert got == ["new", "pending_cancel", "stopped", "suspended", "", "partially_filled"]
+
+
+def _flaky_positions(alp, clock, fails):
+    """Alpaca's position read fails ``fails`` times at/after the close (then works)."""
+    real = alp.positions
+    left = {"n": fails}
+
+    async def positions(**kw):
+        if clock.now() >= at(D, 16, 0) and left["n"]:
+            left["n"] -= 1
+            raise RuntimeError("ConnectError blip")
+        return await real(**kw)
+    alp.positions = positions
+
+
+@pytest.mark.asyncio
+async def test_a_read_blip_at_the_close_is_retried_and_never_halts():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    _flaky_positions(alp, clock, fails=1)
+    s = await _runner(clock, feed, alp).run_session(D)
+    assert s["status"] == "settled" and s["reconciliation"]["ok"], s["reconciliation"]
+    assert not await store.halt_reason(key=KEY)
+
+
+@pytest.mark.asyncio
+async def test_alpaca_unreadable_at_the_close_alerts_only_and_the_next_entry_goes_ahead():
+    """User decision (2026-12-09): if the day's fills still can't be read after the
+    retries, alert with an accurate message and do NOT halt (the halt is only for a
+    confirmed stray fill)."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    _flaky_positions(alp, clock, fails=4)                # the check and all 3 retries fail
+    alerts = []
+    s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
+    assert s["status"] == "settled" and not s["reconciliation"]["ok"]
+    assert not await store.halt_reason(key=KEY) and "halt" not in s["reconciliation"]
+    unverified = [m for k, m in alerts if k == "xsp_fly_recon_unverified"]
+    assert len(unverified) == 1
+    assert "couldn't verify the day's fills: Alpaca ledger unreadable" in unverified[0]
+    assert not [m for _, m in alerts if "never booked" in m]
+    assert not [k for k, _ in alerts if k == "xsp_fly_recon"]   # not called a mismatch
+    d2 = D + timedelta(days=1)                            # the next entry goes ahead
+    clock.t = at(d2, 9, 0)
+    s2 = await _runner(clock, feed, alp).run_session(d2)    # same fake broker and feed
+    assert s2["status"] == "settled" and s2["contracts"] >= 1
