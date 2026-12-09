@@ -17,9 +17,8 @@ from app.broker.alpaca_client import AlpacaError, is_app_owned, occ_unpadded, re
 logger = logging.getLogger("trading.broker.ledger")
 
 _PAGE = 500
-# Backstop only: after the first full read the history cache fetches just the recent
-# tail, so a call never pages the whole account again (200 x 500 = 100,000 orders).
-_MAX_PAGES = 200
+# No fixed cap on how many orders the history may hold (user decision 2026-12-08). Paging
+# stops at the short last page; only a page that makes no progress fails closed.
 
 
 class LedgerIncomplete(AlpacaError):
@@ -40,15 +39,21 @@ def is_broker_expiration_close(o: dict) -> bool:
 
 
 async def _page_orders(status: str, *, account_symbol: str | None = None,
-                       after: str | None = None) -> tuple[list[dict], str | None]:
+                       after: str | None = None) -> tuple[list[dict], str | None, int]:
     """Every parent order (children nested) Alpaca returns for these filters, newest
-    first, paged by ``until``; plus the newest submitted_at seen. Raises
-    LedgerIncomplete at the page cap: callers must never act on a partial history."""
+    first, paged by ``until``; plus the newest submitted_at seen and the page count.
+
+    There is no limit on the number of orders. A short page (fewer than ``_PAGE``,
+    including an empty one) ends the read. A full page that makes no progress (no order
+    not already seen, no timestamp to page from, or a cursor that doesn't move back in
+    time) raises LedgerIncomplete: callers never act on a partial history, and a broken
+    reply can't loop forever."""
     out: list[dict] = []
     seen: set[str] = set()
     until: str | None = None
     newest: str | None = None
-    for _ in range(_MAX_PAGES):
+    pages = 0
+    while True:
         params = {"status": status, "nested": "true", "limit": _PAGE, "direction": "desc"}
         if account_symbol:
             params["symbols"] = account_symbol
@@ -57,6 +62,7 @@ async def _page_orders(status: str, *, account_symbol: str | None = None,
         if until:
             params["until"] = until
         page = await request("GET", "/v2/orders", params=params) or []
+        pages += 1
         fresh = [o for o in page if o.get("id") not in seen]
         for o in fresh:
             seen.add(o.get("id"))
@@ -65,18 +71,15 @@ async def _page_orders(status: str, *, account_symbol: str | None = None,
             if ts and (newest is None or str(ts) > newest):
                 newest = str(ts)
         if len(page) < _PAGE:
-            break
-        until = page[-1].get("submitted_at") or page[-1].get("created_at")
-        if not fresh or not until:
-            if account_symbol:
-                raise LedgerIncomplete(f"{account_symbol} ownership history is incomplete")
-            break
-    else:
-        logger.error("Alpaca order paging hit the %d-page cap; older app orders are "
-                     "missing, refusing to use a partial ledger", _MAX_PAGES)
-        raise LedgerIncomplete(f"order history exceeds the {_MAX_PAGES}-page cap; "
-                               f"app ledger incomplete")
-    return out, newest
+            return out, newest, pages
+        nxt = page[-1].get("submitted_at") or page[-1].get("created_at")
+        at, prev = _parse_ts(nxt), _parse_ts(until) if until else None
+        if not fresh or at is None or (prev is not None and at >= prev):
+            what = account_symbol or "app order"
+            logger.error("Alpaca order paging made no progress after %d pages (%d orders); "
+                         "refusing to use a partial %s history", pages, len(out), what)
+            raise LedgerIncomplete(f"{what} history paging made no progress; incomplete")
+        until = nxt
 
 
 # An order in one of these states never changes again (``done_for_day`` can resume).
@@ -104,16 +107,38 @@ class _HistoryCache:
     every read returns exactly what a full re-read would, at the cost of the recent
     tail only (the kill switch and the ledger stay fresh; no read grows with history)."""
     orders: dict[str, dict] = field(default_factory=dict)
+    live: set[str] = field(default_factory=set)           # ids that can still change
+    rows: list[dict] | None = None                        # newest first; None: re-sort
     newest: datetime | None = None
     loaded: bool = False
     account: str | None = None            # the API key id the cache was read with
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    def clear(self) -> None:
+        self.orders, self.live, self.rows = {}, set(), None
+        self.newest, self.loaded = None, False
+
+    def put(self, o: dict) -> None:
+        oid = o["id"]
+        if self.orders.get(oid) == o:
+            return
+        self.orders[oid] = o
+        (self.live.discard if _final(o) else self.live.add)(oid)
+        self.rows = None
+
+    def sorted_rows(self) -> list[dict]:
+        if self.rows is None:
+            # By parsed time: Alpaca's fractional seconds vary in length, so a string
+            # sort can misorder same-second orders (1 s entry re-pricing).
+            self.rows = sorted(self.orders.values(), key=lambda o: _ts(o) or _EPOCH,
+                               reverse=True)
+        return self.rows
+
     def boundary(self) -> str | None:
         """``after`` for the next read, or None for a full read."""
         if not self.loaded:
             return None
-        live = [_ts(o) for o in self.orders.values() if not _final(o)]
+        live = [_ts(self.orders[i]) for i in self.live]
         if any(t is None for t in live):
             return None                       # an unplaceable open order: read it all
         points = [t for t in live if t is not None]
@@ -134,23 +159,22 @@ def reset_history_cache() -> None:
     """Forget the cached order history (tests; a full read follows)."""
     global _history
     _history = _HistoryCache()
-_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
-# An app order still working this long keeps every read paging from it forward.
-_OLD_OPEN_WARNING = timedelta(days=7)
 
 
 def _wanted(o: dict) -> bool:
     return is_app_owned(o.get("client_order_id")) or is_broker_expiration_close(o)
 
 
-async def _cached_history() -> list[dict]:
-    """App-tagged parents and broker expiration closes, newest first (copies)."""
+async def _cached_history(*, copy_rows: bool = True) -> list[dict]:
+    """App-tagged parents and broker expiration closes, newest first. Deep copies,
+    unless ``copy_rows`` is False: then the cached dicts themselves, for the ledger's
+    own read-only walks (never handed to a caller that could change them)."""
     from app.config import get_settings
     cache = _history
     async with cache.lock:
         account = get_settings().apca_api_key_id or ""
         if cache.account != account:              # other credentials: another account
-            cache.orders, cache.newest, cache.loaded = {}, None, False
+            cache.clear()
             cache.account = account
         after = cache.boundary()
         bound = _parse_ts(after) if after else None
@@ -158,25 +182,26 @@ async def _cached_history() -> list[dict]:
             _log_once(logging.WARNING, ("old-open", after[:10]),
                       "Ledger: an app order open since %s keeps the order-history read "
                       "window open (reads page from it forward)", after[:10])
-        page, newest = await _page_orders("all", after=after)
+        page, newest, pages = await _page_orders("all", after=after)
         if after is None:
-            cache.orders = {}
+            cache.clear()
+            logger.info("Ledger: full order history read, %d pages, %d orders (%d the "
+                        "app's or Alpaca expiration closes)", pages, len(page),
+                        sum(1 for o in page if _wanted(o)))
         for o in page:
             if o.get("id") and _wanted(o):
-                cache.orders[o["id"]] = o
+                cache.put(o)
         seen = _parse_ts(newest) if newest else None
         if seen is not None and (cache.newest is None or seen > cache.newest):
             cache.newest = seen
         cache.loaded = True
-        rows = list(cache.orders.values())
-    # By parsed time: Alpaca's fractional seconds vary in length, so a string sort can
-    # misorder same-second orders (1 s re-priced entry tries are common).
-    rows.sort(key=lambda o: _ts(o) or _EPOCH, reverse=True)
-    return copy.deepcopy(rows)
+        rows = list(cache.sorted_rows())
+    return copy.deepcopy(rows) if copy_rows else rows
 
 
 async def _order_history(status: str, *, account_symbol: str | None = None,
-                         broker_closes: list[dict] | None = None) -> list[dict]:
+                         broker_closes: list[dict] | None = None,
+                         copy_rows: bool = True) -> list[dict]:
     """App-tagged parents, or all parents for an explicit shared-account symbol audit.
 
     ``broker_closes``, when given, collects Alpaca's own expiration risk closes seen in
@@ -185,7 +210,7 @@ async def _order_history(status: str, *, account_symbol: str | None = None,
     if account_symbol:
         return (await _page_orders(status, account_symbol=account_symbol))[0]
     if status == "all":
-        rows = await _cached_history()
+        rows = await _cached_history(copy_rows=copy_rows)
     else:
         rows = (await _page_orders(status))[0]
     out: list[dict] = []
@@ -197,10 +222,13 @@ async def _order_history(status: str, *, account_symbol: str | None = None,
     return out
 
 
-async def app_orders(status: str = "all", *, broker_closes: list[dict] | None = None) -> list[dict]:
+async def app_orders(status: str = "all", *, broker_closes: list[dict] | None = None,
+                     copy: bool = True) -> list[dict]:
     """App-owned parent orders (children nested), newest first, paged by `until`.
-    ``broker_closes``: see ``_order_history`` (only the position ledger uses it)."""
-    return await _order_history(status, broker_closes=broker_closes)
+    ``broker_closes``: see ``_order_history`` (only the position ledger uses it).
+    ``copy=False`` (the ledger's own read-only walks only) skips the deep copy of the
+    whole cached history; every other caller gets copies it may change."""
+    return await _order_history(status, broker_closes=broker_closes, copy_rows=copy)
 
 
 # Still on the book. pending_cancel included: Alpaca's DELETE is async and the order can
@@ -223,7 +251,7 @@ async def app_open_orders() -> tuple[list[dict], set[str]]:
     parent each open nested leg is returned on its own. mleg legs are never separate."""
     orders: list[dict] = []
     ids: set[str] = set()
-    for parent in await app_orders("all"):
+    for parent in await app_orders("all", copy=False):
         legs = parent.get("legs") or []
         if _is_open(parent):
             orders.append(parent)
@@ -236,7 +264,7 @@ async def app_open_orders() -> tuple[list[dict], set[str]]:
                     orders.append(leg)
                     ids.add(leg.get("id"))
     ids.discard(None)
-    return orders, ids
+    return copy.deepcopy(orders), ids          # only the open ones are copied
 
 
 def _qty(v) -> float:
@@ -470,7 +498,7 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
     the broker's whole fill on the shared account: cap them at the app's own position."""
     want = {occ_unpadded(s) for s in symbols}
     closes: list[dict] = []
-    await app_orders("all", broker_closes=closes)
+    await app_orders("all", broker_closes=closes, copy=False)     # read-only walk
     out: dict[str, dict] = {}
     for o in closes:
         for sym, fill, leg in _broker_close_legs(o):
@@ -509,7 +537,7 @@ async def app_net_positions(*, include_expired: bool = False,
     after the close)."""
     net: dict[str, float] = {}
     broker_closes: list[dict] = []
-    tagged = await app_orders("all", broker_closes=broker_closes)
+    tagged = await app_orders("all", broker_closes=broker_closes, copy=False)  # read-only
     for o in tagged:
         _accumulate(o, net)
     if not include_expired:
