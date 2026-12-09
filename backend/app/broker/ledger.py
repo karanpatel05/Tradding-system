@@ -125,12 +125,18 @@ class _HistoryCache:
 
 
 _history = _HistoryCache()
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+# An app order still working this long keeps every read paging from it forward.
+_OLD_OPEN_WARNING = timedelta(days=7)
 
 
 def reset_history_cache() -> None:
     """Forget the cached order history (tests; a full read follows)."""
     global _history
     _history = _HistoryCache()
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+# An app order still working this long keeps every read paging from it forward.
+_OLD_OPEN_WARNING = timedelta(days=7)
 
 
 def _wanted(o: dict) -> bool:
@@ -147,6 +153,11 @@ async def _cached_history() -> list[dict]:
             cache.orders, cache.newest, cache.loaded = {}, None, False
             cache.account = account
         after = cache.boundary()
+        bound = _parse_ts(after) if after else None
+        if bound is not None and datetime.now(timezone.utc) - bound > _OLD_OPEN_WARNING:
+            _log_once(logging.WARNING, ("old-open", after[:10]),
+                      "Ledger: an app order open since %s keeps the order-history read "
+                      "window open (reads page from it forward)", after[:10])
         page, newest = await _page_orders("all", after=after)
         if after is None:
             cache.orders = {}
@@ -158,8 +169,9 @@ async def _cached_history() -> list[dict]:
             cache.newest = seen
         cache.loaded = True
         rows = list(cache.orders.values())
-    rows.sort(key=lambda o: str(o.get("submitted_at") or o.get("created_at") or ""),
-              reverse=True)
+    # By parsed time: Alpaca's fractional seconds vary in length, so a string sort can
+    # misorder same-second orders (1 s re-priced entry tries are common).
+    rows.sort(key=lambda o: _ts(o) or _EPOCH, reverse=True)
     return copy.deepcopy(rows)
 
 

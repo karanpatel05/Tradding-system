@@ -166,3 +166,12 @@ async def test_new_credentials_start_a_full_read(monkeypatch):
     fake.orders = [_order(7)]
     assert [o["id"] for o in await ledger.app_orders("all")] == ["o7"]
     assert "after" not in fake.calls[-1]
+
+
+@pytest.mark.asyncio
+async def test_same_second_orders_sort_by_time_not_text(monkeypatch):
+    """'...:00Z' sorts after '...:00.5Z' as text; by time it is older."""
+    a = {**_order(1), "submitted_at": "2026-01-02T14:00:00Z"}
+    b = {**_order(2), "submitted_at": "2026-01-02T14:00:00.5Z"}
+    _mock(monkeypatch, lambda req: httpx.Response(200, json=[b, a]))
+    assert [o["id"] for o in await ledger.app_orders("all")] == ["o2", "o1"]
