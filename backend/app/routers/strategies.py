@@ -570,19 +570,25 @@ async def positions(key: str) -> dict:
 
 @router.get("/{key}/risk")
 async def risk(key: str) -> dict:
-    """The strategy's live risk-engine snapshot (open count, used cash/risk, the
-    day's realized P&L and the daily-loss-halt state). The running engine is
-    worker-local, so this is reconstructed from the DB the same way the worker
-    rebuilds it on restart — the numbers match what the worker holds."""
+    """The strategy's risk state. A strategy with its own risk rules (XSP fly, QQQ
+    spread) reports them (``source: "strategy"``: its real halt, loss limit, fund and
+    max loss). Others get the live risk-engine snapshot (``source: "risk_engine"``:
+    open count, used cash/risk, the day's realized P&L and the daily-loss-halt state),
+    reconstructed from the DB the same way the worker rebuilds it on restart."""
     from app.engine.risk import RiskLimits
     from app.engine.worker import risk_snapshot_from_db
 
-    _require_ready(key)
+    strat = _require_ready(key)
     st = await _state(key)
+    own = await strat.risk_view()
+    if own is not None:
+        own["running"] = engine_manager.is_running(key)
+        return own
     equity = st.capital_allocation if st else 0.0
     snap = await risk_snapshot_from_db(key, equity, RiskLimits.from_settings())
     snap["direction"] = getattr(st, "direction", None) or "both"
     snap["running"] = engine_manager.is_running(key)
+    snap["source"] = "risk_engine"
     return snap
 
 

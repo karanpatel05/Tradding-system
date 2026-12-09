@@ -50,6 +50,43 @@ class IronFlyStrategy(BaseStrategy):
         from app.strategies.iron_fly import store
         return await store.recent_sessions(self.key, 5000)
 
+    async def risk_view(self) -> dict | None:
+        """The fly's real risk state: its halt flag (store.halt_reason), its daily-loss
+        limit (max_daily_loss_per_contract x the flies entered, or sized for today when
+        not entered yet), today's booked P&L, the fund it sizes from and today's max loss."""
+        from app.services import fund_allocation as fa
+        from app.services.strategy_risk import own_risk
+        from app.services.strategy_summary import today_et
+        from app.strategies.iron_fly import store
+        p = self.params
+        today = today_et()
+        sess = await store.get_session(self.key, today)
+        pv = await fa.preview_sizing(self.key, today)
+        halt = await store.halt_reason(key=self.key)
+        flies = int((sess or {}).get("contracts") or 0) or pv["units"] or 0
+        if sess and sess.get("realized_pnl") is not None:
+            realized = sess["realized_pnl"]
+        elif sess:
+            realized = float(sess.get("extra_pnl") or 0) - float(sess.get("fees") or 0)
+        else:
+            realized = 0.0
+        open_legs = sum(1 for leg in (sess or {}).get("legs") or []
+                        if int(leg.get("qty") or 0) > int(leg.get("exit_qty") or 0))
+        return own_risk(
+            equity=pv["amount"], equity_source="daily fund snapshot (Alpaca net liquidation "
+            "x allocation %)", equity_basis=pv["basis"],
+            halted=bool(halt), halt_reason=halt, realized_today=realized,
+            daily_loss_limit=-p.max_daily_loss_per_contract * flies if flies else None,
+            daily_loss_rule=(f"${p.max_daily_loss_per_contract:,.0f} per fly x "
+                             f"{flies or 'the flies entered'} "
+                             f"({'entered today' if sess and sess.get('contracts') else 'sized today'});"
+                             " a breach halts new entries until cleared"),
+            max_risk=(sess or {}).get("max_loss"),
+            max_risk_rule="today's iron fly max loss at entry (wing width minus credit, x flies)",
+            open_positions=open_legs,
+            session_status=(sess or {}).get("status"),
+            daily_loss_breached=bool((sess or {}).get("daily_loss_breached")))
+
     async def booked_fees(self, day) -> float | None:
         """The session's ``fees`` (fees_per_contract x every filled contract)."""
         from app.strategies.iron_fly import store
