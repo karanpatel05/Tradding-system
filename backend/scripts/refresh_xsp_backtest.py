@@ -167,6 +167,19 @@ class Deferred(Exception):
     """A catch-up reached the quiet window before finishing: stop, write nothing more."""
 
 
+def _headline_fee() -> float:
+    from scripts.xsp_full_bt_report import HEAD_FEE
+    return HEAD_FEE
+
+
+def _published_fee(out: Path) -> float | None:
+    """The fee the served summary was built with (None before the first publish)."""
+    summary = out / "summary.json"
+    if not summary.exists():
+        return None
+    return (json.loads(summary.read_text()).get("headline") or {}).get("fee_per_contract")
+
+
 def refresh(through: date, calendar_client, data_client=None, *, app_client=None,
             dry_run: bool = False, rebuild=_rebuild, fetch=None,
             not_after: datetime | None = None, now_fn=None) -> bool:
@@ -202,7 +215,11 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
         saved = json.loads(data.SETTLE_STORE.read_text()) if data.SETTLE_STORE.exists() else {}
         unsettled = _unsettled(spot, saved)
         published = _published_through(out)
-        behind = published is None or published < last
+        fee_changed = _published_fee(out) not in (None, _headline_fee())
+        behind = published is None or published < last or fee_changed
+        if fee_changed:
+            print(f"published at a different fee than ${_headline_fee():.2f}: republishing",
+                  flush=True)
         need_through = any(s["date"] == through.isoformat() for s in sessions)
         if not sessions and not unsettled and not behind:
             print(f"XSP backtest already through {last}; nothing to add through {through}.")

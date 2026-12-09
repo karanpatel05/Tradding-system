@@ -364,3 +364,41 @@ def test_a_catch_up_that_reaches_the_window_mid_run_stops_and_writes_nothing(roo
                   not_after=limit, now_fn=now)
     assert calls == [] and not data.SPOT_STORE.exists()
     assert "2026-12-03" not in json.loads(data.SETTLE_STORE.read_text())
+
+
+# --- the measured fee (ADR-0012): the served files never stay at the old fee -----------
+def test_a_summary_published_at_an_older_fee_is_republished_without_a_new_day(root, monkeypatch):
+    _calendar(monkeypatch, [])                                  # nothing new to add
+    (data.OUT / "summary.json").write_text(json.dumps(
+        {"period": {"last": "2026-12-02"}, "headline": {"fee_per_contract": 0.55}}))
+
+    def boom(req):
+        raise AssertionError("republishing needs no app read")
+    client = httpx.Client(base_url="http://app", transport=httpx.MockTransport(boom))
+    calls = []
+    assert R.refresh(date(2026, 12, 2), None, app_client=client,
+                     rebuild=lambda out: calls.append("rebuild"),
+                     fetch=lambda: calls.append("fetch")) is True
+    assert calls == ["fetch", "rebuild"]
+    # At the current fee it's quiet.
+    from scripts.xsp_full_bt_report import HEAD_FEE
+    (data.OUT / "summary.json").write_text(json.dumps(
+        {"period": {"last": "2026-12-02"}, "headline": {"fee_per_contract": HEAD_FEE}}))
+    calls.clear()
+    assert R.refresh(date(2026, 12, 2), None, app_client=client,
+                     rebuild=lambda out: calls.append("rebuild"), fetch=lambda: None) is True
+    assert calls == []
+
+
+def test_the_report_refuses_runs_from_an_older_fee(tmp_path, monkeypatch):
+    from scripts import xsp_full_bt_report as rep
+    out = tmp_path / "xsp_full_bt"
+    for v in ("carry15_1m", "carry15", "strict_1m", "carry15_1m_confirm", "carry15_confirm"):
+        (out / v).mkdir(parents=True)
+        (out / v / "results.json").write_text(json.dumps({"by_width": {"w0.05_fee0.55": {}}}))
+    monkeypatch.setattr(rep, "OUT", out)
+    monkeypatch.setattr("sys.argv", ["xsp_full_bt_report", "--dest", str(out),
+                                     "--md", str(out / "report.md")])
+    with pytest.raises(SystemExit, match="predate"):
+        rep.main()
+    assert not (out / "summary.json").exists()                 # served files untouched

@@ -79,7 +79,7 @@ def test_listed_and_shaped_like_a_daily_report(cache):
                                "min_equity_date": "2024-03-08", "equity_skipped_days": 296,
                                "traded_days": 298, "first_equity_skip": "2024-12-02"}
     assert r["costs"] == {"gross_pnl": 1807.4, "commissions": 0.0, "fees": 1720.4, "net_pnl": 87.0}
-    assert r["cost_model"]["schedule_date"] == "2026-11-17"
+    assert r["cost_model"]["schedule_date"] == "2026-12-07"   # measured basis (ADR-0012)
     assert set(r["cost_model"]) == {"schedule_date", "source_url", "description"}
     assert r["method"].startswith("One XSP 0DTE iron fly per day from 2024-03-07 to 2026-12-02")
     assert r["matrix"] == [{"label": "x", "headline": True}]      # XSP panels pass through

@@ -13,13 +13,15 @@ from pathlib import Path
 
 from scripts.xsp_full_bt_data import OUT
 
-HEAD = ("carry15_1m", "w0.05_fee0.61")
+HEAD_FEE = 0.61                     # $ per contract per fill (ADR-0012, measured)
+HEAD = ("carry15_1m", f"w0.05_fee{HEAD_FEE:.2f}")
 GRID = (("carry15_1m", "≤15 min carry, 1-min stops"), ("carry15", "≤15 min carry, 5-min stops"),
         ("strict_1m", "09:45 trade only, 1-min stops"))
 REPORT = Path(__file__).resolve().parents[2] / "docs" / "research" / "xsp-iron-fly-full-backtest.md"
-FEES_NOTE = ("Fee rates measured on the live Alpaca account (ADR-0012, alpaca-fees-2026-12-08): "
-             "$0 commission, $0.50 index contract fee, $0.07 index option exchange fee, OCC "
-             "$0.025, ORF $0.015, TAF/SEC/CAT under a cent: about $0.61 per contract per fill.")
+FEES_NOTE = ("Fee rates measured on the Alpaca paper account's XSP fills of 2026-12-07 "
+             "(ADR-0012, PR #96): $0 commission, $0.50 index contract fee and $0.07 index "
+             "option exchange fee (both observed on 10-lot fills), OCC $0.025, ORF $0.015, "
+             "TAF/SEC/CAT under a cent: about $0.61 per contract per fill.")
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -39,6 +41,11 @@ def _atomic_write(path: Path, text: str) -> None:
             tmp.unlink(missing_ok=True)
             raise
     os.replace(tmp, path)
+
+
+def _usd(x) -> str:
+    """An account balance: $1,234 or −$20 (true minus)."""
+    return f"−${-x:,.0f}" if x < 0 else f"${x:,.0f}"
 
 
 def _money(x) -> str:
@@ -103,6 +110,12 @@ def main() -> None:
     a = ap.parse_args()
     runs = {v: json.loads((OUT / v / "results.json").read_text()) for v in (
         "carry15_1m", "carry15", "strict_1m", "carry15_1m_confirm", "carry15_confirm")}
+    missing = [f"{v}/{HEAD[1]}" for v in ("carry15_1m", "carry15_1m_confirm", "carry15_confirm")
+               if HEAD[1] not in runs[v]["by_width"]]
+    if missing:
+        raise SystemExit(f"the runs predate the ${HEAD_FEE:.2f} fee ({', '.join(missing)} missing): "
+                         "rerun every variant first (python -m scripts.refresh_xsp_backtest "
+                         "does that before it builds the report); the served files are unchanged")
     head = runs[HEAD[0]]["by_width"][HEAD[1]]
     agg, eq5 = head["aggregate"], head["equity_5k"]
     rec = json.loads((OUT / "carry15" / "reconcile.json").read_text())
@@ -134,8 +147,8 @@ def main() -> None:
                            "max_drawdown": ag["max_drawdown"], "stop_hit_rate": ag["stop_hit_rate"],
                            "equity_5k_end": e["end"], "equity_5k_min": e["min_equity"],
                            "equity_skipped_days": e["equity_skipped_days"]})
-    c1 = runs["carry15_1m_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
-    c5 = runs["carry15_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
+    c1 = runs["carry15_1m_confirm"]["by_width"][HEAD[1]]["aggregate"]
+    c5 = runs["carry15_confirm"]["by_width"][HEAD[1]]["aggregate"]
     a.dest.mkdir(parents=True, exist_ok=True)
     pub_csv = a.dest / "xsp_full_backtest_days.csv"
     if pub_csv.resolve() != src_csv.resolve():
@@ -153,7 +166,7 @@ def main() -> None:
         "fees_note": FEES_NOTE,
         "headline": {"run": HEAD[0], "entry": "first trade at/after 09:45, else a leg's last "
                      "trade from up to 15 min earlier", "stops": "1-minute bars",
-                     "width": 0.05, "fee_per_contract": 0.61, **{k: agg[k] for k in (
+                     "width": 0.05, "fee_per_contract": HEAD_FEE, **{k: agg[k] for k in (
                          "sessions", "traded", "data_gap_skips", "rule_skips", "total_pnl",
                          "avg_pnl", "median_pnl", "win_rate", "avg_win", "avg_loss",
                          "profit_factor", "best_day", "worst_day", "max_drawdown", "peak",
@@ -171,7 +184,7 @@ def main() -> None:
                                                       for y, v in x["aggregate"]["per_year"].items()
                                                       if v["traded"]}
                                for tag, x in runs[HEAD[0]]["by_width"].items()
-                               if x["fee_per_contract"] == 0.61},
+                               if x["fee_per_contract"] == HEAD_FEE},
         "worst_days": agg["worst_days"],
         "data_gaps": {"total": agg["data_gap_skips"], "reasons": agg["data_gap_reasons"],
                       "missing_legs": agg["data_gap_missing_legs"]},
@@ -219,10 +232,10 @@ def main() -> None:
       f"{_money(m[('carry15_1m', 0.1, 0.61)]['total_pnl'])} at $0.10.")
     skip_eq = next((c["equity"] for c in curve if c.get("skipped")), None)
     w(f"- **A $5,000 account wouldn't have survived.** Sized at 1 fly per $5,000 (at least "
-      f"1 while equity covers the day's max loss), it was down to ${skip_eq:,.0f} by "
+      f"1 while equity covers the day's max loss), it was down to {_usd(skip_eq)} by "
       f"{eq5['first_equity_skip']}, the first day it couldn't cover a fly. Its low was "
-      f"${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}. It sat out "
-      f"{eq5['equity_skipped_days']} days in all and ended at ${eq5['end']:,.0f}.")
+      f"{_usd(eq5['min_equity'])} on {eq5['min_equity_date']}. It sat out "
+      f"{eq5['equity_skipped_days']} days in all and ended at {_usd(eq5['end'])}.")
     w(f"- **By year (headline):** " + "; ".join(
         f"{y} {_money(v['pnl'])} on {v['traded']} days" for y, v in py.items() if v["traded"])
       + ". 2024 is the weak year; 2025 and 2026 were positive.")
@@ -266,7 +279,7 @@ def main() -> None:
         w(f"| {star}{r['label']}{star} | ${r['width']:.2f} | ${r['fee_per_contract']:.2f} | "
           f"{r['traded']} | {star}{_money(r['total_pnl'])}{star} | {_money(r['avg_pnl'])} | "
           f"{_pct(r['win_rate'])} | {r['profit_factor'] or '—'} | {_money(r['max_drawdown'])} | "
-          f"${r['equity_5k_end']:,.0f} |")
+          f"{_usd(r['equity_5k_end'])} |")
     w("")
     w(f"Optimistic bounds ($0.05, $0.61 fees): requiring the touch to hold into the next "
       f"minute gives {_money(c1['total_pnl'])}; into the next 5-minute bar gives "
