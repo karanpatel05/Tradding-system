@@ -14,11 +14,15 @@ async def test_overview_without_gateway(monkeypatch):
         return {s: {"bid": 1.0, "ask": 1.2, "last": 1.1, "close": None, "price": 1.1}
                 for s in symbols}
     monkeypatch.setattr(m, "facade_stock_quotes", fake_quotes)
+    async def fake_index(symbol):
+        return {"bid": None, "ask": None, "last": 741.0, "close": None, "price": 741.0}
+    monkeypatch.setattr(m, "facade_index_quote", fake_index)
     async def fake_weekly(symbols):
         return {}
     monkeypatch.setattr(m, "_weekly_changes", fake_weekly)
     out = await m.get_market_overview()
-    assert out["indices"] and out["indices"][0]["last"] == 1.1
+    rows = {ix["symbol"]: ix for ix in out["indices"]}
+    assert rows["SPY"]["last"] == 1.1 and rows["XSP"]["last"] == 741.0
 
 
 @pytest.mark.asyncio
