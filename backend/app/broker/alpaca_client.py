@@ -25,6 +25,12 @@ _MAX_COID = 48
 _TIMEOUT = httpx.Timeout(8.0, connect=5.0)
 _LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10,
                        keepalive_expiry=30.0)
+# httpx's transport retries cover connection ESTABLISHMENT only (connect errors and
+# timeouts, before any byte of the request is sent), so one retry is safe for POSTs:
+# a fresh socket after a stale/refused one. A request that fails after it may have been
+# sent (dropped mid-send, read error, read timeout) is never retried here: it raises,
+# and orders._transmit_order reports unknown_state and resolves it by client id.
+_CONNECT_RETRIES = 1
 # loop -> (the httpx.AsyncClient factory it was built with, the client). Keyed by the
 # loop because an httpx client is bound to the loop it first ran on; the factory is
 # kept so a replaced httpx.AsyncClient (tests' mock transports) gets a fresh client.
@@ -98,7 +104,9 @@ def _client() -> httpx.AsyncClient:
     entry = _clients.get(loop)
     if entry is not None and entry[0] is factory and not entry[1].is_closed:
         return entry[1]
-    client = factory(timeout=_TIMEOUT, limits=_LIMITS)
+    client = factory(timeout=_TIMEOUT, limits=_LIMITS,
+                     transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES,
+                                                        limits=_LIMITS))
     _clients[loop] = (factory, client)
     return client
 
