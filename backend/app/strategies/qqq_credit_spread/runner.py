@@ -24,6 +24,7 @@ from datetime import date, datetime, time, timedelta
 
 import httpx
 
+from app.broker import latency
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_qty,
                                                      leg_fill_prices, net_fill_price,
@@ -41,6 +42,9 @@ BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 
 # Waits (s) between attempts to place an order that wasn't placed: a 429 or an unknown
 # state (ADR-0010: back off; a 429 is never an order outcome).
 SEND_BACKOFF = (1, 2, 4, 8, 15)
+# 10:29 priming: how long before the entry it starts, and the margin it must leave.
+PRIME_LEAD = 60.0
+PRIME_MARGIN = 2.0
 
 
 def _pricing(v) -> tuple[float | None, dict]:
@@ -93,6 +97,7 @@ class QqqSpreadRunner:
         self._watch_fails = 0
         self._watch_alerted = False
         self._pin_alerted: set[tuple[str, str]] = set()   # (day, checkpoint) alerted
+        self._primed_day: date | None = None              # 10:29 priming done for
         # Rejected close attempts for ONE session day (in memory): backoff and cap.
         # Reset when a new session day starts (the runner lives across days). Being
         # in memory, a worker or service restart also resets them: acceptable, a
@@ -186,6 +191,13 @@ class QqqSpreadRunner:
             return
         if status == "pending":
             if now < plan.entry:
+                prime_at = plan.entry - timedelta(seconds=PRIME_LEAD)
+                if now < prime_at:
+                    await self._sleep_until(prime_at)
+                    return
+                if self._primed_day != plan.day:
+                    self._primed_day = plan.day
+                    await self._prime(plan)
                 await self._sleep_until(plan.entry)
                 return
             await self.do_entry(plan, sess)
@@ -232,6 +244,36 @@ class QqqSpreadRunner:
         if self.entry_guard_fn is not None and (why := self.entry_guard_fn()) is not None:
             return why
         return None
+
+    async def _prime(self, plan: L.SessionPlan) -> None:
+        """10:29 (user-approved speed-up): load the expiry's chain and subscribe the
+        candidate strikes' quotes on both sides, so the 10:30 decision reads them from
+        the cache. Best effort and bounded to end before 10:30: a failure, a missing
+        spot or a timeout only logs, and 10:30 loads and subscribes as it always did.
+        Changes nothing about the signal, the bar gate, prices or orders."""
+        prime = getattr(self.feed, "prime", None)
+        if prime is None:
+            return
+        budget = (plan.entry - self.clock.now()).total_seconds() - PRIME_MARGIN
+        if budget <= 0:
+            return
+        try:
+            async def run() -> tuple[float | None, int]:
+                spot = await self.feed.spot()
+                return spot, (0 if spot is None else await prime(plan.day, spot))
+            spot, n = await asyncio.wait_for(run(), timeout=budget)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - priming is never allowed to block
+            await self._log(f"QQQ 10:29 priming skipped ({type(exc).__name__}); the "
+                            f"10:30 entry loads quotes as usual", level="warning")
+            return
+        if spot is None:
+            await self._log("QQQ 10:29 priming skipped (no fresh QQQ price); the 10:30 "
+                            "entry loads quotes as usual", level="warning")
+            return
+        await self._log(f"QQQ primed {n} option quotes around {spot:.2f} for the "
+                        f"10:30 entry", level="info")
 
     async def do_entry(self, plan: L.SessionPlan, sess: dict | None) -> None:
         sess = (sess or await self.store.create_session(self.key, plan.day)
@@ -323,8 +365,10 @@ class QqqSpreadRunner:
         # The same quantity as sized at 10:30 until filled or 15:00 (the user: "keep
         # trying to fill at mid prices every sec at same quantity"; a higher max loss
         # on a late, smaller credit is an accepted risk, ADR-0010).
-        work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
-                                      reprice, cancel_at_deadline=True)
+        decided = datetime.fromisoformat(first["decided_at"]).timestamp()
+        with latency.decided(f"qqq_entry/{plan.day.isoformat()}", at=decided):
+            work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
+                                          reprice, cancel_at_deadline=True)
         data["entry_order"] = work
         await self._settle_entry(sess, work)
 
@@ -451,7 +495,9 @@ class QqqSpreadRunner:
         ref, wait = None, 0
         while True:
             kw = {"ref": ref} if ref is not None else {}
-            sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
+            with latency.order_context(limit=price, mid_at_send=info.get("mid"),
+                                       attempt=attempt):
+                sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
             if sent.get("transmitted"):
                 return sent, price, info
             detail = str(sent.get("detail") or "")
@@ -712,8 +758,10 @@ class QqqSpreadRunner:
         label = "final"
         await self._log(f"QQQ {label} close: buy back {qty} x {s}/{l} @ {price:.2f} debit "
                         f"(Alpaca paper)", category="trade")
-        work = await self._work_order(s, l, qty, first, False, deadline, limit,
-                                      cancel_at_deadline=cancel_at_deadline)
+        decided = datetime.fromisoformat(first["decided_at"]).timestamp()
+        with latency.decided(f"qqq_close/{plan.day.isoformat()}", at=decided):
+            work = await self._work_order(s, l, qty, first, False, deadline, limit,
+                                          cancel_at_deadline=cancel_at_deadline)
         data.setdefault("closes", []).append({"stage": label, **work})
         if str(work.get("status", "")).startswith("rejected"):
             if await self._rejected_close(sess, work, s, l):
