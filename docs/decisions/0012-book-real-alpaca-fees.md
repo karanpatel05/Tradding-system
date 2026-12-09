@@ -108,9 +108,14 @@ notes.
 - **Backtests use the measured real rates** (the user, 2026-12-08: "BAcktest data will
   show real commion"; they chose "Use measured real rates"). This replaces "backtests
   keep the published schedule".
-  - The XSP backtest `COST_MODEL` moves from about $0.55 to **$0.61 per contract per
-    fill**.
-  - The QQQ backtest adds the observed OPT TAF, **about $0.0028 per contract sold**.
+  - **The XSP backtest stays at $0.55 per contract per fill.** That is the measured
+    1-fly rate: Cboe's $0.07 EPI isn't charged under 10 contracts, and the backtest
+    models one fly. XSP's **live** same-day estimate stays $0.61, for 10+ lot orders.
+    (Refined by the user on 2026-12-08, relayed by the PM.)
+  - The QQQ backtest adds the observed OPT TAF, **about $0.0028 per contract sold**,
+    **for QQQ only**. The archived SPY backtest is unchanged, so the TAF is a parameter
+    that is off for SPY in the shared `alpaca_option_costs.option_costs`. That module's
+    `COST_MODEL` text ("FINRA trading activity fees are $0") is updated for QQQ.
   - Commission stays $0.
   - The rates cite `alpaca-fees-2026-12-08.md`.
   - Stored backtest results change only at the next backtest refresh.
