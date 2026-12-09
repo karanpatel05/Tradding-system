@@ -88,7 +88,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 
 | Path | Owner | Notes |
 | --- | --- | --- |
-| `scripts/` (`run_live.sh`, `run_web.sh`, `install_autostart.sh`, `uninstall_autostart.sh`, `install_spy_backtest_refresh.py`) | SYSTEM MAINTAINENCE | The installed copy of the launcher must come from an `origin/main` checkout. |
+| `scripts/` (`run_live.sh`, `run_web.sh`, `install_autostart.sh`, `uninstall_autostart.sh`, `install_backtest_refresh.py`) | SYSTEM MAINTAINENCE | The installed copy of the launcher must come from an `origin/main` checkout. |
 | `deploy/`, `docker-compose.yml`, `docs/cloud-deployment.md` | SYSTEM MAINTAINENCE | |
 | LaunchAgent `com.tradingsystem.web`, the `-live` worktree, live restarts | SYSTEM MAINTAINENCE | Never 09:30–17:05 ET (since 2026-12-04); user approval required. |
 | `com.karan.spreadlive` (outside the repo) | **Nobody** | Never touched by any session. |
