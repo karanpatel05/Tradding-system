@@ -13,6 +13,7 @@ The app estimates fees today; it never books what Alpaca actually charged.
 - **QQQ:** the runner books no fees at all (`qqq_credit_spread/expiry.py`: "the runner
   books no fees").
 - **Backtests:** they use Alpaca's published schedule (`services/alpaca_option_costs.py`).
+  This ADR moves them to the measured rates; see Consequences.
 
 Alpaca posts the real regulatory and clearing fees as non-trade **account activities**.
 Like expiry evidence, paper activities can arrive the next day.
@@ -104,8 +105,17 @@ notes.
   true-up.
 - **No double counting:** the view adds the difference (estimated − actual), never both
   amounts.
-- **Backtests keep the published schedule.** Live and backtest results differ by the
-  real fees.
+- **Backtests use the measured real rates** (the user, 2026-12-08: "BAcktest data will
+  show real commion"; they chose "Use measured real rates"). This replaces "backtests
+  keep the published schedule".
+  - The XSP backtest `COST_MODEL` moves from about $0.55 to **$0.61 per contract per
+    fill**.
+  - The QQQ backtest adds the observed OPT TAF, **about $0.0028 per contract sold**.
+  - Commission stays $0.
+  - The rates cite `alpaca-fees-2026-12-08.md`.
+  - Stored backtest results change only at the next backtest refresh.
+  - Live and backtest costs then differ only by day-to-day variation in the real
+    fees.
 
 ## Ownership
 
