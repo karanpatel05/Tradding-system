@@ -26,6 +26,7 @@ Status values:
 | [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Accepted (#61, #62, #58) |
 | [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; final rule: entries at the exact mid until 15:00) | Approved, not built |
 | [0011](0011-xsp-stop-close-at-mid.md) | XSP stop close at the fresh mid, no cap; broker stop-limit unchanged (amends ADR-0006) | Approved, not built |
+| [0012](0012-book-real-alpaca-fees.md) | Book Alpaca's real fees, reconciled the next day (better same-day estimates) | Approved, not built |
 
 Template:
 
