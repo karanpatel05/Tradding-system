@@ -2,14 +2,12 @@ import { useEffect, useState } from "react";
 import { api } from "../../api.js";
 import BacktestOverview from "./BacktestOverview.jsx";
 import FullBacktestOverview from "./FullBacktestOverview.jsx";
-import ReplayReport from "./ReplayReport.jsx";
-import ResearchReport from "./ResearchReport.jsx";
 import SavedBacktest from "./SavedBacktest.jsx";
 
 const dateFormat = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const displayDate = (date) => dateFormat.format(new Date(date + "T12:00:00Z"));
 const DAILY_REPORT_POLL_MS = 60 * 1000;
-const dailyTitles = { "research-period": "SPY daily backtest", "daily-backtest": "QQQ daily backtest" };
+const dailyTitles = { "daily-backtest": "QQQ daily backtest" };
 const FULL_BACKTEST = "full-backtest";
 
 function LoadError({ message, retry }) {
@@ -73,8 +71,8 @@ function Replay({ strategyKey, id, daily, onCatalogUpdate }) {
     <BacktestOverview report={report} strategyKey={strategyKey} />
   </>;
   if (report.kind === FULL_BACKTEST) return <FullBacktestOverview report={report} strategyKey={strategyKey} />;
-  if (report.kind === "research") return <ResearchReport report={report} />;
-  return <ReplayReport report={report} />;
+  // Research studies and historical replays were SPY-only (removed, ADR-0013).
+  return <p className="bt-status" role="status">This report type is no longer shown.</p>;
 }
 
 function ReplayLibrary({ strategyKey, reports: initialReports }) {
@@ -87,7 +85,7 @@ function ReplayLibrary({ strategyKey, reports: initialReports }) {
       <div className="bt-report-head">
         <div>
           <h2>{dailyTitle || (selected.kind === FULL_BACKTEST ? "Full backtest"
-            : selected.kind === "research" ? "Research backtest" : "Historical replay")}</h2>
+            : "Saved report")}</h2>
           {!dailyTitle && selected.kind !== FULL_BACKTEST && <p className="sd-card-meta">{displayDate(selected.start)} – {displayDate(selected.end)}</p>}
         </div>
         <label className="bt-report-select">
@@ -176,7 +174,7 @@ export default function BacktestResults({ keyName, strategyName, overview = fals
   } else if (!catalog) {
     body = <p className="bt-status" role="status">Loading saved backtests…</p>;
   } else if (overview) {
-    // A daily backtest (SPY, QQQ) refreshes as new sessions are added; the saved full
+    // A daily backtest (QQQ) refreshes as new sessions are added; the saved full
     // backtest (XSP) is fixed, so it loads once.
     const daily = catalog.reports.find((report) => dailyTitles[report.kind]);
     const full = !daily && catalog.reports.find((report) => report.kind === FULL_BACKTEST);

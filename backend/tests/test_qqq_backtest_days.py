@@ -42,7 +42,7 @@ def options(session=DAY, *, call=False):
 @pytest.mark.parametrize("session", [DAY, EARLY])
 def test_zero_spread_fills_and_alpaca_costs_are_separate(session):
     row = price_bars(session, stocks(session), options(session))
-    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("343.00"))
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("343.00"), finra_taf=True)
     assert tuple(row) == FIELDS
     assert row == {"date": session["date"], "status": "traded", "side": "put",
                    "short_strike": "500", "long_strike": "499", "entry_credit": "0.42",
@@ -86,7 +86,7 @@ def test_intrinsic_exit_or_unresolved_after_a_known_entry():
     equity[60] = bar(DAY, "15:34", 504)
     row = price_bars(DAY, equity, legs)
     # The long 501 call is sold for $3 intrinsic, in addition to the $1.43 opening short.
-    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("443.00"))
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=Decimal("443.00"), finra_taf=True)
     assert row["exit_debit"] == "1.00"
     assert row["net_pnl_usd"] == f"{-58 - commission - fees:.2f}"
     equity[60] = bar(DAY, "15:33", 504)

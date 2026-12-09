@@ -88,25 +88,19 @@ async def test_app_orders_pages_by_until(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_page_cap_fails_closed(monkeypatch, caplog):
-    """Hitting the page cap means older app orders were dropped; a partial ledger can show
-    a phantom position the kill switch would act on, so the read must FAIL (raise an
-    AlpacaError subclass, which every caller treats as broker-unavailable / not flat)."""
+async def test_paging_that_makes_no_progress_fails_closed(monkeypatch, caplog):
+    """No limit on the number of orders, but a reply that keeps returning the same full
+    page would loop forever: it must FAIL (an AlpacaError subclass, which every caller
+    treats as broker-unavailable / not flat), never return a partial ledger."""
     monkeypatch.setattr(ledger, "_PAGE", 2)
-    monkeypatch.setattr(ledger, "_MAX_PAGES", 2)
-    n = {"i": 0}
-
-    def handler(req):
-        n["i"] += 1
-        return httpx.Response(200, json=[
-            {"id": f"a{n['i']}", "client_order_id": "tsys-x", "submitted_at": f"t{n['i']}a"},
-            {"id": f"b{n['i']}", "client_order_id": "tsys-y", "submitted_at": f"t{n['i']}b"}])
-    _mock(monkeypatch, handler)
+    same = [{"id": "a", "client_order_id": "tsys-x", "submitted_at": "2026-01-02T10:00:01Z"},
+            {"id": "b", "client_order_id": "tsys-y", "submitted_at": "2026-01-02T10:00:00Z"}]
+    _orders(monkeypatch, same)
     with caplog.at_level("ERROR", logger="trading.broker.ledger"):
         with pytest.raises(ac.AlpacaError) as ei:
             await ledger.app_orders("all")
     assert isinstance(ei.value, ledger.LedgerIncomplete)
-    assert "page cap" in str(ei.value)
+    assert "no progress" in str(ei.value)
     with pytest.raises(ac.AlpacaError):
         await ledger.app_net_positions()
 

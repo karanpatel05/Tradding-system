@@ -52,7 +52,25 @@ def test_backend_answers_the_refresher_by_its_compose_name():
 
 def test_loop_runs_each_refresh_scheduled_with_retries():
     text = LOOP.read_text()
-    assert 'JOBS="${REFRESH_JOBS:-qqq spy xsp}"' in text
-    assert "scripts.refresh_${name}_backtest\" --scheduled" in text
+    assert 'JOBS="${REFRESH_JOBS:-qqq xsp}"' in text
+    assert '"scripts.refresh_${name}_backtest" --scheduled' in text
     assert "America/New_York" in text and "time(6, 15)" in text
     assert "TS_LIVE_SERVICE" not in text
+
+
+def test_refresher_is_low_priority_and_capped():
+    svc = _service("refresher")
+    assert '"nice", "-n"' in svc
+    assert 'cpus: "0.5"' in svc
+
+
+def test_every_service_rotates_its_logs():
+    assert "x-logging: &default-logging" in COMPOSE
+    assert 'max-size: "10m"' in COMPOSE and 'max-file: "5"' in COMPOSE
+    for name in ("postgres", "backend", "refresher", "caddy"):
+        assert "logging: *default-logging" in _service(name), name
+
+
+def test_loop_never_hot_loops_on_a_bad_wait():
+    text = LOOP.read_text()
+    assert "could not compute 06:15 ET" in text and "RETRY_SECONDS ))" in text

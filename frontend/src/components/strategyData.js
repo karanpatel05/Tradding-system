@@ -91,7 +91,7 @@ export function settlementPending(fromLedger, detail, todaySession) {
 
 const plural = (n, unit) => (unit === "fly" ? (n === 1 ? "fly" : "flies") : n === 1 ? unit : `${unit}s`);
 
-// The daily fund-allocation sizing (SPY, QQQ), or null for any other sizing method.
+// The daily fund-allocation sizing (QQQ, XSP), or null for any other sizing method.
 // ``basis`` is "today" (frozen snapshot), "projected" (live preview) or null (no equity).
 export function fundSizing(detail) {
   const sizing = detail?.sizing;
@@ -117,31 +117,15 @@ export function fundLine(sizing, fmtUsd) {
   return `Fund ${fmtUsd(f.amount)} \u00b7 ${unitsText(f.units, f.unit)}${f.basis ? ` (${f.basis})` : ""}`;
 }
 
-// Strategies another one has replaced, keyed by the old key. The old one is shown as
-// archived (history only, no live page) once its replacement is listed, ready and not
-// archived, until the server archives it itself. A strategy that is still running keeps
-// its live row, so it can always be paused.
-const REPLACED_BY = { spy_iron_fly: "xsp_iron_fly" };
+// Strategies removed from the app (ADR-0013: the SPY iron fly). The server may still
+// list them until its own removal ships; the UI drops them everywhere. One that still
+// reports running stays listed, so it can always be paused.
+export const REMOVED_STRATEGIES = new Set(["spy_iron_fly"]);
 
 const isRunning = (s) => Boolean(s?.controls ? s.controls.running : s?.running);
 
-export function withReplacements(strategies) {
-  const list = strategies || [];
-  const byKey = Object.fromEntries(list.map((s) => [s.key, s]));
-  return list.map((s) => {
-    const next = byKey[REPLACED_BY[s.key]];
-    if (s.archived || !next || !next.ready || next.archived || isRunning(s)) return s;
-    const reason = `Replaced by ${next.name}`;
-    return {
-      ...s,
-      archived: true,
-      replaced_by: next.key,
-      activation_blocked: s.activation_blocked || reason,
-      controls: s.controls
-        ? { ...s.controls, state: "archived", label: "Archived", can_start: false, can_pause: false, blocked_reason: reason }
-        : s.controls,
-    };
-  });
+export function listedStrategies(strategies) {
+  return (strategies || []).filter((s) => !REMOVED_STRATEGIES.has(s.key) || isRunning(s));
 }
 
 // Funds across fund-allocated strategies for the Strategies summary: the total, each
