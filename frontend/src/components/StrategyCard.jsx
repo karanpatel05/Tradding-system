@@ -94,7 +94,9 @@ function PeriodFigures({ s, record }) {
       <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
         <dt>Win rate</dt>
         <dd>{r ? pct(r.winRate) : "—"}</dd>
-        {r && r.wins != null && <span className="strat-sub-pct">{r.wins} of {r.count}</span>}
+        {r && r.wins != null && (
+          <span className="strat-sub-pct">{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count} trades` : `${r.wins} of ${r.count}`}</span>
+        )}
       </div>
     </dl>
   );

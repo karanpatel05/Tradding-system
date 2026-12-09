@@ -4,6 +4,7 @@ import MarketOverview from "./MarketOverview.jsx";
 import StrategyCard, { todayOf } from "./StrategyCard.jsx";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { fundTotals, pnlPercent, sumKnown, withReplacements } from "./strategyData.js";
+import { signedPercent } from "./strategyUi.jsx";
 
 const money = (n) =>
   n == null
@@ -18,7 +19,6 @@ const dateLabel = (iso) => {
 };
 // Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
 const SEGMENTS = ["var(--accent)", "#71717a", "#3f3f46", "#52525b"];
-const signedPct = (p) => (p == null ? null : `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p).toFixed(2)}%`);
 
 // Equity the account started the year with. YTD return is measured against it,
 // so deposits or withdrawals would show up as return.
@@ -58,6 +58,8 @@ export default function Dashboard({
   const todays = cards.map((s) => todayOf(s, liveRow(s.key), Boolean(live.error)));
   const todayTotal = sumKnown(todays.map((t) => t.value));
   const todayPct = pnlPercent(todayTotal, funds?.amount);
+  // Strategies without a figure are left out of the total; say so rather than hide it.
+  const todayMissing = todayTotal == null ? 0 : todays.filter((t) => t.value == null).length;
   const strategies = snapshot?.strategies || [];
   const positions = snapshot?.positions || [];
   const acct = snapshot?.account || account;
@@ -114,7 +116,10 @@ export default function Dashboard({
           label="Today's strategy P&L"
           value={todayTotal == null ? "—" : signed(todayTotal, money(todayTotal))}
           color={tone(todayTotal)}
-          sub={todayPct != null ? `${signedPct(todayPct)} of ${money(funds.amount)} in funds` : todays.some((t) => t.live) ? "Realized + open" : "Realized today"}
+          sub={[
+            todayPct != null ? `${signedPercent(todayPct)} of ${money(funds.amount)} in funds` : todays.some((t) => t.live) ? "Realized + open" : "Realized today",
+            todayMissing ? `partial: ${todayMissing} without data` : null,
+          ].filter(Boolean).join(" · ")}
         />
         <Stat
           label="Buying power"

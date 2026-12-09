@@ -95,6 +95,13 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const todayTotal = sumKnown(todays.map((t) => t.value));
   const anyLive = todays.some((t) => t.live);
   const monthTotal = sumKnown(ready.map((s) => s.month_pnl));
+  // Strategies without a figure are left out of a total; say so rather than hide it.
+  const partial = (values, total) => {
+    const missing = total == null ? 0 : values.filter((v) => !Number.isFinite(v)).length;
+    return missing ? `partial: ${missing} without data` : null;
+  };
+  const todayPartial = partial(todays.map((t) => t.value), todayTotal);
+  const monthPartial = partial(ready.map((s) => s.month_pnl), monthTotal);
   const combined = combinedRecord(ready.map((s) => records[s.key]));
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
   // Cached figures stay up while a refresh runs; dashes only before data or after a failed load.
@@ -157,12 +164,12 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         <div>
           <dt>Today</dt>
           <dd className={dash ? "" : tone(todayTotal)}>{dash ? "—" : signedUsd(todayTotal)}</dd>
-          <p>{dash ? "" : [pctOf(todayTotal), anyLive ? "realized + open" : "realized"].filter(Boolean).join(" · ")}</p>
+          <p>{dash ? "" : [pctOf(todayTotal), anyLive ? "realized + open" : "realized", todayPartial].filter(Boolean).join(" · ")}</p>
         </div>
         <div>
           <dt>Month to date</dt>
           <dd className={dash ? "" : tone(monthTotal)}>{dash ? "—" : signedUsd(monthTotal)}</dd>
-          <p>{dash ? "" : pctOf(monthTotal) || "Realized this month"}</p>
+          <p>{dash ? "" : [pctOf(monthTotal) || "Realized this month", monthPartial].filter(Boolean).join(" · ")}</p>
         </div>
         <div>
           <dt>{funds ? "Funds" : "Allocated capital"}</dt>
