@@ -92,13 +92,13 @@ async def stock_quote(symbol: str) -> dict | None:
     return await _race(f"stock_quote:{symbol}", tt)
 
 
-async def index_quote(symbol: str) -> dict | None:
+async def index_quote(symbol: str, timeout: float = 2.5) -> dict | None:
     """A cash index's value (e.g. XSP), in the stock-quote shape. An index has no
     bid/ask, so only its Trade (last value) is read: waiting for a Quote would stall
     every caller for the quote timeout. The iron fly reads its XSP spot the same way."""
     async def tt():
         st = _get_streamer()
-        last = await st.trade_price(symbol)
+        last = await st.trade_price(symbol, timeout=timeout)
         if last is None:
             return None
         prev = getattr(st, "prev_close", None)

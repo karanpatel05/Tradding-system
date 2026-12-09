@@ -67,6 +67,7 @@ class _FakeStreamer:
         raise AssertionError("an index has no Quote; never wait for one")
 
     async def trade_price(self, symbol, timeout=3.0):
+        self.trade_timeout = timeout
         return self.last
 
     def prev_close(self, symbol):
@@ -79,6 +80,28 @@ async def test_index_quote_reads_only_the_trade(monkeypatch):
     monkeypatch.setattr(facade, "_get_streamer", lambda: fake)
     q = await facade.index_quote("XSP")
     assert q == {"bid": None, "ask": None, "last": 741.25, "close": 738.0, "price": 741.25}
-    assert fake.quote_calls == 0
+    assert fake.quote_calls == 0 and fake.trade_timeout == 2.5      # same budget as ETFs
     monkeypatch.setattr(facade, "_get_streamer", lambda: _FakeStreamer(None, None))
     assert await facade.index_quote("XSP") is None
+
+
+
+@pytest.mark.asyncio
+async def test_the_streamed_overview_never_waits_for_an_index_quote(monkeypatch):
+    from app.services import market_stream as ms
+    fake = _FakeStreamer(741.25, 738.0)
+    calls = []
+
+    async def quote(symbol, timeout=3.0):
+        calls.append(("quote", symbol))
+        if symbol == "XSP":
+            raise AssertionError("never wait for an index Quote")
+
+    async def trade_price(symbol, timeout=3.0):
+        calls.append(("trade", symbol))
+        return 1.0
+    fake.quote, fake.trade_price = quote, trade_price
+    monkeypatch.setattr(ms, "_streamer", lambda: fake)
+    await ms.MarketStream()._subscribe_all()
+    assert ("trade", "XSP") in calls and ("quote", "XSP") not in calls
+    assert ("quote", "SPY") in calls and ("trade", "SPY") in calls
