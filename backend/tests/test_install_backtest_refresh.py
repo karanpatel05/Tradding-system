@@ -61,3 +61,88 @@ def test_loop_runs_every_strategy_in_its_own_loop_and_survives_sleep():
 
 def test_loop_script_parses():
     assert subprocess.run(["sh", "-n", str(LOOP)]).returncode == 0
+
+
+# --------------------------------------------------------------------------- install()
+def _fake_launchd(I, monkeypatch, loaded: set[str], fail_label: str | None = None):
+    """Stand-in for /bin/launchctl: tracks loaded labels; bootstrap of fail_label fails."""
+    calls = []
+
+    def fake(*args, check=False):
+        calls.append(args)
+        verb, target = args[0], args[-1]
+        label = target.split("/")[-1].removesuffix(".plist")
+        rc = 0
+        if verb == "print":
+            rc = 0 if label in loaded else 1
+        elif verb == "bootout":
+            loaded.discard(label)
+        elif verb == "bootstrap":
+            if label == fail_label:
+                rc = 1
+            else:
+                loaded.add(label)
+        if check and rc:
+            raise subprocess.CalledProcessError(rc, args)
+        return subprocess.CompletedProcess(args, rc, "", "boom" if rc else "")
+
+    monkeypatch.setattr(I, "launchctl", fake)
+    monkeypatch.setattr(I.time, "sleep", lambda s: None)
+    return calls
+
+
+def _library(tmp_path):
+    lib = tmp_path / "Library"
+    agents = lib / "LaunchAgents"
+    agents.mkdir(parents=True)
+    for s in ("qqq", "xsp"):                       # spy's job is already gone on the Mac
+        (agents / f"com.tradingsystem.{s}-backtest-refresh.plist").write_bytes(b"old-" + s.encode())
+    return lib, agents
+
+
+def test_install_retires_the_old_jobs_and_loads_the_new_one(tmp_path, monkeypatch):
+    I = _installer()
+    lib, agents = _library(tmp_path)
+    loaded = {"com.tradingsystem.qqq-backtest-refresh", "com.tradingsystem.xsp-backtest-refresh"}
+    _fake_launchd(I, monkeypatch, loaded)
+    retired = I.install(lib, {"Label": I.LABEL})
+    assert sorted(retired) == ["com.tradingsystem.qqq-backtest-refresh.plist",
+                               "com.tradingsystem.xsp-backtest-refresh.plist"]
+    assert loaded == {I.LABEL}
+    assert sorted(p.name for p in agents.iterdir()) == [f"{I.LABEL}.plist"]
+    moved = lib / "Application Support/TradingSystem/retired-launchagents"
+    assert (moved / "com.tradingsystem.qqq-backtest-refresh.plist").read_bytes() == b"old-qqq"
+
+
+def test_a_failed_load_puts_the_old_jobs_back_exactly(tmp_path, monkeypatch):
+    I = _installer()
+    lib, agents = _library(tmp_path)
+    before = {p.name: p.read_bytes() for p in agents.iterdir()}
+    loaded = {"com.tradingsystem.qqq-backtest-refresh", "com.tradingsystem.xsp-backtest-refresh"}
+    _fake_launchd(I, monkeypatch, loaded, fail_label=I.LABEL)
+    try:
+        I.install(lib, {"Label": I.LABEL})
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a failed bootstrap must raise")
+    # The old plists are back with their contents, both old jobs are loaded again, and
+    # no half-installed new job is left behind.
+    assert {p.name: p.read_bytes() for p in agents.iterdir()} == before
+    assert loaded == {"com.tradingsystem.qqq-backtest-refresh",
+                      "com.tradingsystem.xsp-backtest-refresh"}
+    moved = lib / "Application Support/TradingSystem/retired-launchagents"
+    assert not any(moved.iterdir())
+
+
+def test_an_unloaded_old_job_is_retired_but_not_reloaded_on_rollback(tmp_path, monkeypatch):
+    I = _installer()
+    lib, agents = _library(tmp_path)
+    loaded = {"com.tradingsystem.qqq-backtest-refresh"}        # xsp's plist exists, unloaded
+    _fake_launchd(I, monkeypatch, loaded, fail_label=I.LABEL)
+    try:
+        I.install(lib, {"Label": I.LABEL})
+    except RuntimeError:
+        pass
+    assert loaded == {"com.tradingsystem.qqq-backtest-refresh"}    # xsp stays unloaded
+    assert (agents / "com.tradingsystem.xsp-backtest-refresh.plist").exists()
