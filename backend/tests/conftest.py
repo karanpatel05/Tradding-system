@@ -98,3 +98,12 @@ def _reset_qqq_ps_cache():
     qqq_strategy._PS_CACHE.clear()
     yield
     qqq_strategy._PS_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_order_history_cache():
+    """The ledger caches the app's order history per process; never across tests."""
+    from app.broker import ledger
+    ledger.reset_history_cache()
+    yield
+    ledger.reset_history_cache()

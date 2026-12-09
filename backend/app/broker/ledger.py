@@ -3,10 +3,12 @@ derived only from orders whose client_order_id carries the `tsys-` tag (fills of
 orders and their nested children), never from the account's raw positions."""
 from __future__ import annotations
 
+import asyncio
+import copy
 import logging
 import re
-from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 from zoneinfo import ZoneInfo
 
@@ -15,7 +17,9 @@ from app.broker.alpaca_client import AlpacaError, is_app_owned, occ_unpadded, re
 logger = logging.getLogger("trading.broker.ledger")
 
 _PAGE = 500
-_MAX_PAGES = 20
+# Backstop only: after the first full read the history cache fetches just the recent
+# tail, so a call never pages the whole account again (200 x 500 = 100,000 orders).
+_MAX_PAGES = 200
 
 
 class LedgerIncomplete(AlpacaError):
@@ -35,29 +39,31 @@ def is_broker_expiration_close(o: dict) -> bool:
     return o.get("origin") == "broker" and o.get("broker_reason") == "options_expiration"
 
 
-async def _order_history(status: str, *, account_symbol: str | None = None,
-                         broker_closes: list[dict] | None = None) -> list[dict]:
-    """App-tagged parents, or all parents for an explicit shared-account symbol audit.
-
-    ``broker_closes``, when given, collects Alpaca's own expiration risk closes seen in
-    the same pass (never returned as app orders: the app must not cancel or adopt them)."""
+async def _page_orders(status: str, *, account_symbol: str | None = None,
+                       after: str | None = None) -> tuple[list[dict], str | None]:
+    """Every parent order (children nested) Alpaca returns for these filters, newest
+    first, paged by ``until``; plus the newest submitted_at seen. Raises
+    LedgerIncomplete at the page cap: callers must never act on a partial history."""
     out: list[dict] = []
     seen: set[str] = set()
     until: str | None = None
+    newest: str | None = None
     for _ in range(_MAX_PAGES):
         params = {"status": status, "nested": "true", "limit": _PAGE, "direction": "desc"}
         if account_symbol:
             params["symbols"] = account_symbol
+        if after:
+            params["after"] = after
         if until:
             params["until"] = until
         page = await request("GET", "/v2/orders", params=params) or []
         fresh = [o for o in page if o.get("id") not in seen]
         for o in fresh:
             seen.add(o.get("id"))
-            if account_symbol or is_app_owned(o.get("client_order_id")):
-                out.append(o)
-            elif broker_closes is not None and is_broker_expiration_close(o):
-                broker_closes.append(o)
+            out.append(o)
+            ts = o.get("submitted_at") or o.get("created_at")
+            if ts and (newest is None or str(ts) > newest):
+                newest = str(ts)
         if len(page) < _PAGE:
             break
         until = page[-1].get("submitted_at") or page[-1].get("created_at")
@@ -70,6 +76,112 @@ async def _order_history(status: str, *, account_symbol: str | None = None,
                      "missing, refusing to use a partial ledger", _MAX_PAGES)
         raise LedgerIncomplete(f"order history exceeds the {_MAX_PAGES}-page cap; "
                                f"app ledger incomplete")
+    return out, newest
+
+
+# An order in one of these states never changes again (``done_for_day`` can resume).
+FINAL_STATUSES = {"filled", "canceled", "expired", "rejected", "replaced"}
+# Re-read this far behind the incremental boundary: an order submitted just before the
+# last read can surface late, and a merge by id makes the overlap harmless.
+_REFETCH_MARGIN = timedelta(days=1)
+
+
+def _final(o: dict) -> bool:
+    return o.get("status") in FINAL_STATUSES and all(_final(l) for l in o.get("legs") or [])
+
+
+def _ts(o: dict) -> datetime | None:
+    return _parse_ts(o.get("submitted_at") or o.get("created_at"))
+
+
+@dataclass
+class _HistoryCache:
+    """The app's tagged parents and Alpaca's expiration closes, by id (this process).
+
+    The first read pages the whole order history once. Later reads fetch only orders
+    submitted after the oldest one still able to change (or the newest seen, if all
+    are final), less a margin, and replace those by id. A final order can't change, so
+    every read returns exactly what a full re-read would, at the cost of the recent
+    tail only (the kill switch and the ledger stay fresh; no read grows with history)."""
+    orders: dict[str, dict] = field(default_factory=dict)
+    newest: datetime | None = None
+    loaded: bool = False
+    account: str | None = None            # the API key id the cache was read with
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def boundary(self) -> str | None:
+        """``after`` for the next read, or None for a full read."""
+        if not self.loaded:
+            return None
+        live = [_ts(o) for o in self.orders.values() if not _final(o)]
+        if any(t is None for t in live):
+            return None                       # an unplaceable open order: read it all
+        points = [t for t in live if t is not None]
+        if self.newest is not None:
+            points.append(self.newest)
+        if not points:
+            return None
+        return (min(points) - _REFETCH_MARGIN).astimezone(timezone.utc).isoformat()
+
+
+_history = _HistoryCache()
+
+
+def reset_history_cache() -> None:
+    """Forget the cached order history (tests; a full read follows)."""
+    global _history
+    _history = _HistoryCache()
+
+
+def _wanted(o: dict) -> bool:
+    return is_app_owned(o.get("client_order_id")) or is_broker_expiration_close(o)
+
+
+async def _cached_history() -> list[dict]:
+    """App-tagged parents and broker expiration closes, newest first (copies)."""
+    from app.config import get_settings
+    cache = _history
+    async with cache.lock:
+        account = get_settings().apca_api_key_id or ""
+        if cache.account != account:              # other credentials: another account
+            cache.orders, cache.newest, cache.loaded = {}, None, False
+            cache.account = account
+        after = cache.boundary()
+        page, newest = await _page_orders("all", after=after)
+        if after is None:
+            cache.orders = {}
+        for o in page:
+            if o.get("id") and _wanted(o):
+                cache.orders[o["id"]] = o
+        seen = _parse_ts(newest) if newest else None
+        if seen is not None and (cache.newest is None or seen > cache.newest):
+            cache.newest = seen
+        cache.loaded = True
+        rows = list(cache.orders.values())
+    rows.sort(key=lambda o: str(o.get("submitted_at") or o.get("created_at") or ""),
+              reverse=True)
+    return copy.deepcopy(rows)
+
+
+async def _order_history(status: str, *, account_symbol: str | None = None,
+                         broker_closes: list[dict] | None = None) -> list[dict]:
+    """App-tagged parents, or all parents for an explicit shared-account symbol audit.
+
+    ``broker_closes``, when given, collects Alpaca's own expiration risk closes seen in
+    the same pass (never returned as app orders: the app must not cancel or adopt them).
+    The full history (status "all") comes from the incremental cache."""
+    if account_symbol:
+        return (await _page_orders(status, account_symbol=account_symbol))[0]
+    if status == "all":
+        rows = await _cached_history()
+    else:
+        rows = (await _page_orders(status))[0]
+    out: list[dict] = []
+    for o in rows:
+        if is_app_owned(o.get("client_order_id")):
+            out.append(o)
+        elif broker_closes is not None and is_broker_expiration_close(o):
+            broker_closes.append(o)
     return out
 
 
