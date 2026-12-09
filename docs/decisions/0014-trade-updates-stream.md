@@ -34,6 +34,9 @@ cheapest fix (see Rollout).
 - A new `backend/app/broker/trade_stream.py` (BACKEND) holds one websocket to Alpaca
   paper's trade stream. It authenticates with the paper keys and listens to
   `trade_updates`. Paper sends binary frames.
+- **The paper lock covers the stream too:** the websocket URL is derived only from the
+  paper-locked trading base (`trading_base()`). If the configured base isn't Alpaca
+  paper, the listener refuses to connect, as `PaperLockError` does for REST.
 - It runs only in the trader: it starts inside `_trader_services()` after the lock is
   taken, and never in observer mode. It runs only with `ENABLE_LIVE_ORDERS` on and keys
   set, and stops before the lock is released (ADR-0010 condition 1).
@@ -114,9 +117,10 @@ The XSP executor's 0.5 s step and QQQ's reads become `wait` with the same caps.
 
 - **Startup:** recovery and resume run first, on REST as today. The listener starts
   after, and its first-connect reconcile covers anything resting.
-- **Order-history cache (#101):** an app order's terminal or fill event marks that
-  order dirty in the incremental cache, so the next ledger read fetches it. The cache
-  and the ledger stay REST-authoritative. Events never write ledger state.
+- **Order-history cache (#101): untouched by events.** The cache already re-reads
+  every non-final app order on each read (its live ids set the `after` boundary), and
+  new orders arrive in its tail, so an event would add nothing. The cache and the ledger
+  stay REST-authoritative, with no second write path.
 - **Kill switch:** unchanged and REST-driven. The listener is a read-only broker
   service, not a strategy worker. It keeps running during a flatten, and its wakeups
   only shorten the flatten's own polling, if wired.
@@ -148,7 +152,13 @@ The XSP executor's 0.5 s step and QQQ's reads become `wait` with the same caps.
 ## Rollout
 
 1. **ADR-0010 step 5, the persistent HTTP client** (BACKEND). It cuts the GET itself,
-   needs no stream, and is a prerequisite either way.
+   needs no stream, and is a prerequisite either way. Requirements:
+   - keep the per-request `trading_base()` / `base_url()` choice and the paper-lock
+     check, so a base change between calls is still refused;
+   - build headers per request, because credentials can change from the API tab;
+   - one client per event loop, closed on shutdown;
+   - keep #81's `latency.on_http` timing;
+   - give tests a seam, because many patch `httpx.AsyncClient`.
 2. **The listener in shadow mode** (BACKEND): it logs only, and the strategies are
    unchanged. It verifies the connection limit, the payloads and the latency.
 3. **QQQ first** (QQQ LIVE): its waits move to `wait` (phase A). There's one order at a
