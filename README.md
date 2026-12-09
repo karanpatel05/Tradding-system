@@ -12,7 +12,10 @@ hosted Docker stack.
 
 ## Team work log (Codex)
 
-### Current state
+*Historical log from the Codex handoff (2026-12-04 to 2026-12-07). The sections below it
+describe the system as it runs now.*
+
+### State at the handoff
 
 - Live SHA `193402b`, supported by the live checkout and the latest launcher serving
   marker. At 2026-12-04 22:48 ET, `GET /health` returned HTTP 200, `status=ok`,
@@ -154,15 +157,15 @@ docker-compose.yml       postgres + backend (serves the built UI) + caddy
 
 ## Frontend: operator console
 
-![Operator console overview (concept preview with sample data)](frontend/redesign-preview/overview.jpg)
+![Overview: market board (XSP first), account figures and the QQQ and XSP strategy cards](docs/images/dashboard.png)
 
-<sub>Screenshot of the concept preview (`redesign.html`, sample data). The real app uses the
-same layout, filled with live data from the API.</sub>
+<sub>The live app (7f1b15a) on 2026-12-09 after the close, Alpaca paper account. The sidebar
+account card is hidden. Figures are paper P&L.</sub>
 
-The UI is a dark navigation rail with a light workspace. A persistent toolbar shows feed
-status, paper/simulated order mode, the data and broker sources, and the **Emergency
-stop**. Connection banners appear above every screen. Broker reconciliation issues are
-recorded in the journal, and each strategy manages its own entry checks.
+The UI is dark throughout: a navigation rail and a workspace. A persistent toolbar shows feed
+status, the order mode (Alpaca paper) and the **Emergency stop**. A footer shows the data,
+broker and order sources. Connection banners appear above every screen. Broker
+reconciliation issues are recorded in the journal, and each strategy manages its own entry checks.
 
 | Screen | What it shows |
 | --- | --- |
@@ -172,6 +175,8 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Allocation** | Split of the live Alpaca account equity between XSP and QQQ, with today's frozen fund and position |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
+
+![Journal: December 2026 calendar with each session's P&L and trade count](docs/images/journal.png)
 
 ### One-minute market archive
 
@@ -199,9 +204,9 @@ Notes:
 
 ### Concept preview (sample data)
 
-`frontend/redesign.html` is a standalone, sample-data version of the design. It runs on
-browser-local state, resets on reload and never calls the broker or app APIs. Screenshots
-of all five screens are in `frontend/redesign-preview/`.
+`frontend/redesign.html` is a standalone, sample-data version of the original design. It runs on
+browser-local state, resets on reload and never calls the broker or app APIs. Its screenshots
+in `frontend/redesign-preview/` show the earlier light-workspace concept, not the live app.
 
 ```bash
 cd frontend
@@ -313,16 +318,30 @@ paper account**; Tastytrade supplies market data only. Code:
 `backend/app/strategies/qqq_credit_spread/`. Its entry and close rules are a port of the
 external runner (`~/live_system_maintenance/live`, `com.karan.spreadlive`), checked for
 parity against that runner's own functions (`backend/tests/test_qqq_spread_logic.py`).
-Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat exit.
+Unlike the runner it has **no ML model**: every spread is held to the 15:50 close.
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
-  sells a $1 put spread, red a call spread, flat skips. The limit credit is the live option
-  mid, re-priced every 15 s (cancel-confirmed, then a fresh tagged order); unfilled at
-  10:40 it is cancelled.
-- **15:50 flat exit.** No model, stop or target: the whole spread closes at 15:50, walking
-  the limit from mid to marketable, aiming to be flat by 15:55 (half days: 12:50 / 12:55).
+  sells a $1 put spread, red a call spread, flat skips.
+  - **Pricing (user's final rule, ADR-0010):** the limit is the **exact fresh mid** credit,
+    rounded up to the cent. Every second the app re-reads the quotes and the order, and
+    replaces the order (cancel-confirmed, then a new tagged order) only when the limit
+    moves by at least $0.01, at most every 3 s.
+  - It keeps working until filled or **15:00 ET** (half days: the 12:50 close), at the size
+    taken at 10:30, with no
+    concession and no re-cut. A runner that first starts after 10:40 marks the day
+    missed.
+  - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
+- **15:50 close.** No model, stop or target. From 15:50 the close rests at the **fresh mid**
+  debit, rounded down and never above the $1.00 width, with the same 1 s / 1¢ / 3 s
+  rhythm. From 15:55 the user's last resort takes over: the takeable debit, still capped at
+  $1.00, to remove pin risk. Half days: 12:50 / 12:55.
+  - **Alpaca's 15:45 liquidation:** Alpaca itself closes near-the-money expiring spreads
+    from 15:45 ET when the account can't carry the assignment, often before 15:50. The
+    user accepted this; the app books it at Alpaca's fill prices (see the architecture
+    overview §5.1).
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
-  cap. If the snapshot is unavailable it retries within the 10-minute entry window, then skips.
+  cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
+  skips.
   `QQQ_SPREAD_MAX_CONTRACTS` no longer affects live sizing (only the no-fund fallback used by
   tests and replays).
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
@@ -332,9 +351,12 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
 - **Activation is refused** while `ENABLE_LIVE_ORDERS` is off (it never runs on simulated
   fills), without Alpaca keys, or while `com.karan.spreadlive` runs with
   `--alpaca-paper`: that paper copy uses the same Alpaca paper account and closes by the
-  positions Alpaca reports. The daemon may keep trading real money on Tastytrade.
+  positions Alpaca reports. (The daemon itself was stopped by the user on 2026-12-03; the
+  check stays.)
+- **Fees:** a same-day estimate of $0.04 per contract per fill is booked in each leg's P&L.
+  Alpaca's real fees replace it in the views the next day (see "Fees" below).
 - Sessions: `GET /api/strategies/qqq_credit_spread/sessions`. Settings: `QQQ_SPREAD_*` in
-  `backend/app/config.py` (grace, re-price cadence, close times, sizing).
+  `backend/app/config.py`, and the final-rule cadence in `qqq_credit_spread/params.py`.
 - Open **Strategies → QQQ First-Hour Credit Spread → Backtest results** for the daily
   replay from February 1, 2024. It prices one spread with historical Alpaca minute bars,
   zero modeled bid–ask spread cost and estimated Alpaca option fees. The equity curve starts at
@@ -346,6 +368,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
   Mac, the one backtest-refresh job (`python3 scripts/install_backtest_refresh.py --install`,
   see "Daily backtest refresh job" below) publishes it one hour after each exchange close,
   including early closes, with catch-up at login or wake.
+
+![QQQ strategy panel: fund, position, Risk card (no daily-loss limit), today's P&L and closed legs](docs/images/qqq-risk.png)
 
 **XSP 0DTE Iron Fly** (`xsp_iron_fly`) is the live fly. XSP (Mini-SPX) options are
 cash-settled, European and PM-settled, so there is **no assignment or share delivery**:
@@ -411,6 +435,16 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
     each mid close ran (`seconds_unprotected`). The broker stop-limit itself is unchanged
     (trigger $0.10 below the stop, the capped limit above). Kill switch, daily-loss and
     pre-close flattens stay immediate and marketable.
+- **End-of-day check:** after the close the app compares Alpaca's app-tagged fills with
+  the day's own booked fills.
+  - If Alpaca shows a fill the session never booked, the fly **halts before the next
+    entry** until a human clears it. The halt reason names the order where it can.
+    Nothing is closed automatically.
+  - If Alpaca can't be read, even after retries, it only alerts ("couldn't verify the
+    day's fills") and doesn't halt (#118).
+- **Fees:** a same-day estimate of $0.61 per contract per fill (`XSP_FLY_FEES_PER_CONTRACT`),
+  booked on each fill. Each leg's fees come from the fills it actually booked (#122).
+  Alpaca's real fees replace the estimate in the views the next day.
 - **Cash settlement:** surviving legs are held to the
   4:00 pm cash settlement and booked at intrinsic against the XSP settlement value, read
   60 seconds after the close and retried for an hour. If it is still unavailable, the
@@ -496,6 +530,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   live checkout: each refresh picks up new code at its next run, while the loop itself changes
   only when the job is reinstalled.
 
+![XSP strategy panel: fund, 11 flies, Risk card (daily-loss limit −$1,000 × flies), today's P&L and closed legs](docs/images/xsp-risk.png)
+
 **SPY 0DTE Iron Fly: removed** (ADR-0013, 2026-12-09, the user's decision). The strategy,
 its code, its backtests and its daily refresh are gone from the app.
 - **Past SPY days stay visible** in the journal and calendar (the user: "Keep them
@@ -504,6 +540,69 @@ its code, its backtests and its daily refresh are gone from the app.
   `backend/app/broker/legacy_spy.py`. Alpaca's order history keeps SPY's tagged fills
   forever, and without it they would reappear as live positions.
 - SPY as a market symbol (charts, market overview, the minute archive) is unchanged.
+
+## Fees (ADR-0012)
+
+- **Same day:** each strategy books an estimate per option contract per fill: XSP $0.61,
+  QQQ $0.04.
+- **Next day:** the fee reconciler (`services/fee_reconciler.py`) reads Alpaca's FEE
+  activities, read-only. It runs at startup and then on a schedule outside market hours.
+  It writes the real totals into `strategy_fee_actuals`, one row per strategy per day. The
+  strategies' own session rows are never rewritten.
+  - Alpaca's fee rows don't name orders, so each fee type is split exactly over that day's
+    app fills. ICF and EPI go to XSP only; OCC and ORF by contracts; TAF by contracts
+    sold; REG by sale proceeds; CAT by trades.
+  - Fills from other tools on the shared account stay unattributed.
+- **In the views:** the profit views show `realized + (estimated − actual)` with an
+  estimated/actual flag, so a day's P&L can change slightly the next morning.
+- **Backtests:** the XSP backtest stays at its measured 1-fly rate ($0.55); the QQQ
+  backtest adds the FINRA TAF Alpaca charges (#100).
+
+## Risk
+
+- **Risk card:** each XSP and QQQ panel on the Strategies page shows one (#114, #115). It
+  shows the halt state with its reason, the daily-loss limit and how much of it today's
+  realized loss has used (XSP: −$1,000 × flies; QQQ has none), realized today, the fund
+  the strategy sizes from, today's max loss and the open legs or spreads.
+- **API:** `GET /api/strategies/{key}/risk` returns each strategy's own risk state
+  (`source: "strategy"`).
+- **The real gates** stay in the strategies:
+  - XSP's halt flag and per-fly daily-loss limit;
+  - the end-of-day unbooked-fill halt;
+  - QQQ's spread-width cap and its flat close.
+
+## Order flow and speed (ADR-0014)
+
+- **One keep-alive Alpaca HTTP client** (#112): about 60 ms per call instead of about
+  250 ms. It still checks the paper lock and reads the keys on every request. A write that
+  may have been sent is resolved by its client id, never resent.
+- **XSP entry combos skip the per-try ledger scan** (#111). They state
+  `position_intent="open"`, behind a positions-read guard.
+- **Order history has no cap** (#101). The ledger keeps an incremental cache of the app's
+  whole order history.
+- **The `trade_updates` listener is on in shadow mode** (#113, `TRADE_STREAM_SHADOW=true`).
+  - It **only logs**: no strategy uses it yet.
+  - It runs only in the trading process, and keeps only the app's own events plus
+    Alpaca's broker-origin events on contracts the app holds. Those held contracts are
+    read from the ledger at every connect and reconnect, and every 60 s (#121).
+  - `GET /api/orders/latency` shows its status and per-order timings.
+  - Next steps (QQQ, then XSP, waiting on events) come after the shadow data is reviewed.
+- **Pending decision, not built:** using Alpaca's order replace (PATCH) for XSP's 1¢
+  entry resends (ADR-0015) waits for a paper test and the user's decision. Until then
+  every resend is cancel, confirm, resend.
+
+## Operations
+
+- **Restarts:** only SYSTEM MAINTAINENCE restarts the live service, after hours (outside
+  09:30–17:05 ET) and with the user's approval, unless the user overrides. After a
+  restart, `/health` must show `trader: true` and `settings_writable: true`.
+- **Backtest refresh:** one job (`com.tradingsystem.backtest-refresh`, installed with
+  `scripts/install_backtest_refresh.py`) publishes QQQ at about 17:00 ET (close + 60 min)
+  and XSP at about 17:15 ET (close + 75 min) on regular days.
+- **Tests:** no full test suite during market hours (09:30–16:00 ET), because the load
+  slows the live trader. Single test files are fine.
+- **Hosted (VPS) stack:** the Docker `refresher` and the cloud guide exist, but the VPS
+  move is parked.
 
 ## Run the full stack (Docker, hosted)
 
@@ -538,6 +637,9 @@ Set a strong `BASIC_AUTH_HASH` (`caddy hash-password`) and a real `APP_SECRET_KE
 `docs/superpowers/specs/2026-06-26-web-app-migration-design.md`.
 
 ## Tests
+
+Run tests only from a git worktree with its own `backend/.env` copy, or none, and never
+the full suite between 09:30 and 16:00 ET.
 
 ```bash
 cd backend
