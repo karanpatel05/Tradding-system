@@ -21,7 +21,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as dtime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
@@ -32,6 +34,7 @@ from app.services import fee_actuals as fa
 from app.services.strategy_summary import today_et
 
 logger = logging.getLogger("trading.services.fee_reconciler")
+ET = ZoneInfo("America/New_York")
 
 INTERVAL = 30 * 60            # seconds between passes
 LOOKBACK_DAYS = 7             # terminal days re-read each pass while not final
@@ -109,7 +112,12 @@ async def reconcile_day(day: date, owners: fa.FillOwners, *,
                   "(shared account); left unattributed", day, stray)
 
     out: dict[str, dict] = {}
-    keys = [k for k in bases if k != fa.UNATTRIBUTED]
+    async with session_scope() as s:
+        stored = set((await s.execute(select(StrategyFeeActual.strategy_key).where(
+            StrategyFeeActual.day == day))).scalars().all())
+    # Strategies booked before but with no attributed fills now are revisited too, so
+    # their shares of re-read fee rows are dropped.
+    keys = sorted({k for k in bases if k != fa.UNATTRIBUTED} | stored)
     stamp = datetime.now(timezone.utc)
     for key in keys:
         estimated = await estimated_fees(key, day)
@@ -165,13 +173,26 @@ async def reconcile_pending(now: datetime | None = None) -> dict[str, dict]:
     return out
 
 
+# No passes while the market is open (plus settlement/expiry booking afterwards): the
+# reconciler only books terminal days, and its reads would spend the shared Alpaca
+# request budget the entries' 1 s re-pricing needs.
+QUIET_START = dtime(9, 30)
+QUIET_END = dtime(16, 15)
+
+
+def in_market_hours(now: datetime | None = None) -> bool:
+    et = (now or datetime.now(timezone.utc)).astimezone(ET)
+    return et.weekday() < 5 and QUIET_START <= et.time() < QUIET_END
+
+
 async def monitor_fees(interval: float = INTERVAL) -> None:
-    """Startup pass, then one every ``interval``. Read-only against Alpaca."""
+    """Startup pass, then one every ``interval``, outside market hours. Read-only."""
     while True:
-        try:
-            await reconcile_pending()
-        except Exception:  # noqa: BLE001 - retried next pass
-            logger.exception("Fee reconciliation pass failed")
+        if not in_market_hours():
+            try:
+                await reconcile_pending()
+            except Exception:  # noqa: BLE001 - retried next pass
+                logger.exception("Fee reconciliation pass failed")
         await asyncio.sleep(interval)
 
 
