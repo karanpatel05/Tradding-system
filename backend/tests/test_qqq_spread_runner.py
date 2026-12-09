@@ -373,8 +373,10 @@ async def test_reprice_is_cancel_then_resubmit():
     broker.on_submit = market_moves
     await r.startup()
     await r.step()
-    # Mid rule: try 2 is the NEW mid (0.21) less the first 0.02 concession step.
-    assert [o["price"] for o in broker.submits] == [0.25, 0.19]
+    # Final rule: re-priced at the NEW exact mid (0.21) after the 3 s replace guard,
+    # at the same 1 lot (no size re-cut on a smaller credit).
+    assert [o["price"] for o in broker.submits] == [0.25, 0.21]
+    assert [o["qty"] for o in broker.submits] == [1, 1]
     assert broker.cancels[0] == "o1"
     assert (await store.get_session(KEY, DAY))["status"] == "open"
 

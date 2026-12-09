@@ -107,7 +107,10 @@ class AlpacaSpreadBroker:
         return None
 
     async def submit_spread(self, short_occ: str, long_occ: str, qty: int, price: float,
-                            opening: bool) -> dict:
+                            opening: bool, ref: str | None = None) -> dict:
+        """``ref``: retry an ``unknown_state`` submit with the SAME order-store ref, so the
+        client_order_id is identical and an order that did land is resolved to, not
+        duplicated (orders._resolve_duplicate)."""
         from app.broker.orders import _transmit
         from app.engine.order_store import record_intent
         if qty < 1:
@@ -115,12 +118,29 @@ class AlpacaSpreadBroker:
         if (why := self.routing_block()) is not None:
             return {"transmitted": False, "detail": f"blocked: {why}"}
         body = spread_body(short_occ, long_occ, qty, price, opening)
-        ref = await record_intent(self.key, "QQQ", "spread_open" if opening else "spread_close",
-                                  int(qty))
+        if ref is None:
+            ref = await record_intent(self.key, "QQQ",
+                                      "spread_open" if opening else "spread_close", int(qty))
         what = f"QQQ spread {'open' if opening else 'close'} x{qty} @ {body['limit_price']}"
         out = await _transmit(body, ref, what)
         logger.warning("[ALPACA PAPER] %s -> %s", what, out)
         return out
+
+    async def order_by_ref(self, ref: str) -> tuple[str, dict | None]:
+        """Look an order up by its client_order_id: ("found", order), ("missing", None)
+        when Alpaca has none (the POST never landed), or ("error", None)."""
+        try:
+            o = await ac.request("GET", "/v2/orders:by_client_order_id",
+                                 params={"client_order_id": ac.tag(ref), "nested": "true"})
+        except AlpacaError as exc:
+            if exc.status == 404:
+                return "missing", None
+            logger.warning("order lookup by ref %s failed: %r", ref, exc)
+            return "error", None
+        except httpx.HTTPError as exc:
+            logger.warning("order lookup by ref %s failed: %r", ref, exc)
+            return "error", None
+        return ("found", o) if o else ("missing", None)
 
     async def get_order(self, order_id: str) -> dict | None:
         try:

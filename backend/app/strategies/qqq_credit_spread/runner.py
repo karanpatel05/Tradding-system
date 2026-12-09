@@ -38,6 +38,17 @@ ERROR_BACKOFF = 30.0
 BAR_WAIT_STEP = 5.0
 FUND_RETRY_STEP = 20.0         # seconds between fund-sizing retries inside the grace window
 BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 bar
+# Waits (s) between attempts to place an order that wasn't placed: a 429 or an unknown
+# state (ADR-0010: back off; a 429 is never an order outcome).
+SEND_BACKOFF = (1, 2, 4, 8, 15)
+
+
+def _pricing(v) -> tuple[float | None, dict]:
+    """(limit, pricing info) from what a pricing callback returns: a limit, a pricing
+    dict (limit, mid, concession, decided_at, ...) or None."""
+    return (v.get("limit"), v) if isinstance(v, dict) else (v, {"limit": v})
+
+
 HOLDING = ("entering", "open", "closing")
 # After 15:55 the watcher reads Alpaca every few seconds. A dropped connection or a
 # timeout there is retried quietly with backoff; only a failure lasting longer than
@@ -309,8 +320,11 @@ class QqqSpreadRunner:
             q = await self.feed.option_quotes([s, l], plan.day)
             return self._entry_price(q, s, l, attempt)
 
-        work = await self._work_order(s, l, qty, first, True, deadline, reprice,
-                                      cancel_at_deadline=True)
+        # The same quantity as sized at 10:30 until filled or 15:00 (the user: "keep
+        # trying to fill at mid prices every sec at same quantity"; a higher max loss
+        # on a late, smaller credit is an accepted risk, ADR-0010).
+        work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
+                                      reprice, cancel_at_deadline=True)
         data["entry_order"] = work
         await self._settle_entry(sess, work)
 
@@ -374,6 +388,12 @@ class QqqSpreadRunner:
         await self._settle_entry(sess, {"status": "interrupted", "detail": "restart"})
 
     # ------------------------------------------------------------------ order work
+    def _entry_deadline(self, plan: L.SessionPlan) -> datetime:
+        """The entry order works until entry_deadline ET (final rule: 15:00), never past
+        the final close (a half day's 12:50)."""
+        hh, mm = map(int, self.p.entry_deadline.split(":"))
+        return min(datetime.combine(plan.day, time(hh, mm), L.ET), plan.final_close)
+
     def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
         """The mid rule for the entry: current mid credit minus this try's concession."""
         mid = L.mid_credit(quotes, s, l)
@@ -408,13 +428,58 @@ class QqqSpreadRunner:
                 "concession": None, "takeable": round(takeable, 4),
                 "decided_at": self.clock.now().isoformat()}
 
-    async def _poll_order(self, oid: str, window: float) -> dict | None:
+    async def _send(self, s: str, l: str, qty: int, price: float, info: dict, opening: bool,
+                    deadline: datetime, reprice, attempt: int) -> tuple[dict, float, dict]:
+        """Submit one spread order, riding out what isn't a real rejection, until the
+        deadline (ADR-0010: "a 429 is never an order outcome"):
+        - a 429 (refused, nothing landed): back off, re-price at the fresh mid, resend;
+        - unknown_state (5xx or transport error: it may have landed): retry with the
+          SAME ref, so an order that landed is resolved to rather than duplicated; if
+          still unresolved at the deadline, look it up by its client_order_id and
+          track it - never leave it resting untracked.
+        Returns (submit result, the limit sent, its pricing info)."""
+        ref, wait = None, 0
+        while True:
+            kw = {"ref": ref} if ref is not None else {}
+            sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
+            if sent.get("transmitted"):
+                return sent, price, info
+            detail = str(sent.get("detail") or "")
+            if sent.get("unknown_state") and sent.get("ref"):
+                ref = sent["ref"]
+            elif sent.get("http_status") == 429 or detail.startswith("earlier submit for ref"):
+                ref = None                       # refused, or the earlier one ended unfilled
+            else:
+                return sent, price, info         # a real rejection: as before
+            backoff = SEND_BACKOFF[min(wait, len(SEND_BACKOFF) - 1)]
+            wait += 1
+            if self.clock.now() + timedelta(seconds=backoff) >= deadline:
+                if ref is not None:
+                    state, o = await self.broker.order_by_ref(ref)
+                    if state == "found" and (o or {}).get("id"):
+                        return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
+                                 "resolved": True}, price, info)
+                    if state == "error":
+                        await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit "
+                                          f"may have landed and the lookup failed - check "
+                                          f"the Alpaca paper account for it")
+                return sent, price, info
+            await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
+                            f"in {backoff:.0f} s", level="warning")
+            await self.clock.sleep(backoff)
+            if ref is None:                      # nothing landed: price at the fresh mid
+                new, new_info = _pricing(await reprice(attempt))
+                if new is not None:
+                    price, info = new, new_info
+
+    async def _poll_order(self, oid: str, window: float, fast: bool = True) -> dict | None:
         """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
         terminal, or ``window`` seconds pass; returns the last read (None if it
-        failed). Only observes: repricing, cancel-confirm and resend stay with the
-        caller at the window's end, so the reprice cadence is unchanged."""
+        failed). ``fast=False`` reads once, at the window's end (the 1 s windows after
+        the first: one read a second keeps within the request budget). Only observes:
+        repricing, cancel-confirm and resend stay with the caller at the window's end."""
         end = self.clock.now() + timedelta(seconds=window)
-        steps = self.p.poll_steps or (window,)
+        steps = (self.p.poll_steps if fast else ()) or (window,)
         reads, slow = 0, False
         while True:
             left = (end - self.clock.now()).total_seconds()
@@ -436,11 +501,9 @@ class QqqSpreadRunner:
         ``price`` and what ``reprice(attempt)`` returns are a limit, or a pricing dict
         (``limit``, ``mid``, ``concession``, ``decided_at``) recorded per try. Window
         ``attempt`` rests ``quick_seconds`` for the first ``quick_tries``, then
-        ``reprice_seconds``; ``reprice`` gets the next window's number."""
-        def limit_of(v):
-            return (v.get("limit"), v) if isinstance(v, dict) else (v, {"limit": v})
-
-        price, info = limit_of(price)
+        ``hold_seconds``, where a replacement waits ``min_replace_seconds`` after the
+        last one; ``reprice`` gets the next window's number."""
+        price, info = _pricing(price)
         out = {"status": "rejected", "filled": 0, "order_ids": [], "reprices": [],
                "fill_price": None, "leg_prices": {}, "last_limit": round(price, 2),
                "tries": []}
@@ -478,19 +541,22 @@ class QqqSpreadRunner:
             return out
 
         remaining = qty
-        sent = await self.broker.submit_spread(s, l, remaining, price, opening)
+        sent, price, info = await self._send(s, l, remaining, price, info, opening, deadline,
+                                             reprice, 0)
+        out["last_limit"] = round(price, 2)
         if not sent.get("transmitted"):
             return done("rejected", sent.get("detail", "not transmitted"))
         oid = sent["order_id"]
         out["order_ids"].append(oid)
         attempt = 0
+        replaced_at = self.clock.now()
         sent_try(attempt, oid, info)
         try:
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
                 span = (self.p.quick_seconds if attempt < self.p.quick_tries
-                        else self.p.reprice_seconds)
-                o = await self._poll_order(oid, max(0.0, min(span, left)))
+                        else self.p.hold_seconds)
+                o = await self._poll_order(oid, max(0.0, min(span, left)), fast=attempt == 0)
                 attempt += 1
                 st = order_status(o)
                 if st == "filled":
@@ -507,11 +573,14 @@ class QqqSpreadRunner:
                     if order_status(final) == "filled" or sum(n for n, _, _ in fills) >= qty:
                         return done("filled")
                     return done("unfilled_by_deadline", order_status(final))
-                new, info = limit_of(await reprice(attempt))
+                new, info = _pricing(await reprice(attempt))
                 if self.clock.now() >= deadline:
                     continue                     # never start a late replacement
                 if new is None or round(new, 2) == round(price, 2):
                     continue
+                if (attempt > self.p.quick_tries and (self.clock.now() - replaced_at)
+                        .total_seconds() < self.p.min_replace_seconds):
+                    continue                     # hold phase: the request budget's guard
                 final = await self.broker.cancel_confirmed(oid)
                 if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                     continue                     # cancel unconfirmed: never send a second order
@@ -522,11 +591,14 @@ class QqqSpreadRunner:
                                         "from": round(price, 2), "to": round(new, 2)})
                 price = new
                 out["last_limit"] = round(price, 2)
-                sent = await self.broker.submit_spread(s, l, remaining, price, opening)
+                sent, price, info = await self._send(s, l, remaining, price, info, opening,
+                                                     deadline, reprice, attempt)
+                out["last_limit"] = round(price, 2)
                 if not sent.get("transmitted"):
                     return done("rejected_on_reprice", sent.get("detail", ""))
                 oid = sent["order_id"]
                 out["order_ids"].append(oid)
+                replaced_at = self.clock.now()
                 sent_try(attempt, oid, info)
         except BaseException:
             # Worker stopped or a step failed: never leave an untracked order resting.
