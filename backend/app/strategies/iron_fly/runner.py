@@ -227,6 +227,28 @@ class IronFlyRunner:
         return s
 
     # ------------------------------------------------------------------ recovery
+    async def _unbooked_fills(self, s: dict) -> list[str]:
+        """The app-tagged Alpaca orders with fills on this session's legs whose order id
+        the session never booked, as "SYMBOL side qty (order ID)". Best effort: a read
+        error, or a fill that is a leg of a multi-leg order, isn't listed (the caller
+        falls back to the symbol and quantity)."""
+        from app.strategies.iron_fly.alpaca_executor import filled_qty, occ as occ_of
+        if not hasattr(self.ex, "orders_on"):
+            return []
+        booked = {str(f.get("order_id")) for f in s.get("fills") or [] if f.get("order_id")}
+        booked |= {str((l.get("broker_stop") or {}).get("order_id"))
+                   for l in s.get("legs") or [] if (l.get("broker_stop") or {}).get("order_id")}
+        out = []
+        for leg in s.get("legs") or []:
+            try:
+                rows = await self.ex.orders_on(leg, open_only=False)
+            except Exception:  # noqa: BLE001 - naming is best effort
+                continue
+            for o in rows:
+                if filled_qty(o) > 0 and str(o.get("id")) not in booked:
+                    out.append(_unbooked_note(o, occ_of(leg)))
+        return out
+
     def _expected_broker(self, s: dict) -> dict[str, int]:
         return store.expected_broker(s)
 
@@ -417,6 +439,11 @@ class IronFlyRunner:
                 return
             s["reason"] = f"resolved after error ({s.get('reason') or ''})"
             s["status"] = "open"
+            await self._log(
+                f"{s['session_date']}: ERROR DAY AUTO-BOOKED: Alpaca's fills now match the "
+                "session's; settling it at the settlement value. The halt the error set "
+                "stays on until a human clears it.", level="warning", category="action",
+                data={"session_date": str(s["session_date"]), "reason": s["reason"]})
         if s["status"] == "entering":
             await self._resume_entry(s)
         else:
@@ -2454,6 +2481,20 @@ class IronFlyRunner:
                                      "visible the next day on paper)"}
             rec["issues"] = rec["issues"] + [f"broker: {i}" for i in issues]
             rec["ok"] = rec["ok"] and not issues
+            if issues:
+                # User decision (2026-12-09): a fill Alpaca has on this day's legs that the
+                # session never booked halts the fly before the next entry, until a human
+                # clears it. Nothing is closed automatically.
+                named = await self._unbooked_fills(s)
+                what = "; ".join(named) if named else (
+                    "; ".join(issues) + " (order id not identified)")
+                msg = (f"{s['session_date']}: end-of-day check: Alpaca shows fill(s) the "
+                       f"session never booked: {what}; halted before the next entry "
+                       "until a human clears it")
+                rec["halt"] = msg
+                await store.set_halt(msg, key=self.key)
+                await self._log(msg, level="error", category="action",
+                                data={"issues": issues, "unbooked": named})
         await store.save(s)
         rec = s["reconciliation"]
         await self._log(
@@ -2469,6 +2510,12 @@ class IronFlyRunner:
         if not rec["ok"]:
             await self._alert(f"{self._alert_prefix}_recon", f"{self.p.ticker} fly end-of-day reconciliation mismatch",
                               rec)
+
+
+def _unbooked_note(o: dict, symbol: str) -> str:
+    from app.strategies.iron_fly.alpaca_executor import filled_qty
+    side = str(o.get("side") or "?").lower()
+    return f"{symbol} {side} {filled_qty(o)} (order {o.get('id')})"
 
 
 def reconcile_session(s: dict, trade_states: dict[int, dict]) -> dict:
