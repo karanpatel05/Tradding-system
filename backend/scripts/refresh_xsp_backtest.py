@@ -9,8 +9,8 @@ Read-only market data, no orders, no app DB or .env writes:
   * the exchange calendar and 0DTE option bars from Alpaca (read-only GETs).
 Days are added in order. A day whose bars are missing or incomplete is skipped and logged,
 never filled in, and nothing after it is added until a later run finds it (the app keeps
-about six trading days of 5-minute bars). On a session day no work happens from 10 minutes
-before the open until 75 minutes after the close (the entry, market hours and the fly's
+about six trading days of 5-minute bars). On a session day no work happens from 60 minutes
+before the open (08:30) until 75 minutes after the close (the entry, market hours and the fly's
 settlement read); an incomplete day exits 0 with a warning and the next run retries.
 
     cd backend && ../.venv/bin/python -m scripts.refresh_xsp_backtest --dry-run
@@ -163,14 +163,31 @@ def _published_through(out: Path) -> str | None:
     return None
 
 
+class Deferred(Exception):
+    """A catch-up reached the quiet window before finishing: stop, write nothing more."""
+
+
 def refresh(through: date, calendar_client, data_client=None, *, app_client=None,
-            dry_run: bool = False, rebuild=_rebuild, fetch=None) -> bool:
+            dry_run: bool = False, rebuild=_rebuild, fetch=None,
+            not_after: datetime | None = None, now_fn=None) -> bool:
     """Add every complete session after the stored spot's last day, through ``through``,
     then republish. Also republishes when the served files are behind the stored spot (a
     previous rebuild failed) or a stored day just got its official settlement. True when
     ``through`` is published with its official settlement (or isn't a session).
-    ``data_client`` is unused (option bars go through scripts.xsp_full_bt_data)."""
+    ``data_client`` is unused (option bars go through scripts.xsp_full_bt_data).
+
+    ``not_after`` (the morning catch-up): the quiet window's start. The time is checked
+    before the app reads, before any write and before the option fetch and rebuild; once
+    it is reached the run stops ("deferred"), so a late catch-up never runs into the
+    entry. A deferral after the stores were written leaves the marker behind them, so the
+    next run republishes."""
     out = data.OUT
+    now_fn = now_fn or (lambda: datetime.now(data.ET))
+
+    def check(stage: str) -> None:
+        if not_after is not None and now_fn() >= not_after:
+            raise Deferred(f"deferred before {stage}: the XSP quiet window starts at "
+                           f"{not_after:%H:%M} ET")
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".refresh.lock").open("a") as lock:
         try:
@@ -192,6 +209,7 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
             return True
         added, new_days, filled, settles = [], [], {}, {}
         if sessions or unsettled:
+            check("reading the app's bars")
             own = app_client is None
             app_client = app_client or httpx.Client(base_url=APP_URL, timeout=30)
             try:
@@ -225,6 +243,7 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
                   flush=True)
         if dry_run:
             return complete
+        check("writing the stores")
         if added:
             append_spot(data.SPOT_STORE, data.SEED_CSV, new_days)
         if added or filled:
@@ -239,7 +258,9 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
         # Option bars for any stored day without them (5-minute entry, 1-minute stops), then
         # republish. The marker is written only after a successful rebuild, so a failed one
         # is retried by the next run even though the day is already stored.
+        check("fetching option bars")
         (fetch or _fetch_options)()
+        check("rebuilding")
         rebuild(out)
         now_through = added[-1] if added else last
         _atomic(out / "published.json", json.dumps({"through": now_through}))
@@ -269,18 +290,21 @@ def _fetch_options() -> None:
 
 
 # --------------------------------------------------------------------------- schedule
-OPEN_MARGIN = timedelta(minutes=10)
+# No refresh work from this long before the open (08:30 on a normal day) until close + 75.
+OPEN_MARGIN = timedelta(minutes=60)
 
 
 def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=None,
                         sleep_fn=sleep) -> None:
     """Like scripts.daily_backtest.refresh_after_close, with two differences.
 
-    No work at all (app reads, Alpaca fetches, rebuilds) on a session day from 10 minutes
-    before the open until close + 75 min: that covers the 09:45 entry, market hours and
-    the fly's settlement read (close to close + 61 min). A catch-up for the previous
-    session runs only before that window (the 06:15 start); a start inside it waits for
-    close + 75 min (scheduled) or refuses (manual).
+    No work at all (app reads, Alpaca fetches, rebuilds) on a session day from 60 minutes
+    before the open (08:30) until close + 75 min: that covers the run-up to the 09:45
+    entry, market hours and the fly's settlement read (close to close + 61 min). A
+    catch-up for the previous session runs only before that window (the 06:15 start) and
+    re-checks the time before each stage, deferring if it reaches the window. A start
+    inside the window is deferred: a scheduled run waits (no work) to publish at
+    close + 75 min; a manual run exits 0.
 
     A session still incomplete at publish time (bars delayed, aged out, or no SPX close
     yet) is logged loudly and the run exits 0: launchd's KeepAlive then restarts only real
@@ -290,14 +314,14 @@ def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=
     while True:
         now = now_fn()
         day = now.date()
-        # 09:20-14:15 on a weekday is inside the quiet window on every trading day, early
+        # 08:30-14:15 on a weekday is inside the quiet window on every trading day, early
         # closes included (a 13:00 close ends it at 14:15): wait without even reading the
         # calendar (a holiday just waits a few hours, harmlessly).
         sure_quiet_end = datetime.combine(day, time(14, 15), ET)
-        if day.weekday() < 5 and datetime.combine(day, time(9, 20), ET) <= now < sure_quiet_end:
+        if day.weekday() < 5 and datetime.combine(day, time(8, 30), ET) <= now < sure_quiet_end:
             if not scheduled:
-                print("Inside the XSP quiet window (market hours): not refreshing now.",
-                      flush=True)
+                print("XSP backtest refresh deferred: inside the quiet window (08:30 ET "
+                      "until close + 75 min). Run it again after that.", flush=True)
                 return
             while (remaining := (sure_quiet_end - now_fn()).total_seconds()) > 0:
                 sleep_fn(min(remaining, 60))
@@ -315,10 +339,16 @@ def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=
                       "above); the next scheduled run retries it.", flush=True)
             return
         if now < open_t - OPEN_MARGIN:
-            refresh_fn(day - timedelta(days=1), calendar_client)
+            try:
+                refresh_fn(day - timedelta(days=1), calendar_client,
+                           not_after=open_t - OPEN_MARGIN)
+            except Deferred as exc:
+                print(f"XSP backtest catch-up {exc}; it resumes after {due:%H:%M} ET.",
+                      flush=True)
         elif not scheduled:
-            print(f"Inside the XSP quiet window ({open_t - OPEN_MARGIN:%H:%M}-{due:%H:%M} ET: "
-                  "entry, market hours, settlement): not refreshing now.", flush=True)
+            print(f"XSP backtest refresh deferred: inside the quiet window "
+                  f"({open_t - OPEN_MARGIN:%H:%M}-{due:%H:%M} ET: entry, market hours, "
+                  "settlement). Run it again after that.", flush=True)
             return
         if not scheduled:
             return
