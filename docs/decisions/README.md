@@ -28,6 +28,7 @@ Status values:
 | [0011](0011-xsp-stop-close-at-mid.md) | XSP stop close at the fresh mid, no cap; broker stop-limit unchanged (amends ADR-0006) | Approved, not built |
 | [0012](0012-book-real-alpaca-fees.md) | Book Alpaca's real fees, reconciled the next day (better same-day estimates) | Approved, not built |
 | [0013](0013-remove-spy-strategy.md) | Remove the archived SPY iron fly from the app (data kept; legacy ledger retirement stays) | Approved, not built |
+| [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Proposed |
 
 Template:
 
