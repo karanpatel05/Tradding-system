@@ -898,3 +898,44 @@ async def test_real_port_open_orders_uses_the_terminal_filter(monkeypatch):
     monkeypatch.setattr(ledger, "app_orders", app_orders)
     got = [o["status"] for o in await AlpacaPort(KEY).open_orders()]
     assert got == ["new", "pending_cancel", "stopped", "suspended", "", "partially_filled"]
+
+
+def _flaky_positions(alp, clock, fails):
+    """Alpaca's position read fails ``fails`` times at/after the close (then works)."""
+    real = alp.positions
+    left = {"n": fails}
+
+    async def positions(**kw):
+        if clock.now() >= at(D, 16, 0) and left["n"]:
+            left["n"] -= 1
+            raise RuntimeError("ConnectError blip")
+        return await real(**kw)
+    alp.positions = positions
+
+
+@pytest.mark.asyncio
+async def test_a_read_blip_at_the_close_is_retried_and_never_halts():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    _flaky_positions(alp, clock, fails=1)
+    s = await _runner(clock, feed, alp).run_session(D)
+    assert s["status"] == "settled" and s["reconciliation"]["ok"], s["reconciliation"]
+    assert not await store.halt_reason(key=KEY)
+
+
+@pytest.mark.asyncio
+async def test_alpaca_unreadable_at_the_close_halts_with_an_accurate_reason():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    alp = await _bound_fake(clock, feed)
+    _flaky_positions(alp, clock, fails=99)
+    sent = len(alp.bodies)
+    s = await _runner(clock, feed, alp).run_session(D)
+    assert s["status"] == "settled" and not s["reconciliation"]["ok"]
+    halt = await store.halt_reason(key=KEY)
+    assert halt and "could not read Alpaca" in halt and "never booked" not in halt
+    assert "until a human checks" in halt and halt == s["reconciliation"]["halt"]
+    assert len(alp.bodies) >= sent                    # (entry orders); nothing closed by it
+    assert not [b for b in alp.bodies[sent:] if b.get("position_intent") == "buy_to_close"
+                and b.get("type") != "stop_limit"]

@@ -2474,6 +2474,13 @@ class IronFlyRunner:
             # it posts the settlement (~21:00 ET; visible the next day on paper), so the
             # app's order fills are compared with the session's own order fills.
             issues = await self.ex.check_positions(self._expected_broker(s))
+            # A failed read is not a mismatch: retry, so one blip at the close never
+            # halts the next entry with a false "unbooked fill" reason.
+            for _ in range(max(0, int(self.p.eod_check_retries))):
+                if not _unreadable(issues):
+                    break
+                await self.clock.sleep(self.p.eod_check_retry_seconds)
+                issues = await self.ex.check_positions(self._expected_broker(s))
             rec = s["reconciliation"]
             rec["broker"] = {"checked": "Alpaca app-owned fills vs session order fills",
                              "issues": issues,
@@ -2481,7 +2488,13 @@ class IronFlyRunner:
                                      "visible the next day on paper)"}
             rec["issues"] = rec["issues"] + [f"broker: {i}" for i in issues]
             rec["ok"] = rec["ok"] and not issues
-            if issues:
+            if issues and _unreadable(issues):
+                # Still unreadable after the retries: fail closed, but say what happened.
+                named = []
+                msg = (f"{s['session_date']}: end-of-day check could not read Alpaca to "
+                       f"verify the day's fills ({'; '.join(issues)}); halted before the "
+                       "next entry until a human checks")
+            elif issues:
                 # User decision (2026-12-09): a fill Alpaca has on this day's legs that the
                 # session never booked halts the fly before the next entry, until a human
                 # clears it. Nothing is closed automatically.
@@ -2491,6 +2504,7 @@ class IronFlyRunner:
                 msg = (f"{s['session_date']}: end-of-day check: Alpaca shows fill(s) the "
                        f"session never booked: {what}; halted before the next entry "
                        "until a human clears it")
+            if issues:
                 rec["halt"] = msg
                 await store.set_halt(msg, key=self.key)
                 await self._log(msg, level="error", category="action",
@@ -2510,6 +2524,11 @@ class IronFlyRunner:
         if not rec["ok"]:
             await self._alert(f"{self._alert_prefix}_recon", f"{self.p.ticker} fly end-of-day reconciliation mismatch",
                               rec)
+
+
+def _unreadable(issues: list[str]) -> bool:
+    """check_positions fails closed with an "Alpaca ledger unreadable" issue."""
+    return any(str(i).startswith("Alpaca ledger unreadable") for i in issues)
 
 
 def _unbooked_note(o: dict, symbol: str) -> str:
