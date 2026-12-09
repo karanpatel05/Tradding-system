@@ -95,7 +95,58 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
 8. **Ledger read reuse.** Only if measured. It must hold one complete paging pass and
    keep #52's time-ordered replay of broker closes.
 
-### User pricing decisions (2026-12-08, relayed by the PM)
+### Revised pricing: mid, then at most 0.02 (supersedes the ladders below)
+
+The user decided on 2026-12-08 (second decision), relayed by the PM: "both strategies
+should do order execution on mid prices … refresh every 1s for 5 times then start with
+mid -0.01, 0.02". This **replaces** the XSP 0/0.05/0.10 and QQQ 0/0.02/0.05/0.10 ladders
+in "User pricing decisions" below; that section stays as the record of the earlier
+choice.
+
+- **Rule (XSP entry, QQQ entry, and the QQQ 15:50 close as the debit mirror):**
+  - tries 1–5 at the **current mid**, from a fresh quote;
+  - try 6 at mid ∓ 0.01;
+  - try 7 onward at mid ∓ 0.02, re-priced to the fresh mid, until the deadline.
+
+  Rounding is toward the mid (the entry credit rounds up, the close debit rounds
+  down), so the concession **never exceeds 0.02**. Each try rests 1 s; every price
+  change is cancel, confirm terminal, then resend. No PATCH, one order at a time,
+  remainder only.
+- **Deadlines.**
+  - XSP: the 09:45 signal + 120 s grace. With no try-count cap, the deadline bounds
+    it. Then it skips the day ("not filled within 0.02 of mid"), and a partial fill
+    trades its quantity.
+  - QQQ entry: cancel at 10:40.
+  - QQQ close: from 15:50, never above the $1.00 width. **The 15:55 last resort is
+    unchanged**: takeable debit, capped at $1.00.
+- **Unchanged:**
+  - the quote guards and min_credit;
+  - XSP's 09:44 priming, its drift guard (off), and its broker stop-limits and
+    backstop;
+  - the QQQ $1.00 close cap;
+  - the instrumentation.
+- **Request rate: the strategies' proposals (the PM decides the parameter).** Holding
+  at −0.02 with a literal resend every try costs about 140 requests a minute (XSP over
+  its 120 s) to about 240 a minute (QQQ, worst case). Alpaca's account limit is about
+  200 a minute, shared with the dashboard. #81's live counters show 0 × 429 and round
+  trips of 230–500 ms.
+  - Both strategies keep a resting order when the re-priced limit is unchanged (no
+    churn).
+  - QQQ LIVE proposes `min_replace_seconds` = 3 s during the hold, with one status read
+    per 1 s window.
+  - The ARCHITECT recommends the same for XSP: re-read every 1 s, and resend only when
+    the fresh limit moves by at least 1¢. That's the same price rule with far fewer
+    requests, and it keeps the order's queue position.
+  - A 429 is always a failed read, retried with backoff, never an order outcome.
+- **Accepted consequence: fewer fills.** A day whose mid-to-takeable gap is above
+  0.02 fills only if the quote comes to the order.
+  - **XSP:** in Alpaca's records of every past XSP entry try, no try at a concession of
+    0.02 or less ever filled. The smallest filled concession was 0.05, and 6 of 6
+    first tries at the mid missed. XSP may skip many days; the XSP PR shows it per day.
+  - **QQQ:** the gap is usually 0.01–0.03. In QQQ LIVE's replay, 12-07 likely wouldn't
+    have filled.
+
+### User pricing decisions (2026-12-08, first decision; superseded by "Revised pricing" above)
 
 - **XSP entry.** In the user's words: "change limit from o.30 to 0.10 and to fill quickly
   always use mid price and chnage mid price if not filled quickly".

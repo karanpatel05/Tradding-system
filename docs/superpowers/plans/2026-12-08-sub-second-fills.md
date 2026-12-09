@@ -63,6 +63,11 @@ The baseline's "iron fly entry" rows include three archived SPY x1 sessions (11-
 
 ## 2. Pricing decision sheet (for the user; the ARCHITECT does not decide these)
 
+**Superseded the same day by a second user decision:** every try at the current mid
+five times, then mid ∓ 0.01, then mid ∓ 0.02 held to the deadline, never more than 0.02,
+for the XSP entry and the QQQ entry and close. The QQQ 15:55 last resort is unchanged.
+See ADR-0010, "Revised pricing". The rest of this section records the first decision.
+
 **The user decided on 2026-12-08:**
 - **XSP entry:** every attempt at the current mid, quick cancel-confirm and resend at the
   recomputed mid, maximum concession **$0.10** (was $0.30).
