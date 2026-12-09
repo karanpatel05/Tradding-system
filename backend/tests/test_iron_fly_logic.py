@@ -211,11 +211,12 @@ def test_calendar_holiday_half_day_and_unconfigured_year():
 def test_default_params_are_spec_values_and_valid():
     p = IronFlyParams()
     assert (p.ticker, p.entry_time.strftime("%H:%M"), p.wing_width, p.stop_mult,
-            p.capital_per_fly, p.close_before_settlement) == ("SPY", "09:45", 10.0, 1.5,
+            p.capital_per_fly, p.close_before_settlement) == ("XSP", "09:45", 10.0, 1.5,
                                                               5000.0, False)
     assert p.validate() == []
     assert IronFlyParams(stop_trigger="bid").validate()
-    assert IronFlyParams(ticker="XSP").validate() == []
-    assert IronFlyParams(ticker="QQQ").validate() == ["unsupported iron fly underlying (SPY or XSP only)"]
-    assert IronFlyParams(close_before_settlement=True).validate()     # 2 min is too short
-    assert IronFlyParams(close_before_settlement=True, flatten_minutes_before_close=30).validate() == []
+    msg = ["unsupported iron fly underlying (XSP only; SPY was removed, ADR-0013)"]
+    assert IronFlyParams(ticker="QQQ").validate() == msg
+    assert IronFlyParams(ticker="SPY").validate() == msg
+    # The 30-minute pre-close rule was SPY's (pre-expiry orders); XSP can flatten late.
+    assert IronFlyParams(close_before_settlement=True).validate() == []

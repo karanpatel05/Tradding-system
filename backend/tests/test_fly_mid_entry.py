@@ -83,7 +83,7 @@ def test_defaults_are_the_users_final_rule():
         1.0, None, time(15, 0))
     assert (p.completion_mid_tries, p.completion_marketable_seconds) == (5, 60.0)
     assert p.stop_close_at_mid is False and IronFlyParams.for_xsp().stop_close_at_mid is True
-    assert IronFlyParams.for_spy().max_entry_concession == 0.10      # archived SPY keeps its ladder
+    assert not hasattr(IronFlyParams, "for_spy")                      # SPY removed (ADR-0013)
     assert all(L.entry_concession(n, mid_tries=0, step=0.0, cap=0.0) == 0 for n in range(50))
     assert not IronFlyParams(max_entry_concession=-0.1).validate() == []
     assert not IronFlyParams(entry_window_seconds=0).validate() == []
@@ -115,7 +115,7 @@ def _exact(feed, *, short=(2.00, 2.01), wing=(0.10, 0.11), stale_until=None, aft
 async def test_a_book_at_the_mid_fills_on_the_first_order_at_the_exact_mid():
     s, seen, alp, _ = await _run(PN, prep=lambda c, f, a: _exact(f, short=(2.00, 2.00),
                                                                  wing=(0.10, 0.10)))
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert len(seen) == 1 and seen[0]["limit"] == pytest.approx(3.80)   # the exact mid
     assert s["net_credit"] == pytest.approx(3.80)
     assert (s["entry_time"] - at(D, 9, 45)).total_seconds() <= 2
@@ -157,7 +157,7 @@ async def test_retries_until_filled_when_the_book_later_comes_to_the_mid():
             feed.overrides[sym] = (lambda t, e=early, b=bid, a=ask:
                                    (b, a) if t >= at(D, 9, 47) else e(t))
     s, seen, _, _ = await _run(PN, prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert s["net_credit"] == pytest.approx(3.80) and s["entry_time"] >= at(D, 9, 47)
     assert len(seen) == 1                         # the same order rested until it filled
 
@@ -199,7 +199,7 @@ async def test_a_429_on_a_resend_backs_off_and_keeps_the_entry_going():
             return await real(body, intent, qty)
         alp.submit = submit
     s, seen, alp, _ = await _run(PN, prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]   # not ended by the 429s
+    assert s["status"] in ("open", "settled"), s["reason"]   # not ended by the 429s
     combos = [b for b in alp.bodies if b.get("order_class") == "mleg"]
     assert len(combos) == 3                     # 2 refused, the 3rd placed and filled
     assert len([o for o in alp.orders.values()
@@ -220,7 +220,7 @@ async def test_an_ambiguous_post_is_adopted_by_its_client_id_never_doubled():
             return out
         alp.submit = submit
     s, seen, alp, _ = await _run(PN, prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     combos = [o for o in alp.orders.values() if o["body"].get("order_class") == "mleg"]
     assert len(combos) == 1                      # adopted, never sent again
     assert len(seen) == 1
@@ -252,7 +252,7 @@ async def test_drift_guard_is_off_by_default_and_opt_in_stops_chasing():
 async def test_a_stale_leg_quote_waits_under_the_final_rule():
     s, seen, _, _ = await _run(PN, prep=lambda c, f, a: _exact(
         f, short=(2.00, 2.00), wing=(0.10, 0.10), stale_until=at(D, 9, 45, 3)))
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert len(seen) == 1 and seen[0]["t"] >= at(D, 9, 45, 3)
 
 
@@ -263,7 +263,7 @@ async def test_a_stale_leg_quote_waits_and_is_not_a_try():
         feed.overrides[sym] = (lambda t: (0.10, 0.12, t - timedelta(seconds=20))
                                if t < at(D, 9, 45, 3) else None)
     s, seen, _, _ = await _run(prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert len(seen) == 3                                   # the wait wasn't counted
     assert seen[0]["t"] >= at(D, 9, 45, 3)
 
@@ -307,14 +307,14 @@ async def test_priming_failure_never_blocks_entry():
             return await real(ticker, expiry)
         feed.contracts = contracts
     s, seen, _, _ = await _run(prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert seen and seen[0]["t"] >= at(D, 9, 45)
 
 
 @pytest.mark.asyncio
 async def test_priming_off_keeps_the_old_path():
     s, seen, _, _ = await _run(params=replace(PA, prime_seconds_before=0))
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert len(seen) == 3
 
 
@@ -356,7 +356,7 @@ async def test_a_leg_that_widens_mid_entry_pauses_the_tries():
             return (round(q.bid - 0.26, 2), q.ask)
         feed.overrides[sym] = wide
     s, seen, _, _ = await _run(prep=prep)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     assert not any(at(D, 9, 45, 1) <= x["t"] < at(D, 9, 45, 6) for x in seen)
     assert len(seen) == 3
 
@@ -384,7 +384,7 @@ async def test_partial_fills_at_different_prices_never_exceed_the_sized_quantity
     alp.submit = submit
     s = await make(clock, feed, PA, executor=ex_for(clock, feed, alp),
                    equity=50_000).run_session(D)
-    assert s["status"] in ("open", "expiry_pending"), s["reason"]
+    assert s["status"] in ("open", "settled"), s["reason"]
     target = s["contracts"]
     assert target == 10
     entry = [f for f in s["fills"] if f["kind"] == "entry" and f["role"] == "short_call"]
@@ -600,11 +600,11 @@ async def test_a_crash_after_a_partial_activates_what_filled_and_never_re_enters
     n = len([b for b in alp.bodies if b.get("order_class") == "mleg"])
     n_stops = len([b for b in alp.bodies if b.get("type") == "stop_limit"])  # resting already
     feed2 = FakeFeed(clock, flat(600.2))
-    await feed2.contracts("SPY", D)
+    await feed2.contracts("XSP", D)
     _exact(feed2, short=(2.00, 2.00), wing=(0.10, 0.10))
     s = await make(clock, feed2, PB, executor=ex_for(clock, feed2, alp),
                    equity=50_000).run_session(D)
-    assert s["status"] in ("open", "expiry_pending"), s.get("reason")
+    assert s["status"] in ("open", "settled"), s.get("reason")
     assert s["contracts"] == 4
     assert len([b for b in alp.bodies if b.get("order_class") == "mleg"]) == n   # no re-entry
     stops = [b for b in alp.bodies if b.get("type") == "stop_limit"]

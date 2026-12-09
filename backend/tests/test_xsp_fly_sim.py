@@ -98,10 +98,10 @@ async def _db(monkeypatch):
     await init_db()
     fly_fakes.reset()                    # a fresh fake Alpaca for every test
 
-    async def never(session):            # XSP must never use SPY's broker expiry path
-        raise AssertionError("XSP read SPY broker expiry evidence")
+    async def never(*a, **kw):           # XSP is cash-settled: never broker expiry evidence
+        raise AssertionError("XSP read broker expiry evidence")
     from app.strategies.iron_fly import expiry_evidence
-    monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", never)
+    monkeypatch.setattr(expiry_evidence, "reconcile_expiry", never)
     await _clean()
     yield
     await _clean()
@@ -365,14 +365,13 @@ def test_xsp_broker_stop_prices_use_xsp_ticks():
     assert (trigger, limit) == (2.30, 2.70)          # under $3: pennies
 
 
-def test_runner_key_must_match_the_underlying():
+def test_runner_refuses_any_underlying_but_xsp():
     clock = SimClock(at(D, 10, 0))
     feed = XspFeed(clock, flat())
-    with pytest.raises(ValueError, match="must match"):
-        IronFlyRunner("spy_iron_fly", P, feed, TestExec(feed, clock), clock, equity_fn=None)
-    with pytest.raises(ValueError, match="must match"):
-        IronFlyRunner(KEY, IronFlyParams(), feed, TestExec(feed, clock), clock, equity_fn=None)
-    assert make(clock, feed).physical_delivery is False
+    with pytest.raises(ValueError, match="XSP only"):     # SPY removed (ADR-0013)
+        IronFlyRunner(KEY, replace(P, ticker="SPY"), feed, TestExec(feed, clock), clock,
+                      equity_fn=None)
+    assert not hasattr(make(clock, feed), "physical_delivery")   # SPY path removed
 
 
 # --- review fixes: combo pennies, nickel stop closes ---------------------------------

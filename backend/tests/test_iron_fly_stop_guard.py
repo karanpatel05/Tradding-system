@@ -3,8 +3,8 @@ bid 4.52 / ask 9.99 stub fired the short-call stop 3 s after entry, and the clos
 priced at that ask + 0.05) while a REAL gap through the stop still fires promptly.
 
 The quote numbers are the recorded 2026-11-25 replays. The end-to-end runs use the
-SPY sim harness: a short the guard correctly leaves alone is held to the bell and
-handed to broker expiry reconciliation (``expiry_pending``)."""
+fly sim harness: a short the guard correctly leaves alone is held to the bell and
+cash-settles at intrinsic (``settled``)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -100,9 +100,10 @@ async def test_a_wide_stub_quote_after_entry_does_not_stop_the_short():
     feed = WideStubFeed(clock, flat(600.0), t0=at(D, 9, 46), t1=at(D, 10, 30))
     s = await make(clock, feed).run_session(D)
     sc = leg(s, "short_call")
-    assert sc["status"] == "open" and sc.get("stop_triggered_at") is None
-    assert s["status"] == "expiry_pending"
-    assert not [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] != "entry"]
+    assert sc["status"] == "settled" and sc.get("stop_triggered_at") is None
+    assert s["status"] == "settled"
+    assert not [f for f in s["fills"] if f["role"] == "short_call"
+                and f["kind"] not in ("entry", "settle")]
 
 
 class MiddayStubFeed(WideStubFeed):
@@ -125,9 +126,10 @@ async def test_a_stub_whose_mid_is_past_the_stop_does_not_fire():
     feed = MiddayStubFeed(clock, flat(600.0), t0=at(D, 10, 0), t1=at(D, 10, 2))
     s = await make(clock, feed).run_session(D)
     sc = leg(s, "short_call")
-    assert sc["status"] == "open" and sc.get("stop_triggered_at") is None
-    assert s["status"] == "expiry_pending"
-    assert not [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] != "entry"]
+    assert sc["status"] == "settled" and sc.get("stop_triggered_at") is None
+    assert s["status"] == "settled"
+    assert not [f for f in s["fills"] if f["role"] == "short_call"
+                and f["kind"] not in ("entry", "settle")]
 
 
 @pytest.mark.asyncio
@@ -165,7 +167,7 @@ async def test_a_real_gap_still_fires_within_a_few_seconds():
 
 
 # --- held-stop alert: the guard is holding a stop back while the leg may be past it -------
-HELD = "spy_fly_stop_held"
+HELD = "xsp_fly_stop_held"
 
 
 def test_todays_three_replays_unchanged():
@@ -250,7 +252,7 @@ class QuietLegsFeed(FakeFeed):
 
 
 def _stale(alerts):
-    return [m for k, m in alerts if k == "spy_fly_stale"]
+    return [m for k, m in alerts if k == "xsp_fly_stale"]
 
 
 @pytest.mark.asyncio

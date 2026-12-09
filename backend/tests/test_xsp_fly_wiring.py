@@ -61,13 +61,13 @@ def test_routes_include_xsp():
 
 def test_xsp_halt_is_its_own_flag(db):
     from app.strategies.iron_fly import store
-    assert store._HALT_FLAGS[KEY] == "xsp_fly_halt" and store.FLY_KEYS == ("spy_iron_fly", KEY)
+    assert store._HALT_FLAGS == {KEY: "xsp_fly_halt"} and store.FLY_KEYS == (KEY,)
 
     async def go():
         await store.set_halt("test", key=KEY)
-        return (await store.halt_reason(key=KEY), await store.halt_reason(key="spy_iron_fly"),
-                await store.clear_halt(key=KEY), await store.halt_reason(key=KEY))
-    assert asyncio.run(go()) == ("test", None, True, None)
+        return (await store.halt_reason(key=KEY), await store.clear_halt(key=KEY),
+                await store.halt_reason(key=KEY))
+    assert asyncio.run(go()) == ("test", True, None)
 
 
 def test_sessions_route_and_clear_halt(db):
@@ -96,31 +96,29 @@ def test_for_xsp_holds_to_cash_settlement_whatever_the_settings(monkeypatch):
     s = get_settings()
     for name, value in (("xsp_fly_close_before_settlement", True), ("xsp_fly_stop_mult", 2.0),
                         ("xsp_fly_stop_trigger", "mark"), ("xsp_fly_broker_stops", True),
-                        ("xsp_fly_stop_close_market", True), ("xsp_fly_wing_width", 5.0),
+                        ("xsp_fly_wing_width", 5.0),
                         ("xsp_fly_max_daily_loss_per_contract", 1200.0)):
         monkeypatch.setattr(s, name, value)
     p = IronFlyParams.for_xsp(s)
     assert (p.ticker, p.close_before_settlement, p.stop_mult, p.stop_trigger) == (
         "XSP", False, 1.5, "ask")
-    assert p.broker_stops is True and p.stop_close_market is False   # never a market close
+    assert p.broker_stops is True and p.stop_close_at_mid is True    # never a market close
     assert (p.settlement_delay_seconds, p.settlement_timeout_minutes) == (60.0, 60.0)
     # The rest still comes from the shared XSP_FLY_* settings.
     assert p.wing_width == 5.0 and p.max_daily_loss_per_contract == 1200.0
     assert p.capital_per_fly == 5000.0 and p.mode == "alpaca_paper"
     assert p.validate() == []
-    spy = IronFlyParams.for_spy(s)                     # SPY still follows the settings
-    assert spy.ticker == "SPY" and spy.broker_stops is True and spy.stop_close_market is True
+    assert not hasattr(IronFlyParams, "for_spy")       # SPY removed (ADR-0013)
     monkeypatch.setattr(s, "xsp_fly_broker_stops", False)          # XSP follows the setting
     assert IronFlyParams.for_xsp(s).broker_stops is False
 
 
-def test_validate_accepts_spy_and_xsp_only():
-    assert IronFlyParams(ticker="XSP").validate() == []
-    assert IronFlyParams(ticker="SPY").validate() == []
-    assert IronFlyParams(ticker="SPX").validate() == ["unsupported iron fly underlying (SPY or XSP only)"]
-    # The 30-minute pre-close rule is SPY's (pre-expiry orders); XSP can flatten at 15:58.
+def test_validate_accepts_xsp_only():
+    assert IronFlyParams().ticker == "XSP" and IronFlyParams().validate() == []
+    msg = ["unsupported iron fly underlying (XSP only; SPY was removed, ADR-0013)"]
+    assert IronFlyParams(ticker="SPY").validate() == msg
+    assert IronFlyParams(ticker="SPX").validate() == msg
     assert IronFlyParams(ticker="XSP", close_before_settlement=True).validate() == []
-    assert IronFlyParams(ticker="SPY", close_before_settlement=True).validate()
 
 
 def test_xsp_tick_rule():
@@ -146,7 +144,7 @@ def test_build_runner_wires_alpaca_executor_live_feed_and_its_own_fund_fn(monkey
     r = XspIronFlyStrategy(IronFlyParams(ticker="XSP")).build_runner()
     assert isinstance(r.ex, AlpacaFlyExecutor) and isinstance(r.feed, TastytradeFeed)
     assert r.ex.port.key == KEY and r.key == KEY and r.p.ticker == "XSP"
-    assert r.physical_delivery is False and r.entries_paused_fn is not None
+    assert not hasattr(r, "physical_delivery") and r.entries_paused_fn is not None
     d = date(2026, 11, 20)
     assert asyncio.run(r.fund_fn(d)) == "stub" and calls == [(KEY, d)]
 

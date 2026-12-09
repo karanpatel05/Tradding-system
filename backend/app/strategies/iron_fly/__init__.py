@@ -1,4 +1,3 @@
-from app.strategies.iron_fly.strategy import (IronFlyStrategy, SpyIronFlyStrategy,
-                                              XspIronFlyStrategy)
+from app.strategies.iron_fly.strategy import IronFlyStrategy, XspIronFlyStrategy
 
-__all__ = ["IronFlyStrategy", "SpyIronFlyStrategy", "XspIronFlyStrategy"]
+__all__ = ["IronFlyStrategy", "XspIronFlyStrategy"]

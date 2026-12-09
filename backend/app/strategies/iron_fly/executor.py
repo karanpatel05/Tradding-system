@@ -1,4 +1,4 @@
-"""Order execution interface for the SPY iron fly.
+"""Order execution interface for the XSP iron fly.
 
 The runner talks to an ``Executor``: ``combo`` (the 4-leg entry), ``single`` (one leg:
 stop closes, flattens, unwinds) and ``cancel_all``. The only executor that trades is
