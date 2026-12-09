@@ -31,6 +31,8 @@ AFTER_DEC2 = datetime(2026, 12, 3, 15, tzinfo=timezone.utc)
 
 @pytest_asyncio.fixture
 async def broker(tmp_path, monkeypatch):
+    # Gross P&L is pinned in these tests; the ADR-0012 fee estimate is in test_qqq_fees.
+    monkeypatch.setattr(expiry, "FEE_PER_CONTRACT", 0.0)
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/qqq.db")
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))

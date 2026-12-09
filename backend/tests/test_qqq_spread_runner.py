@@ -184,8 +184,10 @@ class FakeBroker:
                 if o["status"] == "new" and {o["s"], o["l"]} & symbols]
 
 
-def make(clock, feed, broker, max_contracts=1):
-    params = QqqSpreadParams(max_contracts=max_contracts)
+def make(clock, feed, broker, max_contracts=1, fees_per_contract=0.0):
+    # Fees 0 here: these tests pin gross P&L; the ADR-0012 estimate is tested in
+    # test_qqq_fees.
+    params = QqqSpreadParams(max_contracts=max_contracts, fees_per_contract=fees_per_contract)
     journal: list[str] = []
     alerts: list[str] = []
 
