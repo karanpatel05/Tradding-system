@@ -1,9 +1,11 @@
-"""Iron fly entry (user rule 2026-12-08): every try is priced from the CURRENT mid credit:
-tries 1-5 at the mid, try 6 at mid - 0.01, then mid - 0.02 held, re-priced to the fresh
-mid each try until the entry deadline (09:45 + 120 s); never more than 0.02 below the
-mid. Each try rests 1 s, then is cancelled and confirmed terminal before the next (one
-combo at a time). Plus 09:44 quote priming, never more flies than sized, and the
-over-fill halt. Fake Alpaca, simulated clock.
+"""Iron fly entry, user's FINAL rule (ADR-0010/0011): the combo rests at the exact fresh mid
+credit, re-read every second and resent only on a 1-cent move, until every sized fly fills
+or 15:00 ET; same quantity, no concession. Every order is a complete iron fly; flies that
+fill early get stop levels and Alpaca stop-limits at once (re-sized on later fills), and a
+stop touch, the daily-loss limit, stale quotes or a broker stop fill on them ends the
+chase. Also: one order read a second while resting, 429 by HTTP status, the ambiguous-POST
+lookup, 09:44 quote priming, never more flies than sized, the over-fill halt.
+Fake Alpaca, simulated clock.
 
 Run: DATABASE_URL=sqlite+aiosqlite:///./_t_mid.db ../.venv/bin/python -m pytest tests/test_fly_mid_entry.py
 """
@@ -441,3 +443,273 @@ async def test_a_429_on_cancel_is_retried_never_treated_as_an_outcome(monkeypatc
     monkeypatch.setattr(ax.ac, "request", filled)
     await ax.AlpacaPort("xsp_iron_fly").cancel("abc")
     assert calls == ["DELETE"]
+
+
+# --- protecting a partial fill while the remainder rests (review B1) --------------------
+# The combo fills 4 of 10 flies at the exact mid (zero-width quotes) and then nothing more.
+# Under the final rule the remainder keeps resting until the cutoff, so the 4 filled flies
+# must be protected by the entry loop: a stop touch, the daily-loss limit or stale quotes
+# end the chase and hand them to the normal stops within seconds.
+PB = replace(PN, entry_fill_cutoff=time(10, 30), broker_stops=True)
+
+
+def _one_piece(alp, clock, log, pieces=((None, 4),)):
+    """Combo fills come in ``pieces``: (not before this time, flies). The first fills 4
+    flies at once; after the last piece nothing on any combo fills."""
+    real_try = alp._try_fill
+    log.setdefault("fills", [])
+
+    def try_fill(o):
+        if o["body"].get("order_class") == "mleg":
+            i = len(log["fills"])
+            if i >= len(pieces) or (pieces[i][0] is not None and clock.now() < pieces[i][0]):
+                return
+            alp.fill_cap = pieces[i][1]
+            before = int(o["filled_qty"])
+            real_try(o)
+            alp.fill_cap = None
+            if int(o["filled_qty"]) > before:
+                log["fills"].append((clock.now(), int(o["filled_qty"]) - before))
+                log.setdefault("first_fill", clock.now())
+            return
+        real_try(o)
+    alp._try_fill = try_fill
+
+
+async def _partial(params, after_fill=None, patch=None, pieces=((None, 4),)):
+    """Run the session; ``after_fill(feed, t)`` scripts quotes from 60 s after the fill."""
+    from tests.test_iron_fly_alpaca import ex_for
+    from tests.test_iron_fly_sim import make
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = await _bound_fake(clock, feed)
+    log, reads = {}, []
+    _exact(feed, short=(2.00, 2.00), wing=(0.10, 0.10))
+    _one_piece(alp, clock, log, pieces)
+    real_get = alp.get_order
+
+    async def get_order(oid):
+        if alp.orders.get(oid, {}).get("body", {}).get("order_class") == "mleg":
+            reads.append(clock.now())
+        return await real_get(oid)
+    alp.get_order = get_order
+    stops = []
+    real_submit = alp.submit
+
+    async def submit(body, intent, qty):
+        if body.get("type") in ("stop", "stop_limit"):
+            stops.append((clock.now(), int(body["qty"])))
+        return await real_submit(body, intent, qty)
+    alp.submit = submit
+    if after_fill:
+        after_fill(feed, at(D, 9, 46, 30))
+    runner = make(clock, feed, params, executor=ex_for(clock, feed, alp), equity=50_000)
+    if patch:
+        patch(runner)
+    s = await runner.run_session(D)
+    return s, log, reads, stops, alp
+
+
+def _leg_of(s, role):
+    return next(l for l in s["legs"] if l["role"] == role)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_partial_keeps_chasing_to_the_cutoff_at_one_read_a_second():
+    s, log, reads, stops, alp = await _partial(replace(PB, entry_fill_cutoff=time(9, 50)))
+    assert log["first_fill"] < at(D, 9, 45, 10)
+    assert s["contracts"] == 4                             # traded what filled at the cutoff
+    assert s["entry_time"] >= at(D, 9, 50)                 # the chase ran to the cutoff
+    resting = [t for t in reads if at(D, 9, 46) <= t < at(D, 9, 49)]
+    assert len(resting) <= 180 * 1.1, len(resting)         # ~1 order read a second (M1)
+    assert stops and all(q == 4 for _, q in stops)         # broker stops for the filled 4
+    assert len(stops) == 2                                 # one per short, adopted at activation
+    assert all(t <= log["first_fill"] + timedelta(seconds=2) for t, _ in stops)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_touch_on_a_filled_short_ends_the_chase_and_stops_it_within_seconds():
+    spike = at(D, 9, 46, 30)
+
+    def after(feed, t):
+        sym = feed.sym(D, "C", 600)
+        feed.overrides[sym] = lambda now: (3.10, 3.12) if now >= spike else (2.00, 2.00)
+    s, log, reads, stops, alp = await _partial(PB, after)
+    assert s["contracts"] == 4
+    assert spike <= s["entry_time"] <= spike + timedelta(seconds=3), s["entry_time"]
+    sc = _leg_of(s, "short_call")
+    assert sc["status"] in ("stopped", "stopping"), sc["status"]
+    assert datetime_of(sc.get("stop_triggered_at")) <= spike + timedelta(seconds=10)
+    combos = [o for o in alp.orders.values() if o["body"].get("order_class") == "mleg"]
+    assert all(o["status"] in ("filled", "canceled") for o in combos)   # nothing left resting
+    assert not [o for o in combos if o["body"]["qty"] and o["status"] == "new"]
+
+
+def datetime_of(v):
+    from datetime import datetime
+    return datetime.fromisoformat(v) if isinstance(v, str) else v
+
+
+@pytest.mark.asyncio
+async def test_the_daily_loss_limit_on_the_filled_flies_ends_the_chase():
+    move = at(D, 9, 46, 30)
+
+    def after(feed, t):
+        sym = feed.sym(D, "C", 600)                        # up, but under its 3.00 stop
+        feed.overrides[sym] = lambda now: (2.60, 2.60) if now >= move else (2.00, 2.00)
+    def patch(runner):                                     # a $200 day limit (4 flies x $50)
+        runner._daily_loss_limit = lambda s: 50.0 * max(1, int(s.get("contracts") or 1))
+    s, *_ = await _partial(PB, after, patch)
+    assert s["contracts"] == 4
+    assert move <= s["entry_time"] <= move + timedelta(seconds=3), s["entry_time"]
+    assert s.get("daily_loss_breached")
+
+
+@pytest.mark.asyncio
+async def test_stale_quotes_on_the_filled_legs_end_the_chase_and_place_broker_stops():
+    gone = at(D, 9, 46, 30)
+
+    def after(feed, t):
+        sym = feed.sym(D, "P", 600)
+        feed.overrides[sym] = lambda now: ((2.00, 2.00, gone - timedelta(seconds=1))
+                                           if now >= gone else (2.00, 2.00))
+    s, log, reads, stops, alp = await _partial(PB, after)
+    assert s["contracts"] == 4
+    assert gone + timedelta(seconds=5) <= s["entry_time"] <= gone + timedelta(seconds=12), \
+        s["entry_time"]
+    assert len(stops) >= 2 and all(q == 4 for _, q in stops)
+    assert all(t <= s["entry_time"] + timedelta(seconds=2) for t, _ in stops[:2])
+
+
+@pytest.mark.asyncio
+async def test_a_crash_after_a_partial_activates_what_filled_and_never_re_enters():
+    from tests.test_iron_fly_alpaca import _crash_at, ex_for
+    from tests.test_iron_fly_sim import make
+    from app.strategies.iron_fly import store
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = await _bound_fake(clock, feed)
+    log = {}
+    _exact(feed, short=(2.00, 2.00), wing=(0.10, 0.10))
+    _one_piece(alp, clock, log)
+    await _crash_at(make(clock, feed, PB, executor=ex_for(clock, feed, alp),
+                         equity=50_000).run_session(D), clock, at(D, 9, 46))
+    from tests.test_iron_fly_alpaca import KEY
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "entering" and all(int(l["qty"]) == 4 for l in mid["legs"])
+    n = len([b for b in alp.bodies if b.get("order_class") == "mleg"])
+    n_stops = len([b for b in alp.bodies if b.get("type") == "stop_limit"])  # resting already
+    feed2 = FakeFeed(clock, flat(600.2))
+    await feed2.contracts("SPY", D)
+    _exact(feed2, short=(2.00, 2.00), wing=(0.10, 0.10))
+    s = await make(clock, feed2, PB, executor=ex_for(clock, feed2, alp),
+                   equity=50_000).run_session(D)
+    assert s["status"] in ("open", "expiry_pending"), s.get("reason")
+    assert s["contracts"] == 4
+    assert len([b for b in alp.bodies if b.get("order_class") == "mleg"]) == n   # no re-entry
+    stops = [b for b in alp.bodies if b.get("type") == "stop_limit"]
+    assert len(stops) == n_stops == 2 and all(b["qty"] == "4" for b in stops)   # adopted
+    for r in ("short_call", "short_put"):
+        bs = _leg_of(s, r)["broker_stop"]
+        assert bs["status"] == "working" and alp.orders[bs["order_id"]]["status"] == "new"
+
+
+# --- 429 by HTTP status and the ambiguous-POST lookup (review M2, nit) -------------------
+class _Port:
+    def __init__(self, out, lookups=()):
+        self.out, self.lookups = out, list(lookups)
+
+    async def submit(self, body, intent, qty):
+        return self.out
+
+    async def find_by_ref(self, ref):
+        return (self.lookups.pop(0) if len(self.lookups) > 1 else self.lookups[0]), None
+
+
+def _ex(port):
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    clock = SimClock(at(D, 9, 45))
+    return AlpacaFlyExecutor(port, None, clock, window=1.0, step=0.5, cancel_wait=1.0)
+
+
+@pytest.mark.asyncio
+async def test_a_429_is_recognised_by_its_http_status_without_any_hint_text():
+    ex = _ex(_Port({"transmitted": False, "detail": "rejected by Alpaca: slow down",
+                    "http_status": 429}))
+    assert (await ex.place({}, "fly_open", 1)).status == "rate_limited"
+    ex = _ex(_Port({"transmitted": False, "detail": "rejected by Alpaca: 429 strikes",
+                    "http_status": 422}))
+    assert (await ex.place({}, "fly_open", 1)).status == "rejected"   # status wins
+
+
+@pytest.mark.asyncio
+async def test_an_ambiguous_post_is_not_placed_only_if_the_last_lookup_says_missing():
+    amb = {"transmitted": False, "unknown_state": True, "ref": "r1", "detail": "HTTP 503"}
+    ex = _ex(_Port(amb, ["missing", "error"]))
+    assert (await ex.place({}, "fly_open", 1, resolve_seconds=3)).status == "unknown"
+    ex = _ex(_Port(amb, ["error", "missing"]))
+    assert (await ex.place({}, "fly_open", 1, resolve_seconds=3)).status == "not_placed"
+
+
+def _working_stops(alp, occ):
+    return [o for o in alp.orders.values() if o["body"].get("type") == "stop_limit"
+            and o["body"]["symbol"] == occ and o["status"] in ("new", "partially_filled")]
+
+
+@pytest.mark.asyncio
+async def test_a_second_piece_resizes_the_broker_stops_with_never_two_resting():
+    second = at(D, 9, 47)
+    seen = []
+
+    def after(feed, t):
+        pass
+
+    def patch(runner):
+        real = runner.ex.place_stop
+
+        async def place_stop(leg, qty, stop_price, limit_price):
+            seen.append((runner.clock.now(), leg["role"], qty,
+                         len(_working_stops(runner.ex.port, fly_fakes.ac.occ_unpadded(
+                             leg.get("occ") or "")))))
+            return await real(leg, qty, stop_price, limit_price)
+        runner.ex.place_stop = place_stop
+    s, log, reads, stops, alp = await _partial(replace(PB, entry_fill_cutoff=time(9, 50)),
+                                               after, patch,
+                                               pieces=((None, 4), (second, 3)))
+    assert [q for _, q in log["fills"]] == [4, 3]
+    assert s["contracts"] == 7
+    assert [q for _, q in stops] == [4, 4, 7, 7]          # placed at the 1st piece, re-sized at the 2nd
+    assert all(n == 0 for *_, n in seen)                  # the old stop was gone before each new one
+    t2 = log["fills"][1][0]
+    assert all(t2 <= t <= t2 + timedelta(seconds=3) for t, _ in stops[2:])
+    for r in ("short_call", "short_put"):
+        leg = _leg_of(s, r)
+        bs = leg["broker_stop"]
+        assert bs["qty"] == 7 and bs["status"] == "working"
+        assert alp.orders[bs["order_id"]]["status"] == "new"
+        old = [h["order_id"] for h in bs["history"] if h.get("order_id")]
+        assert old and all(alp.orders[o]["status"] == "canceled" for o in old)
+        assert bs["stop_price"] < leg["stop_level"]       # priced from the new avg entry
+
+
+@pytest.mark.asyncio
+async def test_a_broker_stop_fill_during_the_chase_ends_it_and_closes_the_short_once():
+    touch = at(D, 9, 46, 30)
+
+    def after(feed, t):
+        sym = feed.sym(D, "C", 600)          # ask 2.95: past the 2.90 trigger, under the 3.00
+        feed.overrides[sym] = lambda now: (2.93, 2.95) if now >= touch else (2.00, 2.00)
+    s, log, reads, stops, alp = await _partial(PB, after)
+    assert s["contracts"] == 4
+    assert touch <= s["entry_time"] <= touch + timedelta(seconds=8), s["entry_time"]
+    sc = _leg_of(s, "short_call")
+    assert sc["status"] == "stopped" and sc["broker_stop"]["status"] == "filled"
+    closes = [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] == "stop"]
+    assert sum(f["qty"] for f in closes) == 4             # closed exactly once
+    assert all(f["order_id"] == sc["broker_stop"]["order_id"] for f in closes)
+    app_closes = [b for b in alp.bodies if b.get("position_intent") == "buy_to_close"
+                  and b.get("type") not in ("stop", "stop_limit")
+                  and b["symbol"] == fly_fakes.ac.occ_unpadded(sc.get("occ") or "")]
+    assert app_closes == []
+    combos = [o for o in alp.orders.values() if o["body"].get("order_class") == "mleg"]
+    assert all(o["status"] in ("filled", "canceled") for o in combos)

@@ -725,7 +725,8 @@ class IronFlyRunner:
         now = self.clock.now()
         filled = [l for l in s["legs"] if int(l.get("qty") or 0) > 0]
         for l in filled:
-            l["status"] = "open"
+            if l.get("status") in (None, "pending"):
+                l["status"] = "open"
             if l["action"] == "SELL":
                 l["stop_level"] = round(L.stop_level(l["entry_price"], self.p.stop_mult), 4)
         qtys = {int(l["qty"]) for l in filled}
@@ -737,6 +738,14 @@ class IronFlyRunner:
             s.update(net_credit=round(net, 4), max_loss=round(
                 L.max_loss_per_fly(cw, pw, net, self.p.multiplier) * min(qtys), 2))
         await store.finalize_entry(s, self.key, now)
+        # A short whose broker stop (resting since its first fill) closed it during the
+        # entry chase is done now that it has its TradeRecord.
+        for l in filled:
+            if l["status"] == "open" and int(l.get("exit_qty") or 0) >= int(l["qty"]):
+                await self._finish_leg(s, l, "stopped", "stop")
+                await self._log(f"STOPPED {l['role']} x{l['qty']} @ {float(l['exit_price']):.2f} "
+                                "by its broker stop during the entry chase", category="trade")
+        # Stops placed during the chase are adopted as they are (never a second one).
         await self._place_broker_stops(s)
 
     # ------------------------------------------------------------ broker-side stops
@@ -1318,6 +1327,123 @@ class IronFlyRunner:
             out[l["role"]] = (q.bid, q.ask)
         return out, ""
 
+    def _chase_guard(self, s: dict, stale_since: datetime | None
+                     ) -> tuple[str | None, datetime | None]:
+        """While the entry rests for its unfilled remainder, protect the flies already
+        filled (they have no stop level, broker stop or app monitoring until activation).
+        Returns (why the chase must end, or None; when the filled legs' quotes went stale).
+        Ends it on: a filled short at or over 1.5x its average entry on a quote a stop may
+        act on (``_manage`` then confirms and stops it), the filled flies' mark-to-market
+        at or past the daily-loss limit, or their quotes stale for entry_chase_stale_seconds
+        (activation places the broker stops, so the app is never blind without them)."""
+        p = self.p
+        now = self.clock.now()
+        filled = [l for l in s["legs"] if int(l.get("qty") or 0) > 0]
+        if not filled:
+            return None, None
+        marks: dict[str, float] = {}
+        stale = []
+        for l in filled:
+            q = self.feed.quote(l["symbol"])
+            age = q.age(now) if q is not None else None
+            if q is None or age is None or age > p.stop_max_quote_age \
+                    or not L.quote_valid(q.bid, q.ask):
+                stale.append(l["role"])
+                continue
+            marks[l["role"]] = L.mid(q.bid, q.ask)
+            if l["action"] == "SELL":
+                level = L.stop_level(float(l["entry_price"]), p.stop_mult)
+                if L.stop_check(q.bid, q.ask, age, level, p.stop_trigger,
+                                max_age=p.stop_max_quote_age,
+                                max_spread_abs=p.stop_max_spread_abs,
+                                max_spread_pct=p.stop_max_spread_pct)[0]:
+                    return (f"{l['role']} at/over its stop {level:.2f} (bid {q.bid:.2f} / ask "
+                            f"{q.ask:.2f})"), stale_since
+        if stale:
+            stale_since = stale_since or now
+            gone = (now - stale_since).total_seconds()
+            if gone >= p.entry_chase_stale_seconds - L.EPS:
+                return (f"quotes for {', '.join(stale)} stale for {gone:.0f}s"), stale_since
+            return None, stale_since
+        mtm = L.mark_to_market(s["legs"], marks, p.multiplier)
+        if mtm is not None:
+            net = mtm + float(s.get("extra_pnl") or 0) - float(s.get("fees") or 0)
+            # The day's limit for the flies that actually filled (stricter than the sized).
+            limit = self._daily_loss_limit(
+                {"contracts": min(int(l.get("qty") or 0) for l in s["legs"])})
+            if net <= -limit + L.EPS:
+                return f"filled flies' P&L {net:.2f} at/past the daily-loss limit {limit:.0f}", None
+        return None, None
+
+    def _chase_broker_stops(self, s: dict) -> bool:
+        p = self.p
+        return bool(p.broker_stops and hasattr(self.ex, "place_stop")
+                    and s.get("mode") == "alpaca_paper")
+
+    async def _protect_filled(self, s: dict) -> str | None:
+        """Entry chase (user: the flies that filled are complete iron flies): every filled
+        short gets its stop level (1.5x its average entry) and an Alpaca stop-limit for its
+        filled quantity at once, while the remainder keeps working. When more flies fill
+        (or the average entry moves the stop) the stop is re-sized: cancel-confirm (any
+        fill that raced the cancel is booked), then placed again for the new quantity at
+        the new level. Returns why the chase must end (a broker stop filled), else None."""
+        p = self.p
+        shorts = [l for l in s["legs"] if l["action"] == "SELL" and int(l.get("qty") or 0) > 0]
+        for leg in shorts:
+            leg["stop_level"] = round(L.stop_level(float(leg["entry_price"]), p.stop_mult), 4)
+        if not self._chase_broker_stops(s):
+            await store.save(s)
+            return None
+        for leg in shorts:
+            open_qty = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
+            if open_qty <= 0:
+                continue
+            bs = leg.get("broker_stop") or {}
+            if bs.get("status") == "unresolved":
+                continue                      # looked up by the chase's read-back
+            price, limit = self._broker_stop_prices(leg)
+            since = None
+            if self._broker_stop_working(leg):
+                resting = int(bs.get("qty") or 0) - int(bs.get("recorded") or 0)
+                if (resting == open_qty and abs(float(bs.get("stop_price") or 0) - price) < 1e-9
+                        and abs(float(bs.get("limit_price") or 0) - limit) < 1e-9):
+                    continue
+                since = self.clock.now()
+                if not await self._retire_broker_stop(s, leg):
+                    return "a broker stop could not be re-sized"
+                if int(leg.get("exit_qty") or 0) > 0:
+                    return f"the broker stop for {leg['role']} filled during the chase"
+            await self._place_broker_stop(s, leg)
+            if s["status"] == "error":
+                return "halted"
+            if since is not None:
+                gap = (self.clock.now() - since).total_seconds()
+                await self._log(f"broker stop for {leg['role']} re-sized to x{open_qty} "
+                                f"(STOP {price:.2f}) after more flies filled; {gap:.1f}s with no "
+                                "broker stop resting", category="trade",
+                                data={"role": leg["role"], "qty": open_qty,
+                                      "seconds_unprotected": round(gap, 2)})
+        await store.save(s)
+        return None
+
+    async def _chase_stop_sync(self, s: dict) -> str | None:
+        """During the entry chase, read the filled shorts' broker stops back (and look an
+        unresolved placement up by its client id). A stop that filled ends the chase;
+        otherwise any stop whose size or price no longer matches is re-sized."""
+        for leg in s["legs"]:
+            if leg["action"] != "SELL" or int(leg.get("qty") or 0) <= 0:
+                continue
+            st = (leg.get("broker_stop") or {}).get("status")
+            if st == "working":
+                await self._sync_broker_stop(s, leg)
+            elif st == "unresolved":
+                await self._resolve_broker_stop(s, leg)
+            if s["status"] == "error":
+                return "halted"
+            if int(leg.get("exit_qty") or 0) > 0:
+                return f"the broker stop for {leg['role']} filled during the chase"
+        return await self._protect_filled(s)
+
     def _entry_cutoff(self, s: dict) -> datetime:
         d = s["session_date"]
         return min(s["close_time"], datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
@@ -1343,14 +1469,23 @@ class IronFlyRunner:
                              "seconds": None, "limits": []}
         stats = self._entry_stats
         drifted, stopping = False, False
+        guard_stale: datetime | None = None   # the filled legs' quotes went stale at
+        protected = ""                        # why the chase ended early to protect fills
+        last_stop_sync: datetime | None = None
         working: dict | None = None          # {"oid", "limit", "qty", "mids"}
+
+        async def rest_read(oid: str):
+            """One refresh of a resting order: wait the window, then ONE read (about
+            one order GET a second while resting; Alpaca's ~200/min is shared)."""
+            await self.clock.sleep(p.entry_window_seconds)
+            return await self.ex.wait(oid, 0.0)
 
         async def book(o, w, *, final: bool) -> bool:
             """Book every fill this order has made since the last read (a resting order
             can fill in pieces; each piece is saved as soon as a read shows it, so a
             restart always finds Alpaca and the session in agreement). ``final``: the
             order must be terminal now (after a finish); otherwise it's unknown -> halt."""
-            nonlocal filled
+            nonlocal filled, protected
             from app.strategies.iron_fly.alpaca_executor import _f, filled_qty
             if o is None or (final and status_of(o) not in TERMINAL):
                 if final:
@@ -1389,6 +1524,12 @@ class IronFlyRunner:
                 await self._fatal(s, f"combo {w['oid']} filled {n} on an order for "
                                      f"{w['qty']}: over the sized {target} flies")
                 return False
+            # The flies that filled are complete positions: stops on them now.
+            why = await self._protect_filled(s)
+            if s["status"] == "error":
+                return False
+            if why and not protected:
+                protected = why
             credit = L.net_credit(prices)
             elapsed = (self.clock.now() - started).total_seconds()
             stats["seconds"] = round(elapsed, 3)
@@ -1410,13 +1551,28 @@ class IronFlyRunner:
                                        f"{stats['resends']} orders)"
                                        + (f"; last: {prev}" if prev else ""))
                 break
+            if filled and not protected and self._chase_broker_stops(s) and (
+                    last_stop_sync is None or (now - last_stop_sync).total_seconds()
+                    >= p.broker_stop_poll_seconds - L.EPS):
+                last_stop_sync = now
+                protected = await self._chase_stop_sync(s) or ""
+                if s["status"] == "error":
+                    return
+            if filled and not protected:
+                protected, guard_stale = self._chase_guard(s, guard_stale)
+                protected = protected or ""
+            if protected:
+                self._last_miss = f"chase ended to protect the filled flies: {protected}"
+                await self._log(f"entry chase ended at {filled}/{target}: {protected}; the "
+                                "filled flies are managed now", level="warning")
+                break
             quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age,
                                              max_spread=p.max_leg_spread)
             if quotes is None:
                 # No guarded quote: never re-price; a resting order keeps resting.
                 self._last_miss = why
                 if working:
-                    o = await self.ex.wait(working["oid"], p.entry_window_seconds)
+                    o = await rest_read(working["oid"])
                     if not await book(o, working, final=False):
                         return
                     if o is not None and status_of(o) in TERMINAL:
@@ -1437,14 +1593,14 @@ class IronFlyRunner:
             refreshes += 1
             stats["refreshes"] = refreshes
             if working and abs(limit - working["limit"]) < p.tick - L.EPS:
-                o = await self.ex.wait(working["oid"], p.entry_window_seconds)   # keep resting
+                o = await rest_read(working["oid"])   # keep resting
             else:
                 if working:
                     w, working = working, None
                     if not await book(await self.ex.finish(w["oid"]), w, final=True):
                         return
-                    if filled >= target:
-                        break
+                    if filled >= target or protected:
+                        continue              # the loop top ends it (filled / protected)
                 qty = target - filled
                 mids = {l["role"]: L.mid(*quotes[l["role"]]) for l in s["legs"]}
                 res = await self.ex.place(self.ex.combo_body(s["legs"], qty, limit),
@@ -1469,7 +1625,7 @@ class IronFlyRunner:
                            "booked": 0, "notional": {}}
                 stats["resends"] += 1
                 stats["limits"].append(round(limit, 2))
-                o = await self.ex.wait(working["oid"], p.entry_window_seconds)
+                o = await rest_read(working["oid"])
             if not await book(o, working, final=False):
                 return
             if o is not None and status_of(o) in TERMINAL:
@@ -1995,7 +2151,11 @@ class IronFlyRunner:
             n = filled_qty(o)
             new = n - w.get("booked", 0)
             avg = _f(o.get("filled_avg_price"))
-            if new > 0 and avg is not None:
+            if new > 0 and avg is None:
+                await self._fatal(s, f"stop close {w['oid']} for {leg['role']} filled {n} "
+                                     "without a price; reconcile", leg=leg)
+                return
+            if new > 0:
                 total = abs(avg) * n
                 px = (total - w.get("notional", 0.0)) / new
                 self._record_fill(s, leg, "BUY", new, px, w["mids"].get(leg["role"]), "stop",

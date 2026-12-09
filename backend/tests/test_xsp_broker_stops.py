@@ -726,7 +726,8 @@ async def test_unknown_placement_that_never_landed_is_re_placed_with_a_new_ref(m
         await asyncio.sleep(0)
     leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
     role, sym = leg["role"], leg["occ"].replace(" ", "")
-    assert leg["broker_stop"]["status"] == "unresolved" and mid["status"] == "open"
+    # Stops are placed right at the entry fill, so this may still read "entering".
+    assert leg["broker_stop"]["status"] == "unresolved" and mid["status"] in ("entering", "open")
     assert _resting_stops(alp, sym) == []               # the app's own stop has the leg
     await _run_to(clock, task, at(D, 10, 0))
     mid = await store.get_session(KEY, D)

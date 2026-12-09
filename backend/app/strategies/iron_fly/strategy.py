@@ -294,8 +294,11 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "Enter all four legs as one net-credit limit order at the exact fresh mid credit "
         "(rounded up to the cent), re-read every second and re-sent only when the mid moves "
         "a cent, until every sized fly fills or 15:00 ET. No price concession and no re-cut: "
-        "the quantity stays as sized at 09:45. Skip the day if nothing fills by 15:00, or "
-        "when prices, spread or risk checks fail.",
+        "the quantity stays as sized at 09:45. Every order is a complete iron fly; flies "
+        "that fill early get their stop levels and Alpaca stop-limits at once (re-sized as "
+        "more fill), and a stop touch, the daily-loss limit or stale quotes on them ends "
+        "the chase. Skip the day if nothing fills by 15:00, or when prices, spread or risk "
+        "checks fail.",
         "If the entry fills unpaired, the missing legs are bought or sold at the fresh mid "
         "(5 tries), then at the takeable price for up to 60 seconds; still unpaired, the "
         "excess is unwound and the strategy halts with an alert.",

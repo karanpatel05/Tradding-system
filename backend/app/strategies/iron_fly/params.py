@@ -62,6 +62,11 @@ class IronFlyParams:
     # still unpaired -> unwind the excess and halt with an alert.
     completion_mid_tries: int = 5
     completion_marketable_seconds: float = 60.0
+    # While the entry chases its unfilled remainder, the flies already filled are protected
+    # by the entry loop itself: a stop touch, the daily-loss limit, or their quotes stale this
+    # long ends the chase and hands them to the normal stops (stop levels, broker stops,
+    # app monitoring).
+    entry_chase_stale_seconds: float = 5.0
     # The app's own stop close at the fresh mid every second until filled, no cap (user
     # 2026-12-08; XSP only, set by for_xsp). Single legs at/above $3.00 round up to the
     # next nickel. Emergency exits (kill switch, flattens) stay marketable.

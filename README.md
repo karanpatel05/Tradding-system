@@ -362,7 +362,19 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
   price concession, no 2-minute window and no re-cut: the quantity stays as sized at
-  09:45, and never more flies than sized fill (an over-fill halts). A stale, missing or
+  09:45, and never more flies than sized fill (an over-fill halts). Every order is a
+  complete iron fly; the quantity may fill across several of them (user, 2026-12-08).
+  Flies that fill while the rest is still working are complete positions and are
+  protected at once:
+  - each filled short gets its stop level (1.5× its average entry) and an Alpaca
+    stop-limit for the filled quantity right after the fill; a later fill re-sizes it
+    (cancel-confirm, booking any racing fill, then placed again for the new quantity at
+    the new level), so a stop always rests on what filled;
+  - every second the entry loop also checks the filled flies. A short at or over its
+    stop, the daily-loss limit on the filled flies, their quotes stale for 5 s, or a
+    broker stop that filled ends the chase, and the filled flies go to the normal
+    monitoring (the resting stops are adopted, never doubled).
+  A stale, missing or
   wide leg quote never re-prices; the resting order keeps resting. A 429 backs off and
   keeps going; an ambiguous POST (5xx or timeout) is resolved by its client id before
   anything else is sent; an unknown order state halts. A restart mid-window never

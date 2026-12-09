@@ -280,7 +280,7 @@ class AlpacaFlyExecutor:
                 return OrderResult("unknown", detail=f"order state unknown, no ref: "
                                                      f"{out.get('detail')}")
             deadline = self.clock.now().timestamp() + resolve_seconds
-            seen_missing = False
+            last = None
             while True:
                 kind, o = await self.port.find_by_ref(ref)
                 if kind == "found" and o and o.get("id"):
@@ -288,17 +288,23 @@ class AlpacaFlyExecutor:
                     self._working.add(oid)
                     return OrderResult("placed", detail=f"adopted {oid} (ref {ref})",
                                        order_id=oid)
-                seen_missing = seen_missing or kind == "missing"
+                last = kind
                 if self.clock.now().timestamp() >= deadline:
                     break
                 await self.clock.sleep(max(self.step, 1.0))
-            if seen_missing:
+            # Only a final "missing" proves it never landed: an earlier miss followed by
+            # failed lookups could be an order that became visible late (never double it).
+            if last == "missing":
                 return OrderResult("not_placed", detail=f"ref {ref} not found at Alpaca "
                                                         f"after {resolve_seconds:g}s")
             return OrderResult("unknown", detail=f"order state unknown (ref {ref}): "
                                                  "lookups failed")
         detail = str(out.get("detail") or "not transmitted")
-        if any(h in detail.lower() for h in self.RATE_LIMIT_HINTS):
+        # orders._transmit_order reports the HTTP status of a refusal; the text hints are
+        # only a fallback for a path that doesn't.
+        if out.get("http_status") == 429 or (
+                out.get("http_status") is None
+                and any(h in detail.lower() for h in self.RATE_LIMIT_HINTS)):
             return OrderResult("rate_limited", detail=detail)
         return OrderResult("rejected", detail=detail)
 
