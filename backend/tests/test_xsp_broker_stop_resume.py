@@ -32,16 +32,26 @@ async def _db(monkeypatch):
     from app.strategies.iron_fly import expiry_evidence
     monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", never)
     await _clean()
+    await _clear_logs()           # _clean keeps logs; these tests count this run's lines
     yield
     await _clean()
+    await _clear_logs()
 
 
-async def _logs(since):
+async def _clear_logs():
+    from sqlalchemy import delete
+    from app.db.base import session_scope
+    from app.db.models import LogEntry
+    async with session_scope() as s:
+        await s.execute(delete(LogEntry).where(LogEntry.strategy_key == KEY))
+
+
+async def _logs():
     from sqlalchemy import select
     from app.db.base import session_scope
-    from app.db.models import LogEntry as Log
+    from app.db.models import LogEntry
     async with session_scope() as s:
-        rows = (await s.execute(select(Log).where(Log.strategy_key == KEY))).scalars().all()
+        rows = (await s.execute(select(LogEntry).where(LogEntry.strategy_key == KEY))).scalars().all()
     return [r.message for r in rows]
 
 
@@ -54,7 +64,7 @@ async def test_a_stop_resting_at_the_close_is_read_until_alpaca_expires_it(monke
     s = await make(clock, feed, live_params(monkeypatch), executor=ex, alerts=alerts).run_session(D)
     for role in ("short_call", "short_put"):
         assert _leg(s, role)["broker_stop"]["status"] == "expired", role
-    msgs = await _logs(None)
+    msgs = await _logs()
     assert sum("expired at the close (DAY order)" in m for m in msgs) == 2
     assert not any("own stop takes over" in m for m in msgs)
     assert not any("broker_stop" in k for k, _ in alerts)     # the normal bell: no alert
@@ -68,7 +78,7 @@ async def test_a_slow_alpaca_expiry_never_holds_up_settlement(monkeypatch):
     alp.day_expire_at = close_time(D) + timedelta(minutes=5)   # after the 50 s wait
     s = await make(clock, feed, live_params(monkeypatch), executor=ex).run_session(D)
     assert s["status"] not in ("open", "error"), s.get("reason")
-    assert any("still working 50s after the close" in m for m in await _logs(None))
+    assert any("still working 50s after the close" in m for m in await _logs())
 
 
 @pytest.mark.asyncio
