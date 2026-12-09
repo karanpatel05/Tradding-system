@@ -182,8 +182,10 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
                     "detail": f"Alpaca HTTP {exc.status} ({exc.message}); order state "
                               f"unknown, ref {ref}"}
         logger.error("%s rejected by Alpaca (ref %s): %s", what, ref, exc.message)
+        # http_status lets a caller tell a rate limit (429: refused, retry later) from a
+        # real rejection.
         return {"transmitted": False, "detail": f"rejected by Alpaca: {exc.message}",
-                "ref": ref}
+                "ref": ref, "http_status": exc.status}
     except httpx.HTTPError as exc:
         logger.error("%s: Alpaca request failed (ref %s): %r", what, ref, exc)
         return {"transmitted": False, "ref": ref, "unknown_state": True,
