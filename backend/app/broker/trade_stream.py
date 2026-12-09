@@ -40,6 +40,7 @@ market-data stream.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -294,7 +295,11 @@ class TradeStream:
                         async for raw in ws:
                             self.on_frame(raw)
                     finally:
+                        # Fully stopped before a reconnect (no leaked 60 s ledger readers)
+                        # or the lifespan's shutdown.
                         refresher.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await refresher
                     raise ConnectionError("stream closed by Alpaca")
             except asyncio.CancelledError:
                 self.connected = False

@@ -346,3 +346,29 @@ def test_held_is_refreshed_every_minute_while_connected(monkeypatch):
     stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
     _run(stream)
     assert n["reads"] >= 3                                   # connect + periodic refreshes
+
+
+def test_no_refresher_task_outlives_its_connection(monkeypatch):
+    """CODE REVIEWER N1: each reconnect must stop the previous minute-refresher, or
+    reconnects leak ledger-reading tasks."""
+    monkeypatch.setattr(ts, "HELD_REFRESH_SECONDS", 0.005)
+    left = {}
+
+    async def held():
+        return set()
+
+    class Short(FakeWS):
+        async def _iter(self):
+            await asyncio.sleep(0.03)
+            raise ConnectionError("drop")
+            yield b""
+    connect, _ = _connects(*[Short([AUTH_OK, LISTEN_OK]) for _ in range(3)])
+
+    async def go():
+        stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+        with pytest.raises(Stop):
+            await stream.run()
+        left["n"] = sum(1 for t in asyncio.all_tasks()
+                        if t.get_coro().__qualname__.endswith("_refresh_held_loop") and not t.done())
+    asyncio.run(go())
+    assert left["n"] == 0
