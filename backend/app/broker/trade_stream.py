@@ -40,7 +40,6 @@ market-data stream.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import time
@@ -296,10 +295,11 @@ class TradeStream:
                             self.on_frame(raw)
                     finally:
                         # Fully stopped before a reconnect (no leaked 60 s ledger readers)
-                        # or the lifespan's shutdown.
+                        # or the lifespan's shutdown. asyncio.wait never raises the
+                        # child's CancelledError but still lets a cancel of THIS task
+                        # through (a suppress() here would swallow it and hang shutdown).
                         refresher.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await refresher
+                        await asyncio.wait({refresher})
                     raise ConnectionError("stream closed by Alpaca")
             except asyncio.CancelledError:
                 self.connected = False

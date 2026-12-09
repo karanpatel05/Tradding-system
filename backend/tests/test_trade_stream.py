@@ -372,3 +372,41 @@ def test_no_refresher_task_outlives_its_connection(monkeypatch):
                         if t.get_coro().__qualname__.endswith("_refresh_held_loop") and not t.done())
     asyncio.run(go())
     assert left["n"] == 0
+
+
+def test_a_shutdown_cancel_during_the_refresher_teardown_still_ends_the_task(monkeypatch):
+    """CODE REVIEWER F1: the connection closes while a refresh is in flight, and the
+    lifespan's cancel arrives while the finally waits for the refresher to stop. The
+    task must end (CancelledError), never swallow the cancel and reconnect (which would
+    hang shutdown and keep the trader lock)."""
+    monkeypatch.setattr(ts, "HELD_REFRESH_SECONDS", 0.001)
+    reads = {"n": 0}
+
+    async def held():
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return set()                      # the connect seed: instant
+        try:
+            await asyncio.sleep(10)           # a refresh in flight
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)         # slow teardown (e.g. httpx cleanup)
+            raise
+        return set()
+
+    class Close(FakeWS):
+        async def _iter(self):
+            await asyncio.sleep(0.02)         # the refresher is mid-read by now
+            raise ConnectionError("closed by Alpaca")
+            yield b""
+    sockets = [Close([AUTH_OK, LISTEN_OK]) for _ in range(5)]
+    connect, calls = _connects(*sockets)
+
+    async def go():
+        stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+        task = asyncio.create_task(stream.run())
+        await asyncio.sleep(0.04)             # inside the finally's 50 ms teardown window
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=0.5)
+        assert task in done and task.cancelled()
+        return len(calls)
+    assert asyncio.run(go()) == 1             # never reconnected after the cancel
