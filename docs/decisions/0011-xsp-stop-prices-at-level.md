@@ -22,6 +22,15 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   - both rounded down on XSP's tick ($0.01 below $3.00, $0.05 from $3.00).
 - **App backstop:** its close limit is also capped at the stop level. It still never
   sends a market order on XSP.
+- **Every app-sent XSP order uses the mid rule** (the user, 2026-12-08: "all xsp orders
+  should retry to fill on new mid prices every sec for 5 times"). This covers the
+  backstop close and the entry unwind:
+  - 5 tries at the fresh mid, 1 s each;
+  - then + 0.01, then + 0.02 for a buy-to-close (− for a sell);
+  - **never above the stop price** for a short's close.
+
+  Every resend is cancel-confirm, with no PATCH. The broker stop-limit itself is a
+  resting order and isn't re-priced.
 - **Unchanged from ADR-0006 and #43:**
   - the stub-quote pause and resume;
   - one closer at a time (every app close cancels the broker stop first);
@@ -40,6 +49,10 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   stops will fire on moves that never reach the level more often than at −0.10. The
   stub-quote guard watches quotes, not prints, so it doesn't catch a single stray print.
   Measure it: count the stops triggered where the ask never reached the level.
+- **Open question for the PM:** whether the kill switch and the daily-loss or
+  pre-close flattens also follow the mid rule. They are emergency closes, which today use
+  marketable limits. The ARCHITECT recommends keeping them marketable, because 5 s at
+  the mid in an emergency adds risk.
 - **The backstop rarely fills on its own.** It acts once the ask is at or over the
   level, confirmed 1 s later, and its limit can't exceed the level. In a moving market it
   will often rest unfilled. Its remaining job is to close a leg that comes back to the

@@ -125,7 +125,12 @@ choice.
     backstop;
   - the QQQ $1.00 close cap;
   - the instrumentation.
-- **Request rate: the strategies' proposals (the PM decides the parameter).** Holding
+- **Request rate (decided by the PM on 2026-12-08; it keeps the user's prices).** Tries
+  1–7 are literal, at 1 s each, for both strategies. In the hold phase:
+  - **QQQ** replaces at most every 3 s (`min_replace_seconds = 3`);
+  - **XSP** resends only when the fresh limit moves by at least 1¢.
+
+  Background, for the record: Holding
   at −0.02 with a literal resend every try costs about 140 requests a minute (XSP over
   its 120 s) to about 240 a minute (QQQ, worst case). Alpaca's account limit is about
   200 a minute, shared with the dashboard. #81's live counters show 0 × 429 and round
@@ -143,6 +148,8 @@ choice.
   - **XSP:** in Alpaca's records of every past XSP entry try, no try at a concession of
     0.02 or less ever filled. The smallest filled concession was 0.05, and 6 of 6
     first tries at the mid missed. XSP may skip many days; the XSP PR shows it per day.
+    **The user confirmed "Keep 0.02 for XSP"** after seeing that none of the last 4
+    entries would have filled within 0.02.
   - **QQQ:** the gap is usually 0.01–0.03. In QQQ LIVE's replay, 12-07 likely wouldn't
     have filled.
 
