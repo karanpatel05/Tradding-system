@@ -124,12 +124,33 @@ choices.
   - back off on 429s; a 429 is never an order outcome;
   - every resend is cancel, confirm, resend: no PATCH, one order at a time, remainder
     only.
+- **What is fixed and what is re-checked over the window** (CODE REVIEWER, S2). These
+  are the build's defaults; the user can change them.
+  - **Strikes are fixed at the signal**, and are not re-centred. Over hours, a fly whose
+    body has moved away from spot becomes a directional trade (see the consequences).
+  - **The quote guards apply to every resend:** the freshness wait, `max_leg_spread`,
+    and the min-credit floor (QQQ 0.02). `entry_max_drift` stays off, as the user chose.
+  - **A restart mid-window** cancels the working order and doesn't re-enter that day
+    (`_resume_entry`: "never re-enters"). Under a window up to 15:00 that rule now covers
+    hours, not seconds. A restart is a SYSTEM MAINTAINENCE action outside 09:30–17:05 ET,
+    so it should not happen inside the window.
+- **Open question: risk above the sized maximum loss** (CODE REVIEWER, S1). A fly's real
+  maximum loss is (wing − credit) × qty × 100, and a credit spread's is
+  (width − credit) × qty × 100. If the mid credit shrinks over the hours, a position
+  sized at the signal fills with more risk than its fund allowed. For example, a wing of
+  10 with a credit of 3.30 at 09:45 is 6.70 a fly; a credit of 1.50 at 14:30 is 8.50 a
+  fly, about 27% over. *Build default:* at each resend, recompute the quantity so that
+  (width − mid credit) × qty × 100 is no more than the maximum loss sized at the signal.
+  The quantity only goes down (remainder only), and the day is skipped if it reaches 0.
+  The user may instead accept the extra risk.
 - **Settings the build changes:**
   - XSP: `xsp_fly_entry_grace_seconds` (today 120) becomes an entry deadline of
     15:00 ET, and `max_entry_concession` becomes 0;
   - QQQ: `qqq_spread_grace_minutes` (today 10) becomes a deadline of 15:00 ET, and the
     concession schedule becomes 0 only.
 - **Accepted consequences:**
+  - **Directional drift.** With strikes fixed at the signal, a late fill can open a fly
+    whose body is far from spot, or a spread on a first-hour signal hours later.
   - **Late entries.** An entry can fill at any time up to 15:00, with the fly sized at
     09:45 and the QQQ spread sized from that morning's snapshot. It may enter hours
     after its signal, on a different market. Under the earlier rules those days would
