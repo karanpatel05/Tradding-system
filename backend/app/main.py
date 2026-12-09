@@ -63,6 +63,12 @@ async def lifespan(app: FastAPI):
             from app.engine.manager import engine_manager
             for worker_id in engine_manager.running_workers():
                 await engine_manager.stop_worker(worker_id)
+        # The shared Alpaca HTTP client (keep-alive pool): closed once nothing uses it.
+        from app.broker import alpaca_client
+        try:
+            await alpaca_client.aclose()
+        except Exception:  # noqa: BLE001 - shutdown must still release the lock
+            logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
         trader_lock.release()
 
 

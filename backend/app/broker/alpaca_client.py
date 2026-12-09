@@ -3,7 +3,9 @@ orders carry a `tsys-` client_order_id prefix so they can be told apart from oth
 shared account. Keys are only ever sent as request headers — never logged or returned."""
 from __future__ import annotations
 
+import asyncio
 import time
+import weakref
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -14,7 +16,26 @@ from app.config import get_settings
 PAPER_HOST = "paper-api.alpaca.markets"
 TAG_PREFIX = "tsys-"
 _MAX_COID = 48
-_TIMEOUT = 8.0
+# One shared client per event loop (ADR-0014 step 1): connections are kept alive and
+# reused, so an order call no longer pays a fresh TCP + TLS handshake (~190 ms from the
+# Mac) every time. Same overall 8 s budget per request as before; connecting is capped
+# lower so a dead network fails fast. Idle connections are dropped after 30 s, well
+# inside Alpaca's idle timeout, so a reused socket is rarely stale; a send that still
+# fails surfaces as an httpx error exactly as before (orders: unknown_state, same ref).
+_TIMEOUT = httpx.Timeout(8.0, connect=5.0)
+_LIMITS = httpx.Limits(max_connections=20, max_keepalive_connections=10,
+                       keepalive_expiry=30.0)
+# httpx's transport retries cover connection ESTABLISHMENT only (connect errors and
+# timeouts, before any byte of the request is sent), so one retry is safe for POSTs:
+# a fresh socket after a stale/refused one. A request that fails after it may have been
+# sent (dropped mid-send, read error, read timeout) is never retried here: it raises,
+# and orders._transmit_order reports unknown_state and resolves it by client id.
+_CONNECT_RETRIES = 1
+# loop -> (the httpx.AsyncClient factory it was built with, the client). Keyed by the
+# loop because an httpx client is bound to the loop it first ran on; the factory is
+# kept so a replaced httpx.AsyncClient (tests' mock transports) gets a fresh client.
+_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[Any, httpx.AsyncClient]]" = \
+    weakref.WeakKeyDictionary()
 
 
 class PaperLockError(Exception):
@@ -75,6 +96,33 @@ def headers() -> dict[str, str]:
             "APCA-API-SECRET-KEY": s.apca_api_secret_key.strip()}
 
 
+def _client() -> httpx.AsyncClient:
+    """This event loop's shared Alpaca client, created on first use (or again after
+    it was closed, or when httpx.AsyncClient was replaced)."""
+    loop = asyncio.get_running_loop()
+    factory = httpx.AsyncClient
+    entry = _clients.get(loop)
+    if entry is not None and entry[0] is factory and not entry[1].is_closed:
+        return entry[1]
+    client = factory(timeout=_TIMEOUT, limits=_LIMITS,
+                     transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES,
+                                                        limits=_LIMITS))
+    _clients[loop] = (factory, client)
+    return client
+
+
+async def aclose() -> None:
+    """Close this event loop's shared client (app shutdown). Safe to call twice; the
+    next request opens a new one."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    entry = _clients.pop(loop, None)
+    if entry is not None and not entry[1].is_closed:
+        await entry[1].aclose()
+
+
 async def request(method: str, path: str, *, params: dict | None = None,
                   json: dict | None = None, write: bool = False) -> Any:
     """Any non-GET is a write (paper-locked) whatever `write` says; `path` must be an
@@ -86,9 +134,8 @@ async def request(method: str, path: str, *, params: dict | None = None,
     from app.broker import latency
     started = time.monotonic()
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            r = await client.request(method, f"{base}{path}", params=params, json=json,
-                                     headers=headers())
+        r = await _client().request(method, f"{base}{path}", params=params, json=json,
+                                    headers=headers())
     except Exception:
         latency.on_http(method, path, (time.monotonic() - started) * 1000.0, None)
         raise
