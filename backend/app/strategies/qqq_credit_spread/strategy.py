@@ -187,6 +187,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             out.update(percent=pv["percent"], equity=pv["equity"])
         return out
 
+    async def booked_fees(self, day) -> float:
+        """ADR-0012: the same-day fee estimate booked for ``day`` (the session's
+        ``data.fees``), for BACKEND's next-day true-up (strategy_fee_actuals). 0.0 when
+        the day has no session or no fills."""
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, day)
+        return round(float(((sess or {}).get("data") or {}).get("fees") or 0.0), 2)
+
     async def entry_credit(self, today) -> dict | None:
         """Today's entry for the P&L cards (BACKEND's ``session.entry_credit``): the net
         credit per spread that filled, and the contracts entered (not what's still

@@ -28,6 +28,7 @@ from app.broker import alpaca_client as ac
 from app.strategies.iron_fly.expiry_evidence import Ambiguous, reconcile_expiry
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread import store
+from app.strategies.qqq_credit_spread.params import QqqSpreadParams
 from app.strategies.qqq_credit_spread.sweeps import sweep_price
 
 logger = logging.getLogger("trading.qqq_spread.expiry")
@@ -37,8 +38,11 @@ UNDERLYING = "QQQ"
 AFTER_CLOSE_REASON = "position still open after the close"     # runner._after_close
 STALE_REASON_PREFIX = "legs still held after expiry day"          # runner._resolve_stale
 HOLDING = ("entering", "open", "closing")
-# The runner books no fees on QQQ closes and keeps no fee model; expiry matches it.
-FEES = 0.0
+# ADR-0012: the same per-fill estimate as the runner (params.fees_per_contract), so
+# runner- and expiry-booked sessions agree. Only a leg Alpaca liquidated in this path
+# is a new fill; a worthless expiry or an exercise/assignment books no estimate - the
+# next-day true-up (strategy_fee_actuals) carries whatever Alpaca actually charged.
+FEE_PER_CONTRACT = QqqSpreadParams.fees_per_contract
 INTERVAL = 300.0
 # The ledger counts delivered shares from the evidence, so only a tagged close nets them out.
 CLOSE_SHARES = ("close them with the kill switch or a tagged app order; an untagged close "
@@ -273,9 +277,14 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         await _alert_once(sess, str(exc))
         return sess
 
-    closes, gross, premium = [], 0.0, 0.0
+    closes, gross, premium, fees, fill_fees = [], 0.0, 0.0, 0.0, 0.0
     proof_legs = {}
     liquidated_proof = {}
+    originals = sess["data"].get("leg_quantity")
+
+    def leg_fee(tr: dict, held: int, filled: bool) -> float:
+        return store.row_fee(FEE_PER_CONTRACT, held, tr.get("pnl") is not None,
+                             store._original(originals, tr["id"]), final_fill=filled)
     for leg in all_legs:
         liq = liquidated.get(leg["role"])
         if liq is None:
@@ -284,8 +293,11 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         sign = 1 if leg["action"] == "SELL" else -1
         entry = float(tr["entry_price"] or 0)
         pnl = round(sign * (entry - liq["price"]) * leg["qty"] * 100, 2)
-        closes.append((tr["id"], liq["price"], pnl))
+        fee = leg_fee(tr, leg["qty"], filled=True)
+        closes.append((tr["id"], liq["price"], pnl, fee))
         gross += pnl
+        fees += fee
+        fill_fees += round(FEE_PER_CONTRACT * leg["qty"], 2)     # a new fill (one leg)
         premium += sign * entry * leg["qty"] * 100
         # Kept apart from ``legs``: the ledger already retires these contracts from
         # Alpaca's own order, and expiry_adjustments must not retire them again.
@@ -296,23 +308,33 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         sign = 1 if leg["action"] == "SELL" else -1
         entry = float(tr["entry_price"] or 0)
         pnl = round(sign * (entry - prices[role]) * leg["qty"] * 100, 2)
-        closes.append((tr["id"], prices[role], pnl))
+        fee = leg_fee(tr, leg["qty"], filled=False)
+        closes.append((tr["id"], prices[role], pnl, fee))
         gross += pnl
+        fees += fee
         premium += sign * entry * leg["qty"] * 100
         proof_legs[role] = {**by_role[role], "symbol": leg["symbol"], "action": leg["action"],
                             "settlement_price": prices[role], "trade_id": tr["id"]}
     shares = int(evidence["shares"])
     result = deepcopy(sess)
-    result["data"]["expiry"] = {**evidence, "legs": proof_legs, "fees": FEES,
+    fees = round(fees, 2)
+    if fill_fees:
+        result_fees = round(float(sess["data"].get("fees") or 0.0) + fill_fees, 2)
+    else:
+        result_fees = sess["data"].get("fees")
+    result["data"]["expiry"] = {**evidence, "legs": proof_legs, "fees": fees,
                                 "liquidated": liquidated_proof,
                                 "premium_cash": round(premium, 2),
                                 "booked_at": now.astimezone(timezone.utc).isoformat()}
+    if result_fees is not None:
+        result["data"]["fees"] = result_fees
+        result["data"]["fees_status"] = "estimated"
     day = sess["session_date"].isoformat()
     if shares:
         result.update(status="shares_open", realized_pnl=None,
                       reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
     else:
-        realized = round((sess.get("realized_pnl") or 0.0) + gross - FEES, 2)
+        realized = round((sess.get("realized_pnl") or 0.0) + gross - fees, 2)
         delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
         liq = "".join(f"; {role} closed by Alpaca's expiration liquidation @ {v['price']:.2f}"
                       for role, v in liquidated_proof.items())

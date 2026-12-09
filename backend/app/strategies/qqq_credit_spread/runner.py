@@ -372,6 +372,7 @@ class QqqSpreadRunner:
                     filled_credit_source="fill" if work.get("fill_price") is not None
                     else "limit",
                     entry_time=self.clock.now().isoformat())
+        self._book_fill_fees(data, qty)
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
         await self.store.save(sess)
         await self._log(f"QQQ entry FILLED: {qty} x {s}/{l} @ {net:.2f} credit (Alpaca paper)",
@@ -393,6 +394,15 @@ class QqqSpreadRunner:
         the final close (a half day's 12:50)."""
         hh, mm = map(int, self.p.entry_deadline.split(":"))
         return min(datetime.combine(plan.day, time(hh, mm), L.ET), plan.final_close)
+
+    def _book_fill_fees(self, data: dict, spreads: int) -> None:
+        """ADR-0012: add the same-day fee estimate for a fill of ``spreads`` spreads
+        (two option contracts each) to the session's running total. The leg rows take
+        their share at their final close (store.row_fee), so realized_pnl - the sum of
+        the legs - is net of the same total once the day is closed."""
+        fee = round(self.p.fees_per_contract * 2 * max(0, int(spreads)), 2)
+        data["fees"] = round(float(data.get("fees") or 0.0) + fee, 2)
+        data["fees_status"] = "estimated"
 
     def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
         """The mid rule for the entry: current mid credit minus this try's concession."""
@@ -791,7 +801,9 @@ class QqqSpreadRunner:
         booked = await self.store.close_leg_trades(
             data.get("trade_ids") or {}, {"sell": sp, "buy": lp}, now,
             remaining={"sell": remaining, "buy": remaining} if remaining else None,
-            originals=data.setdefault("leg_quantity", {}))
+            originals=data.setdefault("leg_quantity", {}),
+            fee_per_contract=self.p.fees_per_contract)
+        self._book_fill_fees(data, qty)               # Alpaca's liquidation is a fill too
         sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
         debit = round(float(fs["price"]) - float(fl["price"]), 4)
         when = fs.get("filled_at") or fl.get("filled_at") or ""
@@ -888,7 +900,9 @@ class QqqSpreadRunner:
             booked = await self.store.close_leg_trades(
                 data.get("trade_ids") or {}, exit_prices, self.clock.now(),
                 remaining={"sell": sq, "buy": lq} if (sq or lq) else None,
-                originals=data.setdefault("leg_quantity", {}))
+                originals=data.setdefault("leg_quantity", {}),
+                fee_per_contract=self.p.fees_per_contract)
+            self._book_fill_fees(data, before - now_open)
             sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
             data["open_qty"] = now_open
         if sq == 0 and lq == 0:

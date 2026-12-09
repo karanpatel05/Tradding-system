@@ -112,8 +112,20 @@ def blended_exit(side: str, entry: float, qty: float, pnl: float) -> float:
     return round((entry - sign * pnl / 100 / qty), 4)
 
 
+def row_fee(fee_per_contract: float, held: int, shrunk: bool, original: int | None,
+            final_fill: bool) -> float:
+    """ADR-0012's estimate for one leg row, booked once at its final close: the
+    contracts it opened plus those closed by fills, times the per-contract fee. A final
+    close that is a settlement (worthless expiry, exercise) closes ``held`` contracts
+    without a fill. The row's full size is what ``_finish_leg`` restores."""
+    full = int(original) if (shrunk and original is not None and int(original) >= held > 0) \
+        else held
+    by_fills = full if final_fill else full - held
+    return round(fee_per_contract * (full + by_fills), 2)
+
+
 def _finish_leg(tr: TradeRecord, px: float, pnl: float, when: datetime,
-                original: int | None) -> None:
+                original: int | None, fee: float = 0.0) -> None:
     """Close a leg record whose last tranche exits at ``px`` with this call's ``pnl``.
 
     A row never partly closed keeps its quantity and ``px``. A row shrunk by earlier
@@ -122,10 +134,15 @@ def _finish_leg(tr: TradeRecord, px: float, pnl: float, when: datetime,
     its tranches, so quantity x (entry - exit) x 100 equals its booked P&L. A shrunk
     row whose original is unknown (booked before that capture existed) keeps the old
     shape - open remainder and last exit - and its return is unknown (None): its
-    lifetime P&L has no cost basis to divide by."""
+    lifetime P&L has no cost basis to divide by.
+
+    ``fee`` (ADR-0012, see ``row_fee``) comes off the row's P&L, like XSP's legs; the
+    exit stays a PRICE, derived from the gross P&L, so quantity x (entry - exit) x 100
+    is the gross and pnl = gross - fee."""
     held = int(tr.quantity or 0)
     shrunk = tr.pnl is not None            # only a partial close books P&L on an open row
-    total_pnl = round((tr.pnl or 0) + pnl, 2)
+    gross = round((tr.pnl or 0) + pnl, 2)
+    total_pnl = round(gross - fee, 2)
     entry = tr.entry_price or 0
     tr.status = "closed"
     tr.exit_time = when
@@ -136,7 +153,7 @@ def _finish_leg(tr: TradeRecord, px: float, pnl: float, when: datetime,
     elif original is not None and int(original) >= held > 0:
         full = int(original)
         tr.quantity = float(full)
-        tr.exit_price = blended_exit(tr.side, entry, full, total_pnl)
+        tr.exit_price = blended_exit(tr.side, entry, full, gross)
         cost = entry * full * 100
     else:
         tr.exit_price = round(px, 4)
@@ -151,14 +168,16 @@ def _original(originals: dict | None, tid) -> int | None:
 
 async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: datetime,
                            remaining: dict[str, int] | None = None,
-                           originals: dict | None = None) -> float:
+                           originals: dict | None = None,
+                           fee_per_contract: float = 0.0) -> float:
     """Close (or shrink, when ``remaining`` leaves some open) the leg TradeRecords at
     these per-leg exit prices. Returns the $ P&L booked by this call.
 
     While some stay open the row holds the open quantity (what live-position views
     show). ``originals`` (the session's ``data["leg_quantity"]``, updated in place) maps
     each trade id to the row's own quantity before its first partial close; the final
-    close restores that quantity with the blended exit (see ``_finish_leg``)."""
+    close restores that quantity with the blended exit (see ``_finish_leg``), net of the
+    row's ADR-0012 fee estimate (``row_fee``), which the returned P&L includes."""
     booked = 0.0
     async with session_scope() as s:
         for side, tid in (trade_ids or {}).items():
@@ -181,7 +200,11 @@ async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: 
                 tr.quantity = float(left)
                 tr.pnl = round((tr.pnl or 0) + pnl, 2)
                 continue
-            _finish_leg(tr, px, pnl, now.astimezone(timezone.utc), _original(originals, tid))
+            original = _original(originals, tid)
+            fee = row_fee(fee_per_contract, int(tr.quantity or 0), tr.pnl is not None,
+                          original, final_fill=True)
+            booked -= fee
+            _finish_leg(tr, px, pnl, now.astimezone(timezone.utc), original, fee)
     return round(booked, 2)
 
 
@@ -215,11 +238,12 @@ async def leg_records(trade_ids: dict) -> dict[str, dict]:
             if tr is not None:
                 out[side] = {"id": tr.id, "symbol": tr.symbol, "side": tr.side,
                              "quantity": tr.quantity, "entry_price": tr.entry_price,
-                             "status": tr.status, "strategy_key": tr.strategy_key}
+                             "status": tr.status, "strategy_key": tr.strategy_key,
+                             "pnl": tr.pnl}
     return out
 
 
-async def record_expiry(sess: dict, before: str, closes: list[tuple[int, float, float]],
+async def record_expiry(sess: dict, before: str, closes: list[tuple],
                         exit_time: datetime, stock: dict | None = None) -> tuple[dict, bool]:
     """Commit one confirmed expiration in a single transaction: the session row (only
     if it still has status ``before``), the leg TradeRecords closed at their settlement
@@ -232,12 +256,13 @@ async def record_expiry(sess: dict, before: str, closes: list[tuple[int, float, 
         if not changed.rowcount:
             return _to_dict(row), False        # another pass already booked it
         when = exit_time.astimezone(timezone.utc)
-        for tid, price, pnl in closes:
+        for tid, price, pnl, *fee in closes:     # (id, price, gross pnl[, row fee])
             tr = await db.get(TradeRecord, tid)
             if tr is None or tr.status != "open":
                 raise ValueError(f"QQQ leg trade {tid} changed during expiry reconciliation")
             _finish_leg(tr, price, pnl, when,
-                        _original((row.data or {}).get("leg_quantity"), tid))
+                        _original((row.data or {}).get("leg_quantity"), tid),
+                        fee[0] if fee else 0.0)
         data = copy.deepcopy(sess.get("data") or {})
         if stock:
             lot = TradeRecord(strategy_key=row.strategy_key, symbol="QQQ", side=stock["side"],
