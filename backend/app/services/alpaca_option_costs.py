@@ -1,4 +1,10 @@
-"""Direct retail ETF option fills under Alpaca's November 17, 2026 fee schedule.
+"""Direct retail ETF option fills at the fees Alpaca actually charges.
+
+The November 17, 2026 schedule's rates, plus the FINRA trading activity fee (TAF) on
+sold contracts, which the schedule lists as $0 but the paper account is charged: real
+fees (user decision 2026-12-08), matched to the cent against Alpaca's 2026-12-07 FEE
+activities (alpaca-fees-2026-12-08.md in the team's shared notes: 124 sold contracts,
+TAF $0.35).
 
 Use one standalone account per backtest. Sum each fee type over the strategy's
 option fills for a session before rounding that fee up, as on schedule page 4.
@@ -13,16 +19,19 @@ ORF_PER_CONTRACT = Decimal("0.015")
 OCC_PER_CONTRACT = Decimal("0.025")
 CAT_PER_EQUIVALENT_SHARE = Decimal("0.000003")
 SEC_PER_DOLLAR_SOLD = Decimal("0.0000206")
+TAF_PER_CONTRACT_SOLD = Decimal("0.00279")
 COST_MODEL = {
-    "schedule_date": "2026-11-17",
+    "schedule_date": "2026-12-07",
     "source_url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
     "description": (
-        "The backtest uses Alpaca’s November 17, 2026 direct retail ETF option rates for every session. "
+        "The backtest uses the fees Alpaca actually charges on direct retail ETF option fills, for "
+        "every session. "
         f"Each option contract bought or sold accrues ${ORF_PER_CONTRACT} in exchange regulatory fees, "
         f"${OCC_PER_CONTRACT} in clearing fees and ${100 * CAT_PER_EQUIVALENT_SHARE:f} in audit trail fees. "
-        "The SEC fee is $20.60 per $1 million of option sale proceeds. Broker commissions and FINRA "
-        "trading activity fees are $0. Each strategy is modeled as its own account. Each fee type "
-        "is rounded up to the next cent on the daily total."
+        "The SEC fee is $20.60 per $1 million of option sale proceeds and the FINRA trading "
+        f"activity fee ${TAF_PER_CONTRACT_SOLD} per contract sold, as Alpaca actually charged the "
+        "paper account on December 7, 2026. Broker commissions are $0. Each strategy is modeled "
+        "as its own account. Each fee type is rounded up to the next cent on the daily total."
     ),
 }
 
@@ -43,6 +52,7 @@ def option_costs(*, buys: int, sells: int, sell_premium_usd: Decimal | float) ->
         contracts * OCC_PER_CONTRACT,
         contracts * 100 * CAT_PER_EQUIVALENT_SHARE,
         sold * SEC_PER_DOLLAR_SOLD,
+        sells * TAF_PER_CONTRACT_SOLD,
     )
-    # The schedule sets broker commission and FINRA TAF to zero for these fills.
+    # Broker commission is zero; TAF is charged although the schedule lists it as $0.
     return Decimal("0.00"), sum((fee.quantize(CENT, rounding=ROUND_CEILING) for fee in charges), Decimal("0.00"))

@@ -13,13 +13,16 @@ from pathlib import Path
 
 from scripts.xsp_full_bt_data import OUT
 
-HEAD = ("carry15_1m", "w0.05_fee0.55")
+HEAD = ("carry15_1m", "w0.05_fee0.61")
 GRID = (("carry15_1m", "≤15 min carry, 1-min stops"), ("carry15", "≤15 min carry, 5-min stops"),
         ("strict_1m", "09:45 trade only, 1-min stops"))
 REPORT = Path(__file__).resolve().parents[2] / "docs" / "research" / "xsp-iron-fly-full-backtest.md"
-FEES_NOTE = ("Alpaca Brokerage Fee Schedule (revised 2026-11-17): $0 commission, $0.50 "
-             "index-option fee, ORF $0.015, OCC $0.025, Cboe XSP $0 under 10 contracts "
-             "($0.07 from 10), CAT and SEC fees under a cent: about $0.55 per contract per fill.")
+# Real fees (user decision 2026-12-08), measured from Alpaca's actual paper FEE activities
+# of 2026-12-07 (alpaca-fees-2026-12-08.md in the team's shared notes).
+FEES_NOTE = ("Alpaca's actual paper fees as charged on 10-lot XSP fills (2026-12-07): $0 "
+             "commission, $0.50 index contract fee (ICF), $0.07 Cboe index option fee (EPI), "
+             "OCC $0.025 and ORF $0.015 per contract, TAF, SEC and CAT under a cent: about "
+             "$0.61 per contract per fill. Cash settlement carries no fee.")
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -134,8 +137,8 @@ def main() -> None:
                            "max_drawdown": ag["max_drawdown"], "stop_hit_rate": ag["stop_hit_rate"],
                            "equity_5k_end": e["end"], "equity_5k_min": e["min_equity"],
                            "equity_skipped_days": e["equity_skipped_days"]})
-    c1 = runs["carry15_1m_confirm"]["by_width"]["w0.05_fee0.55"]["aggregate"]
-    c5 = runs["carry15_confirm"]["by_width"]["w0.05_fee0.55"]["aggregate"]
+    c1 = runs["carry15_1m_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
+    c5 = runs["carry15_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
     a.dest.mkdir(parents=True, exist_ok=True)
     pub_csv = a.dest / "xsp_full_backtest_days.csv"
     if pub_csv.resolve() != src_csv.resolve():
