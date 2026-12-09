@@ -41,13 +41,30 @@ analysis, 2026-12-08).
   - then a marketable limit at the takeable price. That acts as the user's "market
     order", since XSP market orders stay barred.
 
-  The over-fill halt stays: the app never holds more than the sized quantity. *Build
-  default if the marketable completion still doesn't fill within the existing window:*
-  today's unwind and halt path, at the takeable price, with an alert. This replaces
-  CODE REVIEWER's N1 default ("a short's unwind stays marketable").
+  The over-fill halt stays: the app never holds more than the sized quantity. S1's
+  sizing bound from ADR-0010 also applies to the completed fly: (wing − credit) ×
+  (filled + remaining) × 100 stays within the max loss sized at the signal.
+  - **The window:** 5 × mid at 1 s, then marketable until **60 s after the completion
+    started** (the existing `_unwind` window). Then unwind and halt at the takeable
+    price, with an alert. This replaces CODE REVIEWER's N1 default ("a short's unwind
+    stays marketable").
+  - **Where it applies.** The live XSP entry is a 4-leg combo (`_enter_combo`): it fills
+    atomically, partials come in whole flies, and the remainder keeps working at the mid
+    under ADR-0010's final rule. So in process, unpaired legs arise only on the
+    `_enter_legged` fallback, which is used only by an executor without combo support.
+    Completion applies there.
+  - **Not on resume after a restart** (*build default*; CODE REVIEWER, R1). Unpaired
+    legs found by `_resume_entry` after a restart mid-entry keep today's behaviour:
+    unwind at the takeable price, never re-enter, with an alert. That matches
+    `_resume_entry`'s "never re-enters" and the restart line in ADR-0010. After a
+    restart the signal context and quotes are hours old, and the earlier order has only
+    just been reconciled. If the user wants completion on resume too, it must run only
+    after the restart check confirms no working order is resting at Alpaca, with S1's
+    bound applied. That is an open question for the user.
 - **The user's answers to the earlier open questions (2026-12-08):**
   - Q1, the kill switch and the flattens: "Keep them immediate" (marketable);
-  - Q2, a partial entry: complete the missing legs, as above;
+  - Q2, a partial entry: complete the missing legs, as above (in process; resume keeps
+    the unwind until the user decides);
   - Q3, the nickel tick: "Round up to next nickel" for XSP single-option closes at or
     above $3.00.
 
