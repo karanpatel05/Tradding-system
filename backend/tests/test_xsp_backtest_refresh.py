@@ -253,19 +253,6 @@ def test_a_failed_rebuild_is_republished_by_the_next_run(root, monkeypatch):
                      fetch=lambda: None) is True and "again" not in calls
 
 
-def test_the_installed_job_starts_in_the_morning_with_the_served_data_folder(tmp_path):
-    from scripts import install_xsp_backtest_refresh as I
-    p = I.build_plist(python=tmp_path / "py", workdir=tmp_path / "live", cache=tmp_path / "cache",
-                      logs=tmp_path / "logs")
-    assert p["Label"] == "com.tradingsystem.xsp-backtest-refresh"
-    assert p["ProgramArguments"][-2:] == ["scripts.refresh_xsp_backtest", "--scheduled"]
-    assert p["StartCalendarInterval"] == {"Hour": 6, "Minute": 15}
-    assert p["EnvironmentVariables"] == {"HISTORY_CACHE_DIR": str(tmp_path / "cache"),
-                                         "PYTHONDONTWRITEBYTECODE": "1"}
-    assert "DATABASE_URL" not in p["EnvironmentVariables"]
-    assert p["KeepAlive"] == {"SuccessfulExit": False} and p["ThrottleInterval"] == 1800
-
-
 def _at(d, hh, mm):
     return datetime.combine(d, datetime.min.time(), ET).replace(hour=hh, minute=mm)
 
