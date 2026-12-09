@@ -50,6 +50,12 @@ class IronFlyStrategy(BaseStrategy):
         from app.strategies.iron_fly import store
         return await store.recent_sessions(self.key, 5000)
 
+    async def booked_fees(self, day) -> float | None:
+        """The session's ``fees`` (fees_per_contract x every filled contract)."""
+        from app.strategies.iron_fly import store
+        sess = await store.get_session(self.key, day)
+        return float(sess.get("fees") or 0.0) if sess else None
+
     async def entry_credit(self, today) -> dict | None:
         """Today's filled entry: the combo's booked net credit per fly (from the leg fill
         prices) x the flies filled. None before the fill or when there was no entry."""

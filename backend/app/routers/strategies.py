@@ -123,15 +123,18 @@ async def _daily_rows(strat) -> tuple[dict[str, dict], str]:
     from app.db.models import TradeRecord
     from app.services.strategy_summary import daily_from_sessions, daily_from_trades
 
+    from app.services.fee_reconciler import apply_to_days, trueups
+
+    ups = await trueups(strat.key)       # ADR-0012: booked days show Alpaca's real fees
     rows = await strat.session_rows()
     if rows is not None:
-        return daily_from_sessions(rows), "sessions"
+        return apply_to_days(strat.key, daily_from_sessions(rows), ups), "sessions"
     async with session_scope() as session:
         trades = (await session.execute(
             select(TradeRecord).where(TradeRecord.strategy_key == strat.key,
                                       TradeRecord.status == "closed")
         )).scalars().all()
-    return daily_from_trades(trades), "ledger"
+    return apply_to_days(strat.key, daily_from_trades(trades), ups), "ledger"
 
 
 _UNSET = object()

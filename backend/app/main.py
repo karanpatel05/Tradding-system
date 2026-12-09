@@ -123,6 +123,9 @@ async def _trader_services():
     # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
     from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
     qqq_expiry_task = asyncio.create_task(monitor_qqq_expiries(), name="qqq-expiry-reconciliation")
+    # ADR-0012: next-day true-up of the fee estimates with Alpaca's actual fees (GET only).
+    from app.services.fee_reconciler import monitor_fees
+    fees_task = asyncio.create_task(monitor_fees(), name="fee-reconciliation")
     from app.services.fund_allocation import run_snapshot_scheduler
     fund_task = asyncio.create_task(run_snapshot_scheduler(), name="fund-snapshot")
     try:
@@ -132,7 +135,8 @@ async def _trader_services():
         expiry_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
-        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, fund_task,
+        fees_task.cancel()
+        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, fund_task, fees_task,
                              return_exceptions=True)
         logger.info("Shutting down")
 
