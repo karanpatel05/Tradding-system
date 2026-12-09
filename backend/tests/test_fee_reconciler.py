@@ -159,3 +159,31 @@ def test_the_same_day_estimates_are_the_measured_actuals():
     s = SimpleNamespace(**{k: f.default for k, f in Settings.model_fields.items()})
     assert IronFlyParams.for_xsp(s).fees_per_contract == 0.61
     assert IronFlyParams.for_spy(s).fees_per_contract == IronFlyParams.fees_per_contract
+
+
+def test_a_share_that_vanished_on_a_re_read_is_dropped(db, alpaca):
+    """Re-read fee ids are re-split from scratch: if an ORF row no longer splits to
+    QQQ (its fills turned out not to be the app's), QQQ's stored share goes."""
+    asyncio.run(fr.reconcile_day(DAY, OWNERS, now=NEXT_MORNING))
+    assert "20261207000000000::orf" in _rows()["qqq_credit_spread"].fee_ids
+    alpaca["fills"] = [f for f in FILLS if not f["symbol"].startswith("QQQ")] + [
+        {**f, "order_id": "someone-else"} for f in FILLS if f["symbol"].startswith("QQQ")]
+    asyncio.run(fr.reconcile_day(DAY, OWNERS, now=NEXT_MORNING))
+    assert "20261207000000000::orf" not in _rows()["qqq_credit_spread"].fee_ids
+
+
+def test_no_passes_in_market_hours():
+    et = fr.ET
+    assert fr.in_market_hours(datetime(2026, 12, 8, 10, 0, tzinfo=et))
+    assert fr.in_market_hours(datetime(2026, 12, 8, 16, 14, tzinfo=et))
+    assert not fr.in_market_hours(datetime(2026, 12, 8, 16, 15, tzinfo=et))
+    assert not fr.in_market_hours(datetime(2026, 12, 8, 9, 29, tzinfo=et))
+    assert not fr.in_market_hours(datetime(2026, 12, 12, 11, 0, tzinfo=et))     # Saturday
+
+
+def test_a_fee_credit_is_never_booked_as_a_cost():
+    from app.services import fee_actuals as fa
+    bases = fa.fill_bases(FILLS, DAY, OWNERS)
+    refund = {"id": "r1", "activity_type": "FEE", "activity_sub_type": "OCC",
+              "date": "2026-12-07", "net_amount": "1.30"}
+    assert fa.allocate(refund, bases) == {}

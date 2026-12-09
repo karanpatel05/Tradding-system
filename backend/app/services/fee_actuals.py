@@ -40,6 +40,7 @@ INDEX_ROOTS = {"XSP", "SPX", "SPXW", "NDX", "NDXP", "XND", "RUT", "RUTW", "MRUT"
 _BASIS = {"OCC": "contracts", "ORF": "contracts", "TAF": "sold", "REG": "proceeds",
           "CAT": "trades"}
 CENT = Decimal("0.01")
+_credits_logged: set[tuple] = set()
 
 
 def _root(symbol: str) -> str:
@@ -208,10 +209,19 @@ def _split(amount: Decimal, weights: dict[str, Decimal]) -> dict[str, Decimal]:
 
 def allocate(fee: dict, bases: dict[str, dict[str, Decimal]]) -> dict[str, Decimal]:
     """One FEE activity's cost (positive) split between strategies for its fee date."""
-    amount = abs(_num(fee.get("net_amount")))
+    net = _num(fee.get("net_amount"))
     sub = str(fee.get("activity_sub_type") or "").upper()
-    if amount == 0:
+    if net == 0:
         return {}
+    if net > 0:
+        # A credit (a refund or adjustment) is never booked as a cost: not split,
+        # logged once for an operator to review.
+        if ("credit", fee.get("id")) not in _credits_logged:
+            _credits_logged.add(("credit", fee.get("id")))
+            logger.warning("Fee activity %s (%s) is a credit of $%s; not booked",
+                           fee.get("id"), sub, net)
+        return {}
+    amount = -net
     if sub in INDEX_ONLY:
         weights = {k: b["index_contracts"] for k, b in bases.items()}
     elif sub in _BASIS:
