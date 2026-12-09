@@ -27,18 +27,14 @@ TRADES_JSON = "xsp_full_backtest_trades.json"
 SCHEMA = 1
 INITIAL_EQUITY = 5000.0          # fixed basis, as QQQ's daily report: one fly on $5,000
 
-# Real fees (user decision 2026-12-08): the rates Alpaca actually charged the paper account
-# on 2026-12-07 (alpaca-fees-2026-12-08.md in the team's shared notes), not the schedule.
-FEE_PER_CONTRACT = 0.61
 COST_MODEL = {
-    "schedule_date": "2026-12-07",
+    "schedule_date": "2026-11-17",
     "source_url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
     "description": (
-        "The backtest uses the fees Alpaca actually charged on the app's 10-lot XSP fills: $0 "
-        "commission, a $0.50 index contract fee, a $0.07 Cboe index option fee, $0.025 clearing "
-        "and $0.015 exchange regulatory fee per contract, and FINRA, SEC and audit-trail fees "
-        "under a cent, about $0.61 per contract per fill. Cash settlement at expiration carries "
-        "no fee."
+        "The backtest uses Alpaca's November 17, 2026 index option rates for every session: $0 "
+        "commission, a $0.50 index-option fee, $0.015 exchange regulatory fee and $0.025 clearing fee "
+        "per contract, $0 Cboe XSP fee under 10 contracts, and audit-trail and SEC fees under a cent, "
+        "about $0.55 per contract per fill. Cash settlement at expiration carries no fee."
     ),
 }
 

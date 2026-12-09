@@ -116,7 +116,8 @@ def _price(plan, stocks, load_options):
     debit = (short_close - long_close).quantize(CENT)
     gross = (credit - debit) * 100
     # The opening short and closing long each produce option sale proceeds.
-    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=(short_open + long_close) * 100)
+    commission, fees = option_costs(buys=2, sells=2, sell_premium_usd=(short_open + long_close) * 100,
+                                    finra_taf=True)   # real fees: TAF is charged
     return dict(row, status="traded", exit_debit=f"{debit:.2f}", exit_method=method,
                 gross_pnl_usd=f"{gross:.2f}", commissions_usd=f"{commission:.2f}", fees_usd=f"{fees:.2f}",
                 net_pnl_usd=f"{gross - commission - fees:.2f}")

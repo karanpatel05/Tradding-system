@@ -46,7 +46,7 @@ RUNS = {
     "strict_1m": ["--stop-bars", "1"],
     "carry15_1m_confirm": ["--carry-minutes", "15", "--stop-bars", "1", "--confirm"],
     "carry15_confirm": ["--carry-minutes", "15", "--confirm", "--width", "0.05",
-                        "--fee", "0.61"],
+                        "--fee", "0.55"],
 }
 
 
