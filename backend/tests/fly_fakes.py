@@ -44,6 +44,7 @@ class FakeAlpaca:
         self.stops_never_trigger = False         # a resting stop order never fires
         self.reject_stops: str | None = None     # stop orders refused with this message
         self.market_never_fills = False          # market orders rest unfilled (halted book)
+        self.day_expire_at = None                # resting DAY orders read back "expired" from then
 
     def _touch(self, occ_sym):
         """Resolve an OCC symbol to the fake feed's contract and return its (bid, ask)."""
@@ -136,6 +137,10 @@ class FakeAlpaca:
         if oid in self.unreadable_ids:
             return None
         o = self.orders[oid]
+        if (self.day_expire_at is not None and o["status"] in ("new", "partially_filled")
+                and o["body"].get("time_in_force") == "day"
+                and self.feed.clock.now() >= self.day_expire_at):
+            o["status"] = "expired"              # Alpaca lapses DAY orders after the bell
         if o["status"] in ("new", "partially_filled"):
             o["polls"] += 1
             if o["polls"] > self.open_polls:

@@ -290,6 +290,18 @@ def refresh_after_close(refresh_fn, calendar_client, *, scheduled: bool, now_fn=
     while True:
         now = now_fn()
         day = now.date()
+        # 09:20-14:15 on a weekday is inside the quiet window on every trading day, early
+        # closes included (a 13:00 close ends it at 14:15): wait without even reading the
+        # calendar (a holiday just waits a few hours, harmlessly).
+        sure_quiet_end = datetime.combine(day, time(14, 15), ET)
+        if day.weekday() < 5 and datetime.combine(day, time(9, 20), ET) <= now < sure_quiet_end:
+            if not scheduled:
+                print("Inside the XSP quiet window (market hours): not refreshing now.",
+                      flush=True)
+                return
+            while (remaining := (sure_quiet_end - now_fn()).total_seconds()) > 0:
+                sleep_fn(min(remaining, 60))
+            continue
         sessions = _exchange_sessions(calendar_client, day, day)
         if not sessions:
             refresh_fn(day, calendar_client)        # catch up through the last session
