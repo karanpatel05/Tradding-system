@@ -95,7 +95,52 @@ The infrastructure changes no prices. Each pricing step needs its own user decis
 8. **Ledger read reuse.** Only if measured. It must hold one complete paging pass and
    keep #52's time-ordered replay of broker closes.
 
-### Revised pricing: mid, then at most 0.02 (supersedes the ladders below)
+### Final rule: the exact mid until filled (the user, 2026-12-08; supersedes everything below)
+
+The user set the final rule on 2026-12-08, relayed by the PM. It replaces "Revised
+pricing" and "User pricing decisions" below, which stay as the record of earlier
+choices.
+
+- **Entries (XSP entry and QQQ entry):**
+  - always the **exact fresh mid**, with no concession, refreshed every second until
+    filled or **15:00 ET**;
+  - **no skipped days**: XSP's 120 s entry window and QQQ's 10:40 cancel are removed;
+  - XSP's sizing and maximum loss stay as fixed at the 09:45 signal.
+- **QQQ close:** the fresh mid every second from 15:50, never above the $1.00 width cap.
+  The 15:55 last resort (takeable debit, capped at $1.00) is unchanged.
+- **XSP stop close:** at the fresh mid every second until filled, with no price cap. See
+  ADR-0011 for how it works alongside the resting broker stop.
+- **Emergency exits stay immediate** at the takeable price (the user: "Keep them
+  immediate"): the kill switch, the daily-loss flatten and the pre-close flatten.
+- **Rounding of a mid that isn't on the tick:**
+  - an entry credit rounds **up** to the cent (combos trade in pennies);
+  - the QQQ close debit rounds **down**;
+  - an XSP single-leg stop close rounds **up** to the next tick ($0.05 from $3.00).
+    That is consistent with "no price cap", and the order can fill.
+- **Rate guard (decided by the PM):**
+  - read the mid every 1 s;
+  - cancel and resend only when the limit changes by at least 1¢, and for QQQ at most
+    every 3 s (`min_replace_seconds = 3`);
+  - back off on 429s; a 429 is never an order outcome;
+  - every resend is cancel, confirm, resend: no PATCH, one order at a time, remainder
+    only.
+- **Settings the build changes:**
+  - XSP: `xsp_fly_entry_grace_seconds` (today 120) becomes an entry deadline of
+    15:00 ET, and `max_entry_concession` becomes 0;
+  - QQQ: `qqq_spread_grace_minutes` (today 10) becomes a deadline of 15:00 ET, and the
+    concession schedule becomes 0 only.
+- **Accepted consequences:**
+  - **Late entries.** An entry can fill at any time up to 15:00, with the fly sized at
+    09:45 and the QQQ spread sized from that morning's snapshot. It may enter hours
+    after its signal, on a different market. Under the earlier rules those days would
+    have been skipped.
+  - **Speed is not guaranteed.** A limit at the exact mid fills only when someone takes
+    it. On past data no XSP first try at the mid ever filled, so entries may rest for a
+    long time. The sub-second goal will be measured, not assumed.
+  - **XSP stop close.** A mid-only close may take longer to fill in a fast market (see
+    ADR-0011).
+
+### Revised pricing: mid, then at most 0.02 (superseded by "Final rule" above)
 
 The user decided on 2026-12-08 (second decision), relayed by the PM: "both strategies
 should do order execution on mid prices … refresh every 1s for 5 times then start with

@@ -63,6 +63,12 @@ The baseline's "iron fly entry" rows include three archived SPY x1 sessions (11-
 
 ## 2. Pricing decision sheet (for the user; the ARCHITECT does not decide these)
 
+**Final rule (the user, 2026-12-08), superseding both decisions below:** entries at
+the exact fresh mid every second until filled or 15:00 ET, with no skipped days; the QQQ
+close at the mid from 15:50 with the $1.00 cap and the 15:55 last resort; the XSP stop
+close at the mid with no cap, the broker stop unchanged; emergency exits immediate. See
+ADR-0010 "Final rule" and ADR-0011.
+
 **Superseded the same day by a second user decision:** every try at the current mid
 five times, then mid ∓ 0.01, then mid ∓ 0.02 held to the deadline, never more than 0.02,
 for the XSP entry and the QQQ entry and close. The QQQ 15:55 last resort is unchanged.

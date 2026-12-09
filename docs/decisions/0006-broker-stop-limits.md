@@ -1,9 +1,9 @@
 # ADR-0006: Broker-side stop-limits for iron fly short legs
 
 Status: Accepted. SPY: PR #30, merged 2026-12-02. XSP: PR #43, merged 2026-12-03 as
-0886a5e, approved by the user. **The XSP limit prices are superseded by ADR-0011**
-(2026-12-08: the limit is never above the level; the trigger at level − 0.10 is
-unchanged).
+0886a5e, approved by the user. **ADR-0011 amends the app's XSP stop close**
+(2026-12-08: fresh mid every second, no cap). The broker stop-limit prices here are
+unchanged.
 Source: PR #30, PR #43
 
 ## Context
