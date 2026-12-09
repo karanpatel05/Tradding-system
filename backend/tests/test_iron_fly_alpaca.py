@@ -448,7 +448,7 @@ async def test_boot_reconciliation_with_real_occ_legs_before_and_after_the_close
     """The global startup recovery (not just the runner's own check) with real SPY OCC
     symbols: clean while the legs are open, and still clean at 16:05 while the
     physically settled legs wait for the broker's expiry records (neither side drops
-    them). Booking confirmed expiries in the ledger: tests/test_spy_expiry_ledger.py."""
+    them). Booking confirmed expiries in the ledger: tests/test_legacy_spy_ledger.py."""
     from datetime import datetime as _dt
 
     from app.config import get_settings
