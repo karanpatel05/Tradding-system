@@ -12,6 +12,7 @@ import {
   netCreditText,
   pnlPercent,
   recordFigures,
+  riskFigures,
   sumKnown,
   positionText,
   scheduledMinutes,
@@ -212,4 +213,31 @@ test("track record figures normalise sessions, paper and backtest records", () =
   assert.equal(recordFigures({ source: "external", note: "runs elsewhere" }), null);
   assert.equal(recordFigures({ source: "sessions", sessions: 0 }), null);
   assert.equal(recordFigures(null), null);
+});
+
+test("risk card reads only the strategy's own risk shape, never the old zeroed one", () => {
+  // The old generic engine response for XSP: equity 0, limit 0, halted. Never shown.
+  assert.equal(riskFigures({ equity: 0, max_risk: 0, daily_loss_limit: -0, halted: true, realized_today: -1399.42 }), null);
+  assert.equal(riskFigures(null), null);
+  const xsp = riskFigures({ source: "strategy", equity: 55399.52, equity_source: "fund allocation", equity_basis: "today's 09:30 snapshot",
+    halted: false, halt_reason: null, realized_today: -1399.42, daily_loss_limit: 2770, daily_loss_rule: "5% of the fund", open_positions: 3 });
+  assert.equal(xsp.halted, false);
+  assert.equal(xsp.dailyLossLimit, -2770);
+  assert.equal(Math.round(xsp.limitUsedPct), 51);
+  assert.equal(xsp.realizedToday, -1399.42);
+  assert.equal(xsp.equity, 55399.52);
+  assert.equal(xsp.equityBasis, "today's 09:30 snapshot");
+  // A halt is shown only when the strategy's real flag is set, with its reason.
+  const halted = riskFigures({ source: "strategy", halted: true, halt_reason: "Daily loss limit reached", realized_today: -3000, daily_loss_limit: -2770 });
+  assert.equal(halted.halted, true);
+  assert.equal(halted.haltReason, "Daily loss limit reached");
+  assert.equal(halted.dailyLossLimit, -2770);
+  // No limit: null, never a zero shown as if it were real.
+  const none = riskFigures({ source: "strategy", halted: false, daily_loss_limit: null, daily_loss_rule: "No daily-loss limit", realized_today: 450, equity: null });
+  assert.equal(none.dailyLossLimit, null);
+  assert.equal(none.limitUsedPct, null);
+  assert.equal(none.equity, null);
+  assert.equal(riskFigures({ source: "strategy", daily_loss_limit: 0 }).dailyLossLimit, null);
+  // A gain uses none of the limit.
+  assert.equal(riskFigures({ source: "strategy", daily_loss_limit: -30, realized_today: 12 }).limitUsedPct, null);
 });
