@@ -1,0 +1,297 @@
+"""Alpaca ``trade_updates`` stream in SHADOW mode (ADR-0014 rollout step 2): log only.
+
+One websocket to Alpaca paper's trade stream, opened by the trader process only. It
+records the app's own order events and measures how much sooner they arrive than the
+REST polls that drive trading today. It drives nothing: no strategy reads it, no order
+is placed, cancelled or booked from it, and the order-history cache and ledger stay
+REST-authoritative.
+
+* **Paper lock:** the URL is derived only from ``alpaca_client.trading_base()``, so a
+  non-paper base (or observer mode) refuses to connect, exactly as REST writes refuse.
+* **Trader only, live orders only:** started inside ``_trader_services()`` when
+  ``TRADE_STREAM_SHADOW`` is on; each connect attempt also needs ENABLE_LIVE_ORDERS on
+  and keys set. Cancelled before the trader lock is released.
+* **Only the app's events:** ``tsys-`` client ids, plus Alpaca's own broker-origin
+  orders (the #52 expiration liquidations). Everything else on the shared account is
+  dropped unlogged. Account identifiers are never logged.
+* **Per order, the latest snapshot by rank:** status rank (new < partially filled <
+  final), then filled_qty, then event time; a duplicate or out-of-order event never
+  moves an order backwards.
+* **What it logs:** one ``TRADE_STREAM {json}`` line per kept event: Alpaca's event
+  time to local receipt, status, filled qty and, for multi-leg orders, whether the
+  payload carries every leg with its filled_qty. ``latency.on_stream_event`` records
+  when the stream first saw an order final beside when a REST read did, in
+  ``GET /api/orders/latency``.
+* **Down is normal, not an error loop:** reconnects with backoff (1 s doubling to
+  30 s); a refusal or unexpected close is logged with Alpaca's own text (so a
+  connection-limit refusal is visible) and one alert is sent after a sustained outage.
+
+Alpaca documents no connection limit for this stream (its market-data stream allows 1),
+so the app assumes one: only the trader connects, and this module never opens the
+market-data stream.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime
+from typing import Any, Callable
+
+from app.broker import alpaca_client as ac
+
+logger = logging.getLogger("trading.broker.trade_stream")
+
+PATH = "/stream"
+BACKOFF_START = 1.0
+BACKOFF_MAX = 30.0
+OUTAGE_ALERT_SECONDS = 300.0
+HANDSHAKE_TIMEOUT = 10.0
+PING_INTERVAL = 20.0
+IDLE_CHECK_SECONDS = 30.0         # retry cadence while routing is off or keys are missing
+FINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced"}
+_RANK = {"new": 0, "accepted": 0, "pending_new": 0, "accepted_for_bidding": 0,
+         "pending_replace": 1, "pending_cancel": 1, "stopped": 1, "held": 1, "suspended": 1,
+         "calculated": 1, "partially_filled": 2}
+_LOG_FIELDS = ("id", "client_order_id", "symbol", "order_class", "side", "type", "status",
+               "qty", "filled_qty", "filled_avg_price", "limit_price", "submitted_at",
+               "filled_at", "canceled_at", "origin")
+
+
+class StreamRefused(Exception):
+    """Alpaca answered the handshake with something other than an authorized listen."""
+
+
+def stream_url() -> str:
+    """wss URL of the trade stream on the paper-locked trading base. Raises
+    PaperLockError / TraderLockError exactly as a REST write would."""
+    base = ac.trading_base()                      # https://paper-api.alpaca.markets
+    return "wss://" + base.split("://", 1)[1] + PATH
+
+
+def _num(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _ts(v) -> float | None:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def rank(order: dict, event_ts: float | None) -> tuple:
+    status = str(order.get("status") or "")
+    return (3 if status in FINAL else _RANK.get(status, 0), _num(order.get("filled_qty")),
+            event_ts or 0.0)
+
+
+def mleg_check(order: dict) -> dict | None:
+    """For a multi-leg order: does the payload carry every leg with its filled_qty, and
+    do the legs' fills match the parent's (filled_qty x ratio)? None for other orders."""
+    if order.get("order_class") != "mleg":
+        return None
+    legs = order.get("legs")
+    if not isinstance(legs, list) or not legs:
+        return {"complete": False, "missing": ["legs"]}
+    missing = sorted({k for leg in legs for k in ("symbol", "side", "filled_qty", "ratio_qty")
+                      if not isinstance(leg, dict) or leg.get(k) in (None, "")})
+    parent = _num(order.get("filled_qty"))
+    consistent = all(abs(_num(leg.get("filled_qty")) - parent * (_num(leg.get("ratio_qty")) or 1))
+                     < 1e-9 for leg in legs if isinstance(leg, dict))
+    return {"complete": not missing, "missing": missing, "legs": len(legs),
+            "fills_consistent": consistent}
+
+
+def _wanted(order: dict) -> bool:
+    return ac.is_app_owned(order.get("client_order_id")) or order.get("origin") == "broker"
+
+
+def _redact(text: str) -> str:
+    return text if len(text) <= 300 else text[:300] + "..."
+
+
+class TradeStream:
+    """The shadow listener. ``connect`` is ``websockets.connect`` (or a test fake)."""
+
+    def __init__(self, connect: Callable | None = None, *, wall: Callable[[], float] = time.time,
+                 sleep: Callable = asyncio.sleep):
+        self._connect = connect
+        self._wall = wall
+        self._sleep = sleep
+        self.snapshots: dict[str, dict] = {}        # order id -> {"order", "rank", "event"}
+        self.connected = False
+        self.connected_at: float | None = None
+        self.down_since: float | None = None
+        self.alerted = False
+        self.events = 0
+        self.dropped = 0
+        self.reconnects = 0
+        self.last_event_at: float | None = None
+        self.last_error: str | None = None
+
+    # --- events --------------------------------------------------------------------
+    def on_frame(self, raw: Any) -> None:
+        """One websocket frame (text or binary JSON; one message or a list)."""
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            msg = json.loads(text)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            logger.warning("Trade stream: unreadable frame (%d bytes) ignored", len(raw or b""))
+            return
+        for m in msg if isinstance(msg, list) else [msg]:
+            if isinstance(m, dict) and m.get("stream") == "trade_updates":
+                self.on_event(m.get("data") or {})
+
+    def on_event(self, data: dict) -> None:
+        order = data.get("order") if isinstance(data, dict) else None
+        if not isinstance(order, dict) or not order.get("id"):
+            return
+        if not _wanted(order):
+            self.dropped += 1
+            return
+        recv = self._wall()
+        event_ts = _ts(data.get("timestamp"))
+        r = rank(order, event_ts)
+        oid = str(order["id"])
+        prev = self.snapshots.get(oid)
+        newer = prev is None or r >= prev["rank"]
+        if newer:
+            self.snapshots[oid] = {"order": order, "rank": r, "event": data.get("event")}
+        self.events += 1
+        self.last_event_at = recv
+        line = {"event": data.get("event"), "regressed": not newer,
+                "event_to_recv_ms": round((recv - event_ts) * 1000.0, 1) if event_ts else None,
+                **{k: order.get(k) for k in _LOG_FIELDS if order.get(k) is not None}}
+        if data.get("qty") is not None:
+            line["exec_qty"], line["exec_price"] = data.get("qty"), data.get("price")
+        if (check := mleg_check(order)) is not None:
+            line["mleg"] = check
+        logger.info("TRADE_STREAM %s", json.dumps(line, separators=(",", ":"), default=str))
+        if newer:
+            from app.broker import latency
+            latency.on_stream_event(order, recv)
+
+    def snapshot(self, order_id: str) -> dict | None:
+        snap = self.snapshots.get(str(order_id))
+        return dict(snap["order"]) if snap else None
+
+    def status(self) -> dict:
+        return {"connected": self.connected, "connected_at": self.connected_at,
+                "down_since": self.down_since, "events": self.events,
+                "dropped_other": self.dropped, "reconnects": self.reconnects,
+                "last_event_at": self.last_event_at, "last_error": self.last_error,
+                "orders": len(self.snapshots)}
+
+    # --- connection ------------------------------------------------------------------
+    async def _handshake(self, ws) -> None:
+        s = ac.headers()
+        await ws.send(json.dumps({"action": "auth", "key": s["APCA-API-KEY-ID"],
+                                  "secret": s["APCA-API-SECRET-KEY"]}))
+        auth = await asyncio.wait_for(ws.recv(), HANDSHAKE_TIMEOUT)
+        if not _is(auth, "authorization", lambda d: d.get("status") == "authorized"):
+            raise StreamRefused(f"auth: {_text(auth)}")
+        await ws.send(json.dumps({"action": "listen", "data": {"streams": ["trade_updates"]}}))
+        ack = await asyncio.wait_for(ws.recv(), HANDSHAKE_TIMEOUT)
+        if not _is(ack, "listening", lambda d: "trade_updates" in (d.get("streams") or [])):
+            raise StreamRefused(f"listen: {_text(ack)}")
+
+    def _ready(self) -> bool:
+        from app.config import get_settings
+        s = get_settings()
+        return bool(s.enable_live_orders and s.trade_stream_shadow and ac.configured())
+
+    async def run(self) -> None:
+        """Connect, listen and log until cancelled. Never raises except on cancel."""
+        if self._connect is None:
+            import websockets
+            self._connect = websockets.connect
+        backoff = BACKOFF_START
+        while True:
+            if not self._ready():
+                await self._sleep(IDLE_CHECK_SECONDS)
+                continue
+            try:
+                url = stream_url()
+            except ac.PaperLockError as exc:
+                logger.error("Trade stream refused to connect: %s", exc)
+                return
+            try:
+                async with self._connect(url, ping_interval=PING_INTERVAL,
+                                         ping_timeout=PING_INTERVAL,
+                                         open_timeout=HANDSHAKE_TIMEOUT) as ws:
+                    await self._handshake(ws)
+                    self.connected, self.connected_at = True, self._wall()
+                    if self.down_since is not None:
+                        logger.warning("Trade stream reconnected after %.0f s down",
+                                       self.connected_at - self.down_since)
+                    else:
+                        logger.info("Trade stream connected (shadow mode, log only)")
+                    self.down_since, self.alerted, backoff = None, False, BACKOFF_START
+                    async for raw in ws:
+                        self.on_frame(raw)
+                    raise ConnectionError("stream closed by Alpaca")
+            except asyncio.CancelledError:
+                self.connected = False
+                raise
+            except Exception as exc:  # noqa: BLE001 - down is a state, never a crash
+                self.last_error = _redact(f"{type(exc).__name__}: {exc}")
+                logger.warning("Trade stream down (%s); retrying in %.0f s",
+                               self.last_error, backoff)
+            self.connected = False
+            self.reconnects += 1
+            now = self._wall()
+            self.down_since = self.down_since or now
+            if not self.alerted and now - self.down_since >= OUTAGE_ALERT_SECONDS:
+                self.alerted = True
+                await _alert(f"Alpaca trade stream down for {now - self.down_since:.0f} s "
+                             f"(shadow mode: trading is unaffected): {self.last_error}")
+            await self._sleep(backoff)
+            backoff = min(BACKOFF_MAX, backoff * 2)
+
+
+def _parse(raw) -> list:
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        msg = json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
+        return []
+    return msg if isinstance(msg, list) else [msg]
+
+
+def _is(raw, stream: str, ok: Callable[[dict], bool]) -> bool:
+    return any(isinstance(m, dict) and m.get("stream") == stream
+               and isinstance(m.get("data"), dict) and ok(m["data"]) for m in _parse(raw))
+
+
+def _text(raw) -> str:
+    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    return _redact(text)
+
+
+async def _alert(message: str) -> None:
+    try:
+        from app.services.alerts import send_alert
+        await send_alert("trade_stream_down", message)
+    except Exception:  # noqa: BLE001 - an alert never breaks the listener
+        logger.exception("Trade stream outage alert failed")
+
+
+_stream: TradeStream | None = None
+
+
+def current() -> TradeStream | None:
+    return _stream
+
+
+async def run_shadow() -> None:
+    """The trader's background task (main._trader_services)."""
+    global _stream
+    _stream = TradeStream()
+    await _stream.run()

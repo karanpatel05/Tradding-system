@@ -158,7 +158,7 @@ def on_intent(ref: str, strategy: str, symbol: str, intent: str, qty: int) -> No
             "_observed": None, "_mono_submit": None,
             "broker_submitted_at": None, "broker_filled_at": None, "status": "submitting",
             "filled_qty": None, "reads": 0, "read_ms_total": 0.0, "list_reads": 0,
-            "post_ms": None,
+            "post_ms": None, "_stream_final": None, "stream_events": 0,
             "logged_final": False,
         }
         while len(_records) > MAX_ORDERS:
@@ -263,6 +263,22 @@ def on_order_read(result, ms: float) -> None:
         logger.debug("latency: on_order_read failed", exc_info=True)
 
 
+def on_stream_event(order: dict, recv_wall: float) -> None:
+    """ADR-0014 shadow: a trade_updates event for one of the app's orders. Records when
+    the stream first delivered its final status, for comparison with the first REST
+    read that saw it (``_observed``). Never changes the REST-derived fields."""
+    try:
+        ref = _by_order_id.get(str(order.get("id") or "")) or _ref_of(order)
+        rec = _records.get(ref) if ref else None
+        if rec is None:
+            return
+        rec["stream_events"] = rec.get("stream_events", 0) + 1
+        if str(order.get("status") or "") in FINAL and rec.get("_stream_final") is None:
+            rec["_stream_final"] = recv_wall
+    except Exception:  # noqa: BLE001
+        logger.debug("latency: on_stream_event failed", exc_info=True)
+
+
 def _ref_of(o: dict) -> str | None:
     return _by_coid.get(str(o.get("client_order_id") or ""))
 
@@ -291,7 +307,11 @@ def view(rec: dict) -> dict:
         "broker_filled_at": rec["broker_filled_at"],
         "reads": rec["reads"], "read_ms_total": rec["read_ms_total"],
         "list_reads": rec["list_reads"],
-        # local clock only
+        "stream_events": rec.get("stream_events", 0),
+        "stream_final_at_local": _iso(rec.get("_stream_final")),
+        # local clock only: how much sooner the trade stream saw the final status than
+        # the first REST read did (ADR-0014 shadow; positive = the stream was earlier)
+        "stream_lead_ms": _ms(rec.get("_stream_final"), obs),
         "decision_to_request_ms": _ms(dec, req),
         "request_to_submit_ms": _ms(req, sub),
         "post_ms": rec["post_ms"],
@@ -299,6 +319,7 @@ def view(rec: dict) -> dict:
         # mixed clocks (local vs Alpaca): subject to skew
         "submit_to_broker_ms": _ms(sub, bsub),
         "fill_to_observed_ms": _ms(bfill, obs),
+        "fill_to_stream_ms": _ms(bfill, rec.get("_stream_final")),
         # Alpaca's clock only
         "broker_fill_ms": _ms(bsub, bfill),
     }
@@ -330,7 +351,8 @@ def _log(event: str, rec: dict) -> None:
 
 
 _DERIVED = ("decision_to_request_ms", "request_to_submit_ms", "post_ms", "submit_to_broker_ms",
-            "broker_fill_ms", "fill_to_observed_ms", "request_to_observed_ms")
+            "broker_fill_ms", "fill_to_observed_ms", "request_to_observed_ms",
+            "fill_to_stream_ms", "stream_lead_ms")
 
 
 def _stats(values: list[float]) -> dict:

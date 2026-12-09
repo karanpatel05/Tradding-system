@@ -97,3 +97,11 @@ def _reset_order_history_cache():
     ledger.reset_history_cache()
     yield
     ledger.reset_history_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_trade_stream(monkeypatch):
+    """No test opens Alpaca's trade stream from the app lifespan; the listener's own
+    tests (test_trade_stream.py) turn it back on with a fake websocket."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "trade_stream_shadow", False)
