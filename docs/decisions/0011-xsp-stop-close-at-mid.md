@@ -96,9 +96,12 @@ analysis, 2026-12-08).
   the nickel rounding live there. `L.marketable_limit` stays for the emergency kinds
   (the kill switch and the daily-loss and pre-close flattens), and for the fallback
   unwind.
-- `runner._enter_combo`, `_resume_entry` and `_unwind`: an unpaired entry completes its
-  missing legs (5 × fresh mid at 1 s, cancel-confirm, then a marketable limit), and
-  only falls back to the unwind if that doesn't fill within the window.
+- `runner._enter_legged` (and `_enter_combo`, where it's harmless because combos fill
+  atomically): an unpaired entry completes its missing legs (5 × fresh mid at 1 s,
+  cancel-confirm, then a marketable limit until 60 s), and falls back to `_unwind` if
+  that doesn't fill. **`_resume_entry` is not a completion site:** after a restart it
+  keeps today's unwind at the takeable price and never re-enters (the build default,
+  pending the user's answer).
 - The broker stop prices (`_broker_stop_prices`, `xsp_fly_broker_stop_offset`) don't
   change.
 - `tests/test_xsp_broker_stops.py`:
@@ -106,6 +109,7 @@ analysis, 2026-12-08).
   - the mid is re-read every 1 s, and the order resent only on a change of at least 1¢;
   - nickel rounding goes up;
   - the emergency kinds stay marketable;
-  - an unpaired entry completes its missing legs (5 mid tries, then marketable), never
-    over the sized quantity, with the over-fill halt kept;
+  - an unpaired in-process entry completes its missing legs (5 mid tries, then
+    marketable until 60 s), never over the sized quantity, with the over-fill halt kept;
+  - `_resume_entry` still unwinds, never re-enters;
   - a racing broker fill is booked, never double-closed.
