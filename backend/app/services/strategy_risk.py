@@ -17,12 +17,22 @@ def own_risk(*, equity: float | None, equity_source: str, equity_basis: str | No
              max_risk: float | None, max_risk_rule: str, open_positions: int,
              **extra) -> dict:
     out = {"source": "strategy", "equity": _r(equity), "equity_source": equity_source,
-           "equity_basis": equity_basis, "halted": bool(halted), "halt_reason": halt_reason,
+           "equity_basis": equity_basis,
+           # The same figure under an explicit name, with a ready-to-show label.
+           "sizing_equity": _r(equity), "sizing_equity_label": _label(equity, equity_basis),
+           "halted": bool(halted), "halt_reason": halt_reason,
            "realized_today": _r(realized_today), "daily_loss_limit": _r(daily_loss_limit),
            "daily_loss_rule": daily_loss_rule, "max_risk": _r(max_risk),
            "max_risk_rule": max_risk_rule, "open_positions": int(open_positions),
            **dict.fromkeys(_GENERIC_ONLY), **extra}
     return out
+
+
+def _label(equity, basis) -> str | None:
+    if equity is None:
+        return None
+    return {"today": "fund · today's 09:30 snapshot",
+            "projected": "fund · projected from live equity"}.get(basis, "fund")
 
 
 def _r(v):

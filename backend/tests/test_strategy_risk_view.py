@@ -59,6 +59,7 @@ def test_a_flat_day_without_a_session_is_not_halted(client):
     assert r["source"] == "strategy" and r["halted"] is False and r["halt_reason"] is None
     assert r["realized_today"] == 0.0 and r["max_risk"] is None
     assert r["equity"] is None                       # no fund read (equity unavailable)
+    assert r["sizing_equity"] is None and r["sizing_equity_label"] is None
     assert r["used_cash"] is None and r["max_positions"] is None   # generic-only keys
     assert "running" in r and "daily_loss_rule" in r
 
@@ -91,6 +92,8 @@ def test_the_fund_snapshot_is_the_equity_shown(client, monkeypatch):
     r = client.get(f"/api/strategies/{XSP}/risk").json()
     pct = asyncio.run(fa.get_percents())[0][XSP]
     assert r["equity"] == round(100000.0 * pct / 100, 2) and r["equity_basis"] == "projected"
+    assert r["sizing_equity"] == r["equity"]
+    assert r["sizing_equity_label"] == "fund · projected from live equity"
     units = fa.position_for(r["equity"], fa.UNIT_CAPITAL[XSP])
     assert r["daily_loss_limit"] == (-1000.0 * units if units else None)
 
