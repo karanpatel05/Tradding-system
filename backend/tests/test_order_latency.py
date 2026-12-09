@@ -295,3 +295,34 @@ def test_the_endpoint_is_read_only_and_serves_the_snapshot():
     body = client.get("/api/orders/latency?limit=5").json()
     assert body["orders"][0]["ref"] == "r1" and "summary" in body and "http" in body
     assert client.post("/api/orders/latency").status_code == 405     # GET only
+
+
+
+@pytest.mark.asyncio
+async def test_read_counts_are_per_order_and_stop_after_final(monkeypatch):
+    """A finished order keeps appearing in every ledger history page; its counters must
+    not keep growing, and a listing's time is never charged to an order."""
+    await init_db()
+    broker = ReadBroker()
+    _mock(monkeypatch, broker)
+    from app.broker import alpaca_client as ac
+    from app.broker.ledger import app_orders
+    a = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    b = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)
+    coid_a, coid_b = broker.posts[0]["client_order_id"], broker.posts[1]["client_order_id"]
+    broker.orders[:] = [{"id": a["order_id"], "client_order_id": coid_a, "status": "new"},
+                        {"id": b["order_id"], "client_order_id": coid_b, "status": "new"}]
+    await app_orders("all")                                   # one listing page: both
+    broker.state[a["order_id"]] = {"id": a["order_id"], "status": "filled",
+                                   "filled_at": "2026-12-08T15:00:00Z"}
+    await ac.request("GET", f"/v2/orders/{a['order_id']}")    # A finishes
+    broker.orders[0]["status"] = "filled"
+    for _ in range(5):                                        # later ledger reads
+        await app_orders("all")
+    await ac.request("GET", f"/v2/orders/{a['order_id']}")
+    recs = {r["order_id"]: r for r in latency.snapshot()["orders"]}
+    ra, rb = recs[a["order_id"]], recs[b["order_id"]]
+    assert (ra["reads"], ra["list_reads"]) == (1, 1)          # frozen at final
+    assert (rb["reads"], rb["list_reads"]) == (0, 6)          # B still open: counted
+    assert rb["read_ms_total"] == 0.0                         # listings never charged
+    assert ra["read_ms_total"] > 0
