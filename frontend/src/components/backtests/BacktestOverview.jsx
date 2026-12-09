@@ -11,7 +11,7 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 });
 const formatDate = (iso) => dateFormat.format(new Date(iso + "T12:00:00Z"));
 
-// The shared daily-backtest overview (SPY, QQQ, XSP). A strategy can add one note under
+// The shared daily-backtest overview (QQQ, XSP). A strategy can add one note under
 // the metrics and one section of its own after the shared parts.
 export default function BacktestOverview({ report, strategyKey, note = null, extras = null }) {
   const months = useMemo(() => backtestPnlMonths(report), [report]);

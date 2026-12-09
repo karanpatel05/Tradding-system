@@ -126,9 +126,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     );
 
   const ov = detail.overview;
-  // A strategy another has replaced (SPY → XSP) opens as history only, like an archived one.
-  const replaced = Boolean(summary?.replaced_by);
-  const archived = Boolean(detail.archived || replaced);
+  const archived = Boolean(detail.archived);
   const s = {
     key: keyName,
     name: ov.name,
@@ -137,8 +135,8 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     status: detail.status,
     archived,
     external_runner: detail.external_runner,
-    activation_blocked: replaced ? summary.activation_blocked : detail.activation_blocked,
-    controls: replaced ? summary.controls : detail.controls,
+    activation_blocked: detail.activation_blocked,
+    controls: detail.controls,
   };
   const overview = view === "overview";
   const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
@@ -301,7 +299,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   );
 }
 
-// How the strategy sizes its positions. SPY and QQQ size from their share of the
+// How the strategy sizes its positions. QQQ and XSP size from their share of the
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
 function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet }) {
