@@ -20,15 +20,16 @@ Status values:
 | [0003](0003-xsp-replaces-spy.md) | XSP (cash-settled) replaces SPY as the live iron fly | Accepted (#36) |
 | [0004](0004-fund-allocation-0930-snapshot.md) | Size live strategies from a 09:30 ET fund snapshot | Accepted (#35) |
 | [0005](0005-single-trader-lock.md) | Only one backend per database may trade | Accepted (#42) |
-| [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (SPY #30, XSP #43) |
+| [0006](0006-broker-stop-limits.md) | Broker-side stop-limits for iron fly shorts | Accepted (XSP #43; SPY #30 removed by ADR-0013) |
 | [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
 | [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Accepted (phases 1 and 2a: #61, #62); phase 2b approved, not built |
 | [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Accepted (#61, #62, #58) |
-| [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; final rule: entries at the exact mid until 15:00) | Approved, not built |
-| [0011](0011-xsp-stop-close-at-mid.md) | XSP stop close at the fresh mid, no cap; broker stop-limit unchanged (amends ADR-0006) | Approved, not built |
-| [0012](0012-book-real-alpaca-fees.md) | Book Alpaca's real fees, reconciled the next day (better same-day estimates) | Approved, not built |
-| [0013](0013-remove-spy-strategy.md) | Remove the archived SPY iron fly from the app (data kept; legacy ledger retirement stays) | Approved, not built |
-| [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Proposed |
+| [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; final rule: entries at the exact mid until 15:00) | Accepted (#95, #103; infrastructure #77, #81, #111, #112) |
+| [0011](0011-xsp-stop-close-at-mid.md) | XSP stop close at the fresh mid, no cap; complete-iron-fly entries; broker stop-limit unchanged (amends ADR-0006) | Accepted (#103) |
+| [0012](0012-book-real-alpaca-fees.md) | Book Alpaca's real fees, reconciled the next day (better same-day estimates) | Accepted (#98, #99, #100, #104) |
+| [0013](0013-remove-spy-strategy.md) | Remove the archived SPY iron fly from the app (data kept; legacy ledger retirement stays) | In progress (steps 1–3 merged; step 4 #116 in review) |
+| [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Accepted; steps 1–2 merged (#112, #113) |
+| 0015 (not yet written) | Replace (PATCH) for XSP entry combo resends | Pending XSP's paper test and the user's decision |
 
 Template:
 

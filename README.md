@@ -5,9 +5,10 @@ code; live Alpaca is a deliberate future code change) and **Tastytrade for marke
 only** (quotes, option chains, history; OAuth personal grant). The Alpaca paper account
 may be shared with other tools: the app only touches orders it tagged (`tsys-`
 client_order_id). Includes a live engine, dashboard, journal and equity backtests.
-The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron fly (the live
-fly, cash-settled); the SPY 0DTE iron fly is archived (history only). Runs as a local web app, a macOS
-LaunchAgent service, or a hosted Docker stack.
+The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron fly (cash-settled).
+The former SPY 0DTE iron fly was removed from the app on 2026-12-09 (ADR-0013); its past days stay
+visible in the journal and calendar. Runs as a local web app, a macOS LaunchAgent service, or a
+hosted Docker stack.
 
 ## Team work log (Codex)
 
@@ -293,13 +294,10 @@ the service serves your frontend changes.
 
 ## Fund allocation
 
-XSP and QQQ size from a share of the live Alpaca account equity (the archived SPY fly takes
-no share and the Allocation tab doesn't list it; a `spy_iron_fly` key is refused). Set the
+XSP and QQQ size from a share of the live Alpaca account equity. Set the
 percentages on the **Allocation** tab (each 0-100, total 100%). Before the first save the
 default is an even split that totals exactly 100% (50/50; with an odd count the last listed key
-takes the cent remainder). A table saved before the switch (SPY and QQQ) ignores the SPY row:
-QQQ keeps its percentage and XSP gets 0% (0 flies), so it totals less than 100% until you save
-XSP's share.
+takes the cent remainder). A `spy_iron_fly` key is refused, and an old saved SPY row is ignored.
 At 09:30 ET on each trading day the app freezes a snapshot of equity, each strategy's fund
 (`equity x percent`) and its whole-unit position (XSP: 1 fly per $5,000; QQQ: 1 spread
 per $1,000). The strategies size from that snapshot all day. Changes you save apply from the next
@@ -351,12 +349,12 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
 **XSP 0DTE Iron Fly** (`xsp_iron_fly`) is the live fly. XSP (Mini-SPX) options are
 cash-settled, European and PM-settled, so there is **no assignment or share delivery**:
 whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_fly/`
-(shared with SPY; `XspIronFlyStrategy`).
+(`XspIronFlyStrategy`; XSP-only since ADR-0013).
 
-- Same rules as the SPY fly below: 09:45 ET at-the-money iron fly with 10-point wings as one
-  net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
-  half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
-  max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
+- **Rules:** a 09:45 ET at-the-money iron fly with 10-point wings as one net-credit order,
+  a 1.5× ask stop per short with the stub-quote guard, a half-day skip, and
+  `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
+  buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
 - **Entry pricing (user's final rule, ADR-0010/0011).** The combo rests at the **exact
   fresh mid credit**, rounded up to the cent. Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
@@ -387,16 +385,14 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   up the chain and subscribes the spot plus the strikes around the expected body (body
   ±2, each wing ±2), so 09:45 finds live quotes; priming is best effort and changes no
   freshness check.
-- **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; works like SPY's below).
+- **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default; details below).
   Right after the entry fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY
   order. It triggers $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`); its limit
   is the stop plus max($0.30, 10% of the stop). It is read back every 5 seconds, paused
   on a stubby quote near the trigger and re-placed after 3 healthy seconds, re-adopted
   on a restart, and cancelled (confirmed) before any app close, flatten or kill-switch
-  close. A restart also places a stop for an open short that has none on record (this
-  restart step is shared code, so it also applies to the archived SPY fly). An unknown
-  placement never halts XSP: see "Unknown placement never halts" under SPY below, which
-  XSP follows exactly.
+  close. A restart also places a stop for an open short that has none on record. An unknown
+  placement never halts (see "XSP broker-stop details" below).
   - **XSP price steps:** both prices sit on XSP's tick, each rounded on its own step
     ($0.01 under $3.00, $0.05 from $3.00). The trigger rounds down, so on a nickel it
     can sit up to $0.15 below the stop. A nickel limit rounds down, never above the cap;
@@ -413,9 +409,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
     never re-prices. While it rests no broker stop is working; the log records how long
     each mid close ran (`seconds_unprotected`). The broker stop-limit itself is unchanged
     (trigger $0.10 below the stop, the capped limit above). Kill switch, daily-loss and
-    pre-close flattens stay immediate and marketable. `XSP_FLY_STOP_CLOSE_MARKET` has no
-    effect on XSP.
-- Other differences from SPY: surviving legs are held to the
+    pre-close flattens stay immediate and marketable.
+- **Cash settlement:** surviving legs are held to the
   4:00 pm cash settlement and booked at intrinsic against the XSP settlement value, read
   60 seconds after the close and retried for an hour. If it is still unavailable, the
   session stays open and the next start books it. A long wing that nobody bids for during
@@ -423,39 +418,10 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   XSP prices trade in $0.01 below $3.00 and $0.05 from $3.00.
 - `GET /api/strategies/xsp_iron_fly/sessions` returns its sessions and halt state;
   `POST /api/strategies/xsp_iron_fly/clear-halt` clears its own daily-loss flag
-  (`xsp_fly_halt`, separate from SPY's).
-- **Handover from SPY to XSP** (automatic on the restart after this update):
-  1. SPY is archived. On boot an active, scanning, paused or exiting SPY becomes `exiting`
-     and only finishes its unfinished sessions (broker-confirmed expiry, delivered shares),
-     then `stopped`; with nothing open it goes straight to `stopped`. It can't be started.
-  2. On the **Allocation** tab, give XSP its share (for example XSP 50%, QQQ 50%) and save.
-     It applies from the next 09:30 snapshot.
-  3. **Turn on XSP** on the Strategies tab. The first start after this update never
-     resumes XSP on its own: a status left from the retired XSP fly is reset to idle once.
-     A halt flag left from then (`xsp_fly_halt`) must be cleared before XSP enters, and an
-     unfinished XSP session left from then is resolved on XSP's first start (booked from its
-     settlement value, or marked killed if the kill switch closed its legs).
+  (`xsp_fly_halt`).
 
-**SPY 0DTE Iron Fly (archived)** (`spy_iron_fly`) is history only: it never opens a new fly.
-Its sessions, Positions, P&L and backtest reports stay viewable, and its leftovers keep being
-finished: broker expiry evidence and the delivered-share sale (also while its worker is
-stopped), the ledger's SPY expiry retirement and the kill switch. The rest of this section
-describes how it traded. It traded standard, physically
-delivered SPY ETF options on the tagged Alpaca paper account. Tastytrade supplies SPY trades and option quotes.
-The strategy sells the nearest at-the-money call and put at 09:45 ET and buys the wings
-nearest $10 away, all in one net-credit limit order. Each short has a 1.5× entry-fill stop.
-The size, risk, fee and quote settings retain their `XSP_FLY_*` environment
-names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, still bounded by the max-loss, buying-power and daily-loss checks); `XSP_FLY_STARTING_EQUITY` and `XSP_FLY_CAPITAL_PER_FLY` no longer affect live sizing.
+**XSP broker-stop details.** While a broker stop-limit rests on a short:
 
-- Each short closes when its own stop triggers. The other legs remain open through
-  expiration unless an operator or a separate risk control closes them. The default
-  minimum time to close skips half-day entries.
-- **Broker-side stops** (`XSP_FLY_BROKER_STOPS`, on by default). As soon as the entry
-  fills, each short gets an Alpaca `buy_to_close` **stop-limit** DAY order. It triggers
-  $0.10 below the 1.5× stop (`XSP_FLY_BROKER_STOP_OFFSET`). Its limit is the stop plus
-  max($0.30, 10% of the stop), the same cap as the app's capped stop close. Example:
-  entry $3.00, stop $4.50, trigger $4.40, limit $4.95. A stub offer that triggers it
-  can't fill it at the stub price. While it rests:
   - The app reads it back every 5 seconds and books its fills at Alpaca's price.
   - **Stub-offer guard:** a stub can still trigger the order and close the leg early
     at the real price. So if the short's quote near the trigger turns stubby
@@ -463,16 +429,6 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
     and its own guarded stop handles the leg. Once the quote has been healthy for 3
     seconds, the broker stop is placed again. A missing or stale quote doesn't pause
     it: when the app is blind, the broker stop is the protection.
-  - **Skipped stop → market close:** every second the app checks for a skipped stop:
-    the ask at or over the stop on a fresh, two-sided, sane quote, confirmed by a
-    second quote 1 second later, with the broker stop unfilled. This covers a gap past
-    the limit and a broker stop that never triggered. The app then cancels the broker
-    stop, confirms the cancel, books any fill, and sends a **market** `buy_to_close`
-    (`XSP_FLY_STOP_CLOSE_MARKET`, on by default). A market order is sent only into a
-    sane book; on a stubby quote it falls back to the capped limit. An unfilled market
-    order is cancelled (confirmed) before the next one is sent, and the first miss
-    alerts. The app takes over the same way if a broker stop is rejected, cancelled or
-    expires.
   - **One closer at a time:** any app close of a short cancels its broker stop first,
     so the two never both close it. Pre-close and daily-loss flattens and the kill
     switch keep their limit orders.
@@ -508,31 +464,9 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
     - A restart adopts an unresolved stop that Alpaca has open (so it is kept, not
       swept). After the restart sweep, a stop that was never adopted is placed again,
       including one the sweep itself cancelled.
-    - The restart placement of missing stops is shared code, so it also applies to the
-      archived SPY fly.
     - Not fully covered: an order Alpaca shows neither by client id nor in any listing
       for 30 seconds or more. The position check before the app's first close attempt
       catches a fill that landed before it, but not one that lands after that check.
-- Paper stops use executable quotes through the equity close. The daily backtest models
-  stops from minute bars, including the minute after the close, and values survivors at intrinsic value.
-- At expiry, the runner waits for Alpaca to confirm which contracts expired, were
-  exercised, or were assigned. Paper-account activity can arrive the following day.
-  Any delivered SPY shares are reported separately. An unresolved delivery keeps the
-  session's final P&L pending and blocks the next SPY entry. [Alpaca option events](https://docs.alpaca.markets/us/docs/non-trade-activities-for-option-events)
-- Archived SPY can't be started, paused or stopped from the Strategies tab (409); boot
-  manages its exits, and the kill switch still stops it.
-  `GET /api/strategies/spy_iron_fly/sessions` returns its sessions and halt state.
-  `POST /api/strategies/spy_iron_fly/clear-halt` clears its daily-loss flag.
-- The default SPY backtest uses zero modeled spread cost and values remaining legs at expiration.
-  The daily report tracks one iron fly per trade against $5,000 in starting equity.
-  Both daily reports show gross P&L, broker commissions, estimated regulatory and clearing fees,
-  and net P&L. YTD P&L, returns, drawdowns and the equity curve use net results.
-  The full histories use Alpaca's November 17, 2026 standard retail ETF option schedule, with
-  fee types rounded separately per strategy per session. [Alpaca brokerage fee schedule](https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf)
-  The trading system fetches historical Alpaca bars one hour after each session closes
-  and publishes `backend/data_cache/spy_iron_fly/daily_alpaca_zero_spread.csv`. To refresh manually,
-  run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.
-  SPY is retired (ADR-0013): no job refreshes this report any more; its data files stay on disk.
 - **XSP full backtest, kept current daily** (`scripts/refresh_xsp_backtest.py`). Each trading
   day, 75 minutes after the close (after the XSP fly's settlement read), it adds the session to
   `backend/data_cache/xsp_full_bt/` and republishes `summary.json` (schema 1),
@@ -546,8 +480,8 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   market hours, the fly's settlement read); an incomplete day exits 0 with a warning and the
   next 06:15 run retries; a failed rebuild is republished by the next run. It runs in the one
   backtest-refresh job below.
-- **Daily backtest refresh job (QQQ, XSP).** One job refreshes every strategy's
-  backtest (SPY is retired, ADR-0013): `deploy/backtest-refresher.sh`, the same loop on the Mac (LaunchAgent
+- **Daily backtest refresh job (QQQ, XSP).** One job refreshes both strategies'
+  backtests: `deploy/backtest-refresher.sh`, the same loop on the Mac (LaunchAgent
   `com.tradingsystem.backtest-refresh`) and on a VPS (the docker compose `refresher`
   service). Each strategy runs in its own loop at login (or container start) and daily at
   06:15 ET, with its own timing rules and lock: QQQ publishes at close + 60 min, XSP at
@@ -560,13 +494,15 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   `~/Library/Application Support/TradingSystem/retired-launchagents/`. The job runs from the
   live checkout: each refresh picks up new code at its next run, while the loop itself changes
   only when the job is reinstalled.
-- From `backend/`, run
-  `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
-  to download historical SPY market data, then use `run` with the same dates to replay it.
-  This separate archived comparison uses an isolated database, independent $5,000 sessions, actual SPY prints,
-  a modeled $0.01 bid/ask spread per option leg, and the historical exit 30 minutes before the close.
-  Open **Strategies → SPY 0DTE Iron Fly → Backtest results** to review the saved report.
-  A session with an unconfirmed exit has unknown final P&L.
+
+**SPY 0DTE Iron Fly: removed** (ADR-0013, 2026-12-09, the user's decision). The strategy,
+its code, its backtests and its daily refresh are gone from the app.
+- **Past SPY days stay visible** in the journal and calendar (the user: "Keep them
+  visible"), from the kept trade rows. Nothing was deleted from the database.
+- The ledger still retires past SPY legs and delivered shares through the read-only
+  `backend/app/broker/legacy_spy.py`. Alpaca's order history keeps SPY's tagged fills
+  forever, and without it they would reappear as live positions.
+- SPY as a market symbol (charts, market overview, the minute archive) is unchanged.
 
 ## Run the full stack (Docker, hosted)
 

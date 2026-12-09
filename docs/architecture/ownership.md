@@ -25,7 +25,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | FRONTEND | `frontend/src` except the chart workspace. |
 | CHART | Chart workspace (front end and its data endpoints). |
 | SYSTEM MAINTAINENCE | `scripts/`, LaunchAgent, deploy; the only session that restarts the live server. |
-| XSP strategy | `backend/app/strategies/iron_fly/` (XSP live, SPY archived). |
+| XSP strategy | `backend/app/strategies/iron_fly/` (XSP only; SPY removed, ADR-0013). |
 | QQQ LIVE STRATEGY | `backend/app/strategies/qqq_credit_spread/`. |
 | Strategy section | Back-end Strategies-screen contracts: `services/strategy_*.py`, `services/backtest_*.py`, `routers/strategies.py`. |
 | CODE REVIEWER, QA, TRADING MONITOR | Own **no code**. They review, test and watch, and send fixes to the owner. QA may propose test-infrastructure changes to BACKEND. |
@@ -34,7 +34,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 
 | Path | Owner | Notes |
 | --- | --- | --- |
-| `strategies/iron_fly/**` | XSP strategy | Includes `spy_settlement.py` (SPY only) and `expiry_evidence.py` (QQQ imports it: see Shared hotspots). |
+| `strategies/iron_fly/**` | XSP strategy | Includes `expiry_evidence.py` (QQQ imports it: see Shared hotspots). |
 | `strategies/qqq_credit_spread/**` | QQQ LIVE STRATEGY | |
 | `strategies/base.py`, `strategies/registry.py` | BACKEND | Hotspot: every strategy registers here. |
 | `strategies/{breakout,daily_anomaly,ema_crossover,ema_scalper,mean_reversion,rr_test}/` | BACKEND | Legacy, not traded. Kept for now; removal needs an ARCHITECT design first. |
@@ -50,11 +50,11 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `services/chart_data.py` | CHART | Chart data endpoints. |
 | `services/strategy_controls.py`, `strategy_summary.py`, `strategy_positions.py`, `strategy_directory.py`, `strategy_performance.py`, `strategy_session.py` | Strategy section | PR #29 "one contract per responsibility". |
 | `services/backtest_*.py`, `bundled_backtests.py` | Strategy section | Generic report plumbing. |
-| `services/xsp_full_backtest.py`, `spy_research_report.py` | XSP strategy | |
+| `services/xsp_full_backtest.py` | XSP strategy | |
 | `services/qqq_backtest_report.py` | QQQ LIVE STRATEGY | |
 | `marketdata/**`, `tastytrade/**`, `providers/**` | BACKEND | Shared data layer; strategies consume it. |
 | `options/**` | BACKEND | Mostly leftovers of the removed Options builder. Kept for now; removal to be designed. |
-| `backtest/**` | BACKEND | Generic engine; `backtest/spy_iron_fly.py` → XSP strategy. |
+| `backtest/**` | BACKEND | Generic engine. |
 | `db/base.py` | BACKEND | |
 | `db/models.py` | BACKEND | Hotspot: strategy tables (`xsp_fly_sessions`, `qqq_spread_sessions`) are changed by the strategy owner, in a scheduled slot. |
 | `config.py` | BACKEND | Hotspot: strategy owners add only their own `XSP_FLY_*` / `QQQ_SPREAD_*` fields. |
@@ -66,7 +66,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 
 | Path | Owner | Notes |
 | --- | --- | --- |
-| `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `run_spy_fly_backtest.py`, `refresh_spy_backtest.py`, `spy_research_days.py`, `backfill_spy_leg_detail.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
+| `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `refresh_xsp_backtest.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
 | `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
 | `backend/scripts/` (rest: legacy research runners) | BACKEND | Kept for now; removal to be designed. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
@@ -116,7 +116,7 @@ Several owners' work lands in these files. Rules:
 | `backend/app/strategies/registry.py` | BACKEND | Strategy list, one-time state resets. |
 | `backend/app/services/fund_allocation.py` (`UNIT_CAPITAL`) | BACKEND | Strategy unit sizes. |
 | `backend/app/broker/orders.py` (index-option helpers, `flatten_all`) | BACKEND | Fly stop and kill-switch behaviour. |
-| `backend/app/broker/ledger.py` (expiry retirement) | BACKEND | XSP cash-settlement drop, SPY and QQQ evidence. |
+| `backend/app/broker/ledger.py` (expiry retirement) | BACKEND | XSP cash-settlement drop, QQQ evidence, and past SPY legs via `broker/legacy_spy.py` (frozen, read-only; must stay, ADR-0013). |
 | `backend/app/strategies/iron_fly/expiry_evidence.py` | XSP strategy | Imported by QQQ's `expiry.py`. |
 | `backend/app/engine/recovery.py` | BACKEND | Calls both strategies' expiry reconcilers. |
 | `backend/app/services/alerts.py` | BACKEND | Alert kinds added per strategy. |

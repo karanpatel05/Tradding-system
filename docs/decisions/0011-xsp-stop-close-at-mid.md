@@ -1,11 +1,11 @@
 # ADR-0011: XSP stop close at the fresh mid; broker stop-limit unchanged
 
-Status: **Approved, not built.** The user's final rule of 2026-12-08, relayed by the PM.
-The XSP session builds it as a separate PR. Earlier versions of this ADR (a trigger at
+Status: **Accepted.** The user's final rule of 2026-12-08, relayed by the PM, built in #103
+(merged 2026-12-09) and updated by the "complete iron fly" rule below. Earlier versions of this ADR (a trigger at
 level − 0.25, then a limit never above the level) were **withdrawn** by the user the
 same day and are not part of the decision.
 Date: 2026-12-08 · Amends: ADR-0006 for the **app's** XSP stop close. The XSP broker
-stop-limit's prices from ADR-0006 are unchanged. SPY (archived) is unchanged.
+stop-limit's prices from ADR-0006 are unchanged. (SPY was removed by ADR-0013.)
 
 ## Context
 
@@ -34,6 +34,17 @@ analysis, 2026-12-08).
 - **Emergency exits are unchanged:** the kill switch, the daily-loss flatten and the
   pre-close flatten close immediately at the takeable price (the user: "Keep them
   immediate").
+- **Every entry order is a complete iron fly** (the user, 2026-12-08: "ALWAY TRY TO FILL
+  IRON FLY IN ONE SINGLE ORDER, QUANTITY CAN BE IN SEPERATE ORDER, BUT EVERTYHING IT
+  SHOULD BE FILLED AS IRON FLY"; built in #103):
+  - each XSP entry order is a single 4-leg combo and never a leg-in, and the quantity
+    may be split across several combo orders;
+  - flies that have filled get their stops and loss checks at once, while the remainder
+    keeps working at the mid until 15:00 (this fixes CODE REVIEWER's B1: filled flies
+    unprotected for hours);
+  - **consequence:** a live XSP entry can't leave unpaired legs, so the completion rule
+    below applies only to the `_enter_legged` fallback (an executor without combo
+    support), and unpaired legs on live XSP can come only from a restart mid-entry.
 - **An unpaired entry is completed, not unwound** (the user, 2026-12-08: "try to fill
   all legs at mid price for another 5 times than market order"). When an entry ends with
   legs that don't pair up, the app sends the **missing** legs:
@@ -53,18 +64,18 @@ analysis, 2026-12-08).
     under ADR-0010's final rule. So in process, unpaired legs arise only on the
     `_enter_legged` fallback, which is used only by an executor without combo support.
     Completion applies there.
-  - **Not on resume after a restart** (*build default*; CODE REVIEWER, R1). Unpaired
+  - **Not on resume after a restart** (**decided by the PM, 2026-12-08; user informed**;
+    CODE REVIEWER, R1). Unpaired
     legs found by `_resume_entry` after a restart mid-entry keep today's behaviour:
     unwind at the takeable price, never re-enter, with an alert. That matches
     `_resume_entry`'s "never re-enters" and the restart line in ADR-0010. After a
     restart the signal context and quotes are hours old, and the earlier order has only
-    just been reconciled. If the user wants completion on resume too, it must run only
-    after the restart check confirms no working order is resting at Alpaca. That is an
-    open question for the user.
+    just been reconciled. If the user ever asks for completion on resume, it must run
+    only after the restart check confirms no working order is resting at Alpaca.
 - **The user's answers to the earlier open questions (2026-12-08):**
   - Q1, the kill switch and the flattens: "Keep them immediate" (marketable);
-  - Q2, a partial entry: complete the missing legs, as above (in process; resume keeps
-    the unwind until the user decides);
+  - Q2, a partial entry: complete the missing legs, as above (in process only; on
+    resume the unwind stays, decided by the PM);
   - Q3, the nickel tick: "Round up to next nickel" for XSP single-option closes at or
     above $3.00.
 
@@ -100,8 +111,7 @@ analysis, 2026-12-08).
   atomically): an unpaired entry completes its missing legs (5 × fresh mid at 1 s,
   cancel-confirm, then a marketable limit until 60 s), and falls back to `_unwind` if
   that doesn't fill. **`_resume_entry` is not a completion site:** after a restart it
-  keeps today's unwind at the takeable price and never re-enters (the build default,
-  pending the user's answer).
+  keeps today's unwind at the takeable price and never re-enters (decided by the PM).
 - The broker stop prices (`_broker_stop_prices`, `xsp_fly_broker_stop_offset`) don't
   change.
 - `tests/test_xsp_broker_stops.py`:

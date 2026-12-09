@@ -1,7 +1,14 @@
 # ADR-0012: Book Alpaca's real fees, reconciled the next day
 
-Status: **Approved, not built.** The user decided on 2026-12-08 ("Book real fees"),
-relayed by the PM. BACKEND builds it. This ADR is the ARCHITECT's design check.
+Status: **Accepted.** The user decided on 2026-12-08 ("Book real fees"), relayed by the PM.
+Built and live:
+- QQQ's estimate, #98;
+- the true-up table and the reconciler, #99;
+- the backtest rates, #100;
+- the reconciler fixes (it skips market hours, drops vanished shares and never books a
+  credit), #104.
+
+This ADR is the ARCHITECT's design check.
 Date: 2026-12-08 · Base: `origin/main` 0e76657
 
 ## Context

@@ -1,6 +1,16 @@
 # ADR-0014: Alpaca `trade_updates` stream for order state (XSP and QQQ)
 
-Status: **Proposed (draft for review).** The user approved the design task on 2026-12-08
+Status: **Accepted; rollout in progress.**
+- Step 1, the persistent HTTP client, is merged (#112): about 250 ms per call before,
+  about 60 ms after.
+- Step 2, the shadow listener, is merged (#113) and switched on at the 2026-12-09 evening
+  restart.
+- **Connection probe, 2026-12-09:** two simultaneous paper `trade_updates` connections
+  were both accepted and both stayed open for 15 s, with no 406. Alpaca's docs say
+  nothing about a limit. The design keeps one trader-only consumer by choice.
+- Steps 3 (QQQ), 4 (XSP) and phase B follow.
+
+The user approved the design task on 2026-12-08
 ("Yes, assign all"), relayed by the PM. This is ADR-0010's event step (step 7).
 **It changes no trading rule:** the prices, cadences, deadlines, stops and guards stay
 exactly as ADR-0010 and ADR-0011 set them.

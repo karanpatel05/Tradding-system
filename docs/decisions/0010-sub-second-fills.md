@@ -1,6 +1,19 @@
 # ADR-0010: Sub-second fills for XSP and QQQ
 
-Status: **Approved, not built.** The user set the goal on 2026-12-08 ("i want both
+Status: **Accepted.** The final rule is live for both strategies: QQQ in #95, XSP in #103.
+Infrastructure:
+- instrumentation, #81 and #87;
+- QQQ fast reads, #77;
+- explicit open intent, #79 and #111;
+- QQQ priming, #109;
+- the persistent HTTP client, #112;
+- step 7 (the event stream) continues as ADR-0014.
+
+Proposed: ADR-0015 would allow replace (PATCH) for XSP entry combos, superseding
+condition 4 for those only. It is pending XSP's paper test and the user's explicit
+decision. A 2026-12-09 paper test returned 200 in 250 ms and kept the legs, the
+quantity and the client id; the in-flight partial-fill case is still unverified.
+The user set the goal on 2026-12-08 ("i want both
 startegy to fill orders under 1 sec"), relayed by the PM. That accepts the revised order
 and the conditions below. On 2026-12-08 the user also chose the pricing: **mid-price
 repricing for both strategies** (see "User pricing decisions"). The exact per-strategy
