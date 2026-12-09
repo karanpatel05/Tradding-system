@@ -20,12 +20,22 @@ class QqqSpreadParams:
     # UI; a failed read (e.g. 429) drops the rest of the window to the slowest delay.
     # () reads once per window, at its end (the cadence before step 2).
     poll_steps: tuple[float, ...] = (0.15, 0.3, 0.3, 0.3, 1.0)
-    # The mid rule (user decision 2026-12-08, ADR-0010), entry and close alike: try k
-    # is priced at the CURRENT mid conceding mid_concessions[k], the last repeating.
-    # The first quick_tries tries rest quick_seconds each; later ones reprice_seconds.
-    mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.05, 0.10)
+    # The final rule (user, 2026-12-08; ADR-0010 "Final rule"): entry and close are
+    # priced at the exact FRESH mid (no concession), re-read every hold_seconds. An
+    # order is replaced only when the limit moves a cent, and at most once per
+    # min_replace_seconds (the Alpaca request budget: a cancel-confirm-resend cycle
+    # alone takes ~1 s at 230-500 ms per call). The entry works until
+    # entry_deadline (ET) - or the 15:50-style final close on a half day - not 10:40.
+    mid_concessions: tuple[float, ...] = (0.0,)
     quick_seconds: float = 1.0
-    quick_tries: int = 4            # one quick 1 s try per concession step (ADR-0010)
+    quick_tries: int = 0
+    hold_seconds: float = 1.0
+    min_replace_seconds: float = 3.0
+    entry_deadline: str = "15:00"
+    # ADR-0012: the same-day fee estimate, per option contract per fill (each leg of
+    # each entry, close or Alpaca liquidation fill; none on a worthless expiry). The
+    # next-day true-up (BACKEND's strategy_fee_actuals) replaces it in the views.
+    fees_per_contract: float = 0.04
 
     @classmethod
     def from_settings(cls) -> "QqqSpreadParams":
@@ -49,6 +59,16 @@ class QqqSpreadParams:
             errs.append("mid_concessions must rise from >= 0 and never exceed 0.10")
         if not 0.5 <= self.quick_seconds <= self.reprice_seconds or self.quick_tries < 0:
             errs.append("need 0.5 <= quick_seconds <= reprice_seconds and quick_tries >= 0")
+        try:
+            hh, mm = map(int, self.entry_deadline.split(":"))
+            if not (10 <= hh <= 15 and 0 <= mm < 60):
+                raise ValueError
+        except ValueError:
+            errs.append("entry_deadline must be HH:MM ET between 10:00 and 15:59")
+        if not 0 <= self.fees_per_contract <= 1:
+            errs.append("fees_per_contract must be between 0 and 1")
+        if not 0.5 <= self.hold_seconds <= self.reprice_seconds or self.min_replace_seconds < 0:
+            errs.append("need 0.5 <= hold_seconds <= reprice_seconds and min_replace_seconds >= 0")
         if any(not 0.1 <= x <= self.reprice_seconds for x in self.poll_steps):
             errs.append("poll_steps must each be between 0.1 s and reprice_seconds")
         if not 0 < self.close_deadline_seconds < self.final_close_seconds:

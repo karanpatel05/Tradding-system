@@ -189,7 +189,7 @@ def _schedule(monkeypatch, start, *, scheduled=True, close="16:00", complete=Tru
     _calendar(monkeypatch, [_session(start.date(), close)])
     calls = []
 
-    def refresh_fn(through, _cal):
+    def refresh_fn(through, _cal, **kw):
         calls.append((through, clock.now()))
         return complete
     R.refresh_after_close(refresh_fn, None, scheduled=scheduled, now_fn=clock.now,
@@ -286,3 +286,81 @@ def test_an_incomplete_session_exits_cleanly_for_the_next_run_to_retry(monkeypat
     calls = _schedule(monkeypatch, _at(d, 18, 0), complete=False)            # no exception
     assert [c[0] for c in calls] == [d]
     assert "not complete yet" in capsys.readouterr().out
+
+
+def test_a_market_hours_restart_does_not_even_read_the_calendar(monkeypatch):
+    d = date(2026, 12, 9)
+    clock = _Clock(_at(d, 9, 46))
+    reads = []
+
+    def fake(_client, start, end):
+        reads.append(clock.now())
+        return [_session(d)]
+    monkeypatch.setattr(R, "_exchange_sessions", fake)
+    calls = []
+    R.refresh_after_close(lambda through, _c: calls.append(clock.now()) or True, None,
+                          scheduled=True, now_fn=clock.now, sleep_fn=clock.sleep)
+    assert reads and all(r >= _at(d, 14, 15) for r in reads)         # nothing before 14:15
+    assert calls and all(c >= _at(d, 17, 15) for c in calls)
+    reads.clear()
+    clock.t = _at(d, 10, 0)
+    R.refresh_after_close(lambda *a: True, None, scheduled=False, now_fn=clock.now,
+                          sleep_fn=clock.sleep)
+    assert reads == []                                                  # manual: refuses, no read
+
+
+# --- deferral within an hour of the open (CODE REVIEWER on #90) --------------------------
+def test_no_work_from_an_hour_before_the_open(monkeypatch):
+    d = date(2026, 12, 9)
+    for hh, mm in ((8, 30), (8, 45), (9, 15), (9, 19)):        # retries / restarts pre-open
+        calls = _schedule(monkeypatch, _at(d, hh, mm))
+        assert len(calls) == 1 and calls[0][1] >= _at(d, 17, 15), (hh, mm)
+    calls = _schedule(monkeypatch, _at(d, 8, 25))              # before 08:30: catch-up runs
+    assert [c[0] for c in calls] == [d - timedelta(days=1), d]
+    assert _schedule(monkeypatch, _at(d, 9, 10), scheduled=False) == []    # manual: deferred
+
+
+def test_the_catch_up_is_given_the_window_start(monkeypatch):
+    d = date(2026, 12, 9)
+    clock = _Clock(_at(d, 6, 15))
+    _calendar(monkeypatch, [_session(d)])
+    seen = []
+
+    def refresh_fn(through, _cal, **kw):
+        seen.append((through, kw.get("not_after")))
+        return True
+    R.refresh_after_close(refresh_fn, None, scheduled=True, now_fn=clock.now,
+                          sleep_fn=clock.sleep)
+    assert seen[0] == (d - timedelta(days=1), _at(d, 8, 30))
+    assert seen[1] == (d, None)                                  # the publish has no limit
+
+
+def test_a_late_catch_up_defers_before_any_read_or_write(root, monkeypatch):
+    d3 = date(2026, 12, 3)
+    _calendar(monkeypatch, [_session(d3)])
+
+    def boom(req):
+        raise AssertionError("no app read once deferred")
+    client = httpx.Client(base_url="http://app", transport=httpx.MockTransport(boom))
+    limit = datetime(2026, 12, 4, 8, 30, tzinfo=ET)
+    with pytest.raises(R.Deferred):
+        R.refresh(d3, None, app_client=client, rebuild=lambda out: None, fetch=lambda: None,
+                  not_after=limit, now_fn=lambda: limit)
+    assert not data.SPOT_STORE.exists()
+
+
+def test_a_catch_up_that_reaches_the_window_mid_run_stops_and_writes_nothing(root, monkeypatch):
+    d3 = date(2026, 12, 3)
+    _calendar(monkeypatch, [_session(d3)])
+    limit = datetime(2026, 12, 4, 8, 30, tzinfo=ET)
+    ticks = iter([limit - timedelta(minutes=1)])           # 08:29 at the app read, then 08:30
+
+    def now():
+        return next(ticks, limit)
+    calls = []
+    with pytest.raises(R.Deferred):
+        R.refresh(d3, None, app_client=_app(_bars(d3), {d3: 7405.98}),
+                  rebuild=lambda out: calls.append("rebuild"), fetch=lambda: calls.append("fetch"),
+                  not_after=limit, now_fn=now)
+    assert calls == [] and not data.SPOT_STORE.exists()
+    assert "2026-12-03" not in json.loads(data.SETTLE_STORE.read_text())

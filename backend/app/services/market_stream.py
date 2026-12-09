@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app.services.market import INDICES, index_row, get_market_status
+from app.services.market import CASH_INDICES, INDICES, index_row, get_market_status
 
 logger = logging.getLogger("trading.market_stream")
 
@@ -111,7 +111,10 @@ class MarketStream:
         streamer = _streamer()
         for sym in _SYMBOLS:
             try:
-                await asyncio.gather(streamer.quote(sym), streamer.trade_price(sym))
+                if sym in CASH_INDICES:          # an index has no Quote: never wait for one
+                    await streamer.trade_price(sym)
+                else:
+                    await asyncio.gather(streamer.quote(sym), streamer.trade_price(sym))
             except Exception as exc:  # noqa: BLE001 - best-effort; overview() degrades
                 logger.warning("Market stream subscribe failed for %s: %s", sym, exc)
 

@@ -108,6 +108,10 @@ class IronFlyParams:
     broker_stops: bool = False
     broker_stop_offset: float = 0.10        # $ below the stop level
     broker_stop_poll_seconds: float = 5.0   # how often a resting stop is read back
+    # After the close, keep reading a still-working (DAY) broker stop until Alpaca reports
+    # it terminal (it expired at 16:00:10 on 2026-12-08), for up to this long: before the
+    # cash-settlement read at close + settlement_delay_seconds.
+    broker_stop_close_wait_seconds: float = 50.0
     # Extra wait beyond the app's own stop confirmation (stop_confirm_seconds) before
     # the app takes over from a resting broker stop. 0 = the app acts exactly when it
     # would without broker stops.

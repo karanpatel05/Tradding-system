@@ -8,6 +8,7 @@ import httpx
 from app.services import qqq_backtest_report as report
 from scripts.daily_backtest import exchange_sessions, load_seeded_rows, publish_rows, run_daily_refresh
 from scripts.qqq_backtest_days import price_session
+from scripts.qqq_fee_migration import migrate as migrate_taf
 
 
 def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Client) -> bool:
@@ -19,6 +20,11 @@ def refresh(through: date, calendar_client: httpx.Client, data_client: httpx.Cli
         except BlockingIOError:
             print("A QQQ daily refresh is already running.")
             return False
+        # Once: re-price the published rows with the FINRA TAF (real fees) before
+        # seeding from the bundled snapshot, which already carries it.
+        migrated = migrate_taf(path)
+        if migrated:
+            print(f"QQQ backtest: {migrated} stored rows re-priced with the FINRA TAF.", flush=True)
         rows = load_seeded_rows(path, report, through)
         # One calendar request detects missed sessions anywhere in the history.
         for session in exchange_sessions(calendar_client, report.PERIOD_START, through):
