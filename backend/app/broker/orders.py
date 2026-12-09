@@ -456,14 +456,51 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
     return out
 
 
+async def _no_account_position(occs: list[str]) -> bool:
+    """True only when the shared account holds none of these contracts (one
+    /v2/positions read, not the paged order history). Any position in a leg, or a
+    failed read, sends the caller back to the full ledger check, so an "open" claim can
+    never add to or reverse an existing position."""
+    try:
+        # Strict read: only a JSON list proves the account's positions (an empty or
+        # malformed reply must not read as "flat").
+        rows = await ac.request("GET", "/v2/positions")
+        if not isinstance(rows, list):
+            raise ValueError(f"unexpected /v2/positions reply: {type(rows).__name__}")
+        held = {ac.occ_unpadded(str(r.get("symbol") or "")) for r in rows
+                if isinstance(r, dict) and float(r.get("qty") or 0) != 0}
+    except Exception as exc:  # noqa: BLE001 - unreadable: use the ledger, never assume flat
+        logger.warning("Combo explicit open: account positions unreadable (%r); "
+                       "using the ledger check", exc)
+        return False
+    busy = [o for o in occs if ac.occ_unpadded(o) in held]
+    if busy:
+        logger.warning("Combo explicit open: the account already holds %s; using the "
+                       "ledger check", busy)
+        return False
+    return True
+
+
 @_latency_request
 async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: float | None = None,
                              action: str = "BUY", reason: str = "", quantity: int = 1,
-                             strategy_key: str = "", submit_before: datetime | None = None) -> dict:
+                             strategy_key: str = "", submit_before: datetime | None = None,
+                             position_intent: str | None = None) -> dict:
     """Multi-leg options order (Alpaca `mleg`). Each leg = {expiry(date), strike, right,
     action}. Per-leg position_intent: (buy|sell) + (_to_close if the APP'S OWN net
     position in that OCC symbol is on the opposite side, else _to_open) — never the shared
-    account's positions. Limit at the net price if given (signed, see below), else market."""
+    account's positions. Limit at the net price if given (signed, see below), else market.
+
+    ``position_intent="open"`` (ADR-0010 step 4b): the caller states every leg OPENS.
+    When the shared account holds none of the legs (one /v2/positions read) the app
+    ledger is not read (a full order-history scan per try); if it holds any of them, or
+    the read fails, the full ledger check decides as usual, so a wrong claim can never
+    add to an opposite position. Only a caller that always opens may pass it (the XSP
+    entry); closes, unwinds and the kill switch never do. The gate, paper lock,
+    observer check and intent row are unchanged."""
+    if position_intent not in (None, "open"):
+        return {"transmitted": False,
+                "detail": f"rejected: position_intent must be 'open' or omitted, got {position_intent!r}"}
     if not legs:
         return {"transmitted": False, "detail": "no legs"}
     if len(legs) > MAX_COMBO_LEGS:
@@ -483,12 +520,18 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
     from app.broker.ledger import app_net_positions
     from app.engine.order_store import record_intent
     q = max(1, int(quantity))
-    try:
-        app_net = await app_net_positions()
-    except (AlpacaError, httpx.HTTPError) as exc:
-        logger.error("Combo %s: app position lookup failed: %r", underlying, exc)
-        return {"transmitted": False, "legs": len(legs),
-                "detail": f"app position lookup failed: {exc}"}
+    occs = [occ_symbol_for(underlying, spec["expiry"], spec["strike"], spec["right"])
+            for spec in legs]
+    fast_open = position_intent == "open" and await _no_account_position(occs)
+    if fast_open:
+        app_net: dict = {}                     # caller-stated opening on flat legs: no ledger scan
+    else:
+        try:
+            app_net = await app_net_positions()
+        except (AlpacaError, httpx.HTTPError) as exc:
+            logger.error("Combo %s: app position lookup failed: %r", underlying, exc)
+            return {"transmitted": False, "legs": len(legs),
+                    "detail": f"app position lookup failed: {exc}"}
     alp_legs = []
     for spec in legs:
         occ = occ_symbol_for(underlying, spec["expiry"], spec["strike"], spec["right"])
