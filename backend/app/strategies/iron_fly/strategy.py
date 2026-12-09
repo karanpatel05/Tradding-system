@@ -1,9 +1,9 @@
-"""SPY and XSP 0DTE iron flies: the registry-facing strategies. The trading logic lives
-in ``runner.IronFlyRunner``; ``IronFlyStrategy`` wires it to the live feed, the Alpaca
-paper executor, the 09:30 fund-snapshot sizing (floor(fund / $5,000) flies) and alerts.
-The two subclasses differ only in their underlying, default params and description:
-SPY is physically settled (broker-confirmed expiry), XSP is cash-settled (intrinsic at
-the 4:00 pm PM settlement)."""
+"""The XSP 0DTE iron fly: the registry-facing strategy. The trading logic lives in
+``runner.IronFlyRunner``; ``IronFlyStrategy`` wires it to the live feed, the Alpaca paper
+executor, the 09:30 fund-snapshot sizing (floor(fund / $5,000) flies) and alerts.
+``XspIronFlyStrategy`` sets the underlying, default params and description. XSP is
+cash-settled: surviving legs settle at intrinsic against the 4:00 pm PM settlement value.
+(The archived SPY iron fly was removed under ADR-0013; its session rows stay in the DB.)"""
 from __future__ import annotations
 
 from app.strategies.base import BaseStrategy, Candidate
@@ -277,56 +277,6 @@ class IronFlyStrategy(BaseStrategy):
                 "starting_equity": self.params.starting_equity,
                 "capital_per_fly": self.params.capital_per_fly,
                 "sessions": [view(s) for s in recent]}
-
-
-class SpyIronFlyStrategy(IronFlyStrategy):
-    """Archived: XSP (cash-settled) replaced it. Kept for its history and backtest reports,
-    and to finish sessions opened before the switch (broker-confirmed expiry, delivered
-    shares). It never opens a new SPY fly."""
-
-    archived = True
-    key = "spy_iron_fly"
-    name = "SPY 0DTE Iron Fly (archived)"
-    universe = ("SPY",)
-    description = ("Historical SPY iron fly sessions and replays. New iron fly entries use "
-                   "XSP (cash-settled). Sold a same-day iron fly on SPY at 09:45 ET with a "
-                   "separate stop on each short option and held surviving contracts to "
-                   "expiration on Alpaca paper.")
-    rules = [
-        "Once per trading day, select the standard 100-share SPY options expiring that day.",
-        "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order. Skip when prices, spread or risk checks fail.",
-        "Each short's stop is 1.5× its entry fill. Right after entry, Alpaca holds a buy-to-close "
-        "stop-limit for it: trigger $0.10 below the stop, limit at the stop plus max($0.30, 10%).",
-        "If the stop is skipped (the ask at or over it on a clean, confirmed quote and the Alpaca "
-        "stop unfilled), cancel that stop and buy back with a market order. On a stubby quote, "
-        "pause the Alpaca stop and use the app's capped limit instead.",
-        "Hold remaining contracts through the session close. Confirm expiration, exercise and "
-        "assignment against Alpaca's records and track resulting SPY shares separately.",
-        "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, the per-fly loss limit and the daily-loss limit.",
-    ]
-    entry_logic = "09:45 ET: sell the at-the-money SPY iron fly with 10-point wings."
-    exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
-                  "Hold remaining legs to expiration and reconcile any share delivery with Alpaca.")
-    selection_criteria = "SPY ETF options expiring today, standard 100-share deliverable."
-    backtest_note = ("The daily SPY backtest values surviving legs at expiration and shows Alpaca "
-                     "commissions and estimated fees. The archived option-print replay models pre-expiry closes.")
-
-    @staticmethod
-    def _default_params() -> IronFlyParams:
-        return IronFlyParams.for_spy()
-
-    ARCHIVED_REASON = "SPY is archived. The iron fly trades XSP."
-
-    def activation_block_reason(self) -> str:
-        return self.ARCHIVED_REASON
-
-    async def run_live(self) -> None:
-        """Archived: only finish existing sessions, never enter."""
-        await self.manage_existing()
-
-    async def _entries_paused(self) -> bool:
-        return True          # belt and braces: the runner can never open a SPY fly
 
 
 class XspIronFlyStrategy(IronFlyStrategy):

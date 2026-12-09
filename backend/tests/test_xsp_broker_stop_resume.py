@@ -27,10 +27,10 @@ async def _db(monkeypatch):
     await init_db()
     fly_fakes.reset()
 
-    async def never(session):
-        raise AssertionError("XSP read SPY broker expiry evidence")
+    async def never(*a, **kw):           # XSP is cash-settled: never broker expiry evidence
+        raise AssertionError("XSP read broker expiry evidence")
     from app.strategies.iron_fly import expiry_evidence
-    monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", never)
+    monkeypatch.setattr(expiry_evidence, "reconcile_expiry", never)
     await _clean()
     await _clear_logs()           # _clean keeps logs; these tests count this run's lines
     yield

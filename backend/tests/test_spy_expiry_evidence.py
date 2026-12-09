@@ -11,7 +11,8 @@ PUT = "SPY261201P00720000"
 
 
 async def reconcile(session):
-    return await evidence.reconcile_spy_expiry(session, now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    return await evidence.reconcile_expiry(session, underlying="SPY", owner="spy_iron_fly",
+                                           now=datetime(2026, 12, 2, tzinfo=timezone.utc))
 
 
 def option(kind, symbol, qty, event_id):
@@ -202,11 +203,11 @@ def test_offsetting_stock_deliveries_require_both_broker_cash_amounts():
             wing: ({"role": "long_call", "action": "BUY"}, 1)}
     rows = [option("OPASN", CALL, 1, "body"), stock(-100, 730, "sale"),
             option("OPXRC", wing, -1, "wing"), stock(100, 740, "purchase")]
-    result = evidence._match_lifecycle(legs, rows, [], date.fromisoformat(DAY))
+    result = evidence._match_lifecycle(legs, rows, [], date.fromisoformat(DAY), underlying="SPY")
     assert result["shares"] == 0 and result["cash"] == -1000
     rows[1]["net_amount"] = "74000"
     with pytest.raises(evidence.Pending):
-        evidence._match_lifecycle(legs, rows, [], date.fromisoformat(DAY))
+        evidence._match_lifecycle(legs, rows, [], date.fromisoformat(DAY), underlying="SPY")
 
 
 @pytest.mark.asyncio
@@ -215,7 +216,8 @@ async def test_all_worthless_and_starting_before_the_close(account):
     rows += [option("OPEXP", CALL, 1, "expire-short"), option("OPEXP", PUT, -2, "expire-long")]
     session["close_time"] = f"{DAY}T16:00:00-05:00"
     early = datetime.fromisoformat(f"{DAY}T15:59:00-05:00")
-    assert (await evidence.reconcile_spy_expiry(session, now=early))["status"] == "pending"
+    assert (await evidence.reconcile_expiry(session, underlying="SPY", owner="spy_iron_fly",
+                                         now=early))["status"] == "pending"
     result = await reconcile(session)
     assert result["status"] == "confirmed"
     assert result["cash"] == result["shares"] == 0

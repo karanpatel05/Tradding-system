@@ -38,8 +38,8 @@ REAL_CANCEL_APP_ORDERS = orders._cancel_app_orders     # the kill-switch fixture
 STOP_TYPES = ("stop", "stop_limit")
 # The fields for_xsp takes from the XSP_FLY_* settings that decide what a session does
 # with its stops; everything else is pinned to the sim params P.
-_STOP_FIELDS = ("broker_stops", "broker_stop_offset", "stop_close_market", "stop_mult",
-                "stop_trigger", "close_before_settlement")
+_STOP_FIELDS = ("broker_stops", "broker_stop_offset", "stop_mult", "stop_trigger",
+                "close_before_settlement")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -48,26 +48,25 @@ async def _db(monkeypatch):
     await init_db()
     fly_fakes.reset()
 
-    async def never(session):            # XSP never reads SPY's broker expiry evidence
-        raise AssertionError("XSP read SPY broker expiry evidence")
+    async def never(*a, **kw):           # XSP is cash-settled: never broker expiry evidence
+        raise AssertionError("XSP read broker expiry evidence")
     from app.strategies.iron_fly import expiry_evidence
-    monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", never)
+    monkeypatch.setattr(expiry_evidence, "reconcile_expiry", never)
     await _clean()
     yield
     await _clean()
 
 
-def live_params(monkeypatch, *, broker_stops=True, stop_close_market=True) -> IronFlyParams:
+def live_params(monkeypatch, *, broker_stops=True) -> IronFlyParams:
     """The XSP params the live strategy would build (``for_xsp``) from these settings,
-    with the sim's timing/sizing knobs. ``stop_close_market`` defaults to True in the
-    settings on purpose: XSP must ignore it."""
+    with the sim's timing/sizing knobs. (The SPY-only XSP_FLY_STOP_CLOSE_MARKET setting
+    and the market stop close went with the SPY fly, ADR-0013.)"""
     from app.config import get_settings
     st = get_settings()
     monkeypatch.setattr(st, "xsp_fly_broker_stops", broker_stops)
-    monkeypatch.setattr(st, "xsp_fly_stop_close_market", stop_close_market)
     monkeypatch.setattr(st, "xsp_fly_broker_stop_offset", 0.10)
     live = IronFlyParams.for_xsp(st)
-    assert live.ticker == "XSP" and live.stop_close_market is False
+    assert live.ticker == "XSP" and not hasattr(live, "stop_close_market")
     assert live.broker_stops is broker_stops
     return replace(P, **{f: getattr(live, f) for f in _STOP_FIELDS})
 
@@ -138,14 +137,6 @@ def test_every_xsp_broker_stop_price_is_valid_for_alpaca():
             assert limit <= _cap(level) + 1e-9, (level, limit)          # never over the cap
         else:   # a sub-$3 cap rounds up a penny, like the app's own stop close (2.9937 -> 3.00)
             assert limit < _cap(level) + 0.01, (level, limit)
-
-
-def test_spy_broker_stop_prices_are_unchanged():
-    from tests.test_iron_fly_sim import FakeFeed, make as spy_make
-    clock = SimClock(at(D, 10, 0))
-    runner = spy_make(clock, FakeFeed(clock, flat()), IronFlyParams(broker_stops=True))
-    assert runner._broker_stop_prices({"stop_level": 3.39}) == pytest.approx((3.29, 3.73))
-    assert runner._broker_stop_prices({"stop_level": 4.12}) == pytest.approx((4.02, 4.54))
 
 
 @pytest.mark.asyncio
@@ -517,15 +508,11 @@ def test_for_xsp_takes_broker_stops_from_the_settings_and_never_a_market_close(m
     from app.config import get_settings
     st = get_settings()
     assert st.xsp_fly_broker_stops is True                    # on by default
+    assert not hasattr(st, "xsp_fly_stop_close_market")       # removed with SPY (ADR-0013)
     for bs in (True, False):
-        for mkt in (True, False):
-            monkeypatch.setattr(st, "xsp_fly_broker_stops", bs)
-            monkeypatch.setattr(st, "xsp_fly_stop_close_market", mkt)
-            p = IronFlyParams.for_xsp(st)
-            assert (p.broker_stops, p.stop_close_market) == (bs, False)
-            spy = IronFlyParams.for_spy(st)                    # SPY still follows both
-            assert (spy.broker_stops, spy.stop_close_market) == (bs, mkt)
-            assert IronFlyParams.for_spy(st, pre_expiry_close=True).broker_stops is False
+        monkeypatch.setattr(st, "xsp_fly_broker_stops", bs)
+        p = IronFlyParams.for_xsp(st)
+        assert p.broker_stops is bs and p.stop_close_at_mid is True
 
 
 @pytest.mark.asyncio
@@ -564,8 +551,7 @@ async def test_replays_never_place_broker_stops(monkeypatch):
     assert params.broker_stops is True
     await backtest.replay([{"date": D.isoformat()}], backtest.BarSeries([], 5), params,
                           minutes=5, width=0.05)
-    assert seen and all(p.broker_stops is False and p.stop_close_market is False
-                        for p in seen)
+    assert seen and all(p.broker_stops is False for p in seen)
 
 
 # --- how a real Alpaca refusal of an XSP stop is classified -------------------------

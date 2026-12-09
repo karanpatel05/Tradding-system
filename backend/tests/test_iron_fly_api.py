@@ -11,7 +11,7 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-KEY = "spy_iron_fly"        # the SpyIronFlyStrategy class (until ADR-0013 step 4)
+KEY = "xsp_iron_fly"
 FLY = "xsp_iron_fly"        # the registered fly: routes, halt, kill switch
 
 
@@ -42,9 +42,9 @@ def test_strategies_routes_for_the_fly_never_500(client, monkeypatch, tmp_path):
     # QQQ has a bundled history even when the writable cache is empty.
     assert {key for key, present in flags.items() if present} == {"qqq_credit_spread"}
     # The SPY iron fly is removed from the app (ADR-0013).
-    assert KEY not in flags
-    assert client.get(f"/api/strategies/{KEY}").status_code == 404
-    assert client.get(f"/api/strategies/{KEY}/sessions").status_code == 404
+    assert "spy_iron_fly" not in flags                  # SPY removed (ADR-0013)
+    assert client.get("/api/strategies/spy_iron_fly").status_code == 404
+    assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 404
 
 
 def test_sessions_view_and_clear_halt(client):
@@ -87,20 +87,20 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
 
 
 def test_build_runner_wires_alpaca_executor_and_live_feed():
-    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly import XspIronFlyStrategy
     from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
     from app.strategies.iron_fly.feed import TastytradeFeed
     from app.strategies.iron_fly.params import IronFlyParams
     from app.strategies.iron_fly.runner import RealClock
-    r = SpyIronFlyStrategy(IronFlyParams()).build_runner()
+    r = XspIronFlyStrategy(IronFlyParams()).build_runner()
     assert isinstance(r.ex, AlpacaFlyExecutor) and isinstance(r.feed, TastytradeFeed)
     assert isinstance(r.clock, RealClock) and r.p.mode == "alpaca_paper"
-    assert r.key == KEY and r.p.ticker == "SPY"
+    assert r.key == KEY and r.p.ticker == "XSP"
 
 
 def test_build_runner_wires_fund_fn(monkeypatch):
     from app.services import fund_allocation
-    from app.strategies.iron_fly import SpyIronFlyStrategy
+    from app.strategies.iron_fly import XspIronFlyStrategy
     from app.strategies.iron_fly.params import IronFlyParams
     calls = []
 
@@ -108,7 +108,7 @@ def test_build_runner_wires_fund_fn(monkeypatch):
         calls.append((key, day))
         return "stub"
     monkeypatch.setattr(fund_allocation, "fund_sizing", stub)
-    r = SpyIronFlyStrategy(IronFlyParams()).build_runner()
+    r = XspIronFlyStrategy(IronFlyParams()).build_runner()
     d = date(2026, 11, 20)
     assert r.fund_fn is not None and asyncio.run(r.fund_fn(d)) == "stub"
     assert calls == [(KEY, d)]
@@ -136,8 +136,8 @@ def test_feed_lookups_time_out_instead_of_stalling(monkeypatch):
     f = TastytradeFeed()
     d = date(2026, 11, 20)
     t0 = _time.monotonic()
-    assert asyncio.run(f.contracts("SPY", d)) is None       # a miss, not cached
-    assert ("SPY", d) not in f._contracts
+    assert asyncio.run(f.contracts("XSP", d)) is None       # a miss, not cached
+    assert ("XSP", d) not in f._contracts
     assert _time.monotonic() - t0 < 2.0
 
 
@@ -146,7 +146,7 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
 
     from app.db.base import init_db, session_scope
     from app.db.models import IronFlySession
-    from app.strategies.iron_fly import SpyIronFlyStrategy, store
+    from app.strategies.iron_fly import XspIronFlyStrategy, store
     from app.strategies.iron_fly.params import IronFlyParams
     from sqlalchemy import delete
 
@@ -162,7 +162,7 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
                                    mode="alpaca_paper")                       # unknown: 0
         await store.create_session(KEY, _date(2026, 11, 20), status="settled", realized_pnl=999.0,
                                    mode="sim")              # old simulator: not equity
-        strat = SpyIronFlyStrategy(IronFlyParams(starting_equity=5000, capital_per_fly=5000))
+        strat = XspIronFlyStrategy(IronFlyParams(starting_equity=5000, capital_per_fly=5000))
         view = await strat.status_view()
         return await strat._equity(), view["equity"], view["capital_per_fly"]
     eq, shown, per_fly = asyncio.run(go())

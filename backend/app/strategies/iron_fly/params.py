@@ -1,5 +1,4 @@
-"""SPY and XSP 0DTE iron fly parameters (env-driven via Settings, prefix ``XSP_FLY_``;
-both flies read the same settings).
+"""XSP 0DTE iron fly parameters (env-driven via Settings, prefix ``XSP_FLY_``).
 
 The strategy rules (entry time, wing width, 1.5x per-leg stop, hold to settlement) are
 fixed by the spec; everything else here is execution hygiene or a risk limit.
@@ -18,7 +17,7 @@ def _hhmm(s: str) -> time:
 @dataclass(frozen=True)
 class IronFlyParams:
     # --- strategy rules (spec; do not add variations) ---
-    ticker: str = "SPY"
+    ticker: str = "XSP"
     entry_time: time = time(9, 45)          # ET
     wing_width: float = 10.0                # index points
     stop_mult: float = 1.5                  # per short leg, x its entry fill
@@ -107,8 +106,7 @@ class IronFlyParams:
     # level, limit at the stop level + max(stop_close_cap_abs, stop_close_cap_pct x level). The app's own stop stands down while it rests and takes over if it is
     # rejected/cancelled/expired, or if the app's stop condition has held for
     # broker_stop_backstop_seconds without the broker stop firing. Off by default here;
-    # the live strategies (XSP, and the archived SPY) turn it on from settings
-    # (XSP_FLY_BROKER_STOPS). Prices are on the underlying's option tick (XSP: nickels
+    # the live strategy turns it on from settings (XSP_FLY_BROKER_STOPS). Prices are on the underlying's option tick (XSP: nickels
     # from $3.00); see IronFlyRunner._broker_stop_prices.
     broker_stops: bool = False
     broker_stop_offset: float = 0.10        # $ below the stop level
@@ -136,20 +134,11 @@ class IronFlyParams:
     broker_stop_lookup_seconds: float = 10.0
     broker_stop_lookup_poll_seconds: float = 2.0
     broker_stop_retry_seconds: float = 30.0
-    # A confirmed stop (the ask at/over the stop level on a fresh, two-sided, sane quote,
-    # with no broker-stop fill) closes with a MARKET buy_to_close instead of the capped
-    # limit. On a stubby quote it falls back to the capped limit (never pays a stub).
-    # Off by default here; SPY turns it on from settings (XSP_FLY_STOP_CLOSE_MARKET). XSP
-    # never does (for_xsp): its take-over is always the capped, stepped limit.
-    stop_close_market: bool = False
 
     def validate(self) -> list[str]:
         errs = []
-        if self.ticker not in ("SPY", "XSP"):
-            errs.append("unsupported iron fly underlying (SPY or XSP only)")
-        if (self.ticker == "SPY" and self.close_before_settlement
-                and not 30 <= self.flatten_minutes_before_close < self.min_minutes_to_close):
-            errs.append("SPY pre-close mode requires at least 30 minutes to exit")
+        if self.ticker != "XSP":
+            errs.append("unsupported iron fly underlying (XSP only; SPY was removed, ADR-0013)")
         if self.wing_width <= 0:
             errs.append("wing_width must be > 0")
         if self.stop_mult <= 1:
@@ -180,37 +169,17 @@ class IronFlyParams:
         return errs
 
     @classmethod
-    def for_spy(cls, settings=None, *, pre_expiry_close: bool = False):
-        """Hold live SPY to broker expiry. Archived option-print replays use pre-close orders."""
-        legacy = cls.from_settings(settings)
-        return replace(legacy, ticker="SPY", close_before_settlement=pre_expiry_close,
-                       flatten_minutes_before_close=30.0,
-                       # XSP_FLY_FEES_PER_CONTRACT is XSP's index-option estimate (0.61,
-                       # ADR-0012); SPY's ETF options keep their own unchanged figure.
-                       fees_per_contract=IronFlyParams.fees_per_contract,
-                       stop_mult=legacy.stop_mult if pre_expiry_close else 1.5,
-                       stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask",
-                       # Archived replays have no broker to hold a resting stop.
-                       broker_stops=legacy.broker_stops and not pre_expiry_close,
-                       stop_close_market=legacy.stop_close_market and not pre_expiry_close,
-                       # Archived SPY (never enters live) keeps its last entry ladder, so its
-                       # replays stay comparable: mid, -0.05, -0.10 off the live mid.
-                       entry_mid_tries=1, entry_reprice_step=0.05, max_entry_concession=0.10)
-
-    @classmethod
     def for_xsp(cls, settings=None):
         """Live XSP (cash-settled, European, PM-settled): hold surviving legs to the 4:00 pm
         cash settlement at intrinsic. Same 1.5x ask stop with the stub-quote guard.
         Broker-side stop-limit per short from the settings (XSP_FLY_BROKER_STOPS, on by
         default), priced on XSP's tick ($0.01 under $3.00, $0.05 from $3.00) with the limit
-        never above the stop-close cap. A skipped, gapped or rejected stop always closes
-        with the app's capped, stepped limit, never a market order: stop_close_market is
-        forced off whatever XSP_FLY_STOP_CLOSE_MARKET says."""
+        never above the stop-close cap. A skipped, gapped or rejected stop is closed by the
+        app at the fresh mid (stop_close_at_mid), never a market order."""
         legacy = cls.from_settings(settings)
         return replace(legacy, ticker="XSP", close_before_settlement=False,
                        stop_close_at_mid=True,
-                       stop_mult=1.5, stop_trigger="ask", broker_stops=legacy.broker_stops,
-                       stop_close_market=False)
+                       stop_mult=1.5, stop_trigger="ask", broker_stops=legacy.broker_stops)
 
     @classmethod
     def from_settings(cls, s=None) -> "IronFlyParams":
@@ -235,5 +204,4 @@ class IronFlyParams:
             stop_trigger=s.xsp_fly_stop_trigger,
             broker_stops=s.xsp_fly_broker_stops,
             broker_stop_offset=s.xsp_fly_broker_stop_offset,
-            stop_close_market=s.xsp_fly_stop_close_market,
         )

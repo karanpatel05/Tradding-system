@@ -6,7 +6,6 @@ import pytest
 from tastytrade import instruments
 
 from app.strategies.iron_fly.feed import TastytradeFeed
-from app.tastytrade import session
 
 EXPIRY = date(2026, 11, 20)
 CLOSE = datetime(2026, 11, 20, 21, tzinfo=timezone.utc)
@@ -23,36 +22,6 @@ def _option(right, strike, **overrides):
         "days_to_expiration": 0, "is_closing_only": False,
     }
     return instruments.Option(**{**data, **overrides})
-
-
-@pytest.mark.asyncio
-async def test_spy_chain_selects_standard_0dte_contracts_and_keeps_provider_symbols(monkeypatch):
-    other_expiry = date(2026, 11, 23)
-    chain = {
-        EXPIRY: [
-            _option("P", 600), _option("C", 600.5),
-            _option("P", 601, root_symbol="SPY1"),
-            _option("P", 602, underlying_symbol="XSP"),
-            _option("P", 603, shares_per_contract=10),
-            _option("P", 604, option_chain_type="Non-Standard"),
-            _option("P", 605, settlement_type="AM"),
-            _option("P", 606, active=False),
-            _option("P", 607, is_closing_only=True),
-        ],
-        other_expiry: [_option("C", 610, expiration_date=other_expiry)],
-    }
-    mock_session = object()
-    fetch = AsyncMock(return_value=chain)
-    monkeypatch.setattr(session, "get_tt_session", AsyncMock(return_value=mock_session))
-    monkeypatch.setattr(instruments, "get_option_chain", fetch)
-    feed = TastytradeFeed()
-    contracts = await feed.contracts("SPY", EXPIRY)
-    assert [(c.right, c.strike, c.symbol, c.occ, c.stops_trading_at) for c in contracts] == [
-        ("P", 600.0, ".SPY261120P600", "SPY   261120P00600000", CLOSE),
-        ("C", 600.5, ".SPY261120C600.5", "SPY   261120C00600500", CLOSE),
-    ]
-    assert await feed.contracts("SPY", EXPIRY) == contracts
-    fetch.assert_awaited_once_with(mock_session, "SPY")
 
 
 @pytest.mark.asyncio

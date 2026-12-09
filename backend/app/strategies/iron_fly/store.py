@@ -6,17 +6,19 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date, datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
 from app.db.models import SystemFlag, TradeRecord, IronFlySession
 
-HALT_FLAG = "spy_fly_halt"
-_HALT_FLAGS = {"spy_iron_fly": HALT_FLAG, "xsp_iron_fly": "xsp_fly_halt"}
-# Every iron fly strategy key (SPY: physically settled; XSP: cash-settled).
+HALT_FLAG = "xsp_fly_halt"
+_HALT_FLAGS = {"xsp_iron_fly": HALT_FLAG}
+# Every iron fly strategy key. XSP (cash-settled) only: the archived SPY fly was removed
+# (ADR-0013); its session rows and its "spy_fly_halt" flag stay in the DB for the record,
+# and the ledger reads its frozen expiry proofs through broker/legacy_spy.py.
 FLY_KEYS = tuple(_HALT_FLAGS)
-_UNFINISHED = ("entering", "open", "error", "expiry_pending", "shares_open")
+_UNFINISHED = ("entering", "open", "error")
 
 _FIELDS = ("status", "reason", "mode", "ticker", "expiry", "close_time", "spot_at_entry",
            "body_strike", "contracts", "mid_credit", "net_credit", "max_loss", "legs",
@@ -84,69 +86,6 @@ async def save(sess: dict) -> None:
         _write_session(await s.get(IronFlySession, sess["id"]), sess)
 
 
-async def record_expiry(session: dict, before: str, option_closes: list[tuple],
-                        stock_basis: float | None = None, entry_times: dict | None = None) -> dict:
-    """Commit one evidence transition, retiring options and creating any delivered shares together."""
-    async with session_scope() as db:
-        changed = await db.execute(update(IronFlySession).where(
-            IronFlySession.id == session["id"], IronFlySession.status == before
-        ).values(status=session["status"]))
-        row = await db.get(IronFlySession, session["id"])
-        if not changed.rowcount:
-            return _to_dict(row)   # Another worker finished reconciliation.
-        for leg, price, pnl in option_closes:
-            trade_id = leg.get("trade_id")
-            if entry_times and not trade_id:
-                trade = TradeRecord(strategy_key=session["strategy_key"],
-                                    symbol=leg["occ"].replace(" ", ""),
-                                    side="sell" if leg["action"] == "SELL" else "buy",
-                                    quantity=leg["qty"], entry_price=leg["entry_price"],
-                                    entry_time=_db(entry_times[leg["role"]]), status="open",
-                                    transmitted=True)
-                db.add(trade)
-                await db.flush()
-                leg["trade_id"] = trade.id
-            else:
-                trade = await db.get(TradeRecord, trade_id)
-            if trade is None or trade.status != "open":
-                raise ValueError(f"Option trade {trade_id} changed during expiry reconciliation")
-            trade.status, trade.exit_price, trade.pnl = "closed", price, pnl
-            trade.exit_time = _db(session["close_time"])
-            cost = (trade.entry_price or 0) * trade.quantity * 100
-            trade.return_pct = round(pnl / cost, 6) if pnl is not None and cost else None
-        if session["status"] == "shares_open":
-            evidence = session["reconciliation"]["expiry"]
-            shares = evidence["shares"]
-            stock = TradeRecord(strategy_key=session["strategy_key"], symbol="SPY",
-                                side="buy" if shares > 0 else "sell", quantity=abs(shares),
-                                entry_price=stock_basis, entry_time=_db(session["close_time"]),
-                                status="open", transmitted=True)
-            db.add(stock)
-            await db.flush()
-            evidence["stock_trade_id"] = stock.id
-        _write_session(row, session)
-        return _to_dict(row)
-
-
-async def delivered_share_exit(key: str, trade_id: int | None) -> dict | None:
-    if trade_id is None:
-        return None
-    async with session_scope() as db:
-        stock = await db.get(TradeRecord, trade_id)
-        if (stock is None or stock.strategy_key != key or stock.symbol != "SPY"
-                or not stock.transmitted or stock.status != "closed" or not stock.broker_order_id
-                or stock.exit_time is None or stock.exit_price is None or stock.exit_price <= 0):
-            return None
-        return {"order_id": stock.broker_order_id, "price": stock.exit_price,
-                "time": _aware(stock.exit_time), "quantity": stock.quantity, "side": stock.side}
-
-
-async def has_recorded_legs(key: str, symbols: list[str]) -> bool:
-    async with session_scope() as db:
-        return (await db.scalar(select(TradeRecord.id).where(
-            TradeRecord.strategy_key == key, TradeRecord.symbol.in_(symbols)).limit(1))) is not None
-
-
 async def unfinished_before(key: str, d: date) -> list[dict]:
     """Earlier sessions with unfinished entry, open exposure or unresolved settlement."""
     async with session_scope() as s:
@@ -195,7 +134,7 @@ async def broker_expected_positions(key: str) -> dict[str, int]:
     async with session_scope() as s:
         rows = (await s.execute(select(IronFlySession).where(
             IronFlySession.strategy_key == key, IronFlySession.mode == "alpaca_paper",
-            IronFlySession.status.in_(("entering", "open", "error", "expiry_pending"))))).scalars().all()
+            IronFlySession.status.in_(("entering", "open", "error"))))).scalars().all()
         sessions = [_to_dict(r) for r in rows]
     ids = [l["trade_id"] for sess in sessions for l in sess.get("legs") or []
            if l.get("trade_id")]
@@ -205,129 +144,6 @@ async def broker_expected_positions(key: str) -> dict[str, int]:
         for sym, q in expected_broker(sess, closed).items():
             out[sym] = out.get(sym, 0) + q
     return {k: v for k, v in out.items() if v}
-
-
-async def spy_settlement_versions() -> list:
-    """A revision for each SPY expiry row used by recovery's multi-source comparison.
-
-    Option retirement, delivered-lot creation and every confirmed stock reduction
-    update the corresponding session and TradeRecord in the same transaction.
-    """
-    async with session_scope() as db:
-        return (await db.execute(select(IronFlySession.id, IronFlySession.status,
-                                        IronFlySession.updated_at).where(
-            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
-            IronFlySession.status.in_(("expiry_pending", "shares_open", "settled"))
-        ).order_by(IronFlySession.id))).all()
-
-
-async def spy_expiry_adjustments(days: set[date]) -> tuple[dict[str, int], int]:
-    """Signed option contracts retired by official activities and SPY shares delivered.
-
-    Include settled days forever: the entry-side tagged fills also remain in Alpaca's
-    order history after broker processing, even when a delivered share lot was sold.
-    """
-    retired: dict[str, int] = {}
-    shares = 0
-    async with session_scope() as db:
-        rows = (await db.execute(select(IronFlySession.legs, IronFlySession.reconciliation).where(
-            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
-            IronFlySession.session_date.in_(days)))).all()
-    for legs, reconciliation in rows:
-        proof = (reconciliation or {}).get("expiry") or {}
-        if proof.get("status") != "confirmed":
-            continue
-        shares += proof["shares"]
-        for leg in legs:
-            outcome = proof["legs"].get(leg["role"])
-            if outcome:
-                symbol = (leg.get("occ") or leg["symbol"]).replace(" ", "")
-                qty = outcome["quantity"] * (1 if leg["action"] == "BUY" else -1)
-                retired[symbol] = retired.get(symbol, 0) + qty
-    return retired, shares
-
-
-async def spy_expiry_pending() -> dict[str, int]:
-    """Exact expired contracts whose broker lifecycle records are still publishing."""
-    out = {}
-    async with session_scope() as db:
-        rows = (await db.execute(select(IronFlySession).where(
-            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
-            IronFlySession.status == "expiry_pending",
-            IronFlySession.close_time <= _db(datetime.now(timezone.utc))))).scalars().all()
-        for row in rows:
-            if ((row.reconciliation or {}).get("expiry") or {}).get("status") == "pending":
-                for symbol, qty in expected_broker(_to_dict(row)).items():
-                    if qty:
-                        out[symbol] = qty
-    return out
-
-
-async def open_spy_deliveries() -> list[dict]:
-    """Match each open share TradeRecord to its proved stock allocation and exit intents."""
-    from app.broker.alpaca_client import tag
-    from app.db.models import OrderIntent
-
-    async with session_scope() as db:
-        rows = (await db.execute(select(TradeRecord).where(
-            TradeRecord.strategy_key == "spy_iron_fly", TradeRecord.symbol == "SPY",
-            TradeRecord.transmitted.is_(True), TradeRecord.status == "open"))).scalars().all()
-        if not rows:
-            return []
-        reconciliations = await db.execute(select(IronFlySession.id, IronFlySession.reconciliation).where(
-            IronFlySession.strategy_key == "spy_iron_fly", IronFlySession.mode == "alpaca_paper",
-            IronFlySession.status == "shares_open"))
-        delivered = {}
-        for session_id, rec in reconciliations:
-            proof = (rec or {}).get("expiry") or {}
-            if proof.get("status") == "confirmed":
-                delivered[proof.get("stock_trade_id")] = session_id, proof["shares"]
-        lots = []
-        for row in rows:
-            session_id, signed = delivered.get(row.id, (None, 0))
-            if (not row.entry_time or not signed or (signed > 0) != (row.side == "buy")
-                    or not 0 <= row.quantity <= abs(signed)):
-                raise ValueError("SPY stock lot differs from confirmed broker delivery")
-            intents = await db.scalars(select(OrderIntent).where(
-                OrderIntent.strategy_key == "spy_iron_fly", OrderIntent.symbol == "SPY",
-                OrderIntent.intent == ("exit_long" if signed > 0 else "exit_short"),
-                OrderIntent.created_at >= row.entry_time))
-            refs = {tag(i.client_order_ref): (i.perm_id, i.quantity, i.status) for i in intents}
-            lots.append({"id": row.id, "session_id": session_id, "start": _aware(row.entry_time), "qty": signed,
-                         "remaining": int(row.quantity), "refs": refs})
-        return lots
-
-
-async def record_spy_stock_fills(lot: dict, remaining: int, fills: list[dict], *, working: bool) -> None:
-    """Store all confirmed stock fills and the remaining quantity in one transaction.
-
-    An older observation cannot undo a newer reduction, including when startup and the
-    operator kill both observe the same fills. Closed rows retain the original quantity.
-    """
-    closed = sum(fill["quantity"] for fill in fills)
-    price = sum(fill["quantity"] * fill["price"] for fill in fills) / closed
-    terminal = remaining == 0 and not working
-    values = {"quantity": abs(lot["qty"]) if terminal else abs(remaining)}
-    if terminal:
-        last = fills[-1]
-        values.update(status="closed", exit_price=price, broker_order_id=last["order_id"],
-                      exit_time=_db(datetime.fromisoformat(last["time"])))
-    async with session_scope() as db:
-        changed = await db.execute(update(TradeRecord).where(
-            TradeRecord.id == lot["id"], TradeRecord.status == "open",
-            TradeRecord.quantity == lot["remaining"]).values(**values))
-        if not changed.rowcount:
-            return
-        trade = await db.get(TradeRecord, lot["id"])
-        if trade.entry_price is not None:
-            trade.pnl = round((price - trade.entry_price) * closed *
-                              (1 if trade.side == "buy" else -1), 2)
-            cost = trade.entry_price * closed
-            trade.return_pct = round(trade.pnl / cost, 6) if cost else None
-        session = await db.get(IronFlySession, lot["session_id"])
-        rec = deepcopy(session.reconciliation)
-        rec["expiry"]["stock_fills"] = fills
-        session.reconciliation = rec
 
 
 async def realized_total(key: str) -> float:

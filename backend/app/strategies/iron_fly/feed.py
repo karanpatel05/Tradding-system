@@ -47,8 +47,8 @@ class Spot:
 class Contract:
     right: str                   # "C" | "P"
     strike: float
-    symbol: str                  # streamer symbol, e.g. ".SPY261120C660"
-    occ: str                     # broker symbol, e.g. "SPY   261120C00660000"
+    symbol: str                  # streamer symbol, e.g. ".XSP261120C660"
+    occ: str                     # broker symbol, e.g. "XSP   261120C00660000"
     stops_trading_at: datetime | None = None
 
 
@@ -64,7 +64,7 @@ class Feed(Protocol):
 
     async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
                                now: datetime) -> float | None:
-        """Cash settlement value for XSP after the close; None for physical delivery (SPY)."""
+        """Cash settlement value for XSP after the close; None before it."""
 
     def data_ready(self) -> bool: ...
 
@@ -109,12 +109,7 @@ class TastytradeFeed:
             settle = str(getattr(o, "settlement_type", "PM") or "PM").upper()
             if settle != "PM":
                 continue
-            # The SDK's PM field identifies settlement time for both products.
-            # SPY delivers ETF shares; adjusted deliverables don't fit the fly's 100x sizing.
-            if ticker == "SPY" and (o.underlying_symbol != ticker or o.shares_per_contract != 100
-                                    or o.option_chain_type != "Standard" or not o.active
-                                    or o.is_closing_only):
-                continue
+            # The SDK's PM field identifies the settlement time.
             if not o.streamer_symbol or not o.symbol:
                 continue
             right = ("C" if str(getattr(o.option_type, "value", o.option_type))
@@ -153,7 +148,7 @@ class TastytradeFeed:
 
     async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
                                now: datetime) -> float | None:
-        # A SPY close is a stock price. Only the cash-settled index uses this path.
+        # Only the cash-settled index has a settlement value.
         if ticker != "XSP" or now < close_dt:
             return None
         s = self.spot(ticker)

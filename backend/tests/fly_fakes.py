@@ -1,6 +1,6 @@
-"""Test doubles for the SPY iron fly on Alpaca paper: a fake Alpaca port that fills
-orders against a fake feed's quotes, the real AlpacaFlyExecutor wired to it, and
-scripted broker expiry evidence (the runner books surviving legs only from it)."""
+"""Test doubles for the XSP iron fly on Alpaca paper: a fake Alpaca port that fills
+orders against a fake feed's quotes, the real AlpacaFlyExecutor wired to it, and a guard
+that the cash-settled fly never reads broker expiry evidence."""
 from __future__ import annotations
 
 import itertools
@@ -10,8 +10,8 @@ from app.broker import alpaca_client as ac
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
 
 
-def occ_for(expiry: date, right: str, strike: float, root: str = "SPY") -> str:
-    """The broker (OCC) symbol of a fake contract, e.g. ``SPY   261123C00600000``."""
+def occ_for(expiry: date, right: str, strike: float, root: str = "XSP") -> str:
+    """The broker (OCC) symbol of a fake contract, e.g. ``XSP   261123C00600000``."""
     return f"{root:<6}{expiry:%y%m%d}{right}{int(round(strike * 1000)):08d}"
 
 
@@ -48,7 +48,7 @@ class FakeAlpaca:
 
     def _touch(self, occ_sym):
         """Resolve an OCC symbol to the fake feed's contract and return its (bid, ask)."""
-        root = getattr(self.feed, "root", "SPY")        # an XSP fake feed sets root="XSP"
+        root = getattr(self.feed, "root", "XSP")
         for sym, (r, k, e) in self.feed.meta.items():
             if ac.occ_unpadded(occ_for(e, r, k, root)) == occ_sym:
                 q = self.feed.quote(sym)
@@ -226,42 +226,14 @@ class TestExec(AlpacaFlyExecutor):
 
 
 # --- broker expiry evidence ---------------------------------------------------------
-# Surviving SPY legs are booked only from Alpaca's expiration/exercise/assignment
-# records (expiry_evidence.reconcile_spy_expiry, which calls the real API). Tests
-# replace it: "pending" by default, scripted "confirmed" evidence where a test books.
-async def pending_expiry(session):
-    return {"status": "pending", "issues": ["Awaiting paper broker records"], "legs": {},
-            "shares": 0, "cash": 0.0}
-
-
-def confirmed_expiry(session, deliveries=None):
-    """Broker evidence for every remaining leg: expired worthless (OPEXP) unless
-    ``deliveries`` maps a role to the shares it delivered (OPASN/OPEXC)."""
-    deliveries = deliveries or {}
-    legs = {}
-    for leg in session["legs"]:
-        qty = leg["qty"] - leg.get("exit_qty", 0)
-        if qty <= 0:
-            continue
-        role = leg["role"]
-        shares = deliveries.get(role, 0)
-        cash = -shares * leg["strike"]
-        event = {"id": role, "type": "OPEXP", "quantity": qty,
-                 "date": session["session_date"].isoformat()}
-        if shares:
-            event.update(type="OPASN" if leg["action"] == "SELL" else "OPEXC",
-                         shares=shares, cash=cash, stock_activity_id=f"stock-{role}")
-        legs[role] = {"quantity": qty, "shares": shares, "cash": cash, "events": [event]}
-    return {"status": "confirmed", "issues": [], "legs": legs,
-            "shares": sum(l["shares"] for l in legs.values()),
-            "cash": sum(l["cash"] for l in legs.values())}
-
-
-async def worthless_expiry(session):
-    return confirmed_expiry(session)
-
-
-def stub_expiry(monkeypatch, evidence=pending_expiry):
-    """Never read real broker records in a test: install scripted expiry evidence."""
+# The XSP fly is cash-settled: surviving legs settle at intrinsic against the index's
+# settlement value and never read Alpaca's expiration/exercise/assignment records. (The
+# physically settled SPY fly, which did, was removed under ADR-0013; the evidence code
+# stays for QQQ.) ``stub_expiry`` installs a guard that fails a fly test if any path
+# ever reads broker expiry evidence.
+def stub_expiry(monkeypatch, evidence=None):
+    """Guard: the fly never reads broker expiry evidence (it is cash-settled)."""
+    async def never(*a, **kw):
+        raise AssertionError("the XSP fly read broker expiry evidence")
     from app.strategies.iron_fly import expiry_evidence
-    monkeypatch.setattr(expiry_evidence, "reconcile_spy_expiry", evidence)
+    monkeypatch.setattr(expiry_evidence, "reconcile_expiry", never)

@@ -164,10 +164,6 @@ class Settings(BaseSettings):
     # the stop level + max($0.30, 10%); the app's own stop is the backstop.
     xsp_fly_broker_stops: bool = True
     xsp_fly_broker_stop_offset: float = 0.10
-    # Was SPY only; XSP ignores it and always closes with the capped, stepped limit.
-    # Still read by IronFlyParams.from_settings until the iron_fly SPY code goes
-    # (ADR-0013 step 4, XSP), then removed.
-    xsp_fly_stop_close_market: bool = True
 
     # --- 9/15 EMA Scalping strategy (strategy_1) ---
     # Signal: EMA9/EMA15 on 5-min candles; ATR(14) for slope/stop scaling.

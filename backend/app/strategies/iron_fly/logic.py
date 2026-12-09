@@ -2,7 +2,7 @@
 
 Everything here is deterministic and side-effect free so it can be unit-tested
 exhaustively. Prices are per-share index points; dollar values multiply by
-``multiplier`` (100 for SPY).
+``multiplier`` (100 for XSP).
 """
 from __future__ import annotations
 
@@ -286,7 +286,7 @@ def intrinsic(right: str, strike: float, settle: float) -> float:
 
 
 def option_premium_cash(fills) -> float:
-    """Net dollars received from actual fills in standard 100-share SPY contracts."""
+    """Net dollars received from actual fills in standard 100-multiplier contracts."""
     return sum(f["qty"] * f["price"] * 100 * (1 if f["side"] == "SELL" else -1) for f in fills)
 
 

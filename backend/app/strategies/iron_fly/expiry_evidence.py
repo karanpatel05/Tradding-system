@@ -3,8 +3,9 @@
 Paper activities can arrive the day after balances change. A missing position
 alone does not identify an expiration, an assignment, or a risk liquidation.
 
-The SPY iron fly (``reconcile_spy_expiry``) and the in-app QQQ spread share this code;
-the underlying and the owning strategy's order-tag prefix are explicit parameters.
+Used by the in-app QQQ spread (``reconcile_expiry``); the underlying and the owning
+strategy's order-tag prefix are explicit parameters. (It was shared with the SPY iron
+fly, removed under ADR-0013.)
 """
 from __future__ import annotations
 
@@ -81,7 +82,7 @@ async def _activities(after: datetime, until: datetime) -> list[dict]:
     raise Pending("Incomplete account activity pagination")
 
 
-def _session_legs(session: dict, day: date, *, underlying: str = "SPY") -> dict:
+def _session_legs(session: dict, day: date, *, underlying: str) -> dict:
     legs = {}
     roles = set()
     for leg in session["legs"]:
@@ -101,7 +102,7 @@ def _session_legs(session: dict, day: date, *, underlying: str = "SPY") -> dict:
 
 
 async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
-                       owner: str = "spy_iron_fly") -> bool:
+                       owner: str) -> bool:
     # Multileg FILLs can name the child order rather than its tagged parent.
     # Tie both to the very order IDs durably recorded for this strategy.
     by_feed_symbol = {leg["symbol"]: sym for sym, (leg, _) in legs.items()}
@@ -200,7 +201,7 @@ async def _check_fills(session: dict, legs: dict, activities: list[dict], *,
 
 
 def _stock_delivery(option: dict, rows: list[dict], used: set, *,
-                    underlying: str = "SPY") -> tuple[dict, int, Decimal]:
+                    underlying: str) -> tuple[dict, int, Decimal]:
     # Alpaca can assign separate IDs to the option NTA and its stock trade.
     # Only match a unique same-day, same-strike, same-direction, same-size
     # delivery, including among other positions in this shared paper account.
@@ -248,7 +249,7 @@ def _stock_delivery(option: dict, rows: list[dict], used: set, *,
 
 
 def _match_lifecycle(legs: dict, rows: list[dict], positions: list, day: date, *,
-                     underlying: str = "SPY") -> dict:
+                     underlying: str) -> dict:
     # Collect publication gaps while validating every available record. A conflict
     # anywhere in the session must reach the operator even if another leg is delayed.
     gaps = []
@@ -312,18 +313,11 @@ def _match_lifecycle(legs: dict, rows: list[dict], positions: list, day: date, *
             "cash": round(sum(v["cash"] for v in outcomes.values()), 2)}
 
 
-async def reconcile_spy_expiry(session: dict, *, now: datetime | None = None) -> dict:
-    """Confirm removal of all remaining contracts and return signed stock/cash deliveries.
-
-    A confirmed result can still carry SPY shares. It is not an equity exit or
-    evidence of liquidation of those shares. Unconfirmed results book nothing.
-    """
-    return await reconcile_expiry(session, underlying="SPY", owner="spy_iron_fly", now=now)
-
-
 async def reconcile_expiry(session: dict, *, underlying: str, owner: str,
                            now: datetime | None = None) -> dict:
-    """``reconcile_spy_expiry`` for any physically settled underlying.
+    """Confirm the removal of all remaining contracts of a physically settled underlying
+    and return the signed stock/cash deliveries. A confirmed result can still carry
+    shares; it is not an equity exit. Unconfirmed results book nothing.
 
     ``session`` carries ``ticker`` (== ``underlying``), ``mode``, ``session_date``,
     ``close_time``, the remaining ``legs`` and the order ``fills`` that opened and

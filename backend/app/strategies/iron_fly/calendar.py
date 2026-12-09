@@ -1,4 +1,4 @@
-"""US equity session calendar for the SPY iron fly.
+"""US equity session calendar for the XSP iron fly.
 
 Fails CLOSED: a year that is not configured here is not a trading day, so the strategy
 skips rather than guessing. Historical holidays and early closes follow the NYSE

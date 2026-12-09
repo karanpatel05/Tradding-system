@@ -40,9 +40,9 @@ def test_xsp_is_live_and_spy_is_removed(client):
     assert client.get("/api/strategies/xsp_iron_fly/sessions").status_code == 200
     assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 404
     xsp = get_strategy("xsp_iron_fly").build_runner()
-    assert xsp.p.ticker == "XSP" and xsp.key == "xsp_iron_fly" and not xsp.physical_delivery
+    assert xsp.p.ticker == "XSP" and xsp.key == "xsp_iron_fly"
+    assert not hasattr(xsp, "physical_delivery") and not hasattr(xsp.p, "stop_close_market")
     assert not xsp.p.close_before_settlement and xsp.p.broker_stops
-    assert not xsp.p.stop_close_market
 
 
 @pytest.mark.asyncio

@@ -3,10 +3,9 @@
     09:45 ET  guards -> size -> persist "entering" -> 4-leg combo (or wings-first leg-in)
     intraday  per-short-leg 1.5x stop on the buy-to-close price, legs independent,
               wings never stopped, no profit target, no adjustment
-    close     SPY holds surviving legs to broker-confirmed expiration (exercise and
-              assignment come from Alpaca's records, never from intrinsic value).
-              XSP (cash-settled) settles surviving legs at intrinsic against the
-              index's 4:00 pm settlement value.
+    close     XSP (cash-settled) settles surviving legs at intrinsic against the
+              index's 4:00 pm settlement value. (The physically settled SPY fly and
+              its broker-expiry path were removed under ADR-0013.)
 
 State lives in the ``xsp_fly_sessions`` row (one per day, unique) and in one
 TradeRecord per filled leg, saved after every change, so a restart never re-enters a
@@ -23,7 +22,6 @@ from zoneinfo import ZoneInfo
 from app.strategies.iron_fly import calendar as cal
 from app.strategies.iron_fly import logic as L
 from app.strategies.iron_fly import store
-from app.strategies.iron_fly import spy_settlement
 from app.strategies.iron_fly.params import IronFlyParams
 
 logger = logging.getLogger("trading.iron_fly")
@@ -53,13 +51,9 @@ class IronFlyRunner:
                  equity_fn, alert_fn=None, entries_paused_fn=None, fund_fn=None) -> None:
         self.key = key
         self.p = params
-        # SPY options are physically settled: whatever is left at expiry is booked from
-        # Alpaca's expiration, exercise and assignment records. XSP is cash-settled:
-        # surviving legs are booked at intrinsic against the settlement value.
-        self.physical_delivery = params.ticker.upper() == "SPY"
         if errors := params.validate():
             raise ValueError("; ".join(errors))
-        if key in ("xsp_iron_fly", "spy_iron_fly") and key != f"{params.ticker.lower()}_iron_fly":
+        if key == "xsp_iron_fly" and key != f"{params.ticker.lower()}_iron_fly":
             raise ValueError("iron fly strategy key must match the configured underlying")
         self.feed = feed
         self.ex = executor
@@ -163,20 +157,11 @@ class IronFlyRunner:
                 d = self.clock.now().date()
                 try:
                     await self.recover_stale(d)
-                    awaiting = self.physical_delivery and await store.unfinished_before(self.key, d)
-                    if awaiting and self.clock.now() < datetime.combine(d, self.p.entry_time, ET):
-                        # Paper expiration records can post overnight or shortly before entry.
-                        entry = datetime.combine(d, self.p.entry_time, ET)
-                        await self.clock.sleep(min(300, (entry - self.clock.now()).total_seconds()))
-                        continue
-                    today = await self.run_session(d, manage_only=manage_only)
+                    await self.run_session(d, manage_only=manage_only)
                     if manage_only or await self._entries_paused():
                         manage_only = True
                         if not await store.has_unfinished(self.key):
                             return
-                        await self.clock.sleep(300)
-                        continue
-                    if awaiting or (today and today["status"] in ("expiry_pending", "shares_open")):
                         await self.clock.sleep(300)
                         continue
                 except asyncio.CancelledError:
@@ -288,10 +273,6 @@ class IronFlyRunner:
         return True
 
     async def _recover_today(self, s: dict) -> dict:
-        if self.physical_delivery and s["status"] == "shares_open":
-            return await spy_settlement.reconcile_delivered_shares(s)
-        if self.physical_delivery and (s["status"] == "expiry_pending" or spy_settlement.legacy_unconfirmed(s)):
-            return await spy_settlement.reconcile_session_expiry(s)
         if s["status"] in ("entering", "open") and (s.get("mode") or "sim") != self.p.mode:
             # Never manage a fly with a different executor than the one that opened it
             # (a sim fly must not send closes to Alpaca, an Alpaca fly must not be
@@ -302,13 +283,6 @@ class IronFlyRunner:
             await self._log(msg, level="error")
             await self._alert(f"{self._alert_prefix}_mode_mismatch", msg)
             return {**s, "status": "mode_mismatch"}
-        if self.physical_delivery and s["status"] in ("open", "entering"):
-            if not s.get("close_time"):
-                await self._fatal(s, "SPY session has no recorded closing time; reconcile before proceeding")
-                return s
-            if self.clock.now() >= s["close_time"]:
-                await self._expired_spy_session(s)
-                return s
         if s["status"] == "entering":
             if not await self._broker_check_on_restart(s):
                 return s
@@ -396,9 +370,7 @@ class IronFlyRunner:
         await self._log(
             f"{d}: resumed an interrupted entry: opened "
             f"{[(l['role'], l['qty']) for l in legs if int(l.get('qty') or 0)]}"
-            + ("" if self.clock.now() < close else
-               "; handing the legs to broker expiry reconciliation" if self.physical_delivery
-               else "; the legs go to cash settlement"),
+            + ("" if self.clock.now() < close else "; the legs go to cash settlement"),
             level="warning", category="action")
         return s
 
@@ -421,14 +393,6 @@ class IronFlyRunner:
 
     async def recover_stale(self, today: date) -> None:
         for s in await store.unfinished_before(self.key, today):
-            if self.physical_delivery:
-                if s["status"] == "shares_open":
-                    await spy_settlement.reconcile_delivered_shares(s)
-                elif s["status"] == "expiry_pending" or spy_settlement.legacy_unconfirmed(s):
-                    await spy_settlement.reconcile_session_expiry(s)
-                elif s["status"] != "error":
-                    await self._expired_spy_session(s)
-                continue
             await self._recover_stale_cash(s)
 
     async def _recover_stale_cash(self, s: dict) -> None:
@@ -467,25 +431,6 @@ class IronFlyRunner:
                             "settlement price unavailable, will retry", level="warning")
             return
         await self._apply_settlement(s, px)
-
-    async def _expired_spy_session(self, s: dict) -> None:
-        """After expiry, a remaining ETF option can turn into shares. Its final
-        accounting requires broker exercise/assignment records, not intrinsic value."""
-        if s["status"] == "entering" and spy_settlement.uses_broker_expiry(s):
-            s.update(await spy_settlement.reconcile_session_expiry(s))
-            return
-        if s["status"] == "open":
-            await self._detect_killed(s)
-            if s["status"] == "killed":
-                return
-            if not self._legs_open(s):
-                await self._complete(s, None)
-                return
-            if spy_settlement.uses_broker_expiry(s):
-                s.update(await spy_settlement.reconcile_session_expiry(s))
-                return
-        await self._fatal(s, f"{s['session_date']}: SPY close unconfirmed at expiry; "
-                             "reconcile broker fills, exercise/assignment and SPY shares")
 
     # ------------------------------------------------------------------ entry
     async def _prime(self, d: date, entry_dt: datetime) -> list[str]:
@@ -550,8 +495,6 @@ class IronFlyRunner:
         halt = await store.halt_reason(key=self.key)
         if halt:
             return None, f"halted until cleared: {halt}", True
-        if self.physical_delivery and await store.unfinished_before(self.key, d):
-            return None, "an earlier SPY session requires broker reconciliation", True
         if not self.feed.data_ready():
             return None, "market data not ready", False
         contracts = self._contracts.get(d)
@@ -656,9 +599,7 @@ class IronFlyRunner:
             expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
             body_strike=plan["body"], contracts=plan["qty"], mid_credit=plan["mid_credit"],
             legs=legs, fills=[], extra_pnl=0.0, fees=0.0,
-            reconciliation=({"exit_policy": "broker_expiry"}
-                            if self.physical_delivery and not self.p.close_before_settlement else {})
-            | ({"fund": plan["fund"]} if plan.get("fund") else {}) or None)
+            reconciliation=({"fund": plan["fund"]} if plan.get("fund") else {}) or None)
         if s is None:   # another writer created today's row: never double-enter
             return await store.get_session(self.key, d)
         # Re-read the intent after claiming the day's row. A pause that raced the
@@ -1117,8 +1058,8 @@ class IronFlyRunner:
         Each price is rounded on its own option tick (XSP: $0.01 under $3.00, $0.05 from
         $3.00), so a trigger and limit straddling $3.00 each get the right step. On a
         tick coarser than the penny (XSP's nickel) the limit rounds DOWN, like the XSP
-        stop close's ``cap_rounding="down"``: it is never above the cap. SPY (pennies at
-        every premium) is unchanged: trigger down, limit up to the penny."""
+        stop close's ``cap_rounding="down"``: it is never above the cap. On a penny tick
+        the trigger rounds down and the limit up to the penny."""
         from app.strategies.iron_fly.alpaca_executor import option_tick
         level = float(leg["stop_level"])
         raw = level - self.p.broker_stop_offset
@@ -1689,9 +1630,9 @@ class IronFlyRunner:
                 leg["action"], entry, px, got, self.p.multiplier), 2)
         leg["qty"] = int(leg["qty"]) - got
         short = qty - got
-        if short and leg["action"] == "BUY" and no_bid and not self.physical_delivery:
+        if short and leg["action"] == "BUY" and no_bid:
             # A cash-settled long wing nobody bids for: worthless, harmless (defined
-            # risk); book it at 0. Never for SPY, whose options can still deliver shares.
+            # risk); book it at 0.
             leg["qty"] -= short
             s["extra_pnl"] = round(float(s["extra_pnl"]) + L.leg_gross_pnl(
                 "BUY", entry, 0.0, short, self.p.multiplier), 2)
@@ -1846,9 +1787,7 @@ class IronFlyRunner:
             q = self.feed.quote(leg["symbol"])
             market = False
             if q is not None and L.quote_valid(q.bid, q.ask):
-                if kind == "stop" and self.p.stop_close_market and self._sane_quote(q):
-                    lim, market = q.ask, True     # confirmed stop, clean book: just close it
-                elif kind == "stop" and q.bid > 0:
+                if kind == "stop" and q.bid > 0:
                     # capped near the mid, stepping up per unfilled attempt: never pay a
                     # stub offer outright (2026-11-25: a 9.99 ask -> 10.05 limit)
                     lim = L.stop_close_limit(q.bid, q.ask, through=self.p.limit_through,
@@ -1863,7 +1802,7 @@ class IronFlyRunner:
                     if root_tick > self.p.tick + 1e-9:
                         # XSP from $3.00 trades in nickels: price on the nickel here, with
                         # the cap rounded DOWN, so the executor's own nickel rounding (up,
-                        # for a BUY) can't push the limit past the cap. SPY never gets here.
+                        # for a BUY) can't push the limit past the cap.
                         lim = L.stop_close_limit(
                             q.bid, q.ask, through=self.p.limit_through, tick=root_tick,
                             attempt=int(leg.get("stop_attempts") or 0),
@@ -2025,11 +1964,6 @@ class IronFlyRunner:
             await self._log(f"stop close for {leg['role']} not filled yet "
                             f"({leg.get('exit_qty') or 0}/{leg['qty']}); retrying every tick",
                             level="warning")
-            if self.p.stop_close_market:
-                await self._alert(f"{self._alert_prefix}_stop_unfilled",
-                                  f"{self.p.ticker} fly: stop close for {leg['role']} not "
-                                  f"filled ({leg.get('exit_qty') or 0}/{leg['qty']}); the "
-                                  "app keeps retrying, one order at a time")
         await store.save(s)
 
     async def _stop_close_mid(self, s: dict, leg: dict, qty: int) -> tuple[int, float]:
@@ -2213,7 +2147,7 @@ class IronFlyRunner:
                 if int(leg.get("exit_qty") or 0) >= int(leg["qty"]):
                     await self._finish_leg(s, leg, "closed", reason)
                     left.remove(leg)
-                elif no_bid and not self.physical_delivery:
+                elif no_bid:
                     await self._log(f"{reason}: {leg['role']} has no bid; left to settle")
                     left.remove(leg)
                 if got:
@@ -2222,10 +2156,7 @@ class IronFlyRunner:
                 break
             await self.clock.sleep(self.p.close_retry_seconds)
         await store.save(s)
-        if self.physical_delivery and self._legs_open(s):
-            await self._expired_spy_session(s)
-        else:
-            await self._log(f"finished close attempts ({reason})", category="trade")
+        await self._log(f"finished close attempts ({reason})", category="trade")
 
     def _daily_loss_limit(self, s: dict) -> float:
         """$ limit for the day: per-contract limit x the flies sized at entry."""
@@ -2244,10 +2175,8 @@ class IronFlyRunner:
     async def _manage(self, s: dict) -> None:
         p = self.p
         close = s["close_time"]
-        # Existing SPY positions and archived replays retain the exit policy used at entry.
         # XSP holds to cash settlement unless close_before_settlement is set.
-        pre_close = (not spy_settlement.uses_broker_expiry(s)
-                     if self.physical_delivery else p.close_before_settlement)
+        pre_close = p.close_before_settlement
         flatten_at = close - timedelta(minutes=p.flatten_minutes_before_close) if pre_close else None
         for leg in [l for l in self._legs_open(s) if l["status"] == "stopping"]:
             await self._stop_leg(s, leg)       # resume a stop interrupted by a restart
@@ -2471,9 +2400,6 @@ class IronFlyRunner:
         if not self._legs_open(s):
             await self._complete(s, None)
             return
-        if self.physical_delivery:
-            await self._expired_spy_session(s)
-            return
         close = s["close_time"]
         await self._sleep_until(close + timedelta(seconds=self.p.settlement_delay_seconds))
         deadline = close + timedelta(minutes=self.p.settlement_timeout_minutes)
@@ -2492,9 +2418,7 @@ class IronFlyRunner:
         await self._apply_settlement(s, px)
 
     async def _apply_settlement(self, s: dict, px: float) -> None:
-        """XSP only: book every open leg at intrinsic against the settlement value."""
-        if self.physical_delivery:
-            raise ValueError("SPY options require broker-confirmed closes or assignment reconciliation")
+        """Book every open leg at intrinsic against the settlement value."""
         for leg in self._legs_open(s):
             remaining = int(leg["qty"]) - int(leg.get("exit_qty") or 0)
             iv = L.intrinsic(leg["right"], leg["strike"], px)
@@ -2506,8 +2430,8 @@ class IronFlyRunner:
         await self._complete(s, px)
 
     async def _complete(self, s: dict, px: float | None) -> None:
-        """Book a session whose legs all closed by order (stops, flatten) or, for XSP,
-        by cash settlement at ``px``."""
+        """Book a session whose legs all closed by order (stops, flatten) or by cash
+        settlement at ``px``."""
         legs = [l for l in s["legs"] if int(l.get("qty") or 0) > 0]
         leg_pnl = sum(float(l.get("pnl") or 0) for l in legs)
         leg_fees = sum(float(l.get("fees") or 0) for l in legs)
@@ -2518,21 +2442,7 @@ class IronFlyRunner:
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
         fund = (s.get("reconciliation") or {}).get("fund")
         s["reconciliation"] = reconcile_session(s, states) | ({"fund": fund} if fund else {})
-        if self.physical_delivery:
-            # Read the broker's tagged fills (including expired contracts). A flat
-            # TradeRecord or the disappearance of an expired position proves no fill.
-            expected = {(l.get("occ") or l["symbol"]).replace(" ", ""): 0 for l in s["legs"]}
-            issues = (await self.ex.check_positions(expected)
-                      if hasattr(self.ex, "check_positions") else ["closing fills cannot be verified"])
-            rec = s["reconciliation"]
-            rec["broker"] = {"checked": "broker order fills flat on every SPY leg", "issues": issues}
-            rec["issues"].extend(issues)
-            rec["ok"] = not rec["issues"]
-            if not rec["ok"]:
-                s.update(closed_time=None, realized_pnl=None)
-                await self._fatal(s, f"SPY closing fills require reconciliation: {'; '.join(rec['issues'])}")
-                return
-        elif hasattr(self.ex, "check_positions") and s.get("mode") == "alpaca_paper":
+        if hasattr(self.ex, "check_positions") and s.get("mode") == "alpaca_paper":
             # Cash settlement is not an order: Alpaca still shows the settled legs until
             # it posts the settlement (~21:00 ET; visible the next day on paper), so the
             # app's order fills are compared with the session's own order fills.

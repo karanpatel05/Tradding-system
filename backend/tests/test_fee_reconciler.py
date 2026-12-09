@@ -149,7 +149,7 @@ def test_a_pass_reads_terminal_weekdays_only(db, alpaca, monkeypatch):
 
 def test_the_same_day_estimates_are_the_measured_actuals():
     """ADR-0012: XSP books ~$0.61 per contract per fill (12-07 paper actuals,
-    alpaca-fees-2026-12-08.md); SPY's ETF figure is not moved by XSP's setting."""
+    alpaca-fees-2026-12-08.md)."""
     from types import SimpleNamespace
 
     from app.config import Settings
@@ -158,7 +158,6 @@ def test_the_same_day_estimates_are_the_measured_actuals():
     assert Settings.model_fields["xsp_fly_fees_per_contract"].default == 0.61
     s = SimpleNamespace(**{k: f.default for k, f in Settings.model_fields.items()})
     assert IronFlyParams.for_xsp(s).fees_per_contract == 0.61
-    assert IronFlyParams.for_spy(s).fees_per_contract == IronFlyParams.fees_per_contract
 
 
 def test_a_share_that_vanished_on_a_re_read_is_dropped(db, alpaca):

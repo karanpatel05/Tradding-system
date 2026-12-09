@@ -275,10 +275,10 @@ async def test_full_day_hold_then_final_close():
 
 
 @pytest.mark.asyncio
-async def test_spy_halt_does_not_block_qqq_entry():
+async def test_xsp_fly_halt_does_not_block_qqq_entry():
     from app.strategies.iron_fly import store as fly_store
 
-    await fly_store.set_halt("SPY order awaiting review", key="spy_iron_fly")
+    await fly_store.set_halt("XSP order awaiting review", key="xsp_iron_fly")
     try:
         clock = FakeClock(PLAN.open + timedelta(minutes=5))
         feed = FakeFeed(clock, day_bars())
@@ -286,9 +286,9 @@ async def test_spy_halt_does_not_block_qqq_entry():
         await run_until(make(clock, feed, broker), clock, PLAN.entry + timedelta(minutes=11))
         assert (await store.get_session(KEY, DAY))["status"] == "open"
         assert broker.submits[0]["opening"]
-        assert await fly_store.halt_reason(key="spy_iron_fly") == "SPY order awaiting review"
+        assert await fly_store.halt_reason(key="xsp_iron_fly") == "XSP order awaiting review"
     finally:
-        await fly_store.clear_halt(key="spy_iron_fly")
+        await fly_store.clear_halt(key="xsp_iron_fly")
 
 
 @pytest.mark.asyncio
