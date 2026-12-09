@@ -1,10 +1,15 @@
-// One strategy as a card: status, today/month/year P&L, fund and position. Shared by
-// the Strategies list (with Start/Pause) and the Overview (read-only, with a link).
-import { allocationBudget, fundSizing, netCreditText, todayPnl, todayTitle, unitsText } from "./strategyData.js";
-import { StatusMark, signedUsd, tone, usd } from "./strategyUi.jsx";
+// One strategy, shown once with everything about it: status, today's P&L and its % of
+// the fund, the booked net credit, month and year P&L, and the track record.
+// StrategyCard is the compact Overview card; StrategyPanel is the full-width
+// Strategies-page row that adds the rules, controls and today's legs.
+import { allocationBudget, fundSizing, netCreditParts, pnlPercent, recordFigures, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { StatusMark, pct, signedPercent, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
+const fundOf = (s) => fundSizing(s)?.amount ?? null;
+const shortDate = (iso) =>
+  iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : null;
 
 // Fund and position as the card shows them, or null for strategies sized another way.
 export function cardSizing(s) {
@@ -12,7 +17,7 @@ export function cardSizing(s) {
   if (!f) return null;
   return {
     fund: f.amount != null ? usd(f.amount) : "—",
-    share: f.percent != null ? `${f.percent}% of equity` : null,
+    share: f.percent != null ? `${f.percent}% of funds` : null,
     position: unitsText(f.units, f.unit),
     basis: f.basis,
   };
@@ -26,93 +31,161 @@ export const todayOf = (s, liveRow, liveFailed = false) => ({
   liveFailed: Boolean(liveFailed),
 });
 
-export default function StrategyCard({ s, today, selected = false, onSelect, children }) {
+// A signed percent of the strategy's fund next to a P&L figure, or nothing.
+function PctOfFund({ value, fund, className = "strat-pct" }) {
+  const p = pnlPercent(value, fund);
+  if (p == null) return null;
+  return <span className={`${className} ${tone(p)}`} title="Of today's fund for this strategy">{signedPercent(p)}</span>;
+}
+
+// The booked entry credit, highlighted: "Net credit received $1,782 · 0.33 × 54 × 100".
+export function NetCredit({ s }) {
+  const c = netCreditParts(s.session?.entry_credit);
+  if (!c) return null;
+  return (
+    <div className="strat-credit" title="Booked entry credit: actual fill price per unit × contracts × multiplier">
+      <span className="strat-credit-label">Net credit received</span>
+      <b className="strat-credit-amount">{c.amount}</b>
+      <small className="strat-credit-math">
+        {c.price} × {c.qty} {c.qty === "1" ? "contract" : "contracts"}{c.multiplier != null ? ` × ${c.multiplier}` : ""}
+      </small>
+    </div>
+  );
+}
+
+// Today's figure with its % of fund, the live breakdown and the net credit.
+function TodayBlock({ s, today }) {
+  const fund = fundOf(s);
+  return (
+    <div className="strat-card-today" title={todayTitle(today, { externalRunner: s.external_runner, liveFailed: today.liveFailed })}>
+      <dt>{today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
+      <dd className={tone(today.value)}>
+        {signedUsd(today.value)}
+        {today.approximate && <small className="strat-approx"> approx.</small>}
+        <PctOfFund value={today.value} fund={fund} />
+      </dd>
+      {today.live && (
+        <p className="strat-card-breakdown">
+          Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>
+          {" · "}Open <span className={tone(today.open)}>{signedUsd(today.open)}</span>
+        </p>
+      )}
+      <NetCredit s={s} />
+    </div>
+  );
+}
+
+// Month, year and win rate in one row, each with its context underneath.
+function PeriodFigures({ s, record }) {
+  const fund = fundOf(s);
+  const r = recordFigures(record);
+  return (
+    <dl className="strat-periods">
+      <div title="Realized P&L this month (New York dates)">
+        <dt>MTD</dt>
+        <dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd>
+        <PctOfFund value={s.month_pnl} fund={fund} className="strat-sub-pct" />
+      </div>
+      <div title="Realized P&L this year (New York dates)">
+        <dt>YTD</dt>
+        <dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd>
+        <PctOfFund value={s.year_pnl} fund={fund} className="strat-sub-pct" />
+      </div>
+      <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
+        <dt>Win rate</dt>
+        <dd>{r ? pct(r.winRate) : "—"}</dd>
+        {r && r.wins != null && (
+          <span className="strat-sub-pct">{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count} trades` : `${r.wins} of ${r.count}`}</span>
+        )}
+      </div>
+    </dl>
+  );
+}
+
+// Compact card for the Overview.
+export default function StrategyCard({ s, today, record, children }) {
   today = today || todayOf(s);
   const size = cardSizing(s);
-  const credit = netCreditText(s.session?.entry_credit);
-  const select = onSelect ? () => onSelect(s.key) : undefined;
   return (
-    <article
-      className={"card strat-card" + (selected ? " selected" : "") + (select ? "" : " static")}
-      aria-label={s.name}
-      onClick={select}
-    >
+    <article className="card strat-card static" aria-label={s.name}>
       <div className="strat-card-head">
         <div>
-          {select ? (
-            <button
-              className="strat-name"
-              aria-pressed={selected}
-              onClick={(e) => {
-                e.stopPropagation();
-                select();
-              }}
-            >
-              {s.name}
-            </button>
-          ) : (
-            <h3 className="strat-name">{s.name}</h3>
-          )}
+          <h3 className="strat-name">{s.name}</h3>
           <div className="strat-sub">{[s.category, universeOf(s)].filter(Boolean).join(" · ")}</div>
         </div>
         <StatusMark s={s} />
       </div>
       <dl className="strat-card-pnl">
-        <div className="strat-card-today" title={todayTitle(today, { externalRunner: s.external_runner, liveFailed: today.liveFailed })}>
-          <dt>{today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
-          <dd className={tone(today.value)}>
-            {signedUsd(today.value)}
-            {today.approximate && <small className="strat-approx"> approx.</small>}
-          </dd>
-          {today.live && (
-            <p className="strat-card-breakdown">
-              Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>
-              {" · "}Open <span className={tone(today.open)}>{signedUsd(today.open)}</span>
-            </p>
-          )}
-          {credit && (
-            <p
-              className="strat-card-credit"
-              title={`Booked entry credit: fill price per unit × quantity${Number.isFinite(s.session?.entry_credit?.multiplier) ? ` × ${s.session.entry_credit.multiplier}` : ""}`}
-            >
-              {credit}
-            </p>
-          )}
-        </div>
-        <div title="Realized P&L this month (New York dates)">
-          <dt>Realized MTD</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd>
-        </div>
-        <div title="Realized P&L this year (New York dates)">
-          <dt>Realized YTD</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd>
-        </div>
+        <TodayBlock s={s} today={today} />
       </dl>
-      <dl className="strat-card-size">
+      <PeriodFigures s={s} record={record} />
+      <div className="strat-card-strip">
         {size ? (
           <>
-            <div><dt>Fund</dt><dd>{size.fund}</dd>{size.share && <p>{size.share}</p>}</div>
-            <div><dt>Position</dt><dd>{size.position}</dd>{size.basis && <p>{size.basis === "today" ? "Today" : "Projected"}</p>}</div>
+            <span>Fund {size.fund}{size.share ? ` · ${size.share}` : ""}</span>
+            <span>{size.position}</span>
           </>
         ) : (
-          <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>
+          <span>Allocation {usd(allocationBudget(s))}</span>
         )}
-      </dl>
-      {children && (
-        <div className="strat-card-actions" onClick={(e) => e.stopPropagation()}>
-          {children}
-        </div>
-      )}
+        {children}
+      </div>
     </article>
   );
 }
 
-// The dashed card listing strategies still in development.
-export function ComingSoonCard({ strategies }) {
-  if (!strategies.length) return null;
+// Full-width row for the Strategies page: rules and controls | P&L and record | legs.
+export function StrategyPanel({ s, today, record, actions, legs }) {
+  today = today || todayOf(s);
+  const size = cardSizing(s);
+  const r = recordFigures(record);
   return (
-    <article className="strat-card strat-card-soon" aria-label="Strategies in development">
-      <h3>More strategies</h3>
-      <p className="strat-sub">In development</p>
-      <p className="strat-card-soon-list">{strategies.map((s) => s.name).join(", ")}</p>
+    <article className="card strat-panel" aria-label={s.name}>
+      <div className="strat-panel-about">
+        <div className="strat-card-head">
+          <div>
+            <h3 className="strat-name">{s.name}</h3>
+            <div className="strat-sub">{[s.category, universeOf(s)].filter(Boolean).join(" · ")}</div>
+          </div>
+          <StatusMark s={s} />
+        </div>
+        {s.description && <p className="strat-panel-desc">{s.description}</p>}
+        <dl className="strat-panel-size">
+          {size ? (
+            <>
+              <div><dt>Fund</dt><dd>{size.fund}</dd>{size.share && <p>{size.share}</p>}</div>
+              <div><dt>Position</dt><dd>{size.position}</dd>{size.basis && <p>{size.basis === "today" ? "Today" : "Projected"}</p>}</div>
+            </>
+          ) : (
+            <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>
+          )}
+        </dl>
+        {actions && <div className="strat-panel-actions">{actions}</div>}
+      </div>
+      <div className="strat-panel-pnl">
+        <dl className="strat-card-pnl">
+          <TodayBlock s={s} today={today} />
+        </dl>
+        <PeriodFigures s={s} record={record} />
+        <dl className="strat-periods strat-record">
+          <div title={r?.drawdownPct != null ? "Largest peak-to-trough fall in the backtest" : "Largest fall from a running peak of recorded results"}>
+            <dt>Max drawdown</dt>
+            <dd className={tone(r?.drawdownUsd ?? r?.drawdownPct)}>
+              {r ? (r.drawdownPct != null ? signedPercent(r.drawdownPct * 100) : r.drawdownUsd ? signedUsd(r.drawdownUsd) : usd(0)) : "—"}
+            </dd>
+          </div>
+          <div>
+            <dt>{r ? (r.unit === "trades" ? "Trades" : "Sessions") : "Sessions"}</dt>
+            <dd>{r ? r.count : "—"}</dd>
+            {r?.since && <span className="strat-sub-pct">since {shortDate(r.since)}</span>}
+          </div>
+          <div title={r?.source === "backtest" ? "Backtest net P&L" : "Net of recorded results"}>
+            <dt>Net</dt>
+            <dd className={tone(r?.net)}>{signedUsd(r?.net)}</dd>
+          </div>
+        </dl>
+      </div>
+      <div className="strat-panel-legs">{legs}</div>
     </article>
   );
 }

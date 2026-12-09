@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
-import { legsVersion } from "../components/strategyCache.js";
+import { createCachedResource, legsVersion } from "../components/strategyCache.js";
 
 // The strategies summary through the shared session cache. Cached data shows
 // immediately; `updating` is true while a refresh runs behind it.
@@ -48,4 +48,38 @@ export function useLegsVersion(symbols) {
   const ref = useRef({ last: undefined, version: 0 });
   ref.current = legsVersion(ref.current, symbols);
   return ref.current.version;
+}
+
+// Track records (/api/strategies/{key}/record), one short-lived cache per strategy,
+// shared by Overview and Strategies. Returns { [key]: record | null } (null: not loaded
+// or unavailable); `reloadKey` forces a fresh load when it changes.
+const recordCaches = new Map();
+const recordCache = (key) => {
+  if (!recordCaches.has(key)) recordCaches.set(key, createCachedResource(() => api.strategyRecord(key)));
+  return recordCaches.get(key);
+};
+
+export function useStrategyRecords(keys, reloadKey = 0) {
+  const joined = keys.join(",");
+  const [records, setRecords] = useState(() =>
+    Object.fromEntries(keys.map((k) => [k, recordCache(k).peek()])));
+  const lastReload = useRef(reloadKey);
+  useEffect(() => {
+    let alive = true;
+    // Only an explicit reload bypasses the cache; new keys still reuse fresh records.
+    const force = lastReload.current !== reloadKey;
+    lastReload.current = reloadKey;
+    for (const k of joined ? joined.split(",") : []) {
+      const cache = recordCache(k);
+      if (cache.peek()) setRecords((r) => (r[k] === cache.peek() ? r : { ...r, [k]: cache.peek() }));
+      cache
+        .load({ force })
+        .then((rec) => alive && setRecords((r) => ({ ...r, [k]: rec })))
+        .catch(() => alive && setRecords((r) => ({ ...r, [k]: r[k] ?? null })));
+    }
+    return () => {
+      alive = false;
+    };
+  }, [joined, reloadKey]);
+  return records;
 }

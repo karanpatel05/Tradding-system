@@ -127,19 +127,10 @@ function PositionLegs({ name, legs, closed = false }) {
   );
 }
 
-function PositionCard({ strategy, data, loading }) {
-  const approx = pnlApproximate(data);
+// Notes and leg tables for one strategy's live row (open legs, then legs closed today).
+export function StrategyLegs({ strategy, data, loading }) {
   return (
-    <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
-      <h3>{strategy.name}</h3>
-      <dl className="strat-live-metrics">
-        <PnlFigure label={pnlAwaitingExpiry(data) ? "P&L so far" : "Live P&L"} value={liveSessionPnl(data)}
-          approx={approx} title={approx ? data.approximate_reason : undefined} />
-        <PnlFigure label="Realized today" value={data?.realized_pnl}
-          title="Includes fees already booked for this strategy, including on open legs." />
-        <PnlFigure label="Open P&L" value={data?.unrealized_pnl}
-          approx={approx} title={approx ? data.approximate_reason : undefined} />
-      </dl>
+    <>
       {data?.inconsistent && <p className="strat-expiry-note" role="status">
         Ledger check: {data.inconsistent_reason}
       </p>}
@@ -159,6 +150,34 @@ function PositionCard({ strategy, data, loading }) {
         <PositionLegs name={strategy.name} legs={data?.positions} />
         <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
       </>}
+    </>
+  );
+}
+
+// "Updated 6:42:22 PM EST", or the interruption notice, for a live-positions poll.
+export function LiveUpdated({ live }) {
+  const { receivedAt, error } = live;
+  const time = receivedAt ? nyTime.format(receivedAt) : null;
+  if (error) return <span className="strat-live-warning" role="status">
+    {time ? `Updates interrupted · Showing snapshot from ${time}` : "Live updates unavailable · Retrying"}
+  </span>;
+  return time ? <span className="strat-live-updated">Updated {time}</span> : null;
+}
+
+function PositionCard({ strategy, data, loading }) {
+  const approx = pnlApproximate(data);
+  return (
+    <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>
+      <h3>{strategy.name}</h3>
+      <dl className="strat-live-metrics">
+        <PnlFigure label={pnlAwaitingExpiry(data) ? "P&L so far" : "Live P&L"} value={liveSessionPnl(data)}
+          approx={approx} title={approx ? data.approximate_reason : undefined} />
+        <PnlFigure label="Realized today" value={data?.realized_pnl}
+          title="Includes fees already booked for this strategy, including on open legs." />
+        <PnlFigure label="Open P&L" value={data?.unrealized_pnl}
+          approx={approx} title={approx ? data.approximate_reason : undefined} />
+      </dl>
+      <StrategyLegs strategy={strategy} data={data} loading={loading} />
     </article>
   );
 }

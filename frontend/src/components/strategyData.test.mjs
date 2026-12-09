@@ -8,7 +8,11 @@ import {
   fundLine,
   fundSizing,
   fundTotals,
+  netCreditParts,
   netCreditText,
+  pnlPercent,
+  recordFigures,
+  sumKnown,
   positionText,
   scheduledMinutes,
   settlementPending,
@@ -173,4 +177,43 @@ test("net credit shows the booked fill per unit times quantity", () => {
   assert.equal(netCreditText(undefined), null);
   assert.equal(netCreditText({ per_unit: null, quantity: 10, total: 0 }), null);
   assert.equal(netCreditText({ per_unit: 0.4, quantity: 0, multiplier: 100, total: 0 }), null);
+});
+
+test("P&L percent is measured against the strategy's fund", () => {
+  assert.equal(pnlPercent(1674, 54330.1).toFixed(2), "3.08");
+  assert.equal(pnlPercent(-980, 54330.1).toFixed(2), "-1.80");
+  assert.equal(pnlPercent(0, 54330.1), 0);
+  assert.equal(pnlPercent(100, 0), null);
+  assert.equal(pnlPercent(null, 54330.1), null);
+  assert.equal(pnlPercent(100, null), null);
+});
+
+test("sums only known values", () => {
+  assert.equal(sumKnown([1674, 450]), 2124);
+  assert.equal(sumKnown([1674, null, undefined]), 1674);
+  assert.equal(sumKnown([null, NaN]), null);
+  assert.equal(sumKnown([]), null);
+});
+
+test("net credit parts give the highlighted amount and its math", () => {
+  assert.deepEqual(netCreditParts({ per_unit: 0.33, quantity: 54, multiplier: 100, total: 1782 }),
+    { value: 1782, amount: "$1,782", price: "0.33", qty: "54", multiplier: 100 });
+  assert.equal(netCreditParts({ per_unit: 3.32, quantity: 10, total: 3320 }).multiplier, null);
+  assert.equal(netCreditParts(null), null);
+});
+
+test("track record figures normalise sessions, paper and backtest records", () => {
+  const sessions = recordFigures({ source: "sessions", sessions: 10, wins: 5, win_rate: 0.5, net_pnl: 6327, max_drawdown: -199, first_date: "2026-11-24" });
+  assert.deepEqual(sessions, { source: "sessions", count: 10, unit: "sessions", wins: 5, winRate: 0.5, drawdownUsd: -199, drawdownPct: null, net: 6327, since: "2026-11-24" });
+  const paper = recordFigures({ source: "paper", sessions: 4, win_rate: 0.75, net_pnl: 120, max_drawdown: 0 });
+  assert.equal(paper.wins, 3);
+  assert.equal(paper.drawdownUsd, 0);
+  const backtest = recordFigures({ source: "backtest", trades: 40, win_rate: 0.6, max_drawdown_pct: -0.084 });
+  assert.equal(backtest.unit, "trades");
+  assert.equal(backtest.wins, 24);
+  assert.equal(backtest.drawdownPct, -0.084);
+  assert.equal(backtest.drawdownUsd, null);
+  assert.equal(recordFigures({ source: "external", note: "runs elsewhere" }), null);
+  assert.equal(recordFigures({ source: "sessions", sessions: 0 }), null);
+  assert.equal(recordFigures(null), null);
 });
