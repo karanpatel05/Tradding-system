@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from app.services.chart_data import ChartDataError, get_bars, get_quotes, preview_bars, saved_minutes
 from app.engine.execution import flatten_all
@@ -183,3 +183,23 @@ async def order_latency(limit: int = 50) -> dict:
     HTTP timings. In memory since the process started; nothing is sent to Alpaca."""
     from app.broker import latency
     return latency.snapshot(limit=max(0, min(int(limit), latency.MAX_ORDERS)))
+
+
+@router.get("/account/activities")
+async def account_activities(day: date = Query(..., alias="date"),
+                             types: str = Query(default="FILL,FEE", max_length=64)) -> dict:
+    """Read-only Alpaca paper account activities for one effective date (default FILL
+    and FEE). Account identifiers are never included. 503 when Alpaca can't be read."""
+    from app.broker import activities
+    wanted = tuple(t.strip().upper() for t in types.split(",") if t.strip())
+    if not wanted or any(not t.isalpha() or len(t) > 8 for t in wanted):
+        raise HTTPException(status_code=422, detail="types must be activity type codes, e.g. FILL,FEE")
+    if not alpaca_ready_cached():
+        raise HTTPException(status_code=503, detail="Alpaca not connected.")
+    try:
+        rows = await activities.account_activities(wanted, on=day)
+    except Exception as exc:  # noqa: BLE001 - read-only view: report, never 500
+        logger.warning("Account activities read failed: %r", exc)
+        raise HTTPException(status_code=503, detail="Alpaca activities unavailable") from exc
+    return {"date": day.isoformat(), "types": list(wanted),
+            "activities": [activities.public(r) for r in rows]}
