@@ -259,15 +259,3 @@ def last_resort_limit(takeable: float, width: float) -> float:
     """The 15:55 last resort (user decision 2026-12-08): the takeable debit, rounded up
     to the cent, never above the spread width (the $1.00 cap) nor below 0.01."""
     return min(round(width, 2), max(0.01, _ceil_cent(takeable)))
-
-
-def entry_size_limit(max_loss: float, width: float, mid_credit: float | None) -> int | None:
-    """The late-entry size guard (ADR-0010 build default): the most spreads, filled and
-    still to fill together, whose max loss (width - mid credit) x qty x 100 stays
-    within the max loss sized at the signal. None when it can't be computed."""
-    if mid_credit is None:
-        return None
-    per = (width - mid_credit) * 100
-    if per <= 0:
-        return None
-    return int(math.floor(max_loss / per + 1e-9))

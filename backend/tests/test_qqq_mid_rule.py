@@ -1,8 +1,8 @@
 """The QQQ mid rule (user decision 2026-12-08, ADR-0010), for the entry and the close:
 every try is priced at the exact FRESH mid (no concession), re-read every 1 s; an order
 is replaced (cancel-confirm-resend) only when the limit moves a cent, and at most once
-per min_replace_seconds (3 s). The entry works until 15:00 ET, its WHOLE position capped
-by the max loss sized at the signal; the close never goes above the $1.00 width. The
+per min_replace_seconds (3 s). The entry works until 15:00 ET at the quantity sized at
+10:30 (no re-cut); the close never goes above the $1.00 width. The
 close never goes above the spread width (the user's $1.00 cap)."""
 from datetime import timedelta
 
@@ -131,77 +131,31 @@ async def test_a_moving_mid_is_followed_at_most_every_3s():
     assert len(reads) >= 9                                         # the mid every second
 
 
-# --- the late-entry size guard (ADR-0010 build default) ----------------------------------
-class _QtyBroker(_TimedBroker):
-    def __init__(self, clock, partial=0):
-        super().__init__(clock)
-        self.qtys, self.partial = [], partial
+# --- the same quantity to the end (the user: "... every sec at same quantity") ----------
+@pytest.mark.asyncio
+async def test_a_shrinking_credit_never_cuts_or_stops_the_entry():
+    """No late-entry size re-cut (ADR-0010 at 922c623): the credit falls from 0.355 to
+    0.05, and every resend keeps the full 54 at the exact new mid."""
+    clock, r = _mid_runner()
+    b = _TimedBroker(clock)
+    qtys = []
+    real = b.submit_spread
 
-    async def submit_spread(self, s, l, qty, price, opening):
-        self.qtys.append(qty)
-        return await super().submit_spread(s, l, qty, price, opening)
-
-    async def cancel_confirmed(self, oid, wait=6.0, step=0.25):
-        await super().cancel_confirmed(oid, wait, step)
-        n, self.partial = self.partial, 0                 # a partial fill, reported once
-        return {"id": oid, "status": "canceled", "filled_qty": str(n),
-                **({"filled_avg_price": "-0.36",
-                    "legs": [{"symbol": SHORT, "filled_avg_price": "1.83"},
-                             {"symbol": LONG, "filled_avg_price": "1.47"}]} if n else {})}
-
-
-async def _guarded_entry(r, b, mids, deadline_s=8):
-    """54 lots sized at the 0.355 mid credit (max loss (1 - 0.355) x 54 x 100 = 3483);
-    the short's mid then follows ``mids``, one value per second."""
+    async def submit(s_, l_, qty, price, opening):
+        qtys.append(qty)
+        return await real(s_, l_, qty, price, opening)
+    b.submit_spread = submit
     quotes = {k: dict(v) for k, v in ENTRY_Q.items()}
-    it = iter(mids)
+    mids = iter([1.675, 1.675, 1.675, 1.525])
     r.broker = b
 
     async def reprice(attempt):
-        quotes[SHORT]["mid"] = next(it, quotes[SHORT]["mid"])
+        quotes[SHORT]["mid"] = next(mids, 1.525)
         return r._entry_price(quotes, SHORT, LONG, attempt)
-    max_loss = round((1.0 - 0.355) * 54 * 100, 2)
-    return await r._work_order(SHORT, LONG, 54, r._entry_price(ENTRY_Q, SHORT, LONG, 0), True,
-                               START + timedelta(seconds=deadline_s), reprice,
-                               cancel_at_deadline=True, resize=r._entry_resizer(max_loss, 1.0))
-
-
-@pytest.mark.asyncio
-async def test_size_guard_cuts_the_quantity_when_the_credit_shrinks():
-    """Credit 0.355 -> 0.20: (1 - 0.20) x 100 = 80 a spread, so at most 3483 / 80 = 43."""
-    clock, r = _mid_runner()
-    b = _QtyBroker(clock)
-    work = await _guarded_entry(r, b, [1.675] * 9)        # mid credit 1.675 - 1.475 = 0.20
-    assert b.qtys == [54, 43]
-    assert work["resized"][0]["from"] == 54 and work["resized"][0]["to"] == 43
-
-
-@pytest.mark.asyncio
-async def test_size_guard_counts_the_filled_contracts_too():
-    """30 filled at 0.36 before the credit drops to 0.20: the WHOLE position is capped at
-    43, so only 13 more are sent (never 43 more)."""
-    clock, r = _mid_runner()
-    b = _QtyBroker(clock, partial=30)
-    await _guarded_entry(r, b, [1.675] * 9)
-    assert b.qtys == [54, 13]
-
-
-@pytest.mark.asyncio
-async def test_size_guard_stops_the_entry_at_zero_and_keeps_the_fill():
-    """50 filled, then the credit collapses to 0.05: the cap 3483 / 95 = 36 is below the
-    50 already filled, so nothing more is sent; the 50 are kept."""
-    clock, r = _mid_runner()
-    b = _QtyBroker(clock, partial=50)
-    work = await _guarded_entry(r, b, [1.525] * 9)        # mid credit 0.05
-    assert b.qtys == [54] and work["status"] == "size_guard" and work["filled"] == 50
-
-
-@pytest.mark.asyncio
-async def test_size_guard_never_raises_the_quantity():
-    clock, r = _mid_runner()
-    b = _QtyBroker(clock)
-    await _guarded_entry(r, b, [1.95] * 9)                # credit 0.475 > the signal's
-    assert b.qtys == [54, 54]
+    work = await r._work_order(SHORT, LONG, 54, r._entry_price(ENTRY_Q, SHORT, LONG, 0), True,
+                               START + timedelta(seconds=8), reprice, cancel_at_deadline=True)
+    assert qtys == [54, 54, 54] and [p for _, p in b.submits] == [0.36, 0.20, 0.05]
+    assert "resized" not in work and work["status"] == "unfilled_by_deadline"
 
 
 def test_entry_deadline_is_1500_or_the_final_close_on_a_half_day():
