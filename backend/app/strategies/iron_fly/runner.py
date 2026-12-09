@@ -2489,11 +2489,12 @@ class IronFlyRunner:
             rec["issues"] = rec["issues"] + [f"broker: {i}" for i in issues]
             rec["ok"] = rec["ok"] and not issues
             if issues and _unreadable(issues):
-                # Still unreadable after the retries: fail closed, but say what happened.
-                named = []
-                msg = (f"{s['session_date']}: end-of-day check could not read Alpaca to "
-                       f"verify the day's fills ({'; '.join(issues)}); halted before the "
-                       "next entry until a human checks")
+                # Still unreadable after the retries: user decision (2026-12-09) is ALERT
+                # ONLY: say exactly what happened, never halt, never "never booked".
+                rec["unverified"] = (f"{s['session_date']}: couldn't verify the day's "
+                                     f"fills: {'; '.join(issues)}")
+                await self._log(rec["unverified"], level="error", category="action",
+                                data={"issues": issues})
             elif issues:
                 # User decision (2026-12-09): a fill Alpaca has on this day's legs that the
                 # session never booked halts the fly before the next entry, until a human
@@ -2504,7 +2505,6 @@ class IronFlyRunner:
                 msg = (f"{s['session_date']}: end-of-day check: Alpaca shows fill(s) the "
                        f"session never booked: {what}; halted before the next entry "
                        "until a human clears it")
-            if issues:
                 rec["halt"] = msg
                 await store.set_halt(msg, key=self.key)
                 await self._log(msg, level="error", category="action",
@@ -2521,7 +2521,11 @@ class IronFlyRunner:
                   "legs": [{k: l.get(k) for k in ("role", "strike", "qty", "entry_price",
                                                   "exit_price", "exit_reason", "pnl")}
                            for l in legs], "reconciliation": rec})
-        if not rec["ok"]:
+        if rec.get("unverified"):
+            await self._alert(f"{self._alert_prefix}_recon_unverified",
+                              f"{self.p.ticker} fly: {rec['unverified']} (no halt; the next "
+                              "entry goes ahead)", rec)
+        elif not rec["ok"]:
             await self._alert(f"{self._alert_prefix}_recon", f"{self.p.ticker} fly end-of-day reconciliation mismatch",
                               rec)
 

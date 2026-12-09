@@ -67,7 +67,7 @@ class IronFlyParams:
     # app monitoring).
     entry_chase_stale_seconds: float = 5.0
     # The end-of-day Alpaca fill check: an unreadable broker is retried this many more
-    # times, this far apart, before the day is halted as unverified.
+    # times, this far apart, before the day is reported unverified (alert only).
     eod_check_retries: int = 3
     eod_check_retry_seconds: float = 15.0
     # The app's own stop close at the fresh mid every second until filled, no cap (user

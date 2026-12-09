@@ -925,17 +925,24 @@ async def test_a_read_blip_at_the_close_is_retried_and_never_halts():
 
 
 @pytest.mark.asyncio
-async def test_alpaca_unreadable_at_the_close_halts_with_an_accurate_reason():
+async def test_alpaca_unreadable_at_the_close_alerts_only_and_the_next_entry_goes_ahead():
+    """User decision (2026-12-09): if the day's fills still can't be read after the
+    retries, alert with an accurate message and do NOT halt (the halt is only for a
+    confirmed stray fill)."""
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     alp = await _bound_fake(clock, feed)
-    _flaky_positions(alp, clock, fails=99)
-    sent = len(alp.bodies)
-    s = await _runner(clock, feed, alp).run_session(D)
+    _flaky_positions(alp, clock, fails=4)                # the check and all 3 retries fail
+    alerts = []
+    s = await _runner(clock, feed, alp, alerts=alerts).run_session(D)
     assert s["status"] == "settled" and not s["reconciliation"]["ok"]
-    halt = await store.halt_reason(key=KEY)
-    assert halt and "could not read Alpaca" in halt and "never booked" not in halt
-    assert "until a human checks" in halt and halt == s["reconciliation"]["halt"]
-    assert len(alp.bodies) >= sent                    # (entry orders); nothing closed by it
-    assert not [b for b in alp.bodies[sent:] if b.get("position_intent") == "buy_to_close"
-                and b.get("type") != "stop_limit"]
+    assert not await store.halt_reason(key=KEY) and "halt" not in s["reconciliation"]
+    unverified = [m for k, m in alerts if k == "xsp_fly_recon_unverified"]
+    assert len(unverified) == 1
+    assert "couldn't verify the day's fills: Alpaca ledger unreadable" in unverified[0]
+    assert not [m for _, m in alerts if "never booked" in m]
+    assert not [k for k, _ in alerts if k == "xsp_fly_recon"]   # not called a mismatch
+    d2 = D + timedelta(days=1)                            # the next entry goes ahead
+    clock.t = at(d2, 9, 0)
+    s2 = await _runner(clock, feed, alp).run_session(d2)    # same fake broker and feed
+    assert s2["status"] == "settled" and s2["contracts"] >= 1
