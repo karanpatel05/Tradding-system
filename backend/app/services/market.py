@@ -18,6 +18,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from time import monotonic
 from zoneinfo import ZoneInfo
 
+from app.marketdata.facade import index_quote as facade_index_quote
 from app.marketdata.facade import stock_quotes as facade_stock_quotes
 
 logger = logging.getLogger("trading.market")
@@ -49,12 +50,16 @@ _warned_years: set[int] = set()
 # the headline ticker; ``kind`` distinguishes a volatility gauge from a price index
 # so the UI can format it differently.
 INDICES = [
+    {"symbol": "XSP", "name": "Mini-SPX", "kind": "index", "featured": True},
     {"symbol": "SPY", "name": "S&P 500", "kind": "index", "featured": True},
     {"symbol": "QQQ", "name": "Nasdaq 100", "kind": "index"},
     {"symbol": "DIA", "name": "Dow Jones", "kind": "index"},
     {"symbol": "IWM", "name": "Russell 2000", "kind": "index"},
     {"symbol": "VIXY", "name": "Volatility", "kind": "volatility"},
 ]
+
+# Cash indices (no bid/ask): quoted from their last value, like the iron fly's XSP spot.
+CASH_INDICES = {"XSP"}
 
 # Fields surfaced per index when no live data is available (keeps the JSON shape
 # stable so the UI renders placeholders rather than crashing).
@@ -121,6 +126,17 @@ def get_market_status() -> dict:
     }
 
 
+async def _overview_quotes(symbols: list[str]) -> dict[str, dict]:
+    """ETF proxies from stock quotes, cash indices (XSP) from their last value."""
+    etfs = [s for s in symbols if s not in CASH_INDICES]
+    cash = [s for s in symbols if s in CASH_INDICES]
+    etf_quotes, *cash_quotes = await asyncio.gather(
+        facade_stock_quotes(etfs, timeout=2.5),
+        *(facade_index_quote(s) for s in cash))
+    empty = {"bid": None, "ask": None, "last": None, "close": None, "price": None}
+    return {**etf_quotes, **{s: (q or dict(empty)) for s, q in zip(cash, cash_quotes)}}
+
+
 async def get_market_overview() -> dict:
     """Live index snapshot + weekly performance. Degrades gracefully."""
     status = get_market_status()
@@ -128,7 +144,7 @@ async def get_market_overview() -> dict:
 
     symbols = [ix["symbol"] for ix in INDICES]
     quotes, week_changes = await asyncio.gather(
-        facade_stock_quotes(symbols, timeout=2.5),
+        _overview_quotes(symbols),
         _weekly_changes(symbols),
         return_exceptions=True,
     )
