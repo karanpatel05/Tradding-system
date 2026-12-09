@@ -8,12 +8,15 @@ REST-authoritative.
 
 * **Paper lock:** the URL is derived only from ``alpaca_client.trading_base()``, so a
   non-paper base (or observer mode) refuses to connect, exactly as REST writes refuse.
-* **Trader only, live orders only:** started inside ``_trader_services()`` when
-  ``TRADE_STREAM_SHADOW`` is on; each connect attempt also needs ENABLE_LIVE_ORDERS on
-  and keys set. Cancelled before the trader lock is released.
+* **Trader only, live orders only:** started inside ``_trader_services()``; each connect
+  attempt needs ``TRADE_STREAM_SHADOW`` on (off by default), ENABLE_LIVE_ORDERS on and
+  keys set. Cancelled before the trader lock is released.
 * **Only the app's events:** ``tsys-`` client ids, plus Alpaca's own broker-origin
-  orders (the #52 expiration liquidations). Everything else on the shared account is
-  dropped unlogged. Account identifiers are never logged.
+  orders (the #52 expiration liquidations) on a contract the app's own orders traded.
+  Everything else on the shared account is dropped unlogged. Account identifiers are
+  never logged.
+* **Volume:** fills, partial fills and final statuses log at INFO, routine statuses
+  (new, accepted, pending_*) at DEBUG; final orders are pruned from memory after an hour.
 * **Per order, the latest snapshot by rank:** status rank (new < partially filled <
   final), then filled_qty, then event time; a duplicate or out-of-order event never
   moves an order backwards.
@@ -51,6 +54,8 @@ HANDSHAKE_TIMEOUT = 10.0
 PING_INTERVAL = 20.0
 IDLE_CHECK_SECONDS = 30.0         # retry cadence while routing is off or keys are missing
 FINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced"}
+PRUNE_AFTER_SECONDS = 3600.0
+PRUNE_ABOVE = 200                  # orders kept before final ones are pruned
 _RANK = {"new": 0, "accepted": 0, "pending_new": 0, "accepted_for_bidding": 0,
          "pending_replace": 1, "pending_cancel": 1, "stopped": 1, "held": 1, "suspended": 1,
          "calculated": 1, "partially_filled": 2}
@@ -109,8 +114,10 @@ def mleg_check(order: dict) -> dict | None:
             "fills_consistent": consistent}
 
 
-def _wanted(order: dict) -> bool:
-    return ac.is_app_owned(order.get("client_order_id")) or order.get("origin") == "broker"
+def _symbols(order: dict) -> set[str]:
+    legs = order.get("legs") if isinstance(order.get("legs"), list) else []
+    return {ac.occ_unpadded(str(o.get("symbol") or "")) for o in [order, *legs]
+            if isinstance(o, dict) and o.get("symbol")}
 
 
 def _redact(text: str) -> str:
@@ -135,6 +142,7 @@ class TradeStream:
         self.reconnects = 0
         self.last_event_at: float | None = None
         self.last_error: str | None = None
+        self.app_symbols: set[str] = set()          # contracts the app's own orders traded
 
     # --- events --------------------------------------------------------------------
     def on_frame(self, raw: Any) -> None:
@@ -153,8 +161,10 @@ class TradeStream:
         order = data.get("order") if isinstance(data, dict) else None
         if not isinstance(order, dict) or not order.get("id"):
             return
-        if not _wanted(order):
-            self.dropped += 1
+        if ac.is_app_owned(order.get("client_order_id")):
+            self.app_symbols |= _symbols(order)
+        elif not (order.get("origin") == "broker" and _symbols(order) & self.app_symbols):
+            self.dropped += 1          # another tool's order or liquidation: not logged
             return
         recv = self._wall()
         event_ts = _ts(data.get("timestamp"))
@@ -163,7 +173,9 @@ class TradeStream:
         prev = self.snapshots.get(oid)
         newer = prev is None or r >= prev["rank"]
         if newer:
-            self.snapshots[oid] = {"order": order, "rank": r, "event": data.get("event")}
+            self.snapshots[oid] = {"order": order, "rank": r, "event": data.get("event"),
+                                   "recv": recv}
+            self._prune(recv)
         self.events += 1
         self.last_event_at = recv
         line = {"event": data.get("event"), "regressed": not newer,
@@ -173,10 +185,19 @@ class TradeStream:
             line["exec_qty"], line["exec_price"] = data.get("qty"), data.get("price")
         if (check := mleg_check(order)) is not None:
             line["mleg"] = check
-        logger.info("TRADE_STREAM %s", json.dumps(line, separators=(",", ":"), default=str))
+        routine = r[0] < 2 and data.get("event") not in ("fill", "partial_fill")
+        logger.log(logging.DEBUG if routine else logging.INFO, "TRADE_STREAM %s",
+                   json.dumps(line, separators=(",", ":"), default=str))
         if newer:
             from app.broker import latency
             latency.on_stream_event(order, recv)
+
+    def _prune(self, now: float) -> None:
+        if len(self.snapshots) <= PRUNE_ABOVE:
+            return
+        for oid in [o for o, s in self.snapshots.items()
+                    if s["rank"][0] == 3 and now - s["recv"] > PRUNE_AFTER_SECONDS]:
+            del self.snapshots[oid]
 
     def snapshot(self, order_id: str) -> dict | None:
         snap = self.snapshots.get(str(order_id))

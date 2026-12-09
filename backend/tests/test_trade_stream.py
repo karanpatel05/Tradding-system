@@ -116,19 +116,23 @@ def test_handshake_then_only_the_apps_events_are_kept_and_logged(caplog):
         _event("fill", "o1", "tsys-qqq_credit_spread-QQQ-1", "filled", "1",
                account_id="SECRET-ACCT"),
         _event("fill", "o3", "x-broker", "filled", "52", origin="broker"),  # #52 liquidation
+        _event("fill", "o4", "y-broker", "filled", "9", origin="broker",
+               symbol="AAPL"),                                # another tool's liquidation
         b"\xff not json",
     ], close_with=ConnectionError("bye"))
     connect, calls = _connects(ws)
     stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0))
-    with caplog.at_level(logging.INFO, logger="trading.broker.trade_stream"):
+    with caplog.at_level(logging.DEBUG, logger="trading.broker.trade_stream"):
         _run(stream)
     assert calls[0][0] == "wss://paper-api.alpaca.markets/stream"
     assert ws.sent == [{"action": "auth", "key": "PK", "secret": "sk"},
                        {"action": "listen", "data": {"streams": ["trade_updates"]}}]
-    assert set(stream.snapshots) == {"o1", "o3"} and stream.dropped == 1
+    assert set(stream.snapshots) == {"o1", "o3"} and stream.dropped == 2
     assert stream.snapshot("o1")["status"] == "filled"
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("TRADE_STREAM")]
+    recs = [r for r in caplog.records if r.getMessage().startswith("TRADE_STREAM")]
+    lines = [r.getMessage() for r in recs]
     assert len(lines) == 3
+    assert [r.levelno for r in recs] == [logging.DEBUG, logging.INFO, logging.INFO]  # "new" is routine
     assert not any("SECRET-ACCT" in l or "someone-else" in l for l in lines)
     assert all("event_to_recv_ms" in json.loads(l.split(" ", 1)[1]) for l in lines)
 
@@ -138,7 +142,9 @@ def test_duplicates_and_late_events_never_move_an_order_backwards():
     coid = "tsys-x-1"
     s.on_frame(_event("fill", "o1", coid, "filled", "2"))
     s.on_frame(_event("partial_fill", "o1", coid, "partially_filled", "1"))   # late
+    assert s.snapshot("o1")["status"] == "filled" and s.snapshot("o1")["filled_qty"] == "2"
     s.on_frame(_event("new", "o1", coid, "new"))                              # later still
+    assert s.snapshot("o1")["status"] == "filled" and s.snapshot("o1")["filled_qty"] == "2"
     s.on_frame(_event("fill", "o1", coid, "filled", "2"))                     # duplicate
     assert s.snapshot("o1")["status"] == "filled" and s.snapshot("o1")["filled_qty"] == "2"
     s.on_frame(_event("partial_fill", "o2", coid, "partially_filled", "1"))
@@ -243,3 +249,20 @@ def test_the_endpoint_reports_the_stream_status():
     from app.main import app
     body = TestClient(app).get("/api/orders/latency").json()
     assert body["stream"] in ({"connected": False, "started": False},) or "connected" in body["stream"]
+
+
+def test_final_orders_are_pruned_after_an_hour(monkeypatch):
+    monkeypatch.setattr(ts, "PRUNE_ABOVE", 2)
+    clock = {"t": 0.0}
+    s = ts.TradeStream(lambda *a, **k: None, wall=lambda: clock["t"])
+    s.on_frame(_event("fill", "old", "tsys-x-1", "filled", "1"))
+    s.on_frame(_event("new", "working", "tsys-x-2", "new"))
+    clock["t"] = 4000.0
+    s.on_frame(_event("fill", "fresh", "tsys-x-3", "filled", "1"))
+    assert set(s.snapshots) == {"working", "fresh"}          # an old final order goes
+
+
+def test_it_is_off_by_default():
+    """Nothing connects at deploy until SYSTEM MAINTAINENCE turns it on (after the probe)."""
+    from app.config import Settings
+    assert Settings.model_fields["trade_stream_shadow"].default is False
