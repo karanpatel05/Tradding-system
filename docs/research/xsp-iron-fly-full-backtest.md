@@ -20,7 +20,7 @@ Period: 2023-12-04 to 2026-12-08 (756 trading days in your XSP file). Generated 
 - **Stops:** 1.5× each short's entry fill, on the ask. Checked only on bars where that short traded (no fresh data, no stop). A stop fires when a bar's high + width/2 reaches the level and fills at the level, or at the bar's open + width/2 when it opens through (a gap). Wings are never stopped; no profit target.
 - **Exit:** everything else is cash-settled at intrinsic against the official XSP settlement (SPX close / 10) on 598 days, or the IBKR 15:55 bar close on the 0 recent days without it.
 - **Skips:** early-close days (< 240 minutes from 09:45 to the close) and an implausible entry credit are rule skips. Days without option data, or without a usable entry print for any leg, are data gaps.
-- **Fees:** Fee rates measured on the Alpaca paper account's XSP fills of 2026-12-07 (ADR-0012, PR #96): $0 commission, $0.50 index contract fee and $0.07 index option exchange fee (both observed on 10-lot fills), OCC $0.025, ORF $0.015, TAF/SEC/CAT under a cent: about $0.61 per contract per fill. Charged on the 4 entry legs and each stop close; cash settlement is free. The $1.00 rows match the earlier replays.
+- **Fees:** Fee rates measured on the Alpaca paper account's XSP fills of 2026-12-07 (ADR-0012, docs/decisions/0012-book-real-alpaca-fees.md): $0 commission, $0.50 index contract fee and $0.07 index option exchange fee (seen only on 10-lot fills; per-contract scaling for other sizes unconfirmed), OCC $0.025, ORF $0.015, TAF/SEC/CAT under a cent: about $0.61 per contract per fill. Charged on the 4 entry legs and each stop close; cash settlement is free. The $1.00 rows match the earlier replays.
 
 ## Results grid (1 fly)
 

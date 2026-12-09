@@ -28,13 +28,15 @@ SCHEMA = 1
 INITIAL_EQUITY = 5000.0          # fixed basis, as QQQ's daily report: one fly on $5,000
 
 COST_MODEL = {
-    # Measured on the Alpaca PAPER account's fills of 2026-12-07 (ADR-0012, PR #96).
+    # Measured on the Alpaca PAPER account's fills of 2026-12-07: ADR-0012,
+    # docs/decisions/0012-book-real-alpaca-fees.md (PR #96).
     "schedule_date": "2026-12-07",
     "source_url": "https://github.com/karanpatel05/Tradding-system/pull/96",
     "description": (
         "The backtest uses the fee rates measured on the Alpaca paper account's XSP fills of "
-        "2026-12-07 (ADR-0012, PR #96): $0 commission, a $0.50 index contract fee and a $0.07 "
-        "index option exchange fee per contract (both observed on 10-lot fills), $0.025 "
+        "2026-12-07 (ADR-0012, docs/decisions/0012-book-real-alpaca-fees.md): $0 commission, a "
+        "$0.50 index contract fee and a $0.07 index option exchange fee per contract (seen only "
+        "on 10-lot fills; per-contract scaling for other sizes unconfirmed), $0.025 "
         "clearing and $0.015 exchange regulatory fees per contract, and audit-trail and SEC "
         "fees under a cent: about $0.61 per contract per fill. Cash settlement at expiration "
         "carries no fee."

@@ -19,9 +19,10 @@ GRID = (("carry15_1m", "≤15 min carry, 1-min stops"), ("carry15", "≤15 min c
         ("strict_1m", "09:45 trade only, 1-min stops"))
 REPORT = Path(__file__).resolve().parents[2] / "docs" / "research" / "xsp-iron-fly-full-backtest.md"
 FEES_NOTE = ("Fee rates measured on the Alpaca paper account's XSP fills of 2026-12-07 "
-             "(ADR-0012, PR #96): $0 commission, $0.50 index contract fee and $0.07 index "
-             "option exchange fee (both observed on 10-lot fills), OCC $0.025, ORF $0.015, "
-             "TAF/SEC/CAT under a cent: about $0.61 per contract per fill.")
+             "(ADR-0012, docs/decisions/0012-book-real-alpaca-fees.md): $0 commission, $0.50 "
+             "index contract fee and $0.07 index option exchange fee (seen only on 10-lot "
+             "fills; per-contract scaling for other sizes unconfirmed), OCC $0.025, ORF "
+             "$0.015, TAF/SEC/CAT under a cent: about $0.61 per contract per fill.")
 
 
 def _atomic_write(path: Path, text: str) -> None:
