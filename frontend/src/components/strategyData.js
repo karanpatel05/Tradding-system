@@ -167,24 +167,65 @@ export function fundTotals(strategies) {
 // a live row (not tracked here, or not polled yet) it falls back to the realized
 // figure only and says so. ``approximate`` follows the server's flag for an unquoted
 // long leg; ``pending`` means some contracts still await their expiration outcome.
-// The booked entry credit for today's session, as the card shows it:
-// "Net credit 3.32 × 10 = $3,320". Reads the summary's session.entry_credit
-// ({per_unit, quantity, multiplier, total}); null when the server gives none.
-// Nothing is inferred from P&L or legs: per_unit is the actual fill.
-export function netCreditText(entry) {
+// The booked entry credit for today's session, from the summary's
+// session.entry_credit ({per_unit, quantity, multiplier, total}); null when the
+// server gives none. Nothing is inferred from P&L or legs: per_unit is the actual fill.
+// Parts for display: amount "$3,320", price "3.32", qty "10", multiplier 100 (or null).
+export function netCreditParts(entry) {
   if (!entry) return null;
   const { per_unit: perUnit, quantity, multiplier, total } = entry;
   if (!Number.isFinite(perUnit) || !Number.isFinite(quantity) || quantity <= 0) return null;
-  const amount = Number.isFinite(total)
+  const value = Number.isFinite(total)
     ? total
     : Number.isFinite(multiplier) ? Math.round(perUnit * quantity * multiplier * 100) / 100 : null;
-  if (amount == null) return null;
+  if (value == null) return null;
   const qty = Number.isInteger(quantity) ? String(quantity) : String(Number(quantity.toFixed(4)));
-  const cents = Number.isInteger(Math.round(amount * 100) / 100) ? 0 : 2;
-  const dollars = amount.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: cents, maximumFractionDigits: cents });
+  const cents = Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2;
+  const amount = value.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: cents, maximumFractionDigits: cents });
   // At least cents, up to four places, so a sub-cent combo fill is not rounded away.
   const price = perUnit.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false });
-  return `Net credit ${price} × ${qty} = ${dollars}`;
+  return { value, amount, price, qty, multiplier: Number.isFinite(multiplier) ? multiplier : null };
+}
+
+// "Net credit 3.32 × 10 = $3,320", or null.
+export function netCreditText(entry) {
+  const c = netCreditParts(entry);
+  return c ? `Net credit ${c.price} × ${c.qty} = ${c.amount}` : null;
+}
+
+// P&L as a percent of a fund amount (3.08 for 3.08%), or null when either is unknown.
+export function pnlPercent(value, fund) {
+  if (!Number.isFinite(value) || !Number.isFinite(fund) || fund <= 0) return null;
+  return (value / fund) * 100;
+}
+
+// Sum of the finite values, or null when there are none.
+export function sumKnown(values) {
+  const known = values.filter(Number.isFinite);
+  return known.length ? known.reduce((a, b) => a + b, 0) : null;
+}
+
+// Track-record figures from /api/strategies/{key}/record, whatever its source:
+// recorded sessions or paper trades (dollar drawdown) or a backtest (percent drawdown).
+// Null when there is nothing countable (external runner, no results, unavailable).
+export function recordFigures(record) {
+  if (!record) return null;
+  const isBacktest = record.source === "backtest";
+  const count = isBacktest ? record.trades : record.sessions;
+  if (!["backtest", "paper", "sessions"].includes(record.source) || !Number.isFinite(count) || count <= 0) return null;
+  const winRate = Number.isFinite(record.win_rate) ? record.win_rate : null;
+  const wins = Number.isFinite(record.wins) ? record.wins : winRate != null ? Math.round(winRate * count) : null;
+  return {
+    source: record.source,
+    count,
+    unit: isBacktest ? "trades" : "sessions",
+    wins,
+    winRate,
+    drawdownUsd: isBacktest ? null : Number.isFinite(record.max_drawdown) ? record.max_drawdown : null,
+    drawdownPct: isBacktest && Number.isFinite(record.max_drawdown_pct) ? record.max_drawdown_pct : null,
+    net: Number.isFinite(record.net_pnl) ? record.net_pnl : null,
+    since: record.first_date || null,
+  };
 }
 
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is

@@ -1,9 +1,9 @@
-import { useStrategies } from "../hooks/useStrategies.js";
+import { useStrategies, useStrategyRecords } from "../hooks/useStrategies.js";
 import MarketStatus from "./MarketStatus.jsx";
 import MarketOverview from "./MarketOverview.jsx";
-import StrategyCard, { ComingSoonCard, todayOf } from "./StrategyCard.jsx";
+import StrategyCard, { todayOf } from "./StrategyCard.jsx";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
-import { fundSizing, fundTotals, withReplacements } from "./strategyData.js";
+import { fundTotals, pnlPercent, sumKnown, withReplacements } from "./strategyData.js";
 
 const money = (n) =>
   n == null
@@ -18,6 +18,7 @@ const dateLabel = (iso) => {
 };
 // Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
 const SEGMENTS = ["var(--accent)", "#71717a", "#3f3f46", "#52525b"];
+const signedPct = (p) => (p == null ? null : `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p).toFixed(2)}%`);
 
 // Equity the account started the year with. YTD return is measured against it,
 // so deposits or withdrawals would show up as return.
@@ -38,7 +39,6 @@ export default function Dashboard({
   account,
   accountError,
   feedConnected,
-  auth,
   onOpenStrategy,
   onOpenStrategies,
   onOpenAllocation,
@@ -54,16 +54,12 @@ export default function Dashboard({
   // Live P&L for the cards: the same live-positions poll as the Strategies page.
   const live = useLiveStrategyPositions(cards.some((s) => !s.external_runner), directory.data?.session_date);
   const liveRow = (key) => (live.error ? undefined : live.snapshot?.strategies?.[key]);
-  const fundRows = cards
-    .map((s) => ({ key: s.key, name: s.name, f: fundSizing(s) }))
-    .filter((r) => r.f);
+  const records = useStrategyRecords(cards.map((s) => s.key));
+  const todays = cards.map((s) => todayOf(s, liveRow(s.key), Boolean(live.error)));
+  const todayTotal = sumKnown(todays.map((t) => t.value));
+  const todayPct = pnlPercent(todayTotal, funds?.amount);
   const strategies = snapshot?.strategies || [];
   const positions = snapshot?.positions || [];
-  const active = strategies.filter((s) => s.running);
-  const allocated = active.reduce(
-    (total, s) => total + (s.capital_allocation || 0),
-    0,
-  );
   const acct = snapshot?.account || account;
   const hasSnapshot = snapshot != null;
   const netLiq = acct?.net_liquidation;
@@ -100,41 +96,35 @@ export default function Dashboard({
       <div className="overview-metrics">
         <Stat
           className="stat-feature"
-          label="Portfolio YTD return"
-          value={ytdReturn == null ? "—" : signed(ytdReturn, money(ytdReturn))}
+          label="Net liquidation"
+          value={money(netLiq)}
           sub={
             <>
-              {ytdPct != null && (
-                <b className={`stat-pct ${tone(ytdPct)}`}>
-                  {signed(ytdPct, `${ytdPct.toFixed(2)}%`)}
+              {ytdReturn != null && (
+                <b className={`stat-pct ${tone(ytdReturn)}`}>
+                  {signed(ytdReturn, money(ytdReturn))} ({signed(ytdPct, `${ytdPct.toFixed(2)}%`)})
                 </b>
               )}
-              {ytdPct != null && " · "}
-              from ${STARTING_EQUITY.toLocaleString("en-US")} start
+              {ytdReturn != null ? " YTD" : `From $${STARTING_EQUITY.toLocaleString("en-US")} start`}
+              {acct?.total_cash != null && ` · cash ${money(acct.total_cash)}`}
             </>
           }
-          color={tone(ytdReturn)}
         />
         <Stat
-          label="Net liquidation"
-          value={money(acct?.net_liquidation)}
-          sub="Alpaca paper · shared account"
-        />
-        <Stat
-          label="Unrealized P&L"
-          value={money(acct?.unrealized_pnl)}
-          sub="Account positions"
-          color={tone(acct?.unrealized_pnl)}
+          label="Today's strategy P&L"
+          value={todayTotal == null ? "—" : signed(todayTotal, money(todayTotal))}
+          color={tone(todayTotal)}
+          sub={todayPct != null ? `${signedPct(todayPct)} of ${money(funds.amount)} in funds` : todays.some((t) => t.live) ? "Realized + open" : "Realized today"}
         />
         <Stat
           label="Buying power"
           value={money(acct?.buying_power)}
-          sub="Account buying power"
+          sub="Alpaca paper · shared account"
         />
         <Stat
-          label="Active strategies"
-          value={hasSnapshot ? `${active.length} / ${strategies.length}` : "—"}
-          sub={hasSnapshot ? "From portfolio snapshot" : "Awaiting data"}
+          label="Open positions"
+          value={hasSnapshot ? positions.length : "—"}
+          sub={hasSnapshot ? (positions.length ? "App-owned legs" : "None open right now") : "Awaiting data"}
         />
       </div>
       <section className="overview-strategies" aria-label="Strategies">
@@ -145,7 +135,9 @@ export default function Dashboard({
               {cards.length
                 ? `${cards.filter((s) => s.controls?.running ?? s.running).length} of ${cards.length} running`
                 : directory.error ? "Strategy data unavailable" : "Loading…"}
-              {funds?.amount != null ? ` · ${money(funds.amount)} allocated${funds.basis === "projected" ? " (projected)" : ""}` : ""}
+              {funds?.amount != null ? ` · ${money(funds.amount)} in funds${funds.basis === "projected" ? " (projected)" : ""}` : ""}
+              {funds?.parts?.length ? `, split ${funds.parts.map((p) => `${p.label} ${p.percent ?? "—"}%`).join(" · ")}` : ""}
+              {funds && onOpenAllocation && <> · <button className="strat-inline-link" onClick={onOpenAllocation}>Edit split</button></>}
               {directory.data && directory.updating ? <span className="strat-updating"> · Updating…</span> : ""}
             </p>
           </div>
@@ -153,25 +145,36 @@ export default function Dashboard({
             <button className="btn strat-refresh" onClick={onOpenStrategies}>All strategies</button>
           )}
         </div>
+        {funds?.parts?.length > 0 && (
+          <div className="overview-split" aria-hidden="true">
+            {funds.parts.map((p, i) => (
+              <i key={p.label} style={{ width: `${Math.max(0, Math.min(100, p.percent || 0))}%`, background: SEGMENTS[i % SEGMENTS.length] }} />
+            ))}
+          </div>
+        )}
         {directory.error && !directory.data ? (
           <div className="card empty">Could not load strategies: {directory.error}</div>
         ) : !directory.data ? (
           <div className="card empty" role="status">Loading strategies…</div>
         ) : (
           <div className="strat-cards">
-            {cards.map((s) => (
-              <StrategyCard key={s.key} s={s} today={todayOf(s, liveRow(s.key), Boolean(live.error))}>
+            {cards.map((s, i) => (
+              <StrategyCard key={s.key} s={s} today={todays[i]} record={records[s.key]}>
                 <button className="strat-report-link" onClick={() => onOpenStrategy(s.key)}>
                   Open strategy <span aria-hidden="true">→</span>
                 </button>
               </StrategyCard>
             ))}
-            <ComingSoonCard strategies={comingSoon} />
           </div>
         )}
+        {comingSoon.length > 0 && (
+          <p className="overview-soon" title={comingSoon.map((s) => s.name).join(", ")}>
+            {comingSoon.length} more {comingSoon.length === 1 ? "strategy" : "strategies"} in development
+          </p>
+        )}
       </section>
-      <div className="operator-grid">
-        <div className="operator-primary">
+      <div className="overview-positions">
+        <div>
           <section className="card">
             <div className="card-head">
               <h2>Open positions</h2>
@@ -248,119 +251,7 @@ export default function Dashboard({
               </div>
             )}
           </section>
-          <section className="card">
-            <div className="card-head">
-              <h2>Account balances</h2>
-              <span className="small muted">
-                {acct?.currency || "USD"} · shared account
-              </span>
-            </div>
-            <dl className="account-details">
-              {[
-                ["Cash", acct?.total_cash],
-                ["Available funds", acct?.available_funds],
-                ["Position value", acct?.gross_position_value],
-                ["Realized P&L", acct?.realized_pnl],
-                ["Initial margin", acct?.init_margin],
-                ["Maintenance margin", acct?.maint_margin],
-              ].map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{money(value)}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
         </div>
-        <aside className="operator-secondary">
-          {funds ? (
-            <section className="card">
-              <div className="card-head">
-                <h2>Fund allocation</h2>
-                {onOpenAllocation && (
-                  <button className="link-btn" onClick={onOpenAllocation}>Edit split</button>
-                )}
-              </div>
-              <div className="allocation-total">
-                {money(funds.amount)}
-                <div className="small muted">
-                  {funds.basis === "today" ? "From today's 09:30 snapshot" : funds.basis === "projected" ? "Projected at live equity" : "Account equity unavailable"}
-                </div>
-              </div>
-              {fundRows.map((r, i) => (
-                <div className="allocation-row" key={r.key}>
-                  <div>
-                    <span>{r.name}</span>
-                    <b>{r.f.percent != null ? `${r.f.percent}% · ` : ""}{money(r.f.amount)}</b>
-                  </div>
-                  <div className="allocation-track">
-                    <i style={{ width: `${Math.max(0, Math.min(100, r.f.percent || 0))}%`, background: SEGMENTS[i % SEGMENTS.length] }} />
-                  </div>
-                </div>
-              ))}
-              <p className="panel-note">Each strategy sizes its trades from its fund, set by percentage on the Allocation tab.</p>
-            </section>
-          ) : (
-            <section className="card">
-              <h2>Capital allocation</h2>
-              <div className="allocation-total">
-                {hasSnapshot ? money(allocated) : "—"}
-                <div className="small muted">budgeted to running strategies</div>
-              </div>
-              {active.map((s) => (
-                <div className="allocation-row" key={s.key}>
-                  <div>
-                    <span>{s.name}</span>
-                    <b>{money(s.capital_allocation)}</b>
-                  </div>
-                  <div className="allocation-track">
-                    <i
-                      style={{
-                        width: `${allocated > 0 ? Math.min(100, Math.max(0, (s.capital_allocation / allocated) * 100)) : 0}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-              <p className="panel-note">
-                Strategy budgets are not a measure of actual portfolio exposure.
-              </p>
-            </section>
-          )}
-          <section className="card">
-            <div className="card-head">
-              <h2>System health</h2>
-              <button className="link-btn" onClick={onConnections}>
-                Details
-              </button>
-            </div>
-            <dl className="health-list">
-              <div>
-                <dt>Snapshot feed</dt>
-                <dd>
-                  <span className={`pill ${feedConnected ? "live" : "idle"}`}>
-                    {feedConnected ? "Connected" : "Offline"}
-                  </span>
-                </dd>
-              </div>
-              <div>
-                <dt>Tastytrade market data</dt>
-                <dd>
-                  <span className={`pill ${auth?.connected ? "live" : "idle"}`}>
-                    {auth?.connected ? "Verified" : "Unverified"}
-                  </span>
-                </dd>
-              </div>
-              <div>
-                <dt>Execution broker</dt>
-                <dd>Alpaca paper</dd>
-              </div>
-            </dl>
-            <p className="panel-note">
-              Connection and order-routing details are available in Connections.
-            </p>
-          </section>
-        </aside>
       </div>
     </div>
   );

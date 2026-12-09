@@ -265,12 +265,118 @@
   font-variant-numeric: tabular-nums;
 }
 .strat-card-breakdown span { font-family: var(--num); }
-.strat-card-credit {
-  margin: 2px 0 0;
+/* P&L as a % of the strategy's fund: next to Today, and under MTD/YTD. */
+.strat-pct { margin-left: 10px; font-size: 14px; }
+.strat-sub-pct {
+  display: block;
+  margin-top: 2px;
   font-family: var(--num);
   font-size: 12px;
-  color: var(--muted);
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
+}
+.strat-sub-pct.pos { color: color-mix(in srgb, var(--pos) 80%, var(--faint)); }
+.strat-sub-pct.neg { color: color-mix(in srgb, var(--neg) 80%, var(--faint)); }
+/* The booked net credit, highlighted under today's P&L. */
+.strat-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+}
+.strat-credit-label { font-size: 12px; font-weight: 500; color: var(--accent); }
+.strat-credit-amount {
+  font-family: var(--num);
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.strat-credit-math { font-family: var(--num); font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* Month, year and win rate (and the record row) in three columns. */
+.strat-periods {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+.strat-periods dt { font-size: 12px; color: var(--muted); }
+.strat-periods dd {
+  margin: 4px 0 0;
+  font-family: var(--num);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.strat-record { border-top: 0; padding-top: 10px; }
+.strat-card-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 12px;
+  color: var(--faint);
+}
+.strat-card-strip span { white-space: nowrap; }
+.strat-card-strip .strat-report-link { margin: 0 0 0 auto; }
+/* Strategies page: one full-width panel per strategy. */
+.strat-panels { display: grid; gap: 16px; margin-bottom: 20px; }
+.card.strat-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.1fr) minmax(0, 1.45fr);
+  margin: 0;
+  padding: 0;
+}
+.strat-panel > div { min-width: 0; padding: 20px; border-left: 1px solid var(--border-soft); }
+.strat-panel > div:first-child { border-left: 0; }
+.strat-panel-about { display: flex; flex-direction: column; gap: 14px; }
+.strat-panel-desc { margin: 0; font-size: 13px; color: var(--muted); }
+.strat-panel-size {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+.strat-panel-size dt { font-size: 12px; color: var(--muted); }
+.strat-panel-size dd { margin: 4px 0 0; font-family: var(--num); font-size: 17px; white-space: nowrap; }
+.strat-panel-size p { margin: 2px 0 0; font-size: 12px; color: var(--faint); }
+.strat-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.strat-panel-pnl { display: flex; flex-direction: column; gap: 14px; }
+.strat-panel-pnl .strat-card-pnl { grid-template-columns: minmax(0, 1fr); }
+.strat-panel-legs-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-bottom: 10px; }
+.strat-panel-legs-head h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.strat-panel-legs-head span { font-size: 12px; color: var(--faint); }
+.strat-panel-legs-head .strat-live-warning { color: var(--amber); }
+.strat-panel-legs .strat-legs { margin: 0; }
+.strat-panel-legs .strat-legs :is(th, td) { padding: 7px 6px; }
+.strat-panel-legs .strat-live-empty:first-of-type { border-top: 0; padding-top: 0; }
+.strat-archive-item { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.strat-soon { color: var(--faint); }
+@media (max-width: 1200px) {
+  .card.strat-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .strat-panel-legs { grid-column: 1 / -1; border-left: 0 !important; border-top: 1px solid var(--border-soft); }
+}
+@media (max-width: 760px) {
+  .card.strat-panel { grid-template-columns: minmax(0, 1fr); }
+  .strat-panel > div { border-left: 0; border-top: 1px solid var(--border-soft); }
+  .strat-panel > div:first-child { border-top: 0; }
+}
+@media (max-width: 420px) {
+  .strat-figures dd { font-size: 19px; white-space: nowrap; }
+  .strat-periods { gap: 8px; }
+  .strat-periods dd { font-size: 14px; }
 }
 .strat-approx { font-family: var(--sans); font-size: 11px; font-weight: 400; color: var(--muted); }
 .strat-card-size dd { font-size: 18px; color: var(--text); }

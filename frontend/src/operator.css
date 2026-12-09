@@ -1333,7 +1333,7 @@ select:focus {
 /* ---- Overview: metric cards and strategy cards ---- */
 .overview-metrics {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: 28px;
 }
@@ -1360,6 +1360,20 @@ select:focus {
 }
 .overview-metrics .stat-feature .stat-value { font-size: 30px; }
 .overview-strategies { margin-bottom: 28px; }
+.overview-metrics .stat-sub b.stat-pct { font-weight: 500; }
+.overview-split {
+  display: flex;
+  height: 6px;
+  margin: 0 0 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border-soft);
+}
+.overview-split i { display: block; height: 100%; }
+.overview-soon { margin: -8px 0 0; font-size: 12px; color: var(--faint); }
+.overview-positions { margin-bottom: 28px; }
+.overview-positions > div > .card { margin: 0; }
+.overview-section-head .strat-inline-link { font-size: 12px; }
 .overview-section-head {
   display: flex;
   align-items: flex-end;
@@ -1375,7 +1389,9 @@ select:focus {
 .strat-card h3.strat-name:hover { color: var(--text); }
 @media (max-width: 1250px) {
   .overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .overview-metrics .stat-feature { grid-column: 1 / -1; }
+}
+@media (max-width: 520px) {
+  .overview-metrics { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
   .overview-metrics { gap: 12px; }
