@@ -188,7 +188,7 @@ def spread_limit_credit(quotes: dict, short_occ: str, long_occ: str,
 
 
 # --- the mid rule (user decision 2026-12-08, ADR-0010): every try is priced at the
-# CURRENT mid, conceding nothing for 5 tries, then 0.01, then at most 0.02 (entry and close).
+# CURRENT mid (final rule: no concession at all; the schedule is kept as a setting).
 def _ceil_cent(x: float) -> float:
     return math.ceil(round(x * 100, 6)) / 100
 
@@ -222,7 +222,7 @@ def mid_debit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
 
 def concession(attempt: int, steps: tuple[float, ...]) -> float:
     """How far try ``attempt`` (0-based) prices from the mid: ``steps[attempt]``, the
-    last step repeating (user decision 2026-12-08: 0 x5, 0.01, then 0.02)."""
+    last step repeating (final rule 2026-12-08: (0.0,), the exact mid)."""
     if not steps:
         return 0.0
     return round(float(steps[min(max(0, attempt), len(steps) - 1)]), 4)
@@ -259,3 +259,15 @@ def last_resort_limit(takeable: float, width: float) -> float:
     """The 15:55 last resort (user decision 2026-12-08): the takeable debit, rounded up
     to the cent, never above the spread width (the $1.00 cap) nor below 0.01."""
     return min(round(width, 2), max(0.01, _ceil_cent(takeable)))
+
+
+def entry_size_limit(max_loss: float, width: float, mid_credit: float | None) -> int | None:
+    """The late-entry size guard (ADR-0010 build default): the most spreads, filled and
+    still to fill together, whose max loss (width - mid credit) x qty x 100 stays
+    within the max loss sized at the signal. None when it can't be computed."""
+    if mid_credit is None:
+        return None
+    per = (width - mid_credit) * 100
+    if per <= 0:
+        return None
+    return int(math.floor(max_loss / per + 1e-9))

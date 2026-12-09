@@ -309,8 +309,14 @@ class QqqSpreadRunner:
             q = await self.feed.option_quotes([s, l], plan.day)
             return self._entry_price(q, s, l, attempt)
 
-        work = await self._work_order(s, l, qty, first, True, deadline, reprice,
-                                      cancel_at_deadline=True)
+        # Late-entry size guard (ADR-0010): the max loss sized at the signal caps the
+        # WHOLE position (filled + still to fill) at every resend; it only shrinks it.
+        width = abs(signal.long_strike - signal.short_strike)
+        max_loss = round((width - first["mid"]) * qty * 100, 2)
+        data["entry_max_loss"] = max_loss
+        work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
+                                      reprice, cancel_at_deadline=True,
+                                      resize=self._entry_resizer(max_loss, width))
         data["entry_order"] = work
         await self._settle_entry(sess, work)
 
@@ -374,6 +380,22 @@ class QqqSpreadRunner:
         await self._settle_entry(sess, {"status": "interrupted", "detail": "restart"})
 
     # ------------------------------------------------------------------ order work
+    @staticmethod
+    def _entry_resizer(max_loss: float, width: float):
+        """The late-entry size guard for one entry: given the new try's pricing, the
+        contracts already filled and those still to fill, the remaining quantity that
+        keeps the WHOLE position's max loss within ``max_loss`` (never more)."""
+        def resize(info: dict, filled: int, remaining: int) -> int:
+            cap = L.entry_size_limit(max_loss, width, info.get("mid"))
+            return remaining if cap is None else max(0, min(remaining, cap - filled))
+        return resize
+
+    def _entry_deadline(self, plan: L.SessionPlan) -> datetime:
+        """The entry order works until entry_deadline ET (final rule: 15:00), never past
+        the final close (a half day's 12:50)."""
+        hh, mm = map(int, self.p.entry_deadline.split(":"))
+        return min(datetime.combine(plan.day, time(hh, mm), L.ET), plan.final_close)
+
     def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
         """The mid rule for the entry: current mid credit minus this try's concession."""
         mid = L.mid_credit(quotes, s, l)
@@ -430,7 +452,8 @@ class QqqSpreadRunner:
                 return o
 
     async def _work_order(self, s: str, l: str, qty: int, price, opening: bool,
-                          deadline: datetime, reprice, *, cancel_at_deadline: bool) -> dict:
+                          deadline: datetime, reprice, *, cancel_at_deadline: bool,
+                          resize=None) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
         (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent.
 
@@ -438,7 +461,9 @@ class QqqSpreadRunner:
         (``limit``, ``mid``, ``concession``, ``decided_at``) recorded per try. Window
         ``attempt`` rests ``quick_seconds`` for the first ``quick_tries``, then
         ``hold_seconds``, where a replacement waits ``min_replace_seconds`` after the
-        last one; ``reprice`` gets the next window's number."""
+        last one; ``reprice`` gets the next window's number. ``resize(info, filled,
+        remaining)`` may cut the remaining quantity before a resend (never raise it);
+        at 0 the order stops, keeping what filled."""
         def limit_of(v):
             return (v.get("limit"), v) if isinstance(v, dict) else (v, {"limit": v})
 
@@ -524,6 +549,17 @@ class QqqSpreadRunner:
                 remaining -= record(final)
                 if remaining <= 0 or order_status(final) == "filled":
                     return done("filled")
+                if resize is not None:
+                    total = sum(n for n, _, _ in fills)
+                    cut = min(remaining, resize(info, total, remaining))
+                    if cut < remaining:
+                        out.setdefault("resized", []).append(
+                            {"at": self.clock.now().isoformat(), "from": remaining,
+                             "to": cut, "mid": info.get("mid")})
+                        remaining = cut
+                    if remaining <= 0:
+                        return done("size_guard", f"the max loss sized at the signal allows "
+                                                  f"no more than the {total} filled")
                 out["reprices"].append({"at": self.clock.now().isoformat(),
                                         "from": round(price, 2), "to": round(new, 2)})
                 price = new

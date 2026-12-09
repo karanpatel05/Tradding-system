@@ -367,14 +367,16 @@ async def test_reprice_is_cancel_then_resubmit():
     r = make(clock, feed, broker)
 
     def market_moves(n):
-        if n == 1:          # right after the first order: mid credit drops to 0.21
-            feed.quotes[SHORT] = {"bid": .40, "ask": .44, "mid": .42}
+        if n == 1:          # right after the first order: mid credit rises to 0.29
+            feed.quotes[SHORT] = {"bid": .48, "ask": .52, "mid": .50}
+        if n == 2:          # only the re-priced order fills
             broker.fill_open = True
     broker.on_submit = market_moves
     await r.startup()
     await r.step()
-    # Mid rule: try 2 is at the NEW mid (0.21), re-priced 1 s later.
-    assert [o["price"] for o in broker.submits] == [0.25, 0.21]
+    # Final rule: re-priced at the NEW exact mid (0.29), after the 3 s replace guard.
+    # (A FALLING credit would trip the late-entry size guard at 1 lot: test_qqq_mid_rule.)
+    assert [o["price"] for o in broker.submits] == [0.25, 0.29]
     assert broker.cancels[0] == "o1"
     assert (await store.get_session(KEY, DAY))["status"] == "open"
 
