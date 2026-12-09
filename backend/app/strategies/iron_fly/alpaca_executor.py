@@ -79,7 +79,13 @@ class AlpacaPort:
         """Send an order the executor described, through the app's shared order path:
         mleg -> ``orders.submit_combo_order`` (per-leg intents from the app ledger,
         signed limit), single leg -> ``orders.submit_option_order``. Both apply the routing gate and paper lock,
-        record an intent, and attach the tsys- tag."""
+        record an intent, and attach the tsys- tag.
+
+        The fly's entry combo (intent ``fly_open``, every leg ``*_to_open``) is sent with
+        ``position_intent="open"`` (ADR-0010 step 4b): when the account holds none of the
+        legs (one /v2/positions read) the order layer skips its full order-history ledger
+        scan before each POST. Anything else, and any combo with a leg not marked to
+        open, keeps the full check; single legs (closes, stops, unwinds) are unchanged."""
         from app.broker import orders
         if (why := self.routing_block()) is not None:
             return {"transmitted": False, "detail": f"blocked: {why}"}
@@ -106,10 +112,12 @@ class AlpacaPort:
                 legs.append({"expiry": exp, "strike": strike, "right": right,
                              "action": "SELL" if x["side"] == "sell" else "BUY"})
             limit = float(body["limit_price"])
+            opening = intent == "fly_open" and all(
+                str(x.get("position_intent") or "").endswith("_to_open") for x in body["legs"])
             out = await orders.submit_combo_order(
                 root, legs, net_price=abs(limit), action="SELL" if limit < 0 else "BUY",
                 reason=f"{self.key} {intent}", quantity=int(qty), strategy_key=self.key,
-                submit_before=deadline)
+                submit_before=deadline, position_intent="open" if opening else None)
         else:
             parsed = orders.parse_occ(body["symbol"])
             if parsed is None or parsed[0] != expected_root:
