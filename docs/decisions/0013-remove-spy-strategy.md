@@ -1,11 +1,15 @@
 # ADR-0013: Remove the archived SPY iron fly from the app
 
-Status: **In progress.**
-- Step 0, the safety check, passed.
-- Step 1 (the schedule, #105), step 2 (the UI, #106) and step 3 (the backend, #108) are
-  merged; step 3 is live on 66c258d.
-- Step 4 (`iron_fly/`, #116) is in review.
-- Step 5 (tests, QA) and step 6 (docs, this status update) follow.
+Status: **Accepted.** Every step is done:
+- step 0, the safety check, passed;
+- step 1, the schedule (#105);
+- step 2, the UI (#106);
+- step 3, the backend (#108);
+- step 4, `iron_fly/` (#116);
+- step 5, tests and catalog (#119);
+- step 6, the docs (#117).
+
+It's live on 9e24a7d (restart 2026-12-09, 13:33 ET).
 - **Past SPY days stay visible in the journal and calendar** (the user: "Keep them
   visible"). The ledger retires past SPY legs and shares through `broker/legacy_spy.py`.
 

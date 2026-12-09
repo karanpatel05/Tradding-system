@@ -1,6 +1,6 @@
 # Architecture overview
 
-Status: current as of `origin/main` 66c258d, 2026-12-09.
+Status: current as of `origin/main` 9e24a7d, 2026-12-09.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
 Recent changes, up to 2026-12-09:
@@ -9,9 +9,10 @@ Recent changes, up to 2026-12-09:
   close works at the mid.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
-  `trade_updates` listener in shadow mode (#113), are merged.
-- **The SPY iron fly is removed (ADR-0013):** steps 2 (UI, #106) and 3 (backend, #108)
-  are live, and step 4 (`iron_fly/`, #116) is in review.
+  `trade_updates` listener in shadow mode (#113), are live. Shadow mode has been on
+  since the 2026-12-09 13:33 ET restart.
+- **The SPY iron fly is removed (ADR-0013),** live on 9e24a7d. Past SPY days stay
+  visible, and `broker/legacy_spy.py` retires past legs.
 
 Any merge reaches the live service only after SYSTEM MAINTAINENCE restarts it, outside
 09:30–17:05 ET.

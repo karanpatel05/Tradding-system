@@ -3,13 +3,15 @@
 Status: **Accepted; rollout in progress.**
 - Step 1, the persistent HTTP client, is merged (#112): about 250 ms per call before,
   about 60 ms after.
-- Step 2, the shadow listener, is merged (#113). Its flag defaults to off, and SYSTEM
-  MAINTAINENCE turns it on at a restart after the user-approved connection probe.
+- Step 2, the shadow listener, is merged (#113) and **on**: SYSTEM MAINTAINENCE
+  restarted onto 9e24a7d at 2026-12-09 13:33 ET with `TRADE_STREAM_SHADOW=true`. That
+  was mid-session, at the user's override. The stream reports one connection to
+  `wss://paper-api.alpaca.markets/stream`, connected, with 0 reconnects. It logs only;
+  the strategies are unchanged.
 - **Connection limit:** Alpaca's docs say nothing about a `trade_updates` connection
-  limit. BACKEND reported a read-only probe on 2026-12-09 in which two simultaneous
-  paper connections were both accepted and both stayed open for 15 s, with no 406. A
-  further probe before shadow mode is pending the user's OK. The design keeps one
-  trader-only consumer by choice either way.
+  limit. BACKEND's read-only probe on 2026-12-09 had two simultaneous paper connections
+  both accepted and both open for 15 s, with no 406. No further probe is planned. The
+  design keeps one trader-only consumer by choice.
 - Steps 3 (QQQ), 4 (XSP) and phase B follow.
 
 The user approved the design task on 2026-12-08

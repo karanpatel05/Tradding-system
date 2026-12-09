@@ -70,4 +70,5 @@ at the broker protects the leg while the app is blind. Two risks come with it:
 
 - `backend/app/strategies/iron_fly/runner.py` and `params.py`;
 - `broker/orders.py` (`submit_option_order` with `stop_limit` and `market`);
-- `tests/test_spy_broker_stops.py`, `tests/test_xsp_broker_stops.py`.
+- `tests/test_xsp_broker_stops.py`. (`tests/test_spy_broker_stops.py` was removed with the
+  SPY fly in #116, ADR-0013; its history is in `docs/process/testing.md`, #119.)
