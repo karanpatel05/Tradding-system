@@ -179,7 +179,11 @@ class FakeFeed:
         return Quote(max(0.0, round(m - self.hs, 2)), round(m + self.hs, 2), now)
 
 
-P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0)    # live SPY: hold to expiry
+# The fakes' natural is 0.08 below the mid; these runner tests pin the earlier
+# 0/0.05/0.10 entry ladder so they enter. The live entry rule (5x mid, -0.01, hold
+# -0.02) is covered by tests/test_fly_mid_entry.py on the real defaults.
+ENTRY_LADDER = dict(entry_mid_tries=1, entry_reprice_step=0.05, max_entry_concession=0.10)
+P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0, **ENTRY_LADDER)    # live SPY: hold to expiry
 # Pre-close mode: every leg is closed by order 30 minutes before the bell.
 PRE = replace(P, close_before_settlement=True, flatten_minutes_before_close=30.0)
 

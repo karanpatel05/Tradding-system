@@ -16,6 +16,8 @@ Sign convention for mleg limits (verified on this paper account, see
 """
 from __future__ import annotations
 
+import asyncio
+
 import logging
 
 import httpx
@@ -143,12 +145,24 @@ class AlpacaPort:
             return None
 
     async def cancel(self, order_id: str) -> None:
-        try:
-            await ac.request("DELETE", f"/v2/orders/{order_id}", write=True)
-        except AlpacaError as exc:          # 422: already filled/cancelled
-            logger.info("cancel %s: %s", order_id, exc)
-        except httpx.HTTPError as exc:
-            logger.warning("cancel %s transport error: %r", order_id, exc)
+        """Ask Alpaca to cancel. A 429 (rate limit) is retried with backoff: it is a refused
+        request, never an order outcome; the caller still re-reads the order until it is
+        terminal before sending anything else."""
+        for wait in (0.5, 1.0, 2.0, None):
+            try:
+                await ac.request("DELETE", f"/v2/orders/{order_id}", write=True)
+                return
+            except AlpacaError as exc:
+                if exc.status == 429 and wait is not None:
+                    logger.warning("cancel %s rate-limited (429); retrying in %.1fs",
+                                   order_id, wait)
+                    await asyncio.sleep(wait)
+                    continue
+                logger.info("cancel %s: %s", order_id, exc)   # 422: already filled/cancelled
+                return
+            except httpx.HTTPError as exc:
+                logger.warning("cancel %s transport error: %r", order_id, exc)
+                return
 
     async def positions(self, *, include_expired: bool = False) -> dict[str, int]:
         """App-owned net qty per OCC symbol (raises on an unreadable ledger)."""

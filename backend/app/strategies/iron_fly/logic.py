@@ -324,3 +324,12 @@ def mark_to_market(legs: list[dict], marks: dict[str, float | None],
                 return None
             total += leg_gross_pnl(l["action"], l["entry_price"], m, open_q, multiplier)
     return total
+
+
+def entry_concession(n: int, *, mid_tries: int, step: float, cap: float) -> float:
+    """Credit given up below the live mid on entry try ``n`` (0-based): the first
+    ``mid_tries`` tries at the mid, then ``step`` more per try up to ``cap``, held there.
+    User rule 2026-12-08: 0 x5, 0.01, then 0.02 for the rest of the entry window."""
+    if n < mid_tries:
+        return 0.0
+    return round(min((n - mid_tries + 1) * step, cap), 4)

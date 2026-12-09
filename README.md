@@ -356,12 +356,13 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   net-credit limit order, a 1.5× ask stop per short with the stub-quote guard, the same
   half-day skip, and `floor(fund / $5,000)` flies from the 09:30 fund snapshot with the
   max-loss, buying-power and daily-loss checks. It reads the same `XSP_FLY_*` settings.
-- **Entry pricing (ADR-0010, user decision 2026-12-08).** Every try is priced from the
-  **current** mid credit: the mid, then mid − $0.05, then mid − $0.10, then mid − $0.10 off
-  each fresh mid (never more than $0.10 below the live mid). Each try rests 1 second at
-  Alpaca; an unfilled try is cancelled and confirmed terminal before the next goes out, so
-  only one combo is ever working. A stale or missing leg quote waits and doesn't count as a
-  try. The day is skipped after 20 tries or at the end of the 2-minute entry window. There
+- **Entry pricing (user rule 2026-12-08).** Every try is priced from the **current** mid
+  credit: tries 1–5 at the mid, try 6 at mid − $0.01, then mid − $0.02 held, re-priced to
+  each fresh mid, until the end of the 2-minute entry window (never more than $0.02 below
+  the live mid). Each try rests 1 second at Alpaca; an unfilled try is cancelled and
+  confirmed terminal before the next goes out, so only one combo is ever working (a 429 on
+  the cancel is retried). A stale, missing or wide leg quote waits and doesn't count as a
+  try. The day is skipped if nothing fills by the end of the entry window. There
   is no drift guard (user decision): tries follow the live mid wherever it moves, while
   sizing and max loss stay as fixed at the signal. At 09:44 the app looks up the chain and
   subscribes the spot plus the strikes around the expected body (body ±2, each wing ±2),

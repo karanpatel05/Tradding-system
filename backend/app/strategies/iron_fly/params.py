@@ -41,15 +41,19 @@ class IronFlyParams:
     tick: float = 0.01
     fees_per_contract: float = 1.00         # $ per contract per fill (open or close)
     limit_through: float = 0.05             # marketable-limit offset through the touch
-    # Entry (ADR-0010, user decision 2026-12-08): every try is priced from the CURRENT mid,
-    # conceding entry_reprice_step per try up to max_entry_concession (0.00, 0.05, 0.10,
-    # 0.10, ...). Each try rests entry_window_seconds; an unfilled try is cancelled and
-    # confirmed terminal before the next is sent (one combo at a time).
-    entry_reprice_step: float = 0.05        # combo credit concession per try
+    # Entry (user rule 2026-12-08, replacing ADR-0010's 0/0.05/0.10): every try is priced
+    # from the CURRENT mid. The first entry_mid_tries tries are AT the mid; then the
+    # concession grows by entry_reprice_step per try up to max_entry_concession and holds
+    # there (0, 0, 0, 0, 0, 0.01, 0.02, 0.02, ...), re-priced to the fresh mid each try,
+    # until the entry deadline (entry_time + entry_grace_seconds). Each try rests
+    # entry_window_seconds; an unfilled try is cancelled and confirmed terminal before the
+    # next is sent (one combo at a time).
+    entry_mid_tries: int = 5                # tries priced at the mid before any concession
+    entry_reprice_step: float = 0.01        # concession added per try after those
     entry_reprice_seconds: float = 0.0      # pause between tries (cancel-confirm gates them)
-    max_entry_concession: float = 0.10      # max credit given up vs the live mid, points
+    max_entry_concession: float = 0.02      # max credit given up vs the live mid ("hold")
     entry_window_seconds: float = 1.0       # how long each try rests at Alpaca
-    entry_max_tries: int = 20               # then skip the day (~25-35 s; <=120 Alpaca requests)
+    entry_max_tries: int | None = None      # None: keep trying until the entry deadline
     # Optional drift guard: stop if the live mid falls this far below the signal's mid.
     # OFF (None) by user decision 2026-12-08 ("No guard"): tries follow the live mid
     # wherever it goes. Sizing and max loss stay as fixed at the signal.
@@ -143,8 +147,11 @@ class IronFlyParams:
             errs.append("max_entry_concession must be between 0 and 1")
         if self.entry_reprice_step < 0 or self.entry_reprice_seconds < 0:
             errs.append("entry_reprice_step and entry_reprice_seconds must be >= 0")
-        if self.entry_window_seconds <= 0 or self.entry_max_tries < 1:
+        if self.entry_window_seconds <= 0 or (self.entry_max_tries is not None
+                                              and self.entry_max_tries < 1):
             errs.append("entry_window_seconds must be > 0 and entry_max_tries >= 1")
+        if self.entry_mid_tries < 0:
+            errs.append("entry_mid_tries must be >= 0")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
             errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):

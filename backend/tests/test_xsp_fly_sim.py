@@ -35,7 +35,8 @@ from tests.test_iron_fly_sim import (FakeFeed, SimClock, _NoPutBody, _run_until,
 
 KEY = "xsp_iron_fly"
 D = date(2026, 11, 23)                      # a Monday, regular session
-P = IronFlyParams(ticker="XSP", monitor_interval=2.0, fees_per_contract=1.0)
+P = IronFlyParams(ticker="XSP", monitor_interval=2.0, fees_per_contract=1.0,
+                  entry_mid_tries=1, entry_reprice_step=0.05, max_entry_concession=0.10)
 
 
 class XspFeed(FakeFeed):

@@ -1302,11 +1302,12 @@ class IronFlyRunner:
         return out, ""
 
     async def _enter_combo(self, s: dict, plan: dict) -> None:
-        """ADR-0010 entry: each try is priced from the CURRENT mid credit, conceding
-        entry_reprice_step per try up to max_entry_concession (0.00, 0.05, 0.10, 0.10, ...),
-        and rests entry_window_seconds. An unfilled try is cancelled and confirmed terminal
+        """Entry (user rule 2026-12-08): each try is priced from the CURRENT mid credit,
+        at the mid for entry_mid_tries tries, then conceding entry_reprice_step per try up
+        to max_entry_concession and holding there (0 x5, 0.01, 0.02, 0.02, ...); each try
+        rests entry_window_seconds. An unfilled try is cancelled and confirmed terminal
         inside ``ex.combo`` before the next is sent: one combo at a time, never a replace.
-        Gives up after entry_max_tries, at the end of the entry grace window, when
+        Gives up at the end of the entry grace window (or after entry_max_tries, if set), when
         entries are paused, or (only if entry_max_drift is set; off by default) when
         the live mid drifts that far below the signal's mid. A stale or missing leg quote waits; it is not a try."""
         p = self.p
@@ -1315,7 +1316,8 @@ class IronFlyRunner:
         started = self.clock.now()
         deadline = plan.get("deadline")
         self._entry_stats = {"tries": 0, "seconds": None, "limits": []}
-        while filled < target and tries < p.entry_max_tries:
+        drifted = False
+        while filled < target and (p.entry_max_tries is None or tries < p.entry_max_tries):
             now = self.clock.now()
             if await self._entries_paused() or now >= s["close_time"]:
                 break
@@ -1334,8 +1336,11 @@ class IronFlyRunner:
             if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
                 self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "
                                    f"at the signal (> {p.entry_max_drift:.2f})")
+                drifted = True
                 break
-            concession = min(tries * p.entry_reprice_step, p.max_entry_concession)
+            concession = L.entry_concession(tries, mid_tries=p.entry_mid_tries,
+                                            step=p.entry_reprice_step,
+                                            cap=p.max_entry_concession)
             # Rounded UP to the tick: the concession never exceeds the cap (a down-rounded
             # half-cent mid would give up to 0.0099 more than max_entry_concession).
             limit = L.round_to_tick(mid_c - concession, p.tick, "up")
@@ -1381,8 +1386,9 @@ class IronFlyRunner:
             if filled < target and p.entry_reprice_seconds:
                 await self.clock.sleep(p.entry_reprice_seconds)
         await self.ex.cancel_all()
-        if filled < target and tries >= p.entry_max_tries and not filled:
-            self._last_miss = f"{tries} tries, none filled within {p.max_entry_concession:.2f} of mid"
+        if not filled and tries and not drifted:
+            self._last_miss = (f"{tries} tries, none filled within "
+                               f"{p.max_entry_concession:.2f} of mid")
         if 0 < filled < target:
             await self._log(f"combo partially filled {filled}/{target}; remainder cancelled, "
                             f"trading {filled}", level="warning")
