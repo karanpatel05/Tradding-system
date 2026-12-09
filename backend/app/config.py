@@ -114,6 +114,11 @@ class Settings(BaseSettings):
     # (asyncio debug mode's slow-callback warning), so a stalled request shows what held
     # the loop. 0 = off. Debug mode adds some overhead; turn it on to investigate.
     asyncio_slow_callback_ms: float = 0.0
+    # ADR-0014 step 2: the trader listens to Alpaca paper's trade_updates stream and logs
+    # the app's order events (TRADE_STREAM lines, GET /api/orders/latency "stream"). Log
+    # only: it drives no order or booking. OFF by default: SYSTEM MAINTAINENCE turns it on
+    # (TRADE_STREAM_SHADOW=true) once the connection-limit probe result is in.
+    trade_stream_shadow: bool = False
 
     # --- QQQ first-hour credit spread (runs OUTSIDE this app) ---
     # Folder of the external live runner (com.karan.spreadlive). Read-only: the app

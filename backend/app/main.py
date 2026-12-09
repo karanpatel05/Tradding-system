@@ -132,6 +132,9 @@ async def _trader_services():
     fees_task = asyncio.create_task(monitor_fees(), name="fee-reconciliation")
     from app.services.fund_allocation import run_snapshot_scheduler
     fund_task = asyncio.create_task(run_snapshot_scheduler(), name="fund-snapshot")
+    # ADR-0014 step 2: the trade_updates stream in shadow mode (log only; trader only).
+    from app.broker.trade_stream import run_shadow
+    stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
     try:
         yield
     finally:
@@ -139,7 +142,8 @@ async def _trader_services():
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
-        await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task,
+        stream_task.cancel()
+        await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
                              return_exceptions=True)
         logger.info("Shutting down")
 
