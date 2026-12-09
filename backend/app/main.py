@@ -118,8 +118,6 @@ async def _trader_services():
     asyncio.create_task(alpaca_refresher())
     from app.services.minute_archive import run_minute_archive
     archive_task = asyncio.create_task(run_minute_archive(), name="market-minute-archive")
-    from app.strategies.iron_fly.spy_settlement import monitor_stopped_spy_expiries
-    expiry_task = asyncio.create_task(monitor_stopped_spy_expiries(), name="spy-expiry-reconciliation")
     # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
     from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
     qqq_expiry_task = asyncio.create_task(monitor_qqq_expiries(), name="qqq-expiry-reconciliation")
@@ -132,11 +130,10 @@ async def _trader_services():
         yield
     finally:
         archive_task.cancel()
-        expiry_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
-        await asyncio.gather(archive_task, expiry_task, qqq_expiry_task, fund_task, fees_task,
+        await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task,
                              return_exceptions=True)
         logger.info("Shutting down")
 

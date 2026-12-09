@@ -847,11 +847,6 @@ async def close_open_trades(reason: str = "kill_switch", *,
         from app.broker.orders import is_guarded_option
         kept = 0
         for tr in rows:
-            # Physical delivery is not a simulated stock exit. Only the broker
-            # audit in reconcile_spy_share_close can retire the actual shares.
-            if tr.transmitted and tr.strategy_key == "spy_iron_fly" and tr.symbol == "SPY":
-                kept += 1
-                continue
             if tr.transmitted and is_guarded_option(tr.symbol or "") and (
                     keep_index_symbols is None
                     or tr.symbol.replace(" ", "") in keep_index_symbols):

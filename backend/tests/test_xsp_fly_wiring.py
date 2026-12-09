@@ -34,17 +34,17 @@ def db(tmp_path, monkeypatch):
 
 
 # --- registry and routes ------------------------------------------------------------
-def test_registry_lists_xsp_beside_spy():
+def test_registry_lists_xsp_and_not_spy():
     from app.services.strategy_positions import tracked
     from app.strategies import registry
-    from app.strategies.iron_fly import IronFlyStrategy, SpyIronFlyStrategy, XspIronFlyStrategy
-    xsp, spy = registry.get_strategy(KEY), registry.get_strategy("spy_iron_fly")
-    assert isinstance(xsp, XspIronFlyStrategy) and isinstance(spy, SpyIronFlyStrategy)
-    assert isinstance(xsp, IronFlyStrategy) and isinstance(spy, IronFlyStrategy)
+    from app.strategies.iron_fly import IronFlyStrategy, XspIronFlyStrategy
+    xsp = registry.get_strategy(KEY)
+    assert registry.get_strategy("spy_iron_fly") is None      # removed (ADR-0013)
+    assert isinstance(xsp, XspIronFlyStrategy) and isinstance(xsp, IronFlyStrategy)
     assert (xsp.key, xsp.name, xsp.universe) == (KEY, "XSP 0DTE Iron Fly", ("XSP",))
     assert xsp.ready and xsp.managed_exit and not xsp.archived
-    assert xsp.params.ticker == "XSP" and spy.params.ticker == "SPY"
-    assert {s.key for s in tracked(registry.list_strategies())} >= {KEY, "spy_iron_fly"}
+    assert xsp.params.ticker == "XSP"
+    assert KEY in {s.key for s in tracked(registry.list_strategies())}
     text = " ".join([xsp.description, *xsp.rules, xsp.exit_logic]).lower()
     assert "cash" in text and "intrinsic" in text and "no assignment or delivery" in text
     assert "floor(fund / $5,000)" in text
@@ -54,9 +54,9 @@ def test_registry_lists_xsp_beside_spy():
 def test_routes_include_xsp():
     from app.main import app
     paths = {getattr(r, "path", "") for r in app.routes}
-    for key in (KEY, "spy_iron_fly"):
-        assert f"/api/strategies/{key}/sessions" in paths
-        assert f"/api/strategies/{key}/clear-halt" in paths
+    assert f"/api/strategies/{KEY}/sessions" in paths
+    assert f"/api/strategies/{KEY}/clear-halt" in paths
+    assert "/api/strategies/spy_iron_fly/sessions" not in paths
 
 
 def test_xsp_halt_is_its_own_flag(db):
@@ -86,7 +86,8 @@ def test_sessions_route_and_clear_halt(db):
 
 def test_xsp_error_alert_kind_is_an_error():
     from app.services import alerts
-    assert {"xsp_fly_error", "spy_fly_error"} <= alerts._ERROR_KINDS
+    assert "xsp_fly_error" in alerts._ERROR_KINDS
+    assert "spy_fly_error" not in alerts._ERROR_KINDS
 
 
 # --- params and ticks ---------------------------------------------------------------

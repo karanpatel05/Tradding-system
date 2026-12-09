@@ -706,8 +706,9 @@ def test_registered_alpaca_only_and_refused_live(monkeypatch):
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(st, "enable_live_orders", True)
-    s = registry.get_strategy(KEY)
-    assert isinstance(s, SpyIronFlyStrategy) and s.ready and not s.external_runner
+    assert registry.get_strategy(KEY) is None        # SPY removed from the app (ADR-0013)
+    s = registry.get_strategy("xsp_iron_fly")
+    assert isinstance(s, XspIronFlyStrategy) and s.ready and not s.external_runner
     assert IronFlyParams().mode == "alpaca_paper"
     # SPY is archived: never activatable. The routing and live-refusal gate is XSP's.
     assert SpyIronFlyStrategy(IronFlyParams()).activation_block_reason() == (

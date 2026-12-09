@@ -117,7 +117,7 @@ async def _add_snapshot(day, equity, allocations=None):
         db.add(FundSnapshot(
             session_date=day, equity=equity, taken_at=datetime.now(timezone.utc), source="scheduled",
             allocations=allocations if allocations is not None else
-            fa.compute(equity, {"spy_iron_fly": 50.0, QKEY: 50.0})))
+            fa.compute(equity, {"xsp_iron_fly": 50.0, QKEY: 50.0})))
 
 
 @pytest.mark.asyncio
@@ -128,7 +128,7 @@ async def test_preview_snapshot_without_key_never_falls_through(monkeypatch):
         calls.append(1)
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
-    await _add_snapshot(DAY, 100000.0, allocations=fa.compute(100000.0, {"spy_iron_fly": 100.0}))
+    await _add_snapshot(DAY, 100000.0, allocations=fa.compute(100000.0, {"xsp_iron_fly": 100.0}))
     pv = await fa.preview_sizing(QKEY, DAY)
     assert pv["basis"] == "today" and pv["amount"] is None and pv["units"] is None
     assert pv["snapshot_date"] == DAY.isoformat() and calls == []
@@ -166,7 +166,7 @@ async def test_preview_equity_read_is_cached_30s(monkeypatch):
     monkeypatch.setattr(fa, "_monotonic", lambda: clock[0])
     await fa.preview_sizing(QKEY, DAY)
     clock[0] += 29
-    await fa.preview_sizing("spy_iron_fly", DAY)
+    await fa.preview_sizing("xsp_iron_fly", DAY)
     assert len(calls) == 1
     clock[0] += 2
     await fa.preview_sizing(QKEY, DAY)

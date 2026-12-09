@@ -129,10 +129,9 @@ class Settings(BaseSettings):
     qqq_spread_final_close_seconds: int = 600    # 15:50 ET sweep
     qqq_spread_close_deadline_seconds: int = 300  # aim flat by 15:55 ET
 
-    # --- 0DTE iron flies: XSP (xsp_iron_fly, the live fly) and SPY (spy_iron_fly). Both
-    # read these XSP_FLY_* settings, except that IronFlyParams.for_xsp always holds XSP to
-    # cash settlement with the 1.5x ask stop and never closes a stop with a market order
-    # (XSP_FLY_STOP_CLOSE_MARKET applies to SPY only). XSP_FLY_BROKER_STOPS applies to both. ---
+    # --- 0DTE iron fly: XSP (xsp_iron_fly). IronFlyParams.for_xsp always holds XSP to cash
+    # settlement with the 1.5x ask stop and never closes a stop with a market order. (The
+    # SPY iron fly was removed from the app, ADR-0013.) ---
     # "alpaca_paper" (the only trading mode): REAL orders and fills on the Alpaca paper
     # account through the app's tagged order path; activation needs ENABLE_LIVE_ORDERS on.
     # "live" is refused. There is no simulated mode.
@@ -160,8 +159,9 @@ class Settings(BaseSettings):
     # the stop level + max($0.30, 10%); the app's own stop is the backstop.
     xsp_fly_broker_stops: bool = True
     xsp_fly_broker_stop_offset: float = 0.10
-    # SPY only: a confirmed (skipped) stop closes with a market order on a sane quote.
-    # XSP ignores it and always closes with the capped, stepped limit.
+    # Was SPY only; XSP ignores it and always closes with the capped, stepped limit.
+    # Still read by IronFlyParams.from_settings until the iron_fly SPY code goes
+    # (ADR-0013 step 4, XSP), then removed.
     xsp_fly_stop_close_market: bool = True
 
     # --- 9/15 EMA Scalping strategy (strategy_1) ---

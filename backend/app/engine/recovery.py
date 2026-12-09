@@ -48,8 +48,6 @@ async def local_open_positions() -> dict[str, int]:
 async def run_recovery() -> bool:
     # Paper broker expiration activities can arrive while the service is offline.
     # Record only confirmed outcomes before comparing the overnight holdings.
-    from app.strategies.iron_fly.spy_settlement import reconcile_pending_spy_expiries
-    await reconcile_pending_spy_expiries()
     from app.strategies.qqq_credit_spread.expiry import reconcile_pending_qqq_expiries
     await reconcile_pending_qqq_expiries()
     for _ in range(3):
@@ -78,10 +76,10 @@ async def run_recovery() -> bool:
 
 
 async def _settlement_versions() -> tuple:
-    """Revisions of every expiry booking that changes the app ledger (SPY and QQQ)."""
-    from app.strategies.iron_fly.store import spy_settlement_versions
+    """Revisions of every expiry booking that changes the app ledger (QQQ; the removed
+    SPY iron fly's are frozen, ADR-0013)."""
     from app.strategies.qqq_credit_spread.store import expiry_versions
-    return (await spy_settlement_versions(), await expiry_versions("qqq_credit_spread"))
+    return (await expiry_versions("qqq_credit_spread"),)
 
 
 async def _report_discrepancies(reason: str, discrepancies: list[str]) -> None:

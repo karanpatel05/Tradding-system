@@ -24,10 +24,8 @@ RETRY_SECONDS = 60
 MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
-UNIT_CAPITAL: dict[str, float] = {"spy_iron_fly": 5000.0, "xsp_iron_fly": 5000.0,
-                                  "qqq_credit_spread": 1000.0}
-UNIT_LABEL: dict[str, str] = {"spy_iron_fly": "fly", "xsp_iron_fly": "fly",
-                              "qqq_credit_spread": "spread"}
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 5000.0, "qqq_credit_spread": 1000.0}
+UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", "qqq_credit_spread": "spread"}
 
 
 class AllocationError(ValueError):

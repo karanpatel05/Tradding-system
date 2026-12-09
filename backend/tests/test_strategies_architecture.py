@@ -19,7 +19,7 @@ from app.strategies.registry import get_strategy, seed_strategy_state
 from tests.test_strategy_live_positions import open_strategies
 
 QQQ = "qqq_credit_spread"
-SPY = "spy_iron_fly"            # archived: finishes leftovers, never opens a fly
+SPY = "xsp_iron_fly"            # the registered fly (the SPY fly was removed, ADR-0013)
 XSP = "xsp_iron_fly"            # the live fly
 LEDGER = "/api/strategies/live-positions"
 DAY = date(2026, 11, 30)
@@ -50,18 +50,18 @@ def client(tmp_path, monkeypatch):
 
 
 async def open_fly(day=DAY, qty=1):
-    """A fully open four-leg SPY iron fly with its four ledger rows."""
+    """A fully open four-leg iron fly with its four ledger rows."""
     opened = datetime.combine(day, time(14, 45), timezone.utc)
     expiry = day.strftime("%y%m%d")
     legs = []
     for role, right, strike, entry in [("short_call", "C", 660, 2.0), ("short_put", "P", 660, 2.2),
                                        ("long_call", "C", 670, .35), ("long_put", "P", 650, .25)]:
         legs.append({"role": role, "action": "SELL" if role.startswith("short") else "BUY",
-                     "symbol": f".SPY{expiry}{right}{strike}",
-                     "occ": f"SPY{expiry}{right}{strike * 1000:08d}", "right": right,
+                     "symbol": f".XSP{expiry}{right}{strike}",
+                     "occ": f"XSP{expiry}{right}{strike * 1000:08d}", "right": right,
                      "strike": strike, "qty": qty, "entry_price": entry,
                      "status": "open", "exit_qty": 0})
-    fly = await fly_store.create_session(SPY, day, status="open", ticker="SPY", mode="alpaca_paper",
+    fly = await fly_store.create_session(SPY, day, status="open", ticker="XSP", mode="alpaca_paper",
                                          contracts=qty, expiry=day, legs=legs)
     await fly_store.finalize_entry(fly, SPY, opened)
     return fly
@@ -98,7 +98,7 @@ def test_open_four_leg_fly_is_four_legs_in_directory_ledger_and_detail(client):
     assert detail["holdings"]["ledger"] == f"{LEDGER}?strategy={SPY}"
     assert detail["phase"] == detail["session"]["phase"] == "in_position"
     # The legacy field still answers with one trade for existing callers.
-    assert isinstance(detail["position"], dict) and detail["position"]["symbol"].startswith("SPY")
+    assert isinstance(detail["position"], dict) and detail["position"]["symbol"].startswith("XSP")
 
 
 def test_directory_counts_match_the_ledger_for_every_strategy(client):
@@ -187,24 +187,6 @@ def test_fly_sizing_is_read_only_fund_allocation(client, monkeypatch):
     assert "set_allocation" not in directory(client)["strategies"][XSP]["controls"]["actions"]
 
 
-def test_archived_spy_has_no_fund_share_and_only_history(client, monkeypatch):
-    from app.services import fund_allocation as fa
-
-    async def live():
-        return 40000.0
-    monkeypatch.setattr(fa, "read_equity", live)
-    row = directory(client)["strategies"][SPY]
-    assert row["archived"] and row["sizing"]["amount"] is None and row["sizing"]["units"] is None
-    assert row["controls"]["state"] == "archived" and row["controls"]["actions"] == ["view_history"]
-    assert row["controls"]["blocked_reason"] == "SPY is archived. The iron fly trades XSP."
-    assert row["holdings"]["available"] is True          # leftovers stay visible
-    for refused in (client.put(f"/api/strategies/{SPY}/allocation", json={"amount": 9000}),
-                    client.post(f"/api/strategies/{SPY}/activate"),
-                    client.post(f"/api/strategies/{SPY}/stop")):
-        assert refused.status_code == 409
-        assert refused.json()["detail"] == "SPY is archived. The iron fly trades XSP."
-
-
 def test_allocated_capital_sums_only_dollar_budgets_of_running_strategies(client, monkeypatch):
     asyncio.run(set_state(QQQ, capital_allocation=1000.0))
     asyncio.run(set_state(XSP, capital_allocation=5000.0))   # stored, but XSP never reads it
@@ -235,15 +217,6 @@ def test_paused_and_managing_exits_stay_distinct(client, monkeypatch):
     refused = client.post(f"/api/strategies/{XSP}/activate")
     assert refused.status_code == 409
     assert refused.json()["detail"] == exiting["controls"]["blocked_reason"] == "Finishing the existing XSP session"
-
-
-def test_archived_spy_winding_down_shows_managing_exits(client, monkeypatch):
-    asyncio.run(set_state(SPY, status="exiting"))
-    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == SPY)
-    exiting = client.get(f"/api/strategies/{SPY}").json()
-    assert exiting["controls"]["state"] == "managing_exits"
-    assert not exiting["controls"]["can_start"] and not exiting["controls"]["can_pause"]
-    assert "view_history" in exiting["controls"]["actions"]
 
 
 def test_blocked_and_coming_soon_controls_carry_their_reasons(client, monkeypatch):

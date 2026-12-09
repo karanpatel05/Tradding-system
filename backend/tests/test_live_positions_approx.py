@@ -116,17 +116,6 @@ def test_unquoted_short_leaves_open_pnl_unknown(client, monkeypatch):
     assert _leg(snap, SHORT)["mark"] is None and _leg(snap, SHORT)["unrealized_pnl"] is None
 
 
-def test_unquoted_long_stock_without_a_last_mark_stays_unknown(client, monkeypatch):
-    async def stock():
-        async with base.session_scope() as db:
-            db.add(TradeRecord(strategy_key="spy_iron_fly", symbol="SPY", side="buy",
-                               quantity=100, status="open", entry_price=600.0))
-    asyncio.run(stock())
-    _quotes(monkeypatch, {})
-    snap = client.get(URL).json()["strategies"]["spy_iron_fly"]
-    assert snap["unrealized_pnl"] is None and snap["approximate"] is False
-
-
 def test_duplicate_open_records_are_flagged_without_changing_numbers(client, monkeypatch):
     """Records outside today's session (e.g. written by a second backend) make the local
     open quantity exceed the session's: flag it, change nothing."""
@@ -148,7 +137,7 @@ def test_duplicate_open_records_are_flagged_without_changing_numbers(client, mon
     assert snap["unrealized_pnl"] == expected
 
 
-async def _open_fly(key="spy_iron_fly", root="SPY"):
+async def _open_fly(key="xsp_iron_fly", root="XSP"):
     from app.strategies.iron_fly import store as fly_store
     opened = datetime.combine(TODAY, time(15), timezone.utc)
     legs = []
@@ -170,7 +159,7 @@ def test_iron_fly_unquoted_wing_vs_unquoted_short(client, monkeypatch, unquoted,
     occ = asyncio.run(_open_fly())
     marks = {"short_call": 1.50, "short_put": 2.00, "long_call": .20, "long_put": .10}
     _quotes(monkeypatch, {occ[r]: m for r, m in marks.items() if r != unquoted})
-    snap = client.get(URL).json()["strategies"]["spy_iron_fly"]
+    snap = client.get(URL).json()["strategies"]["xsp_iron_fly"]
     assert _leg(snap, occ[unquoted])["mark"] is None
     assert _leg(snap, occ["short_call"])["unrealized_pnl"] == 100.0   # (2.00 - 1.50) * 200
     if approximate:

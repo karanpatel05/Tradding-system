@@ -167,13 +167,6 @@ async def test_recovery_snapshot_is_clean_for_the_dec3_case(monkeypatch):
         return {}
     monkeypatch.setattr(ledger, "account_positions", no_positions)
 
-    async def none_pending():
-        return {}
-    monkeypatch.setattr("app.strategies.iron_fly.store.spy_expiry_pending", none_pending)
-    async def no_delivery(**_):
-        return ledger.SpyShareClose()
-    monkeypatch.setattr(ledger, "reconcile_spy_share_close", no_delivery)
-
     async def no_open_orders():
         return [], set()
     monkeypatch.setattr(ledger, "app_open_orders", no_open_orders)

@@ -105,7 +105,6 @@ def test_unknown_schema_is_not_listed(cache):
     assert TestClient(app).get(BASE).json()["reports"] == []
 
 
-def test_spy_does_not_get_the_xsp_report(cache):
+def test_the_removed_spy_fly_has_no_reports(cache):
     _write(cache)
-    ids = [r["id"] for r in TestClient(app).get("/api/strategies/spy_iron_fly/backtest/reports").json()["reports"]]
-    assert "full-backtest" not in ids
+    assert TestClient(app).get("/api/strategies/spy_iron_fly/backtest/reports").status_code == 404

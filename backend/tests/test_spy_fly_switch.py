@@ -31,22 +31,18 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def test_xsp_is_live_and_spy_is_archived(client):
+def test_xsp_is_live_and_spy_is_removed(client):
+    """ADR-0013: the SPY iron fly is gone from the app (its DB rows stay)."""
     rows = {r["key"]: r for r in client.get("/api/strategies").json()["strategies"]}
-    assert rows["spy_iron_fly"]["universe"] == ["SPY"]
-    assert rows["spy_iron_fly"]["archived"]
-    assert rows["spy_iron_fly"]["name"] == "SPY 0DTE Iron Fly (archived)"
+    assert "spy_iron_fly" not in rows and get_strategy("spy_iron_fly") is None
     assert rows["xsp_iron_fly"]["universe"] == ["XSP"]
     assert not rows["xsp_iron_fly"]["archived"]
     assert client.get("/api/strategies/xsp_iron_fly/sessions").status_code == 200
-    assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 200
+    assert client.get("/api/strategies/spy_iron_fly/sessions").status_code == 404
     xsp = get_strategy("xsp_iron_fly").build_runner()
     assert xsp.p.ticker == "XSP" and xsp.key == "xsp_iron_fly" and not xsp.physical_delivery
     assert not xsp.p.close_before_settlement and xsp.p.broker_stops
     assert not xsp.p.stop_close_market
-    spy = get_strategy("spy_iron_fly").build_runner()
-    assert spy.p.ticker == "SPY" and spy.key == "spy_iron_fly"
-    assert not spy.p.close_before_settlement
 
 
 @pytest.mark.asyncio
@@ -57,15 +53,15 @@ async def test_boot_finishes_an_exiting_fly_only_while_it_has_open_sessions(monk
         coroutine.close()
     monkeypatch.setattr(engine_manager, "start_worker", capture)
     async with session_scope() as s:
-        (await s.get(StrategyState, "spy_iron_fly")).status = "exiting"
+        (await s.get(StrategyState, "xsp_iron_fly")).status = "exiting"
     await _resume_active_workers()
     assert not started
     async with session_scope() as s:
-        assert (await s.get(StrategyState, "spy_iron_fly")).status == "stopped"
-        (await s.get(StrategyState, "spy_iron_fly")).status = "exiting"
-    await store.create_session("spy_iron_fly", date(2025, 11, 26), status="expiry_pending",
-                               ticker="SPY")
+        assert (await s.get(StrategyState, "xsp_iron_fly")).status == "stopped"
+        (await s.get(StrategyState, "xsp_iron_fly")).status = "exiting"
+    await store.create_session("xsp_iron_fly", date(2025, 11, 26), status="open",
+                               ticker="XSP")
     await _resume_active_workers()
-    assert started == [("spy_iron_fly", "manage_existing")]
+    assert started == [("xsp_iron_fly", "manage_existing")]
     async with session_scope() as s:
-        assert (await s.get(StrategyState, "spy_iron_fly")).status == "exiting"
+        assert (await s.get(StrategyState, "xsp_iron_fly")).status == "exiting"
