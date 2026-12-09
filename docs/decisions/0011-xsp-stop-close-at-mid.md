@@ -34,10 +34,22 @@ analysis, 2026-12-08).
 - **Emergency exits are unchanged:** the kill switch, the daily-loss flatten and the
   pre-close flatten close immediately at the takeable price (the user: "Keep them
   immediate").
-- **The entry unwind** of an unpaired leg is an emergency-type close (an uncovered
-  short), so it also stays at the takeable price. This follows the user's "keep them
-  immediate" for emergency exits, and was CODE REVIEWER's N1. If the user wants the mid
-  rule there too, that is a separate decision.
+- **An unpaired entry is completed, not unwound** (the user, 2026-12-08: "try to fill
+  all legs at mid price for another 5 times than market order"). When an entry ends with
+  legs that don't pair up, the app sends the **missing** legs:
+  - 5 tries at the fresh mid, 1 s each;
+  - then a marketable limit at the takeable price. That acts as the user's "market
+    order", since XSP market orders stay barred.
+
+  The over-fill halt stays: the app never holds more than the sized quantity. *Build
+  default if the marketable completion still doesn't fill within the existing window:*
+  today's unwind and halt path, at the takeable price, with an alert. This replaces
+  CODE REVIEWER's N1 default ("a short's unwind stays marketable").
+- **The user's answers to the earlier open questions (2026-12-08):**
+  - Q1, the kill switch and the flattens: "Keep them immediate" (marketable);
+  - Q2, a partial entry: complete the missing legs, as above;
+  - Q3, the nickel tick: "Round up to next nickel" for XSP single-option closes at or
+    above $3.00.
 
 ## Consequences
 
@@ -53,7 +65,12 @@ analysis, 2026-12-08).
   paused for a stub quote, rejected, expired or skipped. The user accepted the mid-only
   close knowing the broker stop stays as the safety net; this gap is recorded so it can
   be measured.
-- The wing still bounds the fly's worst case (defined risk).
+- **Completing at the mid first leaves the position unbalanced for about 5 s.** If the
+  missing leg is a long wing, the short is uncovered (naked) until it fills. The user
+  accepted this with "5 times then market order". The over-fill halt still caps the
+  quantity.
+- The wing still bounds the fly's worst case once the position is complete (defined
+  risk).
 
 ## Where in the code (planned, XSP session)
 
