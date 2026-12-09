@@ -132,12 +132,36 @@ class IronFlyRunner:
         if by_order:
             leg["order_exit_qty"] = int(leg.get("order_exit_qty") or 0) + qty
 
+    # Fills that aren't the leg's own entry or closing orders: an unwind of excess
+    # contracts (its fees stay in the session's other fees) and the fee-free settlement
+    # and abandon bookings.
+    _NOT_LEG_CLOSE = ("entry", "unwind", "settle", "abandon")
+
+    def _leg_fees(self, s: dict, leg: dict) -> float:
+        """The leg's fees from the fills actually booked, not recomputed at today's rate,
+        so the legs (TradeRecords, journal) and the session agree even when
+        fees_per_contract changed mid-session (2026-12-09: $1.00 entry, $0.61 after the
+        restart). Entry: that role's entry-fill fees per contract x the leg's quantity
+        (contracts later unwound as excess keep their fees in the session's other
+        fees). Exit: the fees of that role's closing fills (stops, closes, flattens)."""
+        role, qty = leg["role"], int(leg["qty"])
+        fills = [f for f in s.get("fills") or [] if f.get("role") == role]
+        entry = [f for f in fills if f.get("kind") == "entry"]
+        entry_qty = sum(int(f.get("qty") or 0) for f in entry)
+        if entry_qty:
+            entry_fees = sum(float(f.get("fee") or 0) for f in entry) / entry_qty * qty
+        else:                                     # no entry fills recorded (legacy rows)
+            entry_fees = self.p.fees_per_contract * qty
+        exit_fees = sum(float(f.get("fee") or 0) for f in fills
+                        if f.get("kind") not in self._NOT_LEG_CLOSE)
+        return entry_fees + exit_fees
+
     async def _finish_leg(self, s: dict, leg: dict, status: str, reason: str) -> None:
         now = self.clock.now()
         qty = int(leg["qty"])
         gross = L.leg_gross_pnl(leg["action"], leg["entry_price"], leg["exit_price"], qty,
                                 self.p.multiplier)
-        fees = self.p.fees_per_contract * (qty + int(leg.get("order_exit_qty") or 0))
+        fees = self._leg_fees(s, leg)
         leg.update(status=status, exit_reason=reason, exit_time=_iso(now),
                    fees=round(fees, 4), pnl=round(gross - fees, 2))
         await store.close_leg_trade(leg.get("trade_id"), leg["exit_price"], leg["pnl"], now,

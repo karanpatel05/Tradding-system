@@ -941,3 +941,92 @@ async def test_status_view_shows_killed_right_after_the_kill_switch():
     await close_open_trades()
     view = await XspIronFlyStrategy(IronFlyParams()).status_view()
     assert view["sessions"][0]["status"] == "killed"
+
+
+@pytest.mark.asyncio
+async def test_leg_fees_come_from_the_booked_fills_when_the_rate_changes_mid_session():
+    """2026-12-09: the entry was booked at $1.00 a contract, a restart switched to $0.61,
+    then a stop filled. Each leg's fees are what its fills were charged, so the legs
+    (TradeRecords, journal) add up to the session's fees and P&L."""
+    clock = SimClock(at(D, 9, 0))
+    path = ramp(at(D, 12, 0), at(D, 13, 0), 600.0, 603.5)
+    await _run_until(make(clock, FakeFeed(clock, path)).run_session(D), clock, at(D, 11, 0))
+    assert (await store.get_session(KEY, D))["status"] == "open"
+    feed2 = FakeFeed(clock, path)
+    await feed2.contracts("XSP", D)
+    s = await make(clock, feed2, replace(P, fees_per_contract=0.61)).run_session(D)
+    assert s["status"] == "settled"
+    q = s["contracts"]
+    sc = leg(s, "short_call")
+    assert sc["status"] == "stopped"
+    assert {f["fee"] for f in entry_fills(s)} == {1.0 * q}                 # old rate
+    stop = [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] == "stop"]
+    assert sum(f["fee"] for f in stop) == pytest.approx(0.61 * q)          # new rate
+    assert sc["fees"] == pytest.approx(1.0 * q + 0.61 * q)
+    assert sum(float(l["fees"]) for l in s["legs"]) == pytest.approx(s["fees"])
+    trs = await trades()
+    assert sum(t.pnl for t in trs) == pytest.approx(s["realized_pnl"], abs=0.02)
+
+
+class _HangAfterThreeBodyFills(_HangAfterFirstFill):
+    """Legged entry for 2 flies, killed mid-body: both wings fill 2, then the body fills
+    3 contracts in all (short call 2, short put 1) before the process stops answering."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.body = 0
+
+    async def single(self, leg, side, qty, limit, **kw):
+        if side == "SELL" and leg["action"] == "SELL":
+            if self.body >= 3:
+                await self._hang()
+            res = await TestExec.single(self, leg, side, qty, limit, **kw)
+            self.body += res.filled_qty
+            return res
+        return await TestExec.single(self, leg, side, qty, limit, **kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart_rate", [1.0, 0.61], ids=["same_rate", "rate_change"])
+async def test_excess_unwound_on_restart_keeps_its_fees_out_of_the_legs(restart_rate):
+    """A restart pairs an interrupted legged entry (wings 2/2, body 2/1): it unwinds the
+    excess (1 of each wing, 1 short call) and trades 1 fly. Each leg's fees are its
+    entry-fill fee per contract x 1 plus its own closing fills; the unwind's fees, and the
+    unwound contracts' entry fees, stay in the session's other fees, at any rate."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.0))
+    ex = _HangAfterThreeBodyFills(feed, clock, supports_combo=False, max_fill_qty=1)
+    task = asyncio.ensure_future(
+        make(clock, feed, TWO, equity=10_000, executor=ex).run_session(D))
+    await asyncio.wait_for(ex.hung.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    s0 = await store.get_session(KEY, D)
+    assert {l["role"]: l["qty"] for l in s0["legs"]} == {
+        "short_call": 2, "short_put": 1, "long_call": 2, "long_put": 2}
+    feed2 = FakeFeed(clock, flat(600.0))
+    await feed2.contracts("XSP", D)
+    s = await make(clock, feed2, replace(TWO, fees_per_contract=restart_rate),
+                   equity=10_000).run_session(D)
+    assert s["status"] == "settled" and s["contracts"] == 1
+    assert all(int(l["qty"]) == 1 for l in s["legs"])
+    unwinds = [f for f in s["fills"] if f["kind"] == "unwind"]
+    assert sorted(f["role"] for f in unwinds) == ["long_call", "long_put", "short_call"]
+    assert all(f["fee"] == pytest.approx(restart_rate * f["qty"]) for f in unwinds)
+    excess_entry = 0.0
+    for l in s["legs"]:
+        role = l["role"]
+        entry = [f for f in s["fills"] if f["role"] == role and f["kind"] == "entry"]
+        per = sum(f["fee"] for f in entry) / sum(f["qty"] for f in entry)
+        assert per == pytest.approx(1.0)                    # the entry ran at $1.00
+        closing = sum(f["fee"] for f in s["fills"] if f["role"] == role
+                      and f["kind"] not in ("entry", "unwind", "settle", "abandon"))
+        assert l["fees"] == pytest.approx(per * 1 + closing)
+        excess_entry += per * (sum(f["qty"] for f in entry) - 1)
+    legs_fees = sum(float(l["fees"]) for l in s["legs"])
+    assert legs_fees + sum(f["fee"] for f in unwinds) + excess_entry == pytest.approx(s["fees"])
+    trs = await trades()
+    other = float(s["fees"]) - legs_fees
+    assert s["realized_pnl"] == pytest.approx(
+        sum(t.pnl for t in trs) + float(s["extra_pnl"]) - other, abs=0.02)
