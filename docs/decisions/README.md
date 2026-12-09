@@ -25,7 +25,7 @@ Status values:
 | [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Accepted (phases 1 and 2a: #61, #62); phase 2b approved, not built |
 | [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Accepted (#61, #62, #58) |
 | [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; pricing per user decision) | Approved, not built |
-| [0011](0011-xsp-stop-prices-at-level.md) | XSP stop prices: trigger at level − 0.25, never fill above the level (supersedes ADR-0006's XSP prices) | Approved, not built |
+| [0011](0011-xsp-stop-prices-at-level.md) | XSP stop prices: never fill above the stop level (supersedes ADR-0006's XSP limit; the trigger stays at level − 0.10) | Approved, not built |
 
 Template:
 

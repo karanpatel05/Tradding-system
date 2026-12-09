@@ -1,9 +1,11 @@
-# ADR-0011: XSP stop prices: trigger at level − 0.25, never fill above the level
+# ADR-0011: XSP stop prices: never fill above the stop level
 
 Status: **Approved, not built.** The user decided on 2026-12-08, relayed by the PM. The XSP
-session builds it as a separate PR.
-Date: 2026-12-08 · Supersedes: the **XSP** prices in ADR-0006 (the trigger at level −
-0.10, and the limit or capped close at level + max(0.30, 10%)). SPY (archived) is unchanged.
+session builds it as a separate PR. The user first chose a trigger at level − 0.25, then,
+after seeing the print-noise risk, "Use −0.10 trigger": the trigger is unchanged.
+Date: 2026-12-08 · Supersedes: the **XSP limit** prices in ADR-0006 (the limit or capped
+close at level + max(0.30, 10%)). The trigger at level − 0.10 is unchanged. SPY
+(archived) is unchanged.
 
 ## Context
 
@@ -17,7 +19,7 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
 ## Decision
 
 - **Broker stop-limit:**
-  - trigger = stop level − **0.25**;
+  - trigger = stop level − **0.10** (unchanged from ADR-0006);
   - limit = **the stop level** (or a few cents below it), **never above it**;
   - both rounded down on XSP's tick ($0.01 below $3.00, $0.05 from $3.00).
 - **App backstop:** its close limit is also capped at the stop level. It still never
@@ -48,12 +50,6 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
 - **Accepted risk: a gap can leave the leg open.** If the price jumps past the level, a
   limit at or below the level doesn't fill, and the leg stays open. The loss is then
   bounded by the wing (the fly's defined risk), not by the stop.
-- **Earlier and more frequent triggers (flagged by the ARCHITECT).** The trigger moves
-  from 0.10 to 0.25 below the level. Alpaca triggers on trade prints, and XSP
-  at-the-money prints are noisy (on 12-07, prints moved 2.14 ↔ 2.56 within seconds). So
-  stops will fire on moves that never reach the level more often than at −0.10. The
-  stub-quote guard watches quotes, not prints, so it doesn't catch a single stray print.
-  Measure it: count the stops triggered where the ask never reached the level.
 - **Open question for the PM:** whether the kill switch and the daily-loss or
   pre-close flattens also follow the mid rule. They are emergency closes, which today use
   marketable limits. The ARCHITECT recommends keeping them marketable, because 5 s at
@@ -67,16 +63,14 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   level. On 12-07 the put was 2.64 / 3.00 at the trigger (level 2.75): the ask was
   already above the level, and the fill was 2.76, so a 2.75 limit would have rested.
   The trigger fires on a print but the buy fills against the ask, so with a wide spread
-  at the trigger, the order rests until the ask comes back to the level. Fills in under
-  a second are expected only when the spread is tight at the trigger.
+  at the trigger, the order rests until the ask comes back to the level. With the
+  trigger only 0.10 below the level, the limit is just 0.10 above the triggering print,
+  so this will be common. Fills in under a second are expected only when the spread is
+  tight at the trigger.
 
 ## Where in the code (planned, XSP session)
 
-- **The trigger offset is a setting:** `xsp_fly_broker_stop_offset` in
-  `backend/app/config.py` (default 0.10, read through `IronFlyParams.from_settings`).
-  The build changes its default to 0.25. SYSTEM MAINTAINENCE checks that the live `.env`
-  doesn't set `XSP_FLY_BROKER_STOP_OFFSET` to another value. Changing `params.py` alone
-  isn't enough.
+- The trigger offset (`xsp_fly_broker_stop_offset`, default 0.10) doesn't change.
 - `runner._broker_stop_prices`: the limit becomes the level, rounded down on its tick,
   instead of the level + max(0.30, 10%).
 - **The backstop's stop close:** `logic.stop_close_limit` today computes
