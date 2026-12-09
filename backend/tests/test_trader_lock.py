@@ -149,7 +149,6 @@ async def test_observer_refuses_every_order_path(lock_on, routing_on):
         results = [
             await orders.submit_equity_order("SPY", "enter_long", 1),
             await orders.submit_bracket_order("SPY", "long", 1, 100.0, 99.0, 102.0),
-            await orders.submit_delivered_spy_exit(10),
             await orders.submit_option_order("QQQ261204P00500000", "sell", 1, limit_price=1.0,
                                              position_intent="sell_to_open"),
             await orders.submit_combo_order("QQQ", [{"expiry": __import__("datetime").date(2026, 12, 4),

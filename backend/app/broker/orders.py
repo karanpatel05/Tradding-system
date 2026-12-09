@@ -232,40 +232,6 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
 
 
 @_latency_request
-async def submit_delivered_spy_exit(shares: int, *, reason: str = "") -> dict:
-    """MARKET DAY order closing SPY shares delivered to the SPY iron fly by exercise or
-    assignment: SELL a long lot, BUY back a short one. Attributed to the fly (intent
-    ``spy_iron_fly`` / ``exit_long`` | ``exit_short``) so the delivered-lot
-    reconciliation books its real fill. Never simulated: refused unless order routing
-    is on; the paper lock applies. Outside regular hours Alpaca queues the order for the
-    next open. Callers hold ``spy_share_lock``."""
-    q = abs(int(shares))
-    if q < 1:
-        return {"transmitted": False, "detail": "no delivered shares to close"}
-    if (blocked := _observer_blocked()) is not None:
-        return blocked
-    if not get_settings().enable_live_orders:
-        return {"transmitted": False,
-                "detail": "blocked: order routing is off (ENABLE_LIVE_ORDERS); shares not sold"}
-    if (blocked := _paper_lock_blocked()) is not None:
-        return blocked
-    from app.engine.order_store import record_intent
-    side = "sell" if shares > 0 else "buy"
-    ref = await record_intent("spy_iron_fly", "SPY", "exit_long" if shares > 0 else "exit_short", q)
-    out = await _transmit(_market_body("SPY", q, side), ref, f"DELIVERED SPY {side.upper()}")
-    if not out.get("transmitted") and not out.get("unknown_state"):
-        # A definite refusal (4xx / paper lock): mark the intent so the delivered-lot
-        # check doesn't wait forever on it, and a later pass can try again. An unknown
-        # state stays "submitting": the order may exist, so nothing is resent.
-        from app.engine.order_store import set_status
-        await set_status(ref, "rejected")
-    out.setdefault("detail", f"market {side} SPY x{q}")
-    logger.warning("[ALPACA PAPER] delivered SPY shares: market %s x%d (%s) -> %s",
-                   side, q, reason, out.get("order_id") or out.get("detail"))
-    return out
-
-
-@_latency_request
 async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_price: float,
                                stop: float, target: float, *, reason: str = "") -> dict:
     if quantity <= 0:
@@ -717,13 +683,6 @@ def is_guarded_option(sym: str) -> bool:
     return _protection_group(sym) is not None
 
 
-def _spy_option_legs(orders: list[dict]):
-    for order in orders:
-        for leg in [order, *(order.get("legs") or [])]:
-            if _protection_group(leg.get("symbol") or "") == "SPY":
-                yield leg
-
-
 def index_option_tick(price: float) -> float:
     """$0.01 under $3.00, $0.05 from $3.00 (standard index option increments)."""
     return 0.01 if price < 3.0 - 1e-9 else 0.05
@@ -853,32 +812,7 @@ async def transmitted_open_trades() -> dict[str, int]:
     return out          # any transmitted open row counts, even if it nets to zero
 
 
-_spy_share_locks: "weakref.WeakKeyDictionary" = None  # type: ignore[assignment]
-
-
-def spy_share_lock() -> asyncio.Lock:
-    """One lock per event loop, held by the kill switch's flatten and by the automatic
-    delivered-SPY-share exit: neither can run between the other's cancel and close
-    (which could send a second close and over-close into an opposite position)."""
-    import weakref
-    global _spy_share_locks
-    if _spy_share_locks is None:
-        _spy_share_locks = weakref.WeakKeyDictionary()
-    loop = asyncio.get_running_loop()
-    lock = _spy_share_locks.get(loop)
-    if lock is None:
-        lock = _spy_share_locks[loop] = asyncio.Lock()
-    return lock
-
-
 async def flatten_all() -> str:
-    """Kill-switch flatten, serialized with the delivered-SPY-share exit (see
-    ``spy_share_lock``)."""
-    async with spy_share_lock():
-        return await _flatten_all_unlocked()
-
-
-async def _flatten_all_unlocked() -> str:
     """Kill-switch flatten of what the APP opened on the shared paper account.
 
     Gate ON: paper lock (refused before any request) -> cancel app-owned open orders ->
@@ -892,8 +826,7 @@ async def _flatten_all_unlocked() -> str:
     the app sent orders, the broker may still hold them, and it raises (not flat).
     Raises RuntimeError("Flatten incomplete: ...") when anything app-owned remains or the
     configured broker cannot be read, so the kill switch never reports flat on a guess."""
-    from app.broker.ledger import (account_positions, app_net_positions, app_open_orders,
-                                   reconcile_spy_share_close)
+    from app.broker.ledger import account_positions, app_net_positions
     if (blocked := _observer_blocked()) is not None:
         # Not flat as far as this process can tell: the trading backend owns the orders.
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
@@ -905,9 +838,6 @@ async def _flatten_all_unlocked() -> str:
                                f"unreadable; not flat)")
         # An interrupted fly entry can have a live combo before it has TradeRecords.
         from app.strategies.iron_fly.store import has_unfinished
-        if await has_unfinished("spy_iron_fly"):
-            raise RuntimeError("Flatten incomplete: Alpaca is not configured and the SPY "
-                               "iron fly has an unresolved session")
         if await has_unfinished("xsp_iron_fly"):
             raise RuntimeError("Flatten incomplete: Alpaca is not configured and the XSP "
                                "iron fly has an unresolved session")
@@ -916,14 +846,6 @@ async def _flatten_all_unlocked() -> str:
     if not s.enable_live_orders:
         try:
             app_net = await app_net_positions()
-            if not app_net:
-                delivery = await reconcile_spy_share_close(app_net=app_net)
-                if delivery.issue or delivery.working:
-                    raise RuntimeError(f"Flatten incomplete: {delivery.issue or 'SPY share order still working'}")
-                pending, _ = await app_open_orders()
-                if any(_spy_option_legs(pending)):
-                    raise RuntimeError("Flatten incomplete: SPY option orders still pending "
-                                       "while routing is off")
         except _LOOKUP_ERRORS as exc:
             raise RuntimeError(f"Flatten incomplete: {_UNREADABLE} ({exc})") from exc
         if not app_net:
@@ -949,9 +871,6 @@ async def _flatten_all_unlocked() -> str:
         raise RuntimeError(f"Flatten incomplete: {note}{_UNREADABLE} ({exc}); "
                            f"{', '.join(failures) or 'no other failures'}") from exc
 
-    delivery = await reconcile_spy_share_close(app_net=app_net, account=acct)
-    if delivery.issue or delivery.working:
-        failures.append(delivery.issue or "SPY share order still working")
     from app.engine.order_store import record_intent
     closed: list[str] = []
     settle_left: dict[str, int] = {}          # index longs with no bid: left to settle
@@ -959,11 +878,6 @@ async def _flatten_all_unlocked() -> str:
     # Include shorts skipped below due to resting orders or account mismatches.
     open_shorts = {s: group for s, q in app_net.items()
                    if q < 0 and (group := _protection_group(s)) is not None}
-    # A pending mleg entry can still open a short after this position snapshot.
-    pending_spy_short = any(
-        leg.get("side") != "buy" and leg.get("position_intent") != "sell_to_close"
-        for leg in _spy_option_legs(lingering or [])
-    )
     # shorts first: buying back a spread's short leg before selling its long keeps the
     # account covered while it unwinds
     for sym, app_qty in sorted(app_net.items(), key=lambda kv: (kv[1] > 0, kv[0])):
@@ -975,8 +889,6 @@ async def _flatten_all_unlocked() -> str:
             continue
         if any(_matches(o, sym) for o in lingering):
             failures.append(f"{sym} x{abs(app_qty)} (held: resting app order not cleared)")
-            continue
-        if sym == "SPY" and (delivery.issue or delivery.working):
             continue
         ap = acct.get(sym) or {}
         acct_qty = int(ap.get("qty") or 0)
@@ -993,8 +905,7 @@ async def _flatten_all_unlocked() -> str:
             guarded_jobs.append((sym, qty, side))
             continue
         try:
-            strategy_key = "spy_iron_fly" if sym == "SPY" and delivery.owned else ""
-            ref = await record_intent(strategy_key, sym[:16], "exit_long" if app_qty > 0 else "exit_short",
+            ref = await record_intent("", sym[:16], "exit_long" if app_qty > 0 else "exit_short",
                                       qty)
             out = await _transmit(
                 _market_body(sym, qty, side, f"{side}_to_close" if option else None),
@@ -1018,9 +929,6 @@ async def _flatten_all_unlocked() -> str:
                 continue
             if side == "sell" and _protection_group(sym) in open_shorts.values():
                 failures.append(f"{sym} x{qty} (held: a short leg is still open)")
-                continue
-            if side == "sell" and pending_spy_short and _protection_group(sym) == "SPY":
-                failures.append(f"{sym} x{qty} (held: a SPY short entry may still fill)")
                 continue
             group.append((sym, qty, side))
         if not group:
@@ -1064,10 +972,6 @@ async def _flatten_all_unlocked() -> str:
             remaining = {k: v for k, v in remaining.items() if k != sym}
     settle_note = (f"left to settle (no bid): {_fmt(settle_left)}; " if settle_left else "")
     note = note + settle_note
-    if delivery.owned:
-        final_delivery = await reconcile_spy_share_close()
-        if final_delivery.issue or final_delivery.working or final_delivery.owned:
-            failures.append(final_delivery.issue or "delivered SPY shares still held")
     if remaining or failures:
         parts = []
         if remaining:

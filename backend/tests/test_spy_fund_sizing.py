@@ -136,28 +136,3 @@ def _snapshot(day, equity=100000.0, spy_pct=50.0):
                         allocations=fa.compute(equity, {"spy_iron_fly": spy_pct, "qqq_credit_spread": 100 - spy_pct}))
 
 
-@pytest.mark.asyncio
-async def test_strategy_sizing_reports_fund(monkeypatch):
-    from app.services import strategy_summary
-    monkeypatch.setattr(strategy_summary, "today_et", lambda now=None: MONDAY)
-    strat = SpyIronFlyStrategy()
-
-    async def equity_down():
-        return None
-    monkeypatch.setattr(fa, "read_equity", equity_down)
-    sz = await strat.sizing(None)
-    assert sz["method"] == "fund_allocation" and sz["editable"] is False
-    assert sz["amount"] is None and sz["units"] is None
-
-    async def live():
-        return 40000.0
-    monkeypatch.setattr(fa, "read_equity", live)
-    sz = await strat.sizing(None)
-    # SPY is archived: it has no share of the fund any more (no projected position).
-    assert sz["basis"] == "projected" and sz["amount"] is None and sz["units"] is None
-    async with session_scope() as db:      # a GET never created a snapshot
-        from sqlalchemy import select
-        assert (await db.execute(select(FundSnapshot))).first() is None
-        db.add(_snapshot(MONDAY))
-    sz = await strat.sizing(None)
-    assert sz["basis"] == "today" and sz["amount"] == 50000.0 and sz["units"] == 10

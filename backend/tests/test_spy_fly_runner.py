@@ -279,9 +279,10 @@ async def test_live_expiry_keeps_stops_until_the_bell_and_waits_for_records(d, m
 
 
 @pytest.mark.asyncio
+# The delivered-share ("shares_open") case went with the SPY share-close code (ADR-0013
+# step 3); this whole file goes with the iron_fly SPY code in step 4 (XSP).
 @pytest.mark.parametrize("deliveries,state", [
-    ({}, "settled"), ({"short_call": -100, "long_call": 100}, "settled"),
-    ({"short_put": 100}, "shares_open")])
+    ({}, "settled"), ({"short_call": -100, "long_call": 100}, "settled")])
 async def test_delayed_broker_expiry_books_once_with_effective_date(deliveries, state, monkeypatch):
     runner, broker, _, clock = setup_day(pre_close=False)
     async def evidence(s):

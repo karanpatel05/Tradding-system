@@ -321,35 +321,6 @@ async def test_spy_unknown_order_state_does_not_resubmit_or_sell_wing(broker, mo
 
 
 @pytest.mark.asyncio
-async def test_pending_spy_entry_keeps_protective_wing(broker, monkeypatch):
-    broker.held = {SPY_WING: 1}
-    broker.quotes[SPY_WING] = (0.25, 0.26)
-    pending = {"order_class": "mleg", "status": "pending_cancel",
-               "legs": [{"symbol": SPY_SHORT, "side": "sell", "position_intent": "sell_to_open"}]}
-
-    async def cancel_pending():
-        return 0, ["entry cancellation pending"], [pending]
-    monkeypatch.setattr(orders, "_cancel_app_orders", cancel_pending)
-    with pytest.raises(RuntimeError, match="short entry may still fill"):
-        await orders.flatten_all()
-    assert not broker.limit_bodies
-
-
-@pytest.mark.asyncio
-async def test_disabled_routing_with_pending_spy_combo_reports_incomplete(broker, monkeypatch):
-    from unittest.mock import AsyncMock
-    from app.config import get_settings
-
-    broker.held = {}
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    pending = [{"order_class": "mleg", "legs": [{"symbol": SPY_SHORT}]}]
-    monkeypatch.setattr(ledger, "app_open_orders", AsyncMock(return_value=(pending, {"id"})))
-    with pytest.raises(RuntimeError, match="SPY option orders still pending"):
-        await orders.flatten_all()
-    assert not broker.limit_bodies and not broker.market_bodies
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("unreadable", [False, True])
 async def test_spy_exposure_seen_or_unreadable_after_flatten_is_reported(broker, monkeypatch, unreadable):
     from unittest.mock import AsyncMock
