@@ -13,12 +13,26 @@
 #                   APP_AUTH_TOKEN, ENABLE_LIVE_ORDERS, ...), mounted into the backend
 #                   container read-write so changes saved from the API tab persist.
 #
+# Host sizing (measured Dec 2026): 2 vCPU / 8 GB recommended; 1 vCPU / 4 GB works but is
+# tight. Add a 2 GB swap file on small hosts. Build and restart only after 17:05 ET, or
+# build the image off-box and pull it: an image build starves the trading loop on 1 vCPU.
+#
 # Usage:
 #   docker compose up --build
+#   # first deploy: the app and the refresher need IANA time-zone data in the image
+#   docker compose run --rm refresher python -c 'from zoneinfo import ZoneInfo; ZoneInfo("America/New_York")'
 #   open https://localhost          # self-signed cert by default ('tls internal')
+
+# Docker's json-file logs grow without limit; cap each service at 5 x 10 MB.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
 
 services:
   postgres:
+    logging: *default-logging
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: trading
@@ -33,6 +47,7 @@ services:
       retries: 5
 
   backend:
+    logging: *default-logging
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -59,20 +74,24 @@ services:
     expose:
       - "8000"   # internal network only — reached via Caddy, never published to the host
 
-  # Daily QQQ / SPY / XSP backtest refreshes: the Linux stand-in for the Mac's
-  # com.tradingsystem.*-backtest-refresh LaunchAgents (see deploy/backtest-refresher.sh).
+  # Daily QQQ / XSP backtest refreshes: the same loop the Mac runs as its one
+  # com.tradingsystem.backtest-refresh LaunchAgent (see deploy/backtest-refresher.sh).
   # Scripts only, never the app: no TS_LIVE_SERVICE (ADR-0008), no Postgres, a throwaway
   # DATABASE_URL, and the settings file read-only. It reads Alpaca market data with the
   # backend/.env keys, and the XSP refresh reads bars from the backend over the compose
   # network. XSP needs a one-time seed (XSP_5M_CSV) or a copied data_cache/xsp_full_bt.
   refresher:
+    logging: *default-logging
     build:
       context: .
       dockerfile: backend/Dockerfile
     depends_on:
       - backend
     restart: unless-stopped
-    command: ["/bin/sh", "/opt/refresher/backtest-refresher.sh"]
+    # Lowest-priority background work, capped at half a CPU, so a rebuild or a catch-up can
+    # never starve the trading loop in the backend (09:45 entry, stops, 15:50 close).
+    command: ["nice", "-n", "15", "/bin/sh", "/opt/refresher/backtest-refresher.sh"]
+    cpus: "0.5"
     environment:
       ENVIRONMENT: production
       DATABASE_URL: sqlite+aiosqlite:////tmp/refresher-unused.db
@@ -87,6 +106,7 @@ services:
       - ./deploy/backtest-refresher.sh:/opt/refresher/backtest-refresher.sh:ro
 
   caddy:
+    logging: *default-logging
     image: caddy:2-alpine
     depends_on:
       - backend

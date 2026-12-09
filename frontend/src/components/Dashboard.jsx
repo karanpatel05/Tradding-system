@@ -3,7 +3,7 @@ import MarketStatus from "./MarketStatus.jsx";
 import MarketOverview from "./MarketOverview.jsx";
 import StrategyCard, { todayOf } from "./StrategyCard.jsx";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
-import { fundTotals, pnlPercent, sumKnown, withReplacements } from "./strategyData.js";
+import { fundTotals, listedStrategies, pnlPercent, sumKnown } from "./strategyData.js";
 import { signedPercent } from "./strategyUi.jsx";
 
 const money = (n) =>
@@ -46,8 +46,8 @@ export default function Dashboard({
 }) {
   // Strategy cards, funds and P&L, refreshed every 30 seconds through the shared cache.
   const directory = useStrategies({ refreshMs: 30000 });
-  // Same view of replaced strategies as the Strategies page (SPY once XSP is live).
-  const listed = withReplacements(directory.data?.strategies || []);
+  // Same list as the Strategies page (removed strategies left out).
+  const listed = listedStrategies(directory.data?.strategies || []);
   const cards = listed.filter((s) => s.ready && !s.archived);
   const comingSoon = listed.filter((s) => !s.ready);
   const funds = fundTotals(listed);

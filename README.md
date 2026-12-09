@@ -344,8 +344,9 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 flat
 - The trading system writes `backend/data_cache/qqq_credit_spread/daily_alpaca_zero_spread.csv`
   through the latest session whose exchange close was at least one hour ago. From `backend/`, run
   `../.venv/bin/python -m scripts.refresh_qqq_backtest` to update it. On the installed
-  Mac, `python3 scripts/install_spy_backtest_refresh.py --strategy qqq` schedules a
-  refresh one hour after each exchange close, including early closes, with catch-up at login or wake.
+  Mac, the one backtest-refresh job (`python3 scripts/install_backtest_refresh.py --install`,
+  see "Daily backtest refresh job" below) publishes it one hour after each exchange close,
+  including early closes, with catch-up at login or wake.
 
 **XSP 0DTE Iron Fly** (`xsp_iron_fly`) is the live fly. XSP (Mini-SPX) options are
 cash-settled, European and PM-settled, so there is **no assignment or share delivery**:
@@ -504,8 +505,7 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   The trading system fetches historical Alpaca bars one hour after each session closes
   and publishes `backend/data_cache/spy_iron_fly/daily_alpaca_zero_spread.csv`. To refresh manually,
   run `../.venv/bin/python -m scripts.refresh_spy_backtest` from `backend/`.
-  For the installed macOS service, `python3 scripts/install_spy_backtest_refresh.py` schedules
-  the refresh using Alpaca's exchange calendar and catches up at login or after sleep.
+  SPY is retired (ADR-0013): no job refreshes this report any more; its data files stay on disk.
 - **XSP full backtest, kept current daily** (`scripts/refresh_xsp_backtest.py`). Each trading
   day, 75 minutes after the close (after the XSP fly's settlement read), it adds the session to
   `backend/data_cache/xsp_full_bt/` and republishes `summary.json` (schema 1),
@@ -517,9 +517,22 @@ names. SPY sizes from the 09:30 fund snapshot (`floor(fund / $5,000)` flies, sti
   store (`spot_5m.csv`) is seeded once from the IBKR export via `XSP_5M_CSV=<file>`. On a
   session day no work happens from 60 minutes before the open (08:30) until close + 75 min (the entry,
   market hours, the fly's settlement read); an incomplete day exits 0 with a warning and the
-  next 06:15 run retries; a failed rebuild is republished by the next run. The job (`com.tradingsystem.xsp-backtest-refresh`,
-  06:15 start, `--scheduled`) is written by `python -m scripts.install_xsp_backtest_refresh`
-  (prints the plist; `--install` writes and loads it).
+  next 06:15 run retries; a failed rebuild is republished by the next run. It runs in the one
+  backtest-refresh job below.
+- **Daily backtest refresh job (QQQ, XSP).** One job refreshes every strategy's
+  backtest (SPY is retired, ADR-0013): `deploy/backtest-refresher.sh`, the same loop on the Mac (LaunchAgent
+  `com.tradingsystem.backtest-refresh`) and on a VPS (the docker compose `refresher`
+  service). Each strategy runs in its own loop at login (or container start) and daily at
+  06:15 ET, with its own timing rules and lock: QQQ publishes at close + 60 min, XSP at
+  close + 75 min outside its 08:30 → close + 75 quiet window. A failed run retries every
+  30 minutes without blocking the others. A Mac that slept through 06:15 catches up within
+  5 minutes of waking. Output, prefixed per strategy, goes to
+  `~/Library/Logs/com.tradingsystem.backtest-refresh.log`. Install on the Mac (outside market
+  hours) with `python3 scripts/install_backtest_refresh.py` (prints the job) and then `--install`:
+  it unloads the old `com.tradingsystem.{qqq,spy,xsp}-backtest-refresh` jobs (SPY included) and moves them to
+  `~/Library/Application Support/TradingSystem/retired-launchagents/`. The job runs from the
+  live checkout: each refresh picks up new code at its next run, while the loop itself changes
+  only when the job is reinstalled.
 - From `backend/`, run
   `python -m scripts.run_spy_fly_backtest fetch --start YYYY-MM-DD --end YYYY-MM-DD`
   to download historical SPY market data, then use `run` with the same dates to replay it.

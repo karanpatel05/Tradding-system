@@ -1,44 +1,64 @@
 #!/bin/sh
-# Daily backtest refreshes for the hosted (docker compose) stack: the Linux stand-in for the
-# Mac's com.tradingsystem.{qqq,spy,xsp}-backtest-refresh LaunchAgents.
+# The one backtest-refresh service for every strategy, on the Mac and on the VPS:
+#   * Mac: the com.tradingsystem.backtest-refresh LaunchAgent
+#     (scripts/install_backtest_refresh.py), run from the live checkout;
+#   * VPS: the docker compose "refresher" service (same image as the backend, scripts
+#     mounted read-only at /app/scripts).
 #
-# Runs in the compose "refresher" service (same image as the backend, scripts mounted
-# read-only at /app/scripts). Each refresh runs in its own loop, like a LaunchAgent:
-#   * at container start (RunAtLoad) and then every day at 06:15 America/New_York,
-#     `python -m scripts.refresh_<name>_backtest --scheduled` catches up through the
-#     previous session, waits for today's close + 60/75 min and publishes it;
-#   * a failed run is retried every 30 minutes (launchd KeepAlive + ThrottleInterval 1800).
-# The scripts work in Eastern time internally; the 06:15 start is computed in ET here, so
-# the container's own time zone doesn't matter. Read-only market data: no orders, no app DB.
+# Each strategy (REFRESH_JOBS, default "qqq xsp"; SPY is retired) runs in its own loop, so one job's
+# failure or long wait never blocks the others:
+#   * at start (login, container start) and then every day at 06:15 America/New_York,
+#     `$PYTHON -m scripts.refresh_<name>_backtest --scheduled` runs. Each script keeps its
+#     own timing rules and its own lock: QQQ catches up and publishes at close + 60 min;
+#     XSP publishes at close + 75 min and does no work inside its quiet window;
+#   * a failed run is retried every 30 minutes (REFRESH_RETRY_SECONDS);
+#   * the wait for 06:15 is checked against the wall clock every 5 minutes, so a Mac that
+#     slept through 06:15 catches up within 5 minutes of waking.
+# Output lines are prefixed with the job name. Read-only market data: no orders, no app DB.
 set -u
 
-JOBS="${REFRESH_JOBS:-qqq spy xsp}"
+JOBS="${REFRESH_JOBS:-qqq xsp}"
 RETRY_SECONDS="${REFRESH_RETRY_SECONDS:-1800}"
+PYTHON="${PYTHON:-python}"
+CHECK_SECONDS=300
 
-seconds_until_0615_et() {
-  python - <<'EOF'
+next_0615_et_epoch() {
+  "$PYTHON" - <<'EOF'
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 et = ZoneInfo("America/New_York")
 now = datetime.now(et)
 day = now.date() if now.time() < time(6, 15) else now.date() + timedelta(days=1)
-print(max(1, int((datetime.combine(day, time(6, 15), et) - now).total_seconds())))
+print(int(datetime.combine(day, time(6, 15), et).timestamp()))
 EOF
 }
 
 log() { echo "[refresher $(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 
+wait_until() {   # sleep in short steps against the wall clock (survives a Mac's sleep)
+  while [ "$(date +%s)" -lt "$1" ]; do
+    left=$(( $1 - $(date +%s) ))
+    [ "$left" -gt "$CHECK_SECONDS" ] && left=$CHECK_SECONDS
+    [ "$left" -gt 0 ] && sleep "$left"
+  done
+}
+
 run_job() {
   name="$1"
   while :; do
     log "$name: starting scripts.refresh_${name}_backtest --scheduled"
-    until python -u -m "scripts.refresh_${name}_backtest" --scheduled; do
+    until "$PYTHON" -u -m "scripts.refresh_${name}_backtest" --scheduled; do
       log "$name: run failed; retrying in ${RETRY_SECONDS}s"
       sleep "$RETRY_SECONDS"
     done
-    wait_s="$(seconds_until_0615_et)"
-    log "$name: done; next run at 06:15 ET (in ${wait_s}s)"
-    sleep "$wait_s"
+    target="$(next_0615_et_epoch)" || target=""
+    case "$target" in
+      ""|*[!0-9]*)   # never a hot loop if the ET calculation fails
+        log "$name: could not compute 06:15 ET; next run in ${RETRY_SECONDS}s"
+        target=$(( $(date +%s) + RETRY_SECONDS ));;
+      *) log "$name: done; next run at 06:15 ET (in $(( target - $(date +%s) ))s)";;
+    esac
+    wait_until "$target"
   done
 }
 

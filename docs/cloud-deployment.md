@@ -1,6 +1,6 @@
 # Deploy the trading system to DigitalOcean
 
-This guide brings up a fresh, single-operator installation at a hostname you own. One always-on Ubuntu server runs the repository’s four Docker Compose services. Caddy handles HTTPS and the operator password, FastAPI serves the React dashboard and runs the strategy workers, and PostgreSQL stores strategy state, journals, and archived minutes. A `refresher` service publishes the daily QQQ, XSP and SPY backtest reports (see step 7). You can verify the deployment before supplying any broker credentials.
+This guide brings up a fresh, single-operator installation at a hostname you own. One always-on Ubuntu server runs the repository’s four Docker Compose services. Caddy handles HTTPS and the operator password, FastAPI serves the React dashboard and runs the strategy workers, and PostgreSQL stores strategy state, journals, and archived minutes. A `refresher` service publishes the daily QQQ and XSP backtest reports (see step 7). You can verify the deployment before supplying any broker credentials.
 
 ## 1. Create the server, firewall, and DNS record
 
@@ -118,7 +118,7 @@ start with their full history.
   - Without the rest of the folder (`xsp_full_bt/days`, `xsp_bt_alpaca/days`,
     `settle.json`), the refresh re-downloads about three years of option bars, and the
     older days lose their official settlement values.
-- **QQQ and SPY can rebuild** from Alpaca's historical data on their first run, but
+- **QQQ can rebuild** from Alpaca's historical data on their first run, but
   copying is faster.
 
 On your **Mac**, from the repository folder (replace the hostname):
@@ -164,19 +164,19 @@ Keep **one backend container and one Uvicorn worker**. The backend starts and re
 ## 7. Daily backtest refreshes (the `refresher` service)
 
 The `refresher` service runs the three report refreshes on the server, replacing the
-Mac's LaunchAgent schedules. It uses the backend's image, with the scripts mounted from
+Mac's single `com.tradingsystem.backtest-refresh` LaunchAgent, which runs the same loop. It uses the backend's image, with the scripts mounted from
 `./backend/scripts`. It starts with `docker compose up -d` and restarts after a reboot.
 
-- **Schedule.** `deploy/backtest-refresher.sh` runs one loop per job (QQQ, SPY, XSP):
+- **Schedule.** `deploy/backtest-refresher.sh` runs one loop per job (QQQ, XSP; SPY is retired, ADR-0013):
   1. once at container start, then daily at **06:15 ET** (it works in New York time
      itself), it runs `python -m scripts.refresh_<job>_backtest --scheduled`;
   2. each run catches up through the previous session, then waits and publishes the
-     current one: QQQ and SPY at the close + 60 min, XSP at the close + 75 min (after
-     the XSP fly's settlement read). XSP also does no work from 10 minutes before the
-     open until the close + 75 min;
+     current one: QQQ at the close + 60 min, XSP at the close + 75 min (after
+     the XSP fly's settlement read). XSP also does no work from 08:30 ET (60 minutes before the
+     open) until the close + 75 min;
   3. a failed run retries every 30 minutes (`REFRESH_RETRY_SECONDS`).
 
-  `REFRESH_JOBS` picks the jobs (default `qqq spy xsp`).
+  `REFRESH_JOBS` picks the jobs (default `qqq xsp`).
 - **Data only.** The refresher reads Alpaca's historical data and the running app's
   market bars. It places no orders, uses a throwaway database, never writes `.env`
   (mounted read-only), and has no `TS_LIVE_SERVICE`. It writes only the report files
@@ -216,4 +216,4 @@ command prints the status, the number of bars and any message:
   ```
 
 - **Update the app.** Choose a time with no active trading session and back up first. Run `git pull --ff-only` in `/opt/trading-system`. Regenerate `deploy/Caddyfile.public` with the `sed` command from step 4. Run `docker compose up -d --build`, then `docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`. Repeat the HTTPS and Connections checks. Keep the existing `.env` files and the same project directory.
-- **Backtest reports.** The `refresher` service (step 7) publishes the QQQ, XSP and SPY reports daily. The history comes from the one-time copy of `backend/data_cache/` in step 4. To run one by hand: `docker compose exec -T refresher python -m scripts.refresh_xsp_backtest` (or `refresh_qqq_backtest`, `refresh_spy_backtest`). On a trading day, a manual XSP run between 10 minutes before the open and 75 minutes after the close prints "Inside the XSP quiet window" and exits. It prints "already running" if the scheduled loop is running that job. The one-minute market archive runs inside the backend automatically when data is connected.
+- **Backtest reports.** The `refresher` service (step 7) publishes the QQQ and XSP reports daily. The history comes from the one-time copy of `backend/data_cache/` in step 4. To run one by hand: `docker compose exec -T refresher python -m scripts.refresh_xsp_backtest` (or `refresh_qqq_backtest`). On a trading day, a manual XSP run between 08:30 ET (60 minutes before the open) and 75 minutes after the close prints "Inside the XSP quiet window" and exits. It prints "already running" if the scheduled loop is running that job. The one-minute market archive runs inside the backend automatically when data is connected.

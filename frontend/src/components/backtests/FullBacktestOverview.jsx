@@ -1,5 +1,5 @@
 // The XSP iron fly's full backtest (report kind "full-backtest"). It renders the same
-// overview as SPY and QQQ (metrics, year → month → day → trade table, download, method),
+// overview as QQQ (metrics, year → month → day → trade table, download, method),
 // with one note under the metrics about the $5,000 compounding account, and one section
 // of XSP-only material: that account, P&L by spread, cost sensitivity, stops by time of
 // day, worst days and data notes.

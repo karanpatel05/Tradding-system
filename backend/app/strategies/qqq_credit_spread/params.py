@@ -32,6 +32,10 @@ class QqqSpreadParams:
     hold_seconds: float = 1.0
     min_replace_seconds: float = 3.0
     entry_deadline: str = "15:00"
+    # ADR-0012: the same-day fee estimate, per option contract per fill (each leg of
+    # each entry, close or Alpaca liquidation fill; none on a worthless expiry). The
+    # next-day true-up (BACKEND's strategy_fee_actuals) replaces it in the views.
+    fees_per_contract: float = 0.04
 
     @classmethod
     def from_settings(cls) -> "QqqSpreadParams":
@@ -61,6 +65,8 @@ class QqqSpreadParams:
                 raise ValueError
         except ValueError:
             errs.append("entry_deadline must be HH:MM ET between 10:00 and 15:59")
+        if not 0 <= self.fees_per_contract <= 1:
+            errs.append("fees_per_contract must be between 0 and 1")
         if not 0.5 <= self.hold_seconds <= self.reprice_seconds or self.min_replace_seconds < 0:
             errs.append("need 0.5 <= hold_seconds <= reprice_seconds and min_replace_seconds >= 0")
         if any(not 0.1 <= x <= self.reprice_seconds for x in self.poll_steps):
