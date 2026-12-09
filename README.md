@@ -122,7 +122,8 @@ before claiming that all such prices are fully reconciled.
   `trader=true` and `settings_writable=true` at 17:40 ET and again at 22:48 ET.
 - Live impact: None. The session checks used GET requests and log reads.
 - Follow-ups: ARCHITECT confirms the XSP implementation lives in
-  `backend/app/strategies/iron_fly/`, shared with archived SPY. PM carries forward
+  `backend/app/strategies/iron_fly/`, then shared with archived SPY (SPY was removed
+  on 2026-12-09, ADR-0013). PM carries forward
   the pending decisions and held work listed in Current state.
 
 ## Architecture
