@@ -2,7 +2,8 @@
 
 * option quotes: the day's QQQ chain maps each unpadded OCC symbol to its DXLink
   streamer symbol; bid/ask come from the shared streamer cache with their receive time,
-  so a stale quote is never used to price an order;
+  so a stale quote is never used to price an order. Legs are read in parallel, and at
+  10:29 ``prime`` loads the chain and subscribes the candidate strikes on both sides;
 * minute bars: the shared candle collector (``marketdata.facade.bars``), the same
   Tastytrade candles the external runner reads.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import date, datetime
 
@@ -17,6 +19,8 @@ logger = logging.getLogger("trading.qqq_spread.feed")
 
 CHAIN_TIMEOUT = 15.0
 MAX_QUOTE_AGE = 30.0     # seconds; older is no quote
+QUOTE_WAIT = 3.0         # seconds to wait for a leg's first (or a fresher) quote
+PRIME_REACH = 3.0        # dollars either side of spot whose strikes are primed at 10:29
 
 
 class TastytradeSpreadFeed:
@@ -51,30 +55,61 @@ class TastytradeSpreadFeed:
             self._streamer_syms = {expiry: out}
         return out
 
+    async def _one_quote(self, st, occ: str, sym: str, max_age: float) -> dict | None:
+        """One leg's {bid, ask, mid}, or None. A subscription already open (primed at
+        10:29) answers from the cache at once; if that cached quote is older than
+        ``max_age`` it waits up to QUOTE_WAIT for a fresher update rather than drop the
+        leg - the same patience a first subscription gets."""
+        try:
+            await st.quote(sym, timeout=QUOTE_WAIT)        # subscribes on first use
+        except Exception:  # noqa: BLE001
+            logger.warning("quote %s failed", sym, exc_info=True)
+            return None
+        q, ts = st.cached_quote(sym)
+        waited = 0.0
+        while (not q or ts is None or time.time() - ts > max_age) and waited < QUOTE_WAIT:
+            await asyncio.sleep(0.1)
+            waited += 0.1
+            q, ts = st.cached_quote(sym)
+        if not q or ts is None or time.time() - ts > max_age:
+            return None
+        bid, ask = q.get("bid"), q.get("ask")
+        if bid is None or ask is None or bid < 0 or ask <= 0 or ask < bid:
+            return None
+        return {"bid": float(bid), "ask": float(ask),
+                "mid": round((float(bid) + float(ask)) / 2, 4)}
+
     async def option_quotes(self, occs: list[str], expiry: date,
                             max_age: float = MAX_QUOTE_AGE) -> dict[str, dict]:
-        """{occ: {bid, ask, mid}} for every symbol with a fresh, valid quote."""
+        """{occ: {bid, ask, mid}} for every symbol with a fresh, valid quote. The legs
+        are read at the same time, not one after the other."""
         smap = await self._symbol_map(expiry)
         st = self._streamer()
-        out = {}
-        for occ in occs:
-            sym = smap.get(occ)
-            if not sym:
-                continue
-            try:
-                await st.quote(sym, timeout=3.0)          # subscribes on first use
-            except Exception:  # noqa: BLE001
-                logger.warning("quote %s failed", sym, exc_info=True)
-                continue
-            q, ts = st.cached_quote(sym)
-            if not q or ts is None or time.time() - ts > max_age:
-                continue
-            bid, ask = q.get("bid"), q.get("ask")
-            if bid is None or ask is None or bid < 0 or ask <= 0 or ask < bid:
-                continue
-            out[occ] = {"bid": float(bid), "ask": float(ask),
-                        "mid": round((float(bid) + float(ask)) / 2, 4)}
-        return out
+        pairs = [(occ, smap[occ]) for occ in occs if smap.get(occ)]
+        quotes = await asyncio.gather(*(self._one_quote(st, occ, sym, max_age)
+                                        for occ, sym in pairs))
+        return {occ: q for (occ, _), q in zip(pairs, quotes) if q is not None}
+
+    async def prime(self, expiry: date, spot: float, reach: float = PRIME_REACH) -> int:
+        """Before 10:30: load the expiry's chain and symbol map and subscribe to quotes
+        on every strike the 10:30 signal could pick if QQQ ends the hour within
+        ``reach`` dollars of ``spot``, on BOTH sides, so the decision reads them from
+        the cache. Returns how many have a fresh quote. Best effort: any failure just
+        leaves today's path (load and subscribe at 10:30) to do it."""
+        from app.strategies.qqq_credit_spread import logic as L
+        smap = await self._symbol_map(expiry)
+        if not smap:
+            return 0
+        inc = L.INCREMENT
+        lo, hi = spot - reach, spot + reach
+        # A put spread sells floor(close) and buys one below; a call spread sells
+        # ceil(close) and buys one above (logic.first_hour_signal).
+        puts = range(int(math.floor(lo / inc)) - 1, int(math.floor(hi / inc)) + 1)
+        calls = range(int(math.ceil(lo / inc)), int(math.ceil(hi / inc)) + 2)
+        occs = ([L.occ_symbol(expiry, "P", k * inc, self.ticker) for k in puts]
+                + [L.occ_symbol(expiry, "C", k * inc, self.ticker) for k in calls])
+        quotes = await self.option_quotes(occs, expiry)
+        return len(quotes)
 
     async def spot(self, max_age: float = 60.0) -> float | None:
         """Latest QQQ price (last trade, else the quote mid), or None when nothing fresh
