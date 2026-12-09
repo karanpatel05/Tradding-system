@@ -20,6 +20,10 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "trade_stream_shadow", True)
+
+    async def nothing_held():          # never read the real ledger / Alpaca in tests
+        return set()
+    monkeypatch.setattr(ts, "_ledger_held", nothing_held)
     latency.reset()
     yield
     latency.reset()
@@ -128,8 +132,10 @@ def test_handshake_then_only_the_apps_events_are_kept_and_logged(caplog):
     assert ws.sent == [{"action": "auth", "key": "PK", "secret": "sk"},
                        {"action": "listen", "data": {"streams": ["trade_updates"]}}]
     assert set(stream.snapshots) == {"o1", "o3"} and stream.dropped == 2
+    assert any(r.getMessage().startswith("TRADE_STREAM_DROPPED") and "AAPL" in r.getMessage()
+               for r in caplog.records)                     # the unheld liquidation shows
     assert stream.snapshot("o1")["status"] == "filled"
-    recs = [r for r in caplog.records if r.getMessage().startswith("TRADE_STREAM")]
+    recs = [r for r in caplog.records if r.getMessage().startswith("TRADE_STREAM ")]
     lines = [r.getMessage() for r in recs]
     assert len(lines) == 3
     assert [r.levelno for r in recs] == [logging.DEBUG, logging.INFO, logging.INFO]  # "new" is routine
@@ -266,3 +272,141 @@ def test_it_is_off_by_default():
     """Nothing connects at deploy until SYSTEM MAINTAINENCE turns it on (after the probe)."""
     from app.config import Settings
     assert Settings.model_fields["trade_stream_shadow"].default is False
+
+
+LIQ = dict(origin="broker", symbol="QQQ261209P00652000", order_class="simple", side="buy")
+
+
+def test_a_liquidation_of_a_position_held_before_the_restart_is_kept(caplog):
+    """12-09: the QQQ spread was entered at 10:30, the listener started at 13:33, and
+    Alpaca's 15:45 liquidation was filtered. The held set now comes from the ledger."""
+    calls = []
+
+    async def held():
+        calls.append(1)
+        return {"QQQ261209P00652000", "QQQ261209P00651000"}
+    ws = FakeWS([AUTH_OK, LISTEN_OK],
+                [_event("fill", "liq", "broker-xyz", "filled", "55", **LIQ)],
+                close_with=ConnectionError("bye"))
+    connect, _ = _connects(ws)
+    stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+    with caplog.at_level(logging.INFO, logger="trading.broker.trade_stream"):
+        _run(stream)
+    assert calls == [1]                                      # seeded at connect
+    assert "liq" in stream.snapshots and stream.dropped == 0
+    assert stream.status()["held"] == 2
+
+
+def test_a_broker_event_on_an_unheld_contract_is_dropped_but_logged(caplog):
+    s = ts.TradeStream(lambda *a, **k: None)
+    with caplog.at_level(logging.INFO, logger="trading.broker.trade_stream"):
+        s.on_frame(_event("fill", "x1", "broker-1", "filled", "9", **{**LIQ, "symbol": "AAPL"}))
+        s.on_frame(_event("fill", "x2", "other-tool-7", "filled", "3", symbol="QQQ"))
+    assert s.dropped == 2 and not s.snapshots
+    msgs = [r.getMessage() for r in caplog.records]
+    dropped = [m for m in msgs if m.startswith("TRADE_STREAM_DROPPED")]
+    assert len(dropped) == 1 and '"symbols":["AAPL"]' in dropped[0]
+    assert not any("other-tool-7" in m for m in msgs)      # other tools' orders unlogged
+
+
+def test_held_is_refreshed_on_every_reconnect_and_a_failed_read_keeps_the_last_set():
+    reads = iter([{"A1"}, RuntimeError("ledger unreadable"), {"B2"}])
+
+    async def held():
+        v = next(reads)
+        if isinstance(v, Exception):
+            raise v
+        return v
+    sockets = [FakeWS([AUTH_OK, LISTEN_OK], close_with=ConnectionError("x")) for _ in range(3)]
+    connect, calls = _connects(*sockets)
+    seen = []
+    stream = ts.TradeStream(connect, held=held)
+
+    async def sleep(_):
+        seen.append(set(stream.held))
+    stream._sleep = sleep
+    _run(stream)
+    assert seen == [{"A1"}, {"A1"}, {"B2"}]                  # failed read kept {"A1"}
+
+
+def test_held_is_refreshed_every_minute_while_connected(monkeypatch):
+    monkeypatch.setattr(ts, "HELD_REFRESH_SECONDS", 0.01)
+    n = {"reads": 0}
+
+    async def held():
+        n["reads"] += 1
+        return {f"S{n['reads']}"}
+
+    class Hang(FakeWS):
+        async def _iter(self):
+            await asyncio.sleep(0.2)
+            raise ConnectionError("done")
+            yield b""
+    connect, _ = _connects(Hang([AUTH_OK, LISTEN_OK]))
+    stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+    _run(stream)
+    assert n["reads"] >= 3                                   # connect + periodic refreshes
+
+
+def test_no_refresher_task_outlives_its_connection(monkeypatch):
+    """CODE REVIEWER N1: each reconnect must stop the previous minute-refresher, or
+    reconnects leak ledger-reading tasks."""
+    monkeypatch.setattr(ts, "HELD_REFRESH_SECONDS", 0.005)
+    left = {}
+
+    async def held():
+        return set()
+
+    class Short(FakeWS):
+        async def _iter(self):
+            await asyncio.sleep(0.03)
+            raise ConnectionError("drop")
+            yield b""
+    connect, _ = _connects(*[Short([AUTH_OK, LISTEN_OK]) for _ in range(3)])
+
+    async def go():
+        stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+        with pytest.raises(Stop):
+            await stream.run()
+        left["n"] = sum(1 for t in asyncio.all_tasks()
+                        if t.get_coro().__qualname__.endswith("_refresh_held_loop") and not t.done())
+    asyncio.run(go())
+    assert left["n"] == 0
+
+
+def test_a_shutdown_cancel_during_the_refresher_teardown_still_ends_the_task(monkeypatch):
+    """CODE REVIEWER F1: the connection closes while a refresh is in flight, and the
+    lifespan's cancel arrives while the finally waits for the refresher to stop. The
+    task must end (CancelledError), never swallow the cancel and reconnect (which would
+    hang shutdown and keep the trader lock)."""
+    monkeypatch.setattr(ts, "HELD_REFRESH_SECONDS", 0.001)
+    reads = {"n": 0}
+
+    async def held():
+        reads["n"] += 1
+        if reads["n"] == 1:
+            return set()                      # the connect seed: instant
+        try:
+            await asyncio.sleep(10)           # a refresh in flight
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)         # slow teardown (e.g. httpx cleanup)
+            raise
+        return set()
+
+    class Close(FakeWS):
+        async def _iter(self):
+            await asyncio.sleep(0.02)         # the refresher is mid-read by now
+            raise ConnectionError("closed by Alpaca")
+            yield b""
+    sockets = [Close([AUTH_OK, LISTEN_OK]) for _ in range(5)]
+    connect, calls = _connects(*sockets)
+
+    async def go():
+        stream = ts.TradeStream(connect, sleep=lambda s: asyncio.sleep(0), held=held)
+        task = asyncio.create_task(stream.run())
+        await asyncio.sleep(0.04)             # inside the finally's 50 ms teardown window
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=0.5)
+        assert task in done and task.cancelled()
+        return len(calls)
+    assert asyncio.run(go()) == 1             # never reconnected after the cancel
