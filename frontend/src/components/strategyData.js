@@ -266,7 +266,12 @@ export function riskFigures(risk) {
     realizedToday: realized,
     equity: num(risk.equity),
     equitySource: risk.equity_source || null,
-    equityBasis: risk.equity_basis || null,
+    equityBasis: risk.equity_basis === "today" ? "Today's 09:30 snapshot"
+      : risk.equity_basis === "projected" ? "Projected at live equity" : null,
+    maxRisk: num(risk.max_risk),
+    maxRiskRule: risk.max_risk_rule || null,
     openPositions: Number.isFinite(risk.open_positions) ? risk.open_positions : null,
+    breached: risk.daily_loss_breached === true,
+    sessionStatus: risk.session_status || null,
   };
 }

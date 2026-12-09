@@ -378,7 +378,9 @@
 .strat-risk-ok { color: var(--muted); border: 1px solid var(--border-soft); }
 .strat-risk-halt { color: var(--neg); border: 1px solid color-mix(in srgb, var(--neg) 55%, transparent); font-weight: 500; }
 .strat-risk-reason { margin: 0; font-size: 12px; color: var(--text); }
-.strat-risk-figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.strat-risk-reason.warn { color: var(--amber); }
+.strat-risk-figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin: 0; }
+.strat-risk-rule { margin: 0; font-size: 12px; color: var(--faint); }
 .strat-risk-figures dt { font-size: 11px; color: var(--muted); }
 .strat-risk-figures dd { margin: 3px 0 0; font-family: var(--num); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .strat-archive-item { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }

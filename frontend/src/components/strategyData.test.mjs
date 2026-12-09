@@ -219,14 +219,28 @@ test("risk card reads only the strategy's own risk shape, never the old zeroed o
   // The old generic engine response for XSP: equity 0, limit 0, halted. Never shown.
   assert.equal(riskFigures({ equity: 0, max_risk: 0, daily_loss_limit: -0, halted: true, realized_today: -1399.42 }), null);
   assert.equal(riskFigures(null), null);
-  const xsp = riskFigures({ source: "strategy", equity: 55399.52, equity_source: "fund allocation", equity_basis: "today's 09:30 snapshot",
-    halted: false, halt_reason: null, realized_today: -1399.42, daily_loss_limit: 2770, daily_loss_rule: "5% of the fund", open_positions: 3 });
+  const xsp = riskFigures({ source: "strategy", equity: 55399.52, equity_source: "fund allocation", equity_basis: "today",
+    halted: false, halt_reason: null, realized_today: -1399.42, daily_loss_limit: -2770, daily_loss_rule: "$1,000 per fly",
+    max_risk: 6680, max_risk_rule: "wing width minus credit", open_positions: 3, daily_loss_breached: false, session_status: "open" });
   assert.equal(xsp.halted, false);
   assert.equal(xsp.dailyLossLimit, -2770);
   assert.equal(Math.round(xsp.limitUsedPct), 51);
   assert.equal(xsp.realizedToday, -1399.42);
   assert.equal(xsp.equity, 55399.52);
-  assert.equal(xsp.equityBasis, "today's 09:30 snapshot");
+  assert.equal(xsp.equityBasis, "Today's 09:30 snapshot");
+  assert.equal(xsp.maxRisk, 6680);
+  assert.equal(xsp.openPositions, 3);
+  assert.equal(xsp.breached, false);
+  assert.equal(xsp.sessionStatus, "open");
+  assert.equal(riskFigures({ source: "strategy", equity_basis: "projected" }).equityBasis, "Projected at live equity");
+  // QQQ: no daily stop and no halt flag; max loss unknown before entry.
+  const qqq = riskFigures({ source: "strategy", halted: false, daily_loss_limit: null, daily_loss_rule: "No daily stop",
+    max_risk: null, realized_today: 0, open_positions: 0 });
+  assert.equal(qqq.dailyLossLimit, null);
+  assert.equal(qqq.dailyLossRule, "No daily stop");
+  assert.equal(qqq.maxRisk, null);
+  assert.equal(riskFigures({ source: "risk_engine", equity: 1000, halted: false }), null);
+  assert.equal(riskFigures({ source: "strategy", daily_loss_breached: true }).breached, true);
   // A halt is shown only when the strategy's real flag is set, with its reason.
   const halted = riskFigures({ source: "strategy", halted: true, halt_reason: "Daily loss limit reached", realized_today: -3000, daily_loss_limit: -2770 });
   assert.equal(halted.halted, true);
