@@ -90,7 +90,8 @@ cd frontend && npm ci && npm run build && node --test 'src/**/*.test.mjs'
 - A runner on `SimClock` advances sim time as fast as the event loop allows, including
   while the test awaits real I/O (a DB read). On a slow CI runner it then gets past a
   window the test is still setting up. Tests passed every time on the Mac but failed
-  every time in CI: two in `test_spy_broker_stops.py` and six in
+  every time in CI: two in `test_spy_broker_stops.py` (since deleted with the SPY fly,
+  ADR-0013) and six in
   `test_xsp_broker_stops.py`. The busy-wait helpers (`_run_to`, `_until_unknown`) now
   park the runner where they stop (`SimClock.hold_at`). It stays parked until the test
   awaits the runner task, calls the next helper, or calls `clock.release()`. A new
@@ -107,7 +108,8 @@ The backend has ~140 test files and 987+ tests on `main` (2026-12-03):
 
 | Area | Files | Covers |
 |---|---|---|
-| XSP / SPY iron fly | `test_iron_fly_*`, `test_xsp_fly_*`, `test_spy_*` | entry, stop guard, stop-close pricing, broker stop-limits, kill switch, expiry evidence and settlement, fund sizing, backtests, the strategy page API |
+| XSP iron fly | `test_iron_fly_*`, `test_xsp_*`, `test_expiry_evidence.py` | entry, stop guard, stop-close pricing, broker stop-limits, kill switch, expiry evidence and settlement, fund sizing, backtests, the strategy page API |
+| Legacy SPY, read-only (ADR-0013) | `test_legacy_spy_ledger.py`, `test_legacy_spy_leftovers.py` | the removed SPY fly's frozen expiry history in the ledger (`app/broker/legacy_spy.py`); startup, allocation, kill switch and recovery ignoring its old rows; the journal keeping its past days |
 | QQQ credit spread | `test_qqq_*` (+ `fixtures/qqq_spread_golden.json`) | signal and limit math against the runner's golden outputs, runner state machine (entry, 15:50 close, watcher retries, pin-risk alert), broker orders, expiry retirement, fund sizing, daily report |
 | Broker / orders | `test_kill_switch.py`, `test_alpaca_*`, `test_broker_*`, `test_orders*`, `test_paper_routing_default.py` | Alpaca client, ownership tags, kill switch, paper-only routing, env guards |
 | Engine / workers | `test_worker_*`, `test_recon*`, `test_resume*`, `test_strategies_architecture.py` | worker lifecycle, recovery, reconciliation, strategy directory and ledger |
@@ -128,7 +130,7 @@ watching the test fail.
 | # | Incident (date) | Fix | Pinning tests | Status |
 |---|---|---|---|---|
 | 1 | **Stub-quote false stops** (2026-11-25). Stub offers on XSP shorts (bid 4.52 / ask 9.99 vs stop 7.875 at 09:46; bid 4.54 / ask 10.00 vs stop 5.70 at 12:08) would have stopped out shorts that weren't past their stop. | #17 (`3036acb`, `7ae30a9`); the stop-close cap moved to the nickel in `7923e2e` | `tests/test_iron_fly_stop_guard.py`: `test_todays_recorded_quote_does_not_fire`, `test_the_midday_stub_does_not_fire`, `test_a_real_gap_with_a_wide_spread_still_fires_on_the_bid`, `test_stale_and_one_sided_quotes_never_fire`, `test_a_wide_stub_quote_after_entry_does_not_stop_the_short`, `test_a_stub_whose_mid_is_past_the_stop_does_not_fire`, `test_a_stale_quote_past_the_stop_does_not_fire`, `test_todays_three_replays_unchanged`; XSP pricing: `tests/test_xsp_fly_sim.py::test_xsp_stop_close_is_priced_on_the_nickel_within_the_cap` | Pinned, verified red (bid→ask on a wide quote; stale check removed) |
-| 2 | **`sell_short` expiry mismatch** (2026-12-02/03). Alpaca's FILL activity labels an opening short sale `sell_short`, but the order leg says `sell`. Expiry evidence didn't match, so settled legs stayed open. | #34 (`f25122c`) | `tests/test_spy_expiry_evidence.py::test_opening_short_sale_activity_matches_its_sell_leg`; `tests/test_qqq_expiry.py` (the fixture uses `sell_short`, so `test_dec1_…`, `test_dec2_…` and others fail too) | Pinned, verified red |
+| 2 | **`sell_short` expiry mismatch** (2026-12-02/03). Alpaca's FILL activity labels an opening short sale `sell_short`, but the order leg says `sell`. Expiry evidence didn't match, so settled legs stayed open. | #34 (`f25122c`) | `tests/test_expiry_evidence.py::test_opening_short_sale_activity_matches_its_sell_leg`; `tests/test_qqq_expiry.py` (the fixture uses `sell_short`, so `test_dec1_…`, `test_dec2_…` and others fail too) | Pinned, verified red |
 | 3 | **Kill-switch naked short** (2026-11-24). The kill switch could sell an index long wing while its short was still open (unfilled, skipped, or capped by a lagging account read), leaving a naked short. | #14 (`ac4a2cb`, `50b52d6`) | `tests/test_iron_fly_kill_switch.py`: `test_short_skipped_before_closing_holds_every_long`, `test_short_with_account_mismatch_holds_every_long`, `test_short_capped_by_a_lagging_account_read_still_holds_the_longs`, `test_partial_then_cancelled_reports_the_remainder`, `test_spy_short_partial_fill_holds_spy_wing_but_allows_index_and_stock` | Pinned, verified red (wing hold removed; lagging-read check removed) |
 | 4 | **Stray preview trading the real DB** (2026-12-02 → 12-03). A Claude-app preview of `.claude/launch.json` "backend" ran from the main checkout with the real `.env` and `trading.db`. It placed its own QQQ order on the paper account and overwrote the session row. | #42 (`1245b95`): single-trader `flock` lock; a second backend runs as a read-only observer; safe preview config | Lock: `tests/test_trader_lock.py`: `test_second_instance_is_observer`, `test_observer_refuses_every_order_path`, `test_observer_never_starts_a_worker`, `test_other_process_sees_observer_while_first_instance_trades`, `test_first_instance_takes_lock_and_releases_it_on_shutdown`. Preview config: `tests/test_preview_config.py` (builds the app's `Settings` from the preview's env over a live-looking `.env`: no Alpaca keys, routing off, never `trading.db`) | Pinned, verified red (`flock` removed; preview's Alpaca-key override dropped; preview pointed at `trading.db`). The preview's `.env` write path: row #9. |
 | 5 | **A test wrote `ENABLE_LIVE_ORDERS` to the real `.env`** (2026-11-24). A test run through a symlinked `backend/.env` used the app's settings writer and switched order routing off for the live server. | #16 (`3adb592`) | `tests/test_paper_routing_default.py`: `test_env_writers_are_redirected_during_tests`, `test_guard_refuses_a_symlinked_env`, `test_guard_refuses_the_main_checkout_env`, `test_tests_never_see_real_credentials_or_routing`; plus the import-time guards in `tests/__init__.py` | Pinned, verified red (conftest redirect removed) |
@@ -138,6 +140,59 @@ watching the test fail.
 | 9 | **A preview could rewrite the live service's `.env`** (found 2026-12-03, #4 follow-up). Any backend started from the main checkout loaded the real `backend/.env`. Its routing switch (`PUT /api/system/live-orders`) and Tastytrade credential save wrote that same file, so a preview could change the live `ENABLE_LIVE_ORDERS` at its next restart, or overwrite the OAuth pair. | ADR-0008 phases 1 and 2a: #61 (`7cf4e69`), one settings writer allowed only when `TS_LIVE_SERVICE=1` and the process is the trader; #62 (`7314c3f`), only the live launcher sets the flag, and preview and manual runs stay off the real `.env` and `trading.db` | `tests/test_settings_file.py`: `test_without_the_flag_both_routes_refuse_and_change_nothing`, `test_observer_may_never_write_even_with_the_flag`, `test_the_flag_in_the_settings_file_is_ignored`, `test_route_level_observer_gets_503_and_nothing_is_written`, `test_only_settings_file_can_write_the_settings_file`, `test_the_writer_scan_would_have_caught_the_old_writer`, `test_default_database_is_never_trading_db`. `tests/test_preview_config.py`: `test_the_preview_is_never_the_live_service`, `test_the_preview_loads_its_own_settings_file` | Pinned, verified red (`writes_allowed()` forced true: 5 tests). The launcher flag lives in a shell script with no unit test; on the live service it shows as `/health` `settings_writable: true`. |
 | 10 | **Tastytrade session isolation** (ADR-0009, found 2026-12-03). Correction to an earlier gap: no code used a shared `.session_store.json`. Each process keeps its own SDK session in memory, and the SDK never replaces the refresh token. Dead `persist_session` / `session_store_path` settings implied otherwise. | #61 (`7cf4e69`) removed the dead settings; the pair's file write is #9 | `tests/test_settings_file.py::test_dead_session_store_settings_are_gone`, `tests/test_tt_session_isolation.py::test_building_the_session_is_process_local_and_writes_no_file` | Pinned, verified red (a session write to `.session_store.json` added). Whether Tastytrade limits concurrent use of one pair is a manual check: open gap 1. |
 | 11 | **Short-only expiration liquidation** (#8 follow-up). Alpaca may close only the short and leave a far-OTM long to expire. The QQQ expiry evidence then turned Ambiguous on the broker fill, the expired long stayed in the ledger, and the same false alerts followed. | #56 (`073b4f9`): the expiry reconciler books Alpaca's short-only `options_expiration` fill and alerts any real ambiguity once | `tests/test_qqq_short_only_liquidation.py`: `test_short_only_liquidation_settles_short_at_alpacas_fill`, `test_partial_liquidation_booked_by_the_runner_then_the_rest_expires`, `test_both_legs_liquidated_and_never_booked`, `test_partial_close_of_one_leg_alerts_exactly_once_across_restarts`, `test_broker_close_without_a_price_is_ambiguous`, `test_short_liquidated_and_long_exercised_keeps_the_shares` | Pinned, verified red (#56's app changes reverted: 8 of 9 fail) |
+
+### History: the SPY iron fly was removed (ADR-0013)
+
+The SPY 0DTE iron fly was removed in two steps: #116 (`f9fc53a`, the iron-fly code) and
+step 3 (`1560b54`, the backend). Its behaviour no longer exists, so its tests were
+deleted rather than kept. **Removed behaviour:**
+- SPY entries, sizing from the SPY fund snapshot, and the SPY strategy page;
+- SPY broker stop-limits, the market close of a skipped SPY stop, and the SPY stub
+  guard (XSP's broker stops, stub guard and capped-limit closes stay, pinned in
+  `test_xsp_broker_stops.py`);
+- physical delivery: holding SPY legs to expiry and selling delivered shares at once;
+- the SPY backtest, research report, refresh job and archived page.
+
+**Deleted tests:**
+- step 3: `test_spy_archived`, `test_spy_backtest_refresh`, `test_spy_delivered_share_exit`,
+  `test_spy_fly_backtest`, `test_spy_research_days`, `test_spy_research_report`;
+- step 4: `test_spy_broker_stops`, `test_spy_fly_runner`, `test_spy_fund_sizing`.
+
+**Kept and renamed** in this PR, because what they test still exists:
+
+| Was | Now | Tests |
+|---|---|---|
+| `test_spy_expiry_ledger.py` | `test_legacy_spy_ledger.py` | the legacy SPY read path (below) |
+| `test_spy_removed_leftovers.py` | `test_legacy_spy_leftovers.py` | old SPY rows are ignored |
+| `test_spy_expiry_evidence.py` | `test_expiry_evidence.py` | the shared expiry-evidence reader QQQ uses (catalog #2) |
+| `test_spy_fly_calendar.py` | `test_iron_fly_calendar.py` | the fly's trading calendar |
+| `test_spy_fly_feed.py` | `test_iron_fly_feed.py` | the feed, incl. "a SPY close can't supply XSP's cash settlement" |
+| `test_spy_fly_switch.py` | `test_iron_fly_switch.py` | XSP is live and SPY is removed |
+
+**The legacy read path (`app/broker/legacy_spy.py`).** Alpaca's order history keeps
+the SPY fly's tagged fills forever, and the ledger replays all of them. Expired SPY legs
+and delivered shares leave no order, so their retirement exists only as the confirmed
+expiry proofs in the kept SPY session rows. `legacy_spy.spy_expiry_adjustments()` reads
+them; it never writes, and no new SPY expiry can occur. If it broke, past SPY legs
+would reappear as live positions, and sold delivered shares as a phantom short that
+recovery reports and the kill switch tries to buy back.
+- **Pinned by `tests/test_legacy_spy_ledger.py`:**
+  - `test_confirmed_expiration_retires_tagged_contract_in_normal_ledger`;
+  - `test_legacy_reader_returns_retired_legs_and_delivered_shares`;
+  - `test_sold_delivered_shares_leave_no_phantom_short`;
+  - `test_covered_short_delivery_leaves_no_phantom_long`;
+  - `test_without_the_delivered_shares_the_sale_would_be_a_phantom_short`.
+- **Verified red:** with the reader returning nothing, all 5 fail.
+- **Old rows:** `tests/test_legacy_spy_leftovers.py` pins that the old SPY rows never
+  start a worker or raise errors at startup, never reach strategies or allocation, are
+  ignored by the kill switch and recovery, and that the journal keeps the past SPY days.
+
+**Catalog rows touched:**
+- #2 now cites `test_expiry_evidence.py`; the fix is shared with QQQ, so it stays
+  pinned.
+- #3's SPY-wing kill-switch tests stay in `test_iron_fly_kill_switch.py`, because the
+  kill switch still closes any app-owned option position.
+- No other row was SPY-only.
 
 ### Open gaps
 
