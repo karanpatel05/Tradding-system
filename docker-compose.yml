@@ -44,15 +44,47 @@ services:
       DATABASE_URL: postgresql+asyncpg://trading:${POSTGRES_PASSWORD:-trading}@postgres:5432/trading
       APP_SECRET_KEY: ${APP_SECRET_KEY:?set APP_SECRET_KEY in .env}
       # Host names the backend answers to (DNS-rebinding guard); Caddy forwards the site's.
-      ALLOWED_HOSTS: ${SITE_ADDRESS:-localhost}
+      # "backend" is the compose-network name the refresher service uses to reach this API.
+      ALLOWED_HOSTS: ${SITE_ADDRESS:-localhost},backend
       # ADR-0008: this backend is the hosted stack's live service, so it may save settings
       # from the API tab into the mounted ./backend/.env.
       TS_LIVE_SERVICE: "1"
+      # Report files and the minute-bar archive (shared with the refresher below).
+      HISTORY_CACHE_DIR: /app/data_cache
     volumes:
       # The app reads its settings from /app/.env (anchored next to the app package).
       - ./backend/.env:/app/.env
+      # Backtest report files (written by the refresher below, served on the Strategies page).
+      - ./backend/data_cache:/app/data_cache
     expose:
       - "8000"   # internal network only — reached via Caddy, never published to the host
+
+  # Daily QQQ / SPY / XSP backtest refreshes: the Linux stand-in for the Mac's
+  # com.tradingsystem.*-backtest-refresh LaunchAgents (see deploy/backtest-refresher.sh).
+  # Scripts only, never the app: no TS_LIVE_SERVICE (ADR-0008), no Postgres, a throwaway
+  # DATABASE_URL, and the settings file read-only. It reads Alpaca market data with the
+  # backend/.env keys, and the XSP refresh reads bars from the backend over the compose
+  # network. XSP needs a one-time seed (XSP_5M_CSV) or a copied data_cache/xsp_full_bt.
+  refresher:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      - backend
+    restart: unless-stopped
+    command: ["/bin/sh", "/opt/refresher/backtest-refresher.sh"]
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: sqlite+aiosqlite:////tmp/refresher-unused.db
+      HISTORY_CACHE_DIR: /app/data_cache
+      XSP_APP_URL: http://backend:8000
+      PYTHONDONTWRITEBYTECODE: "1"
+      TZ: America/New_York   # log times in ET; the loop and scripts compute ET themselves
+    volumes:
+      - ./backend/.env:/app/.env:ro
+      - ./backend/data_cache:/app/data_cache
+      - ./backend/scripts:/app/scripts:ro
+      - ./deploy/backtest-refresher.sh:/opt/refresher/backtest-refresher.sh:ro
 
   caddy:
     image: caddy:2-alpine
