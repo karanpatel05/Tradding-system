@@ -94,6 +94,12 @@ class BaseStrategy(ABC):
         credit override it; the directory adds the total."""
         return None
 
+    async def risk_view(self) -> dict | None:
+        """The strategy's OWN risk state for ``GET /api/strategies/{key}/risk``, when it
+        runs its own risk rules (its own runner, halt and loss limit). None: the generic
+        RiskEngine snapshot (capital allocation) applies. Display only; gates nothing."""
+        return None
+
     async def booked_fees(self, day) -> float | None:
         """The fees ($) this strategy booked in its own store for ``day``: its same-day
         estimate, which the fee reconciler compares with Alpaca's actual fees (ADR-0012).

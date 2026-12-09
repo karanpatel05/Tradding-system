@@ -187,6 +187,37 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             out.update(percent=pv["percent"], equity=pv["equity"])
         return out
 
+    async def risk_view(self) -> dict | None:
+        """The spread's real risk state: it has no halt flag and no daily-loss stop (its
+        loss is capped by the spread itself and it closes at 15:50); today's booked P&L,
+        the fund it sizes from, and today's max loss once entered."""
+        from app.services import fund_allocation as fa
+        from app.services.strategy_risk import own_risk
+        from app.services.strategy_summary import today_et
+        from app.strategies.qqq_credit_spread import logic as L
+        from app.strategies.qqq_credit_spread import store
+        today = today_et()
+        sess = await store.get_session(self.key, today)
+        pv = await fa.preview_sizing(self.key, today)
+        d = (sess or {}).get("data") or {}
+        credit, qty = d.get("filled_credit"), int(d.get("entry_quantity") or 0)
+        max_loss = ((L.WIDTH - float(credit)) * 100 * qty
+                    if credit is not None and qty else None)
+        realized = (sess or {}).get("realized_pnl")
+        return own_risk(
+            equity=pv["amount"], equity_source="daily fund snapshot (Alpaca net liquidation "
+            "x allocation %)", equity_basis=pv["basis"],
+            halted=False, halt_reason=None,
+            realized_today=realized if realized is not None else 0.0,
+            daily_loss_limit=None,
+            daily_loss_rule="none: the loss is capped by the spread (width minus credit) and "
+                            "it closes by 15:55 ET",
+            max_risk=max_loss,
+            max_risk_rule=f"today's spread max loss at entry ((${L.WIDTH:.2f} width minus "
+                          "the filled credit) x 100 x spreads)",
+            open_positions=int(d.get("open_qty") or 0),
+            session_status=(sess or {}).get("status"))
+
     async def booked_fees(self, day) -> float:
         """ADR-0012: the same-day fee estimate booked for ``day`` (the session's
         ``data.fees``), for BACKEND's next-day true-up (strategy_fee_actuals). 0.0 when
