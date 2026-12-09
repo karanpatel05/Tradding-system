@@ -94,6 +94,12 @@ class BaseStrategy(ABC):
         credit override it; the directory adds the total."""
         return None
 
+    async def booked_fees(self, day) -> float | None:
+        """The fees ($) this strategy booked in its own store for ``day``: its same-day
+        estimate, which the fee reconciler compares with Alpaca's actual fees (ADR-0012).
+        None/0 when it books none."""
+        return None
+
     async def session_rows(self) -> list[dict] | None:
         """Every session row from the strategy's own store (one per day), for the
         year/month/day P&L view; None to use the trade ledger instead."""

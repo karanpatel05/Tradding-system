@@ -296,6 +296,34 @@ class QqqSpreadSession(Base):
     )
 
 
+class StrategyFeeActual(Base):
+    """Alpaca's actual fees for one strategy and trading day (ADR-0012), booked the
+    next day by the fee reconciler from FEE account activities. The strategy's own
+    session row keeps its same-day estimate untouched; the P&L views show
+    ``realized + (estimated - actual)`` once ``status`` is complete or cutoff.
+
+    ``actual`` is always recomputed from the stored ``fee_ids`` split (never added to),
+    so a re-run, a restart or a row seen twice changes nothing."""
+
+    __tablename__ = "strategy_fee_actuals"
+    __table_args__ = (UniqueConstraint("strategy_key", "day", name="uq_strategy_fee_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    strategy_key: Mapped[str] = mapped_column(String(32), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)          # trade (fee) date, ET
+    estimated: Mapped[float] = mapped_column(Float, default=0.0)  # $ booked by the strategy
+    actual: Mapped[float] = mapped_column(Float, default=0.0)     # $ from Alpaca FEE rows
+    # {fee activity id: {"type": sub type, "amount": this strategy's share}}
+    fee_ids: Mapped[dict] = mapped_column(JSON, default=dict)
+    # pending (fee types still missing) | complete (all expected types) | cutoff
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
 class FundAllocation(Base):
     """Share of the live account equity given to one strategy, in percent."""
 
