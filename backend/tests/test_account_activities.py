@@ -88,3 +88,15 @@ def test_the_endpoint_reports_503_when_alpaca_is_unreadable(monkeypatch):
     monkeypatch.setattr(dashboard, "alpaca_ready_cached", lambda: True)
     _mock(monkeypatch, lambda req: httpx.Response(500, json={"message": "down"}))
     assert TestClient(app).get("/api/account/activities?date=2026-12-08").status_code == 503
+
+
+
+def test_account_numbers_in_fee_descriptions_are_redacted():
+    row = {"id": "x", "activity_type": "FEE", "activity_sub_type": "ORF",
+           "description": "ORF fee for proceed of 258 contracts on 2026-12-07 by PA3XYZ123",
+           "account_id": "SECRET"}
+    out = activities.public(row)
+    assert "PA3XYZ123" not in str(out) and "SECRET" not in str(out)
+    assert out["description"].endswith("by <account>")
+    assert activities.public({"id": "y", "description": "Index Contract Fee"})["description"] \
+        == "Index Contract Fee"

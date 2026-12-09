@@ -8,6 +8,7 @@ the trade date) and to let operators and TRADING MONITOR inspect them through
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from app.broker import alpaca_client as ac
@@ -59,6 +60,16 @@ async def account_activities(types: tuple[str, ...] = ("FILL", "FEE"), *,
     raise ActivitiesIncomplete(f"account activities exceed {MAX_PAGES} pages")
 
 
+_ACCOUNT_IN_TEXT = re.compile(r"\bby\s+\S+", re.IGNORECASE)
+
+
+def redact(text):
+    """Alpaca's daily fee descriptions end "... by <account number>": drop it."""
+    return _ACCOUNT_IN_TEXT.sub("by <account>", text) if isinstance(text, str) else text
+
+
 def public(row: dict) -> dict:
-    """An activity row without account identifiers, for the read-only endpoint."""
-    return {k: v for k, v in row.items() if k not in _PRIVATE}
+    """An activity row without account identifiers (fields or text), safe to serve,
+    store or log."""
+    return {k: (redact(v) if k == "description" else v)
+            for k, v in row.items() if k not in _PRIVATE}
