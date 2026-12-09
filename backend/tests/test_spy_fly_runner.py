@@ -85,7 +85,9 @@ def setup_day(d=MONDAY, *, pre_close=True, **changes):
     feed = EtfFeed(clock)
     broker = EtfBroker(feed)
     ex = AlpacaFlyExecutor(broker, feed, clock, window=2, step=0.5)
-    params = replace(IronFlyParams(), ticker="SPY", close_before_settlement=pre_close,
+    params = replace(IronFlyParams(entry_mid_tries=1, entry_reprice_step=0.05,
+                                   max_entry_concession=0.10),  # the fakes' natural is mid-0.08
+                     ticker="SPY", close_before_settlement=pre_close,
                      flatten_minutes_before_close=30, monitor_interval=60, close_retry_seconds=60, **changes)
 
     async def equity():

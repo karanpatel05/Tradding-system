@@ -433,24 +433,18 @@ def _log_once(level: int, key: tuple, msg: str, *args) -> None:
     logger.log(level, msg, *args)
 
 
-def _apply_broker_closes(net: dict[str, float], closes: list[dict],
-                         tagged_events: dict[str, list[tuple]]) -> None:
-    """Reduce the app's own positions by Alpaca's expiration risk closes.
-
-    Per symbol, the app's tagged fills and Alpaca's close legs are replayed in fill-time
-    order. A broker leg is reduce-only and capped at the app's position AT THAT MOMENT:
-    a buy only shrinks an app short toward 0, a sell only an app long; it never opens or
-    flips one (the account is shared; the rest belongs to someone else), and a broker
-    leg before the app's first fill is not ours. The replay's total reduction is added
-    to the net, which already has confirmed expiry proofs applied (checked first against
-    the tagged fills). A tagged fill with no fill time makes the order unknowable: that
-    symbol's broker closes are not applied (the position stays visible to
-    reconciliation)."""
+def _broker_close_reductions(closes: list[dict], tagged_events: dict[str, list[tuple]],
+                             retired: dict[tuple[str, str], float] | None = None
+                             ) -> dict[str, float]:
+    """Per symbol, the signed reduction Alpaca's expiration risk closes make to the app's
+    own position (see ``_apply_broker_closes``). ``retired``, when given, collects the
+    app quantity each close retired, keyed (broker order id, symbol)."""
     broker: dict[str, list[tuple]] = {}
     for o in closes:
         for sym, fill, leg in _broker_close_legs(o):
             broker.setdefault(sym, []).append(
                 (_parse_ts(leg.get("filled_at") or o.get("filled_at")), fill, o.get("id")))
+    out: dict[str, float] = {}
     for sym, legs in broker.items():
         tagged = tagged_events.get(sym, [])
         if any(at is None for at, _ in tagged):
@@ -470,14 +464,34 @@ def _apply_broker_closes(net: dict[str, float], closes: list[dict],
                 cut = min(abs(q), abs(pos)) * (1 if q > 0 else -1)
                 pos += cut
                 reduction += cut
+                if retired is not None:
+                    retired[(oid, sym)] = retired.get((oid, sym), 0.0) + abs(cut)
                 _log_once(logging.INFO, ("retires", oid, sym, abs(cut)),
                           "Ledger: Alpaca expiration close %s retires %g of app-owned %s",
                           oid, abs(cut), sym)
-        if not reduction:
-            continue
+        if reduction:
+            out[sym] = reduction
+    return out
+
+
+def _apply_broker_closes(net: dict[str, float], closes: list[dict],
+                         tagged_events: dict[str, list[tuple]]) -> None:
+    """Reduce the app's own positions by Alpaca's expiration risk closes.
+
+    Per symbol, the app's tagged fills and Alpaca's close legs are replayed in fill-time
+    order. A broker leg is reduce-only and capped at the app's position AT THAT MOMENT:
+    a buy only shrinks an app short toward 0, a sell only an app long; it never opens or
+    flips one (the account is shared; the rest belongs to someone else), and a broker
+    leg before the app's first fill is not ours. The replay's total reduction is added
+    to the net, which already has confirmed expiry proofs applied (checked first against
+    the tagged fills). A tagged fill with no fill time makes the order unknowable: that
+    symbol's broker closes are not applied (the position stays visible to
+    reconciliation)."""
+    for sym, reduction in _broker_close_reductions(closes, tagged_events).items():
         # ``net`` already carries confirmed expiry proofs (checked against the tagged
         # fills alone). Evidence of both an expiry and a broker close for the same
         # contracts must never turn into a position the replay doesn't show.
+        tagged = tagged_events.get(sym, [])
         tagged_sum = sum(q for _, q in tagged)
         replayed = tagged_sum + reduction
         result = net.get(sym, 0.0) + reduction

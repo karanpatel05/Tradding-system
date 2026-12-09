@@ -179,7 +179,11 @@ class FakeFeed:
         return Quote(max(0.0, round(m - self.hs, 2)), round(m + self.hs, 2), now)
 
 
-P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0)    # live SPY: hold to expiry
+# The fakes' natural is 0.08 below the mid; these runner tests pin the earlier
+# 0/0.05/0.10 entry ladder so they enter. The live entry rule (5x mid, -0.01, hold
+# -0.02) is covered by tests/test_fly_mid_entry.py on the real defaults.
+ENTRY_LADDER = dict(entry_mid_tries=1, entry_reprice_step=0.05, max_entry_concession=0.10)
+P = IronFlyParams(monitor_interval=2.0, fees_per_contract=1.0, **ENTRY_LADDER)    # live SPY: hold to expiry
 # Pre-close mode: every leg is closed by order 30 minutes before the bell.
 PRE = replace(P, close_before_settlement=True, flatten_minutes_before_close=30.0)
 
@@ -618,7 +622,8 @@ async def test_leg_in_buys_wings_before_body(monkeypatch):
 
 
 class _NoPutBody(TestExec):
-    """The short put never fills: the leg-in must unwind everything else."""
+    """The short put never fills: the leg-in tries to complete it (fresh mid x5, then
+    marketable for 60 s), then unwinds everything else and halts with an alert."""
 
     async def single(self, leg, side, qty, limit, **kw):
         if leg["role"] == "short_put" and side == "SELL":
@@ -630,8 +635,11 @@ class _NoPutBody(TestExec):
 async def test_leg_in_unwinds_cleanly_when_body_does_not_fill():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat())
-    s = await make(clock, feed, executor=_NoPutBody(feed, clock, supports_combo=False)).run_session(D)
-    assert s["status"] == "skipped" and s["contracts"] == 0
+    alerts = []
+    s = await make(clock, feed, executor=_NoPutBody(feed, clock, supports_combo=False),
+                   alerts=alerts).run_session(D)
+    assert s["status"] == "error" and "could not be completed" in s["reason"], s["reason"]
+    assert any("error" in k for k, _ in alerts)
     net: dict[str, int] = {}
     for f in s["fills"]:
         net[f["symbol"]] = net.get(f["symbol"], 0) + (-1 if f["side"] == "SELL" else 1) * f["qty"]
@@ -640,7 +648,7 @@ async def test_leg_in_unwinds_cleanly_when_body_does_not_fill():
     # Excess short body is bought back BEFORE the wings are sold.
     assert kinds[0] == ("short_call", "unwind")
     assert {r for r, _ in kinds[1:]} == {"long_call", "long_put"}
-    assert s["realized_pnl"] < 0 and await trades() == []
+    assert await trades() == []
 
 
 # --- several sessions --------------------------------------------------------------
@@ -829,6 +837,21 @@ class _HangAfterFirstFill(TestExec):
         res = await super().combo(legs, 1, limit_credit, **kw)
         self.combos += res.filled_qty
         return res
+
+    # The entry now rests one combo and reads it (place / wait / finish): once a read has
+    # shown a fill, the next call never answers.
+    async def place(self, body, intent, qty, **kw):
+        if body.get("order_class") == "mleg" and self.combos:
+            await self._hang()
+        return await super().place(body, intent, qty, **kw)
+
+    async def wait(self, order_id, window):
+        if self.combos:
+            await self._hang()
+        o = await super().wait(order_id, window)
+        if o and int(o.get("filled_qty") or 0):
+            self.combos += int(o["filled_qty"])
+        return o
 
     async def single(self, leg, side, qty, limit, **kw):
         if side == "SELL" and leg["action"] == "SELL":   # the body: hang before it fills

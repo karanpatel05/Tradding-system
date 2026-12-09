@@ -121,6 +121,9 @@ async def get_calendar(start: date, end: date) -> list[dict]:
             if start <= d <= end:
                 open_by_day[d] += 1
 
+    from app.services.fee_reconciler import day_adjustments, trueups
+    fee_adj = day_adjustments(await trueups())   # ADR-0012: booked days' real fees
+
     days = []
     for d in sorted(set(closed_by_day) | set(open_by_day) | set(opt_closed_by_day)):
         day_trades = closed_by_day.get(d, [])
@@ -130,9 +133,13 @@ async def get_calendar(start: date, end: date) -> list[dict]:
         wins = sum(1 for t in day_trades if (t.pnl or 0.0) > 0) \
              + sum(1 for o in day_opts if (o["pnl"] or 0.0) > 0)
         closed_n = len(day_trades) + len(day_opts)
+        adj = fee_adj.get(d.isoformat())
+        if adj is not None and closed_n:
+            pnl += adj
         days.append({
             "date": d.isoformat(),
             "realized_pnl": round(pnl, 2),
+            "fees": "actual" if adj is not None and closed_n else "estimated",
             "trade_count": closed_n + open_n,
             "closed_count": closed_n,
             "open_count": open_n,
@@ -172,10 +179,17 @@ async def get_day_detail(day: date) -> dict:
     day_logs = [r for r in logs if et_date(r.ts) == day]
     realized = sum(t.pnl or 0.0 for t in day_trades if t.status == "closed") \
              + sum(o["pnl"] or 0.0 for o in day_opts if o["status"] == "closed")
+    from app.services.fee_reconciler import day_adjustments, trueups
+    adj = day_adjustments(await trueups()).get(day.isoformat())
+    closed_any = any(t.status == "closed" for t in day_trades) or \
+        any(o["status"] == "closed" for o in day_opts)
+    if adj is not None and closed_any:
+        realized += adj                          # ADR-0012: booked days' real fees
 
     return {
         "date": day.isoformat(),
         "realized_pnl": round(realized, 2),
+        "fees": "actual" if adj is not None and closed_any else "estimated",
         "trades": [_trade_to_dict(t) for t in day_trades],
         "option_trades": [
             {"source": o["source"], "underlying": o["underlying"], "status": o["status"],

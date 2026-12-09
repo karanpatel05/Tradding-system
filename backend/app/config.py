@@ -150,7 +150,9 @@ class Settings(BaseSettings):
     xsp_fly_max_quote_age: float = 5.0           # seconds
     xsp_fly_min_minutes_to_close: float = 240.0  # skips 13:00 half days by default
     xsp_fly_entry_grace_seconds: float = 120.0
-    xsp_fly_fees_per_contract: float = 1.00
+    # ADR-0012: the measured actual (alpaca-fees-2026-12-08.md, 12-07 paper FEE rows), the
+    # same-day estimate; the next-day reconciler books Alpaca's real fees beside it.
+    xsp_fly_fees_per_contract: float = 0.61
     xsp_fly_stop_trigger: str = "ask"            # "ask" | "mark"
     # Broker-side stop per short leg (Alpaca buy_to_close STOP-LIMIT order), placed as
     # soon as the entry fills, triggered this many dollars below the stop level, limit at

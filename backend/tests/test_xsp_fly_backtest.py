@@ -81,7 +81,8 @@ async def test_feed_lists_only_fetched_contracts_and_settles_at_1600_bar():
 async def test_replay_runs_the_live_runner_end_to_end():
     from app.db.base import init_db
     await init_db()
-    rows = await replay([_day()], BarSeries(spot_bars(), 5), IronFlyParams(ticker="XSP", monitor_interval=5),
+    rows = await replay([_day()], BarSeries(spot_bars(), 5), IronFlyParams(ticker="XSP", monitor_interval=5, entry_mid_tries=1,
+                                              entry_reprice_step=0.05, max_entry_concession=0.10),
                         minutes=5, width=0.05)
     (r,) = rows
     assert r["status"] == "settled" and r["body"] == 600.0 and not r["stops"]

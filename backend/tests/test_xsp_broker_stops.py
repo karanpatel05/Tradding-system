@@ -726,7 +726,8 @@ async def test_unknown_placement_that_never_landed_is_re_placed_with_a_new_ref(m
         await asyncio.sleep(0)
     leg = next(l for l in mid["legs"] if (l.get("broker_stop") or {}).get("ref") == ref)
     role, sym = leg["role"], leg["occ"].replace(" ", "")
-    assert leg["broker_stop"]["status"] == "unresolved" and mid["status"] == "open"
+    # Stops are placed right at the entry fill, so this may still read "entering".
+    assert leg["broker_stop"]["status"] == "unresolved" and mid["status"] in ("entering", "open")
     assert _resting_stops(alp, sym) == []               # the app's own stop has the leg
     await _run_to(clock, task, at(D, 10, 0))
     mid = await store.get_session(KEY, D)
@@ -1281,3 +1282,201 @@ async def test_alpaca_port_orders_on_reads_status_open_and_filters_the_symbol(mo
     assert "symbols" not in params
     got = await port.orders_on(sym, open_only=False)
     assert [o["id"] for o in got] == ["1", "4"] and calls[-1][2]["status"] == "all"
+
+
+# --- the app stop close at the fresh mid (user's FINAL rule, ADR-0011) -------------------
+def _mid_params(monkeypatch):
+    return replace(live_params(monkeypatch), stop_close_at_mid=True)
+
+
+def _script(feed, steps):
+    """Short call quote by time: ``steps`` is [(time, (bid, ask)), ...]; natural before."""
+    def q(t):
+        out = None
+        for when, quote in steps:
+            if t >= when:
+                out = quote
+        return out
+    feed.overrides[feed.sym(D, "C", 600)] = q
+
+
+def _logs(monkeypatch):
+    seen = []
+    from app.services import journal
+    real = journal.log_event
+
+    async def log_event(msg, **kw):
+        seen.append((msg, kw.get("data")))
+        return await real(msg, **kw)
+    monkeypatch.setattr(journal, "log_event", log_event)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_app_stop_close_rests_at_the_mid_with_no_cap_until_the_book_comes_to_it(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    _script(feed, [(at(D, 10, 0), (4.20, 4.32)),          # mid 4.26 -> 4.30 (nickel at/over $3)
+                   (at(D, 10, 5), (4.27, 4.29))])         # the ask comes to the resting 4.30
+    logs = _logs(monkeypatch)
+    s = await make(clock, feed, _mid_params(monkeypatch), executor=ex).run_session(D)
+    sc = _leg(s, "short_call")
+    assert sc["status"] == "stopped"
+    assert sc["broker_stop"]["status"] == "canceled"      # retired before the mid close
+    closes = _app_closes(alp)
+    assert [float(b["limit_price"]) for b in closes] == [4.30]   # one order, never stepped
+    assert all(b["type"] == "limit" for b in closes)
+    assert not [b for b in alp.bodies if b.get("type") == "market"]
+    assert alp.bodies.index(closes[0]) > alp.bodies.index(
+        alp.orders[sc["broker_stop"]["order_id"]]["body"])
+    assert sc["exit_price"] == pytest.approx(4.29)
+    assert sc["exit_price"] > _cap(sc["stop_level"])      # no price cap under the final rule
+    gaps = [d["seconds_unprotected"] for m, d in logs
+            if d and "seconds_unprotected" in d and d.get("role") == "short_call"]
+    assert len(gaps) == 1 and 290 <= gaps[0] <= 320, gaps
+
+
+@pytest.mark.asyncio
+async def test_app_stop_close_follows_the_mid_resending_only_on_a_tick_move(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    _script(feed, [(at(D, 10, 0), (4.20, 4.32)),          # 4.26 -> 4.30
+                   (at(D, 10, 1), (4.21, 4.33)),          # 4.27 -> 4.30: no resend
+                   (at(D, 10, 2), (4.40, 4.52)),          # 4.46 -> 4.50: resend
+                   (at(D, 10, 4), (4.43, 4.45))])         # 4.44 -> 4.45: resend, fills at 4.45
+    s = await make(clock, feed, _mid_params(monkeypatch), executor=ex).run_session(D)
+    sc = _leg(s, "short_call")
+    assert sc["status"] == "stopped" and sc["exit_price"] == pytest.approx(4.45)
+    closes = _app_closes(alp)
+    assert [float(b["limit_price"]) for b in closes] == [4.30, 4.50, 4.45]
+    ids = [oid for oid, o in alp.orders.items() if o["body"] in closes]
+    assert [alp.orders[i]["status"] for i in ids] == ["canceled", "canceled", "filled"]
+    fills = [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] == "stop"]
+    assert sum(f["qty"] for f in fills) == sc["qty"]
+
+
+@pytest.mark.asyncio
+async def test_app_stop_close_under_three_dollars_is_on_the_penny(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    params = replace(live_params(monkeypatch, broker_stops=False), stop_close_at_mid=True)
+    _script(feed, [(at(D, 10, 0), (2.90, 2.97))])         # mid 2.935 -> 2.94 (penny), never fills
+    s = await make(clock, feed, params, executor=ex).run_session(D)
+    sc = _leg(s, "short_call")
+    assert sc.get("stop_triggered_at"), "the scripted quote must trigger the stop"
+    closes = _app_closes(alp)
+    assert closes and {float(b["limit_price"]) for b in closes} == {2.94}
+    assert not [b for b in alp.bodies if b.get("type") == "market"]
+    assert all(o["status"] in ("canceled", "filled", "expired")
+               for o in alp.orders.values() if o["body"] in closes)   # none left resting
+
+
+@pytest.mark.asyncio
+async def test_restart_while_the_mid_stop_close_rests_cancels_it_before_any_new_close(monkeypatch):
+    """A crash with the app's mid buy-to-close resting: the restart sweep cancels the
+    orphan (confirmed) before anything else goes out, no broker stop is placed for the
+    stopping short, the stop close resumes at the mid, and the short is closed exactly
+    once in total."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    steps = [(at(D, 10, 0), (4.20, 4.32)),                # rests at 4.30
+             (at(D, 10, 20), (4.27, 4.29))]               # fills after the restart
+    _script(feed, steps)
+    params = _mid_params(monkeypatch)
+    await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock,
+                    at(D, 10, 3))
+    mid = await store.get_session(KEY, D)
+    assert _leg(mid, "short_call")["status"] == "stopping"
+    orphan = [oid for oid, o in alp.orders.items() if o["body"] in _app_closes(alp)]
+    assert len(orphan) == 1 and alp.orders[orphan[0]]["status"] == "new"
+    n_stops, n_bodies = len(_stops(alp)), len(alp.bodies)
+    clock.t = at(D, 10, 10)
+    feed2 = XspFeed(clock, flat(600.0))
+    await feed2.contracts("XSP", D)
+    _script(feed2, steps)
+    s = await make(clock, feed2, params, executor=TestExec(feed2, clock)).run_session(D)
+    assert s["status"] != "error", s.get("reason")
+    assert alp.orders[orphan[0]]["status"] == "canceled"
+    assert len(_stops(alp)) == n_stops                    # no stop placed for a stopping short
+    new = alp.bodies[n_bodies:]
+    assert new and all(b in _app_closes(alp) for b in new[:1])
+    sc = _leg(s, "short_call")
+    assert sc["status"] == "stopped" and sc["exit_price"] == pytest.approx(4.29)
+    fills = [f for f in s["fills"] if f["role"] == "short_call" and f["kind"] == "stop"]
+    assert sum(f["qty"] for f in fills) == sc["qty"]      # closed once, never over-closed
+
+
+@pytest.mark.asyncio
+async def test_restart_while_the_entry_rests_at_the_mid_never_re_enters(monkeypatch):
+    """A crash with the entry combo resting at the mid (unfilled): the restart cancels it
+    (confirmed) and never sends another entry order today."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    params = replace(live_params(monkeypatch), entry_mid_tries=0, entry_reprice_step=0.0,
+                     max_entry_concession=0.0)            # the real final rule: exact mid only
+    await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock,
+                    at(D, 9, 50))
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "entering"
+    combos = [oid for oid, o in alp.orders.items() if o["body"].get("order_class") == "mleg"]
+    assert combos and alp.orders[combos[-1]]["status"] == "new"   # resting when it crashed
+    n = len(alp.bodies)
+    feed2 = XspFeed(clock, flat(600.0))
+    await feed2.contracts("XSP", D)
+    s = await make(clock, feed2, params, executor=TestExec(feed2, clock)).run_session(D)
+    assert s["status"] == "failed" and "not re-entering" in s["reason"], s.get("reason")
+    assert alp.orders[combos[-1]]["status"] == "canceled"
+    assert alp.bodies[n:] == []                           # nothing sent after the restart
+
+
+@pytest.mark.asyncio
+async def test_a_mid_stop_close_that_fills_while_down_halts_and_sends_no_second_close(monkeypatch):
+    """The orphaned mid close fills while the app is down: the restart sees an Alpaca
+    fill the session doesn't have, halts (fail closed) and never sends another close."""
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    steps = [(at(D, 10, 0), (4.20, 4.32)), (at(D, 10, 5), (4.27, 4.29))]
+    _script(feed, steps)
+    params = _mid_params(monkeypatch)
+    await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock,
+                    at(D, 10, 3))
+    orphan = [oid for oid, o in alp.orders.items() if o["body"] in _app_closes(alp)][0]
+    clock.t = at(D, 10, 6)
+    await alp.get_order(orphan)                            # Alpaca fills it while down
+    assert alp.orders[orphan]["status"] == "filled"
+    n = len(alp.bodies)
+    feed2 = XspFeed(clock, flat(600.0))
+    await feed2.contracts("XSP", D)
+    _script(feed2, steps)
+    s = await make(clock, feed2, params, executor=TestExec(feed2, clock)).run_session(D)
+    assert s["status"] == "error" and "differ" in s["reason"], s.get("reason")
+    assert await store.halt_reason(key=KEY)
+    assert [b for b in alp.bodies[n:] if b in _app_closes(alp)] == []
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_mid_stop_close_alerts_once_and_backs_off(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    _script(feed, [(at(D, 10, 0), (4.20, 4.32))])
+    real = alp.submit
+    refused = []
+
+    async def submit(body, intent, qty):
+        if body.get("position_intent") == "buy_to_close" and body.get("type") == "limit":
+            refused.append(clock.now())
+            alp.bodies.append(body)
+            return {"transmitted": False, "detail": "rejected by Alpaca: insufficient buying power"}
+        return await real(body, intent, qty)
+    alp.submit = submit
+    alerts = []
+    s = await make(clock, feed, _mid_params(monkeypatch), executor=ex,
+                   alerts=alerts).run_session(D)
+    stop_alerts = [m for k, m in alerts if k == "xsp_fly_stop_close"]
+    assert len(stop_alerts) == 1 and "rejected" in stop_alerts[0]
+    assert refused, "the mid close must have been tried"
+    span = (refused[-1] - refused[0]).total_seconds()
+    assert len(refused) <= span / 60 + 10                 # capped at one try a minute, not 1/s
+    gaps = [(b - a).total_seconds() for a, b in zip(refused, refused[1:])]
+    assert gaps[:3] == pytest.approx([2, 4, 8], abs=1.5)
+    assert not [b for b in alp.bodies if b.get("type") == "market"]
