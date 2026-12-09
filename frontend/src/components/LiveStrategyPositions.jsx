@@ -90,7 +90,7 @@ function PositionLegs({ name, legs, closed = false }) {
       <div className="table-scroll">
         <table className="table strat-legs" aria-label={name + (closed ? " legs closed today" : " open legs")}>
           <thead><tr>
-            <th>{legs.some((leg) => leg.symbol === "SPY") ? "Instrument" : "Contract"}</th><th>Side</th><th className="num">Qty</th><th className="num">Entry</th>
+            <th>Contract</th><th>Side</th><th className="num">Qty</th><th className="num">Entry</th>
             <th className="num" title={closed ? "Average exit price and latest recorded exit time" : undefined}>{closed ? "Exit" : "Mark"}</th>
             <th className="num">{closed ? "Realized" : "P&L"}</th>
           </tr></thead>
@@ -100,7 +100,7 @@ function PositionLegs({ name, legs, closed = false }) {
               const exitTime = closed && leg.exit_time ? Date.parse(leg.exit_time) : null;
               return (
                 <tr key={leg.symbol + ":" + i}>
-                  <td>{leg.symbol === "SPY" ? "SPY shares" : <Contract symbol={leg.symbol} />}</td>
+                  <td><Contract symbol={leg.symbol} /></td>
                   <td>{leg.side === "short" ? "Short" : "Long"}</td>
                   <td className="num">{leg.quantity ?? "—"}</td>
                   <td className="num">{premium(leg.entry_price)}</td>
@@ -136,7 +136,7 @@ export function StrategyLegs({ strategy, data, loading }) {
       </p>}
       {data?.expiry && <p className="strat-expiry-note">
         {data.expiry.status === "shares_open"
-          ? `The ${data.expiry.date} session received a ${data.expiry.shares > 0 ? "long" : "short"} position of ${Math.abs(data.expiry.shares)} SPY shares. Final session P&L awaits the closing fill.`
+          ? `The ${data.expiry.date} session received a ${data.expiry.shares > 0 ? "long" : "short"} position of ${Math.abs(data.expiry.shares)} shares. Final session P&L awaits the closing fill.`
           : data.expiry.review_required
             ? `The broker records for ${data.expiry.date} need review before final P&L can be calculated.`
             : `P&L excludes unsettled contracts. Awaiting Alpaca expiry records for the ${data.expiry.date} session.`}

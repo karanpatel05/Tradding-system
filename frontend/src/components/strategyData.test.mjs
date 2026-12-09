@@ -20,7 +20,8 @@ import {
   todayPnl,
   todayTitle,
   unitsText,
-  withReplacements,
+  listedStrategies,
+  REMOVED_STRATEGIES,
 } from "./strategyData.js";
 
 const qqq = {
@@ -100,24 +101,19 @@ test("fund lines pluralize the unit and show the basis", () => {
 });
 
 
-test("SPY shows as archived once XSP is live, unless SPY itself is still running", () => {
+test("removed strategies (SPY, ADR-0013) drop out of the list unless still running", () => {
+  assert.equal(REMOVED_STRATEGIES.has("spy_iron_fly"), true);
   const xsp = { key: "xsp_iron_fly", name: "XSP 0DTE Iron Fly", ready: true, archived: false };
-  const spy = { key: "spy_iron_fly", name: "SPY 0DTE Iron Fly", ready: true, archived: false, running: false,
-    controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } };
-  const [s] = withReplacements([spy, xsp]);
-  assert.equal(s.archived, true);
-  assert.equal(s.replaced_by, "xsp_iron_fly");
-  assert.equal(s.controls.can_start, false);
-  assert.equal(s.controls.blocked_reason, "Replaced by XSP 0DTE Iron Fly");
-  // Still running (e.g. managing an open fly): keep the live row so it can be paused.
-  const running = { ...spy, running: true, controls: { ...spy.controls, running: true, can_pause: true } };
-  assert.equal(withReplacements([running, xsp])[0].archived, false);
-  // XSP not ready or archived, or missing: SPY stays as it is.
-  assert.equal(withReplacements([spy, { ...xsp, ready: false }])[0].archived, false);
-  assert.equal(withReplacements([spy])[0].archived, false);
-  // Already archived by the server: unchanged.
-  const archived = { ...spy, archived: true };
-  assert.equal(withReplacements([archived, xsp])[0], archived);
+  const qqq2 = { key: "qqq_credit_spread", ready: true, archived: false };
+  const spy = { key: "spy_iron_fly", name: "SPY 0DTE Iron Fly", ready: true, archived: true, running: false,
+    controls: { state: "archived", running: false } };
+  assert.deepEqual(listedStrategies([qqq2, spy, xsp]).map((s) => s.key), ["qqq_credit_spread", "xsp_iron_fly"]);
+  // Server not yet updated and SPY not archived there: still hidden.
+  assert.deepEqual(listedStrategies([{ ...spy, archived: false }]).map((s) => s.key), []);
+  // Still running (e.g. managing a leftover position): kept so it can be paused.
+  const running = { ...spy, controls: { ...spy.controls, running: true } };
+  assert.deepEqual(listedStrategies([running, xsp]).map((s) => s.key), ["spy_iron_fly", "xsp_iron_fly"]);
+  assert.deepEqual(listedStrategies(null), []);
 });
 
 test("fund totals add today's funds and list each share", () => {

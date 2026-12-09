@@ -146,7 +146,7 @@ function TradeDetail({ date, kind, state, underlying, reason }) {
 }
 
 export default function BacktestPnlTree({ strategyKey, report, years, months, firstYear, lastYear }) {
-  // The option root this strategy trades: "spy_iron_fly" → "SPY", "xsp_iron_fly" → "XSP".
+  // The option root this strategy trades: "xsp_iron_fly" → "XSP", "qqq_credit_spread" → "QQQ".
   const underlying = String(strategyKey || "").split("_")[0].toUpperCase();
   const [open, setOpen] = useState(() => new Set(years.length ? [`y${years[0].year}`] : []));
   const [trades, setTrades] = useState({ trades: null, error: "", requested: false });

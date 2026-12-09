@@ -1,4 +1,4 @@
-// Pure helpers for one backtest day's trade detail (SPY iron fly legs or a QQQ
+// Pure helpers for one backtest day's trade detail (XSP iron fly legs or a QQQ
 // credit spread), as served by GET .../backtest/reports/{id}/trades.
 
 const RIGHT = { C: "call", P: "put" };

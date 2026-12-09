@@ -13,7 +13,7 @@ import {
   canToggle,
   ToggleButton,
 } from "./strategyUi.jsx";
-import { allocatedCapital, fundTotals, pnlPercent, recordFigures, sumKnown, withReplacements } from "./strategyData.js";
+import { allocatedCapital, fundTotals, listedStrategies, pnlPercent, recordFigures, sumKnown } from "./strategyData.js";
 import { StrategyPanel, todayOf } from "./StrategyCard.jsx";
 import "./strategies.css";
 
@@ -34,7 +34,7 @@ function combinedRecord(records) {
 export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation }) {
   // Shared with Overview: cached data shows at once, a refresh runs behind it.
   const directory = useStrategies();
-  const strategies = useMemo(() => withReplacements(directory.data?.strategies || []), [directory.data]);
+  const strategies = useMemo(() => listedStrategies(directory.data?.strategies || []), [directory.data]);
   const sessionDate = directory.data?.session_date || null;
   const loading = directory.updating || (!directory.data && !directory.error);
   const error = directory.error;
@@ -253,8 +253,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
             <span key={s.key} className="strat-archive-item">
               <span>
                 Archived: {s.name}
-                {s.replaced_by ? ` · ${s.activation_blocked}` : ""}
-                {/* An archived strategy still finishing its last session (e.g. SPY after XSP replaced it). */}
+                {/* An archived strategy still finishing its last session. */}
                 {s.status === "exiting"
                   ? ` · ${s.controls?.blocked_reason || "Finishing its existing session"}`
                   : s.running ? " · Managing existing positions" : ""}
