@@ -67,7 +67,17 @@ class IronFlyStrategy(BaseStrategy):
         if sess and sess.get("realized_pnl") is not None:
             realized = sess["realized_pnl"]
         elif sess:
-            realized = float(sess.get("extra_pnl") or 0) - float(sess.get("fees") or 0)
+            # Open session: the realized part of the runner's own P&L basis
+            # (logic.mark_to_market's closed legs): each leg's closed portion (stops)
+            # plus unwinds and abandons (extra_pnl), less every fee booked so far.
+            from app.strategies.iron_fly import logic as L
+            closed = sum(L.leg_gross_pnl(leg["action"], float(leg["entry_price"]),
+                                         float(leg["exit_price"]), int(leg["exit_qty"]),
+                                         p.multiplier)
+                         for leg in sess.get("legs") or []
+                         if int(leg.get("exit_qty") or 0) and leg.get("exit_price") is not None
+                         and leg.get("entry_price") is not None)
+            realized = closed + float(sess.get("extra_pnl") or 0) - float(sess.get("fees") or 0)
         else:
             realized = 0.0
         open_legs = sum(1 for leg in (sess or {}).get("legs") or []

@@ -42,12 +42,14 @@ def app_():
     return app
 
 
-def _fly(**fields):
+def _fly(legs=None, **fields):
     from app.strategies.iron_fly import store
 
     async def go():
-        legs = [{"role": r, "qty": 2, "exit_qty": x, "symbol": f".XSP{r}", "action": "SELL"}
-                for r, x in (("short_call", 2), ("short_put", 0), ("long_call", 0), ("long_put", 0))]
+        nonlocal legs
+        legs = legs or [{"role": r, "qty": 2, "exit_qty": x, "symbol": f".XSP{r}", "action": "SELL"}
+                        for r, x in (("short_call", 2), ("short_put", 0), ("long_call", 0),
+                                     ("long_put", 0))]
         await store.create_session(XSP, today_et(), status="open", ticker="XSP",
                                    mode="alpaca_paper", legs=legs, **fields)
     asyncio.run(go())
@@ -66,7 +68,7 @@ def test_a_flat_day_without_a_session_is_not_halted(client):
 
 def test_the_fly_reports_its_real_halt_limit_pnl_and_max_loss(client):
     from app.strategies.iron_fly import store
-    _fly(contracts=2, max_loss=900.0, extra_pnl=-120.0, fees=4.88)
+    _fly(contracts=2, max_loss=900.0, extra_pnl=-120.0, fees=4.88)      # no leg exit priced
     asyncio.run(store.set_halt("max_daily_loss breached", key=XSP))
     r = client.get(f"/api/strategies/{XSP}/risk").json()
     assert r["halted"] is True and r["halt_reason"] == "max_daily_loss breached"
@@ -112,3 +114,21 @@ def test_qqq_reports_no_halt_no_daily_stop_and_its_spread_max_loss(client):
     assert r["daily_loss_limit"] is None and "capped by the spread" in r["daily_loss_rule"]
     assert r["max_risk"] == pytest.approx(3120.0)    # (1.00 - 0.40) x 100 x 52
     assert r["open_positions"] == 52 and r["realized_today"] == 0.0
+
+
+def test_a_stopped_leg_counts_in_realized_while_the_fly_is_open(client):
+    """CODE REVIEWER R1: a stop books on the leg (exit_qty/exit_price), not extra_pnl."""
+    legs = [
+        {"role": "short_call", "action": "SELL", "qty": 2, "entry_price": 2.00,
+         "exit_qty": 2, "exit_price": 6.50, "symbol": ".XSPc"},           # stopped: -900
+        {"role": "short_put", "action": "SELL", "qty": 2, "entry_price": 2.20,
+         "exit_qty": 0, "symbol": ".XSPp"},
+        {"role": "long_call", "action": "BUY", "qty": 2, "entry_price": 0.35,
+         "exit_qty": 1, "exit_price": 0.80, "symbol": ".XSPlc"},           # 1 unwound: +45
+        {"role": "long_put", "action": "BUY", "qty": 2, "entry_price": 0.25,
+         "exit_qty": 0, "symbol": ".XSPlp"},
+    ]
+    _fly(legs=legs, contracts=2, max_loss=900.0, extra_pnl=-10.0, fees=12.20)
+    r = client.get(f"/api/strategies/{XSP}/risk").json()
+    assert r["realized_today"] == pytest.approx(-900.0 + 45.0 - 10.0 - 12.20)
+    assert r["open_positions"] == 3 and r["halted"] is False
