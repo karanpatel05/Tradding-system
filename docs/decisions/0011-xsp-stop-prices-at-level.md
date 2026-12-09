@@ -28,7 +28,8 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   stop-limit and to the backstop's stop close (`kind == "stop"` in `runner._close_qty`).
   The daily-loss flatten, the kill switch and manual closes keep their marketable limits
   (`L.marketable_limit`), so an emergency close can still close a leg trading above the
-  level.
+  level. Until the PM decides the open questions below, the kill switch and the flattens
+  stay marketable: that is the build's default.
 - **Every app-sent XSP order uses the mid rule** (the user, 2026-12-08: "all xsp orders
   should retry to fill on new mid prices every sec for 5 times"). This covers the
   backstop close and the entry unwind:
@@ -37,7 +38,9 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   - **never above the stop price** for a short's close.
 
   Every resend is cancel-confirm, with no PATCH. The broker stop-limit itself is a
-  resting order and isn't re-priced.
+  resting order and isn't re-priced. The 4-leg **combo entry** is unaffected by the tick
+  question below: multi-leg XSP orders trade in pennies (#36; a penny combo filled on
+  Alpaca paper).
 - **Unchanged from ADR-0006 and #43:**
   - the stub-quote pause and resume;
   - one closer at a time (every app close cancels the broker stop first);
@@ -50,10 +53,39 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
 - **Accepted risk: a gap can leave the leg open.** If the price jumps past the level, a
   limit at or below the level doesn't fill, and the leg stays open. The loss is then
   bounded by the wing (the fly's defined risk), not by the stop.
-- **Open question for the PM:** whether the kill switch and the daily-loss or
-  pre-close flattens also follow the mid rule. They are emergency closes, which today use
-  marketable limits. The ARCHITECT recommends keeping them marketable, because 5 s at
-  the mid in an emergency adds risk.
+- **Open questions for the PM or the user.** Until they're decided, the mid rule for
+  app-sent closes ships only where the answer doesn't matter; the build's defaults are
+  listed with each.
+  1. **The kill switch and the daily-loss and pre-close flattens.** Do they follow the
+     mid rule? They are emergency closes, which today use marketable limits.
+     *Recommended and default: stay marketable*, because 5 s at the mid in an emergency
+     adds risk.
+  2. **The entry unwind's short leg is uncovered** (CODE REVIEWER, N1). `_unwind`
+     closes legs that don't pair up, including the excess short body (runner.py, "excess
+     short body first", also from `_resume_entry` after a restart mid-entry). It allows
+     60 s, then `_fatal` halts the strategy **with the leg still open**. In a moving
+     market the mid rule could leave a naked short open past those 60 s, and "never
+     above the stop price" has no meaning here, because no stop level exists yet
+     mid-entry. *Recommended and default:* an unwind of a short stays marketable, or at
+     least goes marketable after the 7 mid tries and well inside the 60 s. An unwind of
+     an excess long wing may use the mid rule, since a lone long has defined risk. If
+     an unwind still doesn't fill, today's behaviour stands: the strategy halts with the
+     leg open and alerts.
+  3. **XSP's $0.05 tick from $3.00** (CODE REVIEWER, N2). A single XSP option at or
+     above $3.00 trades in nickels, so mid, + 0.01 and + 0.02 can't be represented.
+     Rounding a close debit down, as ADR-0010 does for QQQ, would put every nickel close
+     at or below the mid (a mid of 3.12 is sent as 3.10, and 3.14 still rounds to 3.10),
+     so many stop and unwind closes above $3 would never fill. Options:
+     - (a) the nickel at or below min(mid + step, the level): never pays more than the
+       rule allows, but may never fill;
+     - (b) the nickel at or above mid + step, capped at the level where one exists: can
+       pay up to 0.04 more than the user's 0.02.
+
+     *Recommended:* (b), capped at the level, because an unfilled short close is the
+     bigger risk. It exceeds the user's 0.02 cap by up to 0.04 on nickel-priced legs,
+     so it needs the user's or PM's yes. *Default until then:* closes of legs priced at
+     or above $3.00 keep today's capped stop-close limit (with the new level cap), not
+     the mid rule.
 - **The backstop rarely fills on its own.** It acts once the ask is at or over the
   level, confirmed 1 s later, and its limit can't exceed the level. In a moving market it
   will often rest unfilled. Its remaining job is to close a leg that comes back to the
