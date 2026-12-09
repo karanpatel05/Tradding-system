@@ -22,6 +22,11 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   - both rounded down on XSP's tick ($0.01 below $3.00, $0.05 from $3.00).
 - **App backstop:** its close limit is also capped at the stop level. It still never
   sends a market order on XSP.
+- **Scope of the level cap: the stop path only.** The cap applies to the broker
+  stop-limit and to the backstop's stop close (`kind == "stop"` in `runner._close_qty`).
+  The daily-loss flatten, the kill switch and manual closes keep their marketable limits
+  (`L.marketable_limit`), so an emergency close can still close a leg trading above the
+  level.
 - **Every app-sent XSP order uses the mid rule** (the user, 2026-12-08: "all xsp orders
   should retry to fill on new mid prices every sec for 5 times"). This covers the
   backstop close and the entry unwind:
@@ -57,12 +62,27 @@ triggers option stops on **trade prints**, not the ask (XSP session's analysis,
   level, confirmed 1 s later, and its limit can't exceed the level. In a moving market it
   will often rest unfilled. Its remaining job is to close a leg that comes back to the
   level, and to take over if the broker stop is rejected or cancelled.
-- The limit at the level is marketable when the trigger fires (about 0.25 above the
-  price then), so normal triggers should still fill in under a second.
+- **Some stops that filled before would now rest.** Of the 3 measured broker fills, 2
+  were above the level (+0.01 and +0.03) and couldn't have filled with a limit at the
+  level. On 12-07 the put was 2.64 / 3.00 at the trigger (level 2.75): the ask was
+  already above the level, and the fill was 2.76, so a 2.75 limit would have rested.
+  The trigger fires on a print but the buy fills against the ask, so with a wide spread
+  at the trigger, the order rests until the ask comes back to the level. Fills in under
+  a second are expected only when the spread is tight at the trigger.
 
 ## Where in the code (planned, XSP session)
 
-- `backend/app/strategies/iron_fly/params.py`: offset and limit parameters for XSP;
-- `runner._broker_stop_prices` and the backstop's stop-close limit, `logic.stop_close_limit`;
+- **The trigger offset is a setting:** `xsp_fly_broker_stop_offset` in
+  `backend/app/config.py` (default 0.10, read through `IronFlyParams.from_settings`).
+  The build changes its default to 0.25. SYSTEM MAINTAINENCE checks that the live `.env`
+  doesn't set `XSP_FLY_BROKER_STOP_OFFSET` to another value. Changing `params.py` alone
+  isn't enough.
+- `runner._broker_stop_prices`: the limit becomes the level, rounded down on its tick,
+  instead of the level + max(0.30, 10%).
+- **The backstop's stop close:** `logic.stop_close_limit` today computes
+  min(ask + through, base + max(0.30, 10% × base) × (attempt + 1)), where base is the
+  mid, or the bid on a stub quote. That is relative to the touch, not to the level. The
+  build adds a level bound, min(existing, level rounded down on its tick), plus the mid
+  retry rule above.
 - `tests/test_xsp_broker_stops.py`: trigger and limit prices on both tick regimes, a
   limit never above the level, and a backstop capped at the level.

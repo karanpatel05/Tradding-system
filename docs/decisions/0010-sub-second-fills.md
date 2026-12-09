@@ -108,8 +108,10 @@ choice.
   - try 6 at mid ∓ 0.01;
   - try 7 onward at mid ∓ 0.02, re-priced to the fresh mid, until the deadline.
 
-  Rounding is toward the mid (the entry credit rounds up, the close debit rounds
-  down), so the concession **never exceeds 0.02**. Each try rests 1 s; every price
+  Rounding: an entry credit always rounds **up** to the cent and a close debit always
+  rounds **down**, including on tries 1–5 when the mid itself is off the cent (a credit
+  mid of 3.235 is sent as 3.24). Rounding is therefore never against us, and the
+  concession **never exceeds 0.02**. Each try rests 1 s; every price
   change is cancel, confirm terminal, then resend. No PATCH, one order at a time,
   remainder only.
 - **Deadlines.**
@@ -145,9 +147,10 @@ choice.
   - A 429 is always a failed read, retried with backoff, never an order outcome.
 - **Accepted consequence: fewer fills.** A day whose mid-to-takeable gap is above
   0.02 fills only if the quote comes to the order.
-  - **XSP:** in Alpaca's records of every past XSP entry try, no try at a concession of
-    0.02 or less ever filled. The smallest filled concession was 0.05, and 6 of 6
-    first tries at the mid missed. XSP may skip many days; the XSP PR shows it per day.
+  - **XSP:** in Alpaca's records of past XSP entry tries, all 6 first tries at the mid
+    missed. The old ladder never tried 0.01–0.02, so there is no data at those prices.
+    The smallest filled concession, inferred from the limit and the try number, was 0.05.
+    XSP may skip many days; the XSP PR shows it per day.
     **The user confirmed "Keep 0.02 for XSP"** after seeing that none of the last 4
     entries would have filled within 0.02.
   - **QQQ:** the gap is usually 0.01–0.03. In QQQ LIVE's replay, 12-07 likely wouldn't
