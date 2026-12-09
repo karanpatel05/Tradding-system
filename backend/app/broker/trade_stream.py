@@ -12,9 +12,13 @@ REST-authoritative.
   attempt needs ``TRADE_STREAM_SHADOW`` on (off by default), ENABLE_LIVE_ORDERS on and
   keys set. Cancelled before the trader lock is released.
 * **Only the app's events:** ``tsys-`` client ids, plus Alpaca's own broker-origin
-  orders (the #52 expiration liquidations) on a contract the app's own orders traded.
-  Everything else on the shared account is dropped unlogged. Account identifiers are
-  never logged.
+  orders (the #52 expiration liquidations) on a contract the app holds. The held set is
+  seeded from the ledger (``app_net_positions``) at every connect and reconnect and
+  refreshed every minute, so a liquidation of a position opened before a restart is
+  kept, plus every contract the app's own events traded. A broker-origin event on any
+  other contract is dropped but logged (``TRADE_STREAM_DROPPED``: contract, event,
+  status only), so a filtered app liquidation would show; other tools' own orders are
+  only counted. Account identifiers are never logged.
 * **Volume:** fills, partial fills and final statuses log at INFO, routine statuses
   (new, accepted, pending_*) at DEBUG; final orders are pruned from memory after an hour.
 * **Per order, the latest snapshot by rank:** status rank (new < partially filled <
@@ -55,6 +59,7 @@ PING_INTERVAL = 20.0
 IDLE_CHECK_SECONDS = 30.0         # retry cadence while routing is off or keys are missing
 FINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced"}
 PRUNE_AFTER_SECONDS = 3600.0
+HELD_REFRESH_SECONDS = 60.0        # re-read the app's held contracts while connected
 PRUNE_ABOVE = 200                  # orders kept before final ones are pruned
 _RANK = {"new": 0, "accepted": 0, "pending_new": 0, "accepted_for_bidding": 0,
          "pending_replace": 1, "pending_cancel": 1, "stopped": 1, "held": 1, "suspended": 1,
@@ -128,8 +133,9 @@ class TradeStream:
     """The shadow listener. ``connect`` is ``websockets.connect`` (or a test fake)."""
 
     def __init__(self, connect: Callable | None = None, *, wall: Callable[[], float] = time.time,
-                 sleep: Callable = asyncio.sleep):
+                 sleep: Callable = asyncio.sleep, held: Callable | None = None):
         self._connect = connect
+        self._held_fn = held or _ledger_held
         self._wall = wall
         self._sleep = sleep
         self.snapshots: dict[str, dict] = {}        # order id -> {"order", "rank", "event"}
@@ -143,6 +149,8 @@ class TradeStream:
         self.last_event_at: float | None = None
         self.last_error: str | None = None
         self.app_symbols: set[str] = set()          # contracts the app's own orders traded
+        self.held: set[str] = set()                 # the app's open contracts (ledger)
+        self.held_at: float | None = None
 
     # --- events --------------------------------------------------------------------
     def on_frame(self, raw: Any) -> None:
@@ -163,8 +171,16 @@ class TradeStream:
             return
         if ac.is_app_owned(order.get("client_order_id")):
             self.app_symbols |= _symbols(order)
-        elif not (order.get("origin") == "broker" and _symbols(order) & self.app_symbols):
-            self.dropped += 1          # another tool's order or liquidation: not logged
+        elif order.get("origin") == "broker":
+            if not _symbols(order) & (self.app_symbols | self.held):
+                self.dropped += 1      # a liquidation on a contract the app doesn't hold
+                logger.info("TRADE_STREAM_DROPPED %s", json.dumps(
+                    {"event": data.get("event"), "origin": "broker",
+                     "symbols": sorted(_symbols(order)), "status": order.get("status")},
+                    separators=(",", ":")))
+                return
+        else:
+            self.dropped += 1          # another tool's own order: counted, not logged
             return
         recv = self._wall()
         event_ts = _ts(data.get("timestamp"))
@@ -199,6 +215,22 @@ class TradeStream:
                     if s["rank"][0] == 3 and now - s["recv"] > PRUNE_AFTER_SECONDS]:
             del self.snapshots[oid]
 
+    async def refresh_held(self) -> None:
+        """Re-read the app's held contracts from the ledger. A failed read keeps the
+        last set (a stale extra contract is harmless; a missing one would drop a #52
+        liquidation event)."""
+        try:
+            self.held = set(await self._held_fn())
+            self.held_at = self._wall()
+        except Exception as exc:  # noqa: BLE001 - the listener never fails on this
+            logger.warning("Trade stream: held contracts not refreshed (%s: %s)",
+                           type(exc).__name__, _redact(str(exc)))
+
+    async def _refresh_held_loop(self) -> None:
+        while True:
+            await asyncio.sleep(HELD_REFRESH_SECONDS)
+            await self.refresh_held()
+
     def snapshot(self, order_id: str) -> dict | None:
         snap = self.snapshots.get(str(order_id))
         return dict(snap["order"]) if snap else None
@@ -208,7 +240,8 @@ class TradeStream:
                 "down_since": self.down_since, "events": self.events,
                 "dropped_other": self.dropped, "reconnects": self.reconnects,
                 "last_event_at": self.last_event_at, "last_error": self.last_error,
-                "orders": len(self.snapshots)}
+                "orders": len(self.snapshots), "held": len(self.held),
+                "held_at": self.held_at}
 
     # --- connection ------------------------------------------------------------------
     async def _handshake(self, ws) -> None:
@@ -255,8 +288,13 @@ class TradeStream:
                     else:
                         logger.info("Trade stream connected (shadow mode, log only)")
                     self.down_since, self.alerted, backoff = None, False, BACKOFF_START
-                    async for raw in ws:
-                        self.on_frame(raw)
+                    await self.refresh_held()          # every connect and reconnect
+                    refresher = asyncio.create_task(self._refresh_held_loop())
+                    try:
+                        async for raw in ws:
+                            self.on_frame(raw)
+                    finally:
+                        refresher.cancel()
                     raise ConnectionError("stream closed by Alpaca")
             except asyncio.CancelledError:
                 self.connected = False
@@ -275,6 +313,13 @@ class TradeStream:
                              f"(shadow mode: trading is unaffected): {self.last_error}")
             await self._sleep(backoff)
             backoff = min(BACKOFF_MAX, backoff * 2)
+
+
+async def _ledger_held() -> set[str]:
+    """The app's open contracts (unpadded OCC / stock symbols) from its own ledger (the
+    #101 order-history cache keeps this cheap)."""
+    from app.broker.ledger import app_net_positions
+    return set(await app_net_positions())
 
 
 def _parse(raw) -> list:
