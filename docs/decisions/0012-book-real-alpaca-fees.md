@@ -45,18 +45,31 @@ notes.
      `realized_pnl + (estimated − actual)` with a `fees: "estimated" | "actual"` flag.
    - A read-only endpoint, `GET /api/account/activities?date=&types=`, is observer-safe
      and shows no account ids.
-3. **Attribution to strategies** (the account is shared, so fees go only to the app's
-   own fills):
-   - **Per-execution rows (ICF, EPI, OCC):** by order id. The FILL's order matches the
-     strategy's `tsys-` client id. Broker-liquidation orders (#52) match by symbol root.
-   - **Daily aggregates:** split by that day's app FILLs. ORF by contracts, TAF by
-     contracts sold, REG by sale proceeds, CAT by number of trades.
-   - **Rows the app's fills can't explain** stay unallocated, are shown, and are logged
-     once. They are never guessed onto a strategy.
-   - Whether FEE rows carry an order id or symbol is being checked by BACKEND and
-     TRADING MONITOR. The per-execution rule assumes they do; if not, those rows fall
-     back to the daily split.
-4. **Idempotency.**
+3. **Attribution to strategies.** Per TRADING MONITOR's row shapes, FEE rows carry **no
+   order id, symbol or quantity**. Per-execution types have only an execution_id, whose
+   join to FILL ids is unverified. ORF, TAF, REG and CAT are account-wide daily totals.
+   No id join is needed: every fee type is either index-only or a uniform rate per unit,
+   so each trade date's actual total of each type splits exactly across that day's
+   FILLs:
+   - ICF and EPI: XSP only;
+   - OCC and ORF: by contracts;
+   - TAF: by contracts sold;
+   - REG: by sale proceeds;
+   - CAT: by FILL rows (trades).
+
+   **Shared account:** the split runs over **all** of the day's FILLs. A FILL is
+   attributed to a strategy only when it belongs to the app: its order carries the
+   strategy's `tsys-` client id, or it's an Alpaca liquidation of an app position (#52).
+   The share of any other FILL, such as another tool on the same account, stays
+   **unattributed**, and is shown and logged once. Symbol root alone isn't enough,
+   because another tool could trade QQQ or XSP on this account.
+   **Privacy:** the aggregate rows' descriptions contain the account number. It is
+   redacted everywhere: stored rows, logs and the endpoint.
+4. **Idempotency and timing.**
+   - FEE rows post under the trade date, from about 15 minutes after the fill up to
+     after midnight UTC (CAT). The reconciler reads a window [D, D + 2] and keys on each
+     row's own `date`. It books day D once all seven fee types for D are present, or
+     after a cutoff, with the status showing which.
    - Keyed on (strategy, day), plus the set of FEE row ids already applied.
    - `actual` is recomputed from the stored rows every time, never added to. A re-run,
      a restart, or a row seen twice changes nothing.
