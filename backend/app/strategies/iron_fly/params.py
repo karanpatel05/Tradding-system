@@ -161,6 +161,9 @@ class IronFlyParams:
         legacy = cls.from_settings(settings)
         return replace(legacy, ticker="SPY", close_before_settlement=pre_expiry_close,
                        flatten_minutes_before_close=30.0,
+                       # XSP_FLY_FEES_PER_CONTRACT is XSP's index-option estimate (0.61,
+                       # ADR-0012); SPY's ETF options keep their own unchanged figure.
+                       fees_per_contract=IronFlyParams.fees_per_contract,
                        stop_mult=legacy.stop_mult if pre_expiry_close else 1.5,
                        stop_trigger=legacy.stop_trigger if pre_expiry_close else "ask",
                        # Archived replays have no broker to hold a resting stop.
