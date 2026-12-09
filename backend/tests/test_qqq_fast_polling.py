@@ -46,12 +46,12 @@ class _TimedBroker:
 
 
 def _runner(**params):
-    """quick_tries=0 by default: these tests check the polling inside the 15 s
-    windows; the mid rule's quick tries are covered in test_qqq_mid_rule."""
+    """quick_tries=0 and 15 s windows by default: these tests check the polling inside
+    a window; the mid rule's 1 s tries are covered in test_qqq_mid_rule."""
     clock = FakeClock(START)
     feed = FakeFeed(clock, day_bars())
     r = make(clock, feed, FakeBroker(feed))
-    r.p = QqqSpreadParams(**{"quick_tries": 0, **params})
+    r.p = QqqSpreadParams(**{"quick_tries": 0, "hold_seconds": 15.0, **params})
     return clock, r
 
 

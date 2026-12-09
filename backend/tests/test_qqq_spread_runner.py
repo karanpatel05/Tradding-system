@@ -373,8 +373,8 @@ async def test_reprice_is_cancel_then_resubmit():
     broker.on_submit = market_moves
     await r.startup()
     await r.step()
-    # Mid rule: try 2 is the NEW mid (0.21) less the first 0.02 concession step.
-    assert [o["price"] for o in broker.submits] == [0.25, 0.19]
+    # Mid rule: try 2 is at the NEW mid (0.21), re-priced 1 s later.
+    assert [o["price"] for o in broker.submits] == [0.25, 0.21]
     assert broker.cancels[0] == "o1"
     assert (await store.get_session(KEY, DAY))["status"] == "open"
 

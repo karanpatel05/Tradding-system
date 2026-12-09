@@ -21,11 +21,16 @@ class QqqSpreadParams:
     # () reads once per window, at its end (the cadence before step 2).
     poll_steps: tuple[float, ...] = (0.15, 0.3, 0.3, 0.3, 1.0)
     # The mid rule (user decision 2026-12-08, ADR-0010), entry and close alike: try k
-    # is priced at the CURRENT mid conceding mid_concessions[k], the last repeating.
-    # The first quick_tries tries rest quick_seconds each; later ones reprice_seconds.
-    mid_concessions: tuple[float, ...] = (0.0, 0.02, 0.05, 0.10)
+    # is priced at the CURRENT mid conceding mid_concessions[k], the last repeating
+    # (user decision 2026-12-08: 5 tries at the mid, then 0.01, then hold at 0.02).
+    # The first quick_tries tries rest quick_seconds each; later ones hold_seconds,
+    # replacing the order at most once per min_replace_seconds (the Alpaca request
+    # budget: a cancel-confirm-resend cycle alone takes ~1 s at 230-500 ms per call).
+    mid_concessions: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.01, 0.02)
     quick_seconds: float = 1.0
-    quick_tries: int = 4            # one quick 1 s try per concession step (ADR-0010)
+    quick_tries: int = 7            # one 1 s try per step of the schedule
+    hold_seconds: float = 1.0
+    min_replace_seconds: float = 3.0
 
     @classmethod
     def from_settings(cls) -> "QqqSpreadParams":
@@ -49,6 +54,8 @@ class QqqSpreadParams:
             errs.append("mid_concessions must rise from >= 0 and never exceed 0.10")
         if not 0.5 <= self.quick_seconds <= self.reprice_seconds or self.quick_tries < 0:
             errs.append("need 0.5 <= quick_seconds <= reprice_seconds and quick_tries >= 0")
+        if not 0.5 <= self.hold_seconds <= self.reprice_seconds or self.min_replace_seconds < 0:
+            errs.append("need 0.5 <= hold_seconds <= reprice_seconds and min_replace_seconds >= 0")
         if any(not 0.1 <= x <= self.reprice_seconds for x in self.poll_steps):
             errs.append("poll_steps must each be between 0.1 s and reprice_seconds")
         if not 0 < self.close_deadline_seconds < self.final_close_seconds:

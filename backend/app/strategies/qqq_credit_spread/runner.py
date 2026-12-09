@@ -408,13 +408,14 @@ class QqqSpreadRunner:
                 "concession": None, "takeable": round(takeable, 4),
                 "decided_at": self.clock.now().isoformat()}
 
-    async def _poll_order(self, oid: str, window: float) -> dict | None:
+    async def _poll_order(self, oid: str, window: float, fast: bool = True) -> dict | None:
         """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
         terminal, or ``window`` seconds pass; returns the last read (None if it
-        failed). Only observes: repricing, cancel-confirm and resend stay with the
-        caller at the window's end, so the reprice cadence is unchanged."""
+        failed). ``fast=False`` reads once, at the window's end (the 1 s windows after
+        the first: one read a second keeps within the request budget). Only observes:
+        repricing, cancel-confirm and resend stay with the caller at the window's end."""
         end = self.clock.now() + timedelta(seconds=window)
-        steps = self.p.poll_steps or (window,)
+        steps = (self.p.poll_steps if fast else ()) or (window,)
         reads, slow = 0, False
         while True:
             left = (end - self.clock.now()).total_seconds()
@@ -436,7 +437,8 @@ class QqqSpreadRunner:
         ``price`` and what ``reprice(attempt)`` returns are a limit, or a pricing dict
         (``limit``, ``mid``, ``concession``, ``decided_at``) recorded per try. Window
         ``attempt`` rests ``quick_seconds`` for the first ``quick_tries``, then
-        ``reprice_seconds``; ``reprice`` gets the next window's number."""
+        ``hold_seconds``, where a replacement waits ``min_replace_seconds`` after the
+        last one; ``reprice`` gets the next window's number."""
         def limit_of(v):
             return (v.get("limit"), v) if isinstance(v, dict) else (v, {"limit": v})
 
@@ -484,13 +486,14 @@ class QqqSpreadRunner:
         oid = sent["order_id"]
         out["order_ids"].append(oid)
         attempt = 0
+        replaced_at = self.clock.now()
         sent_try(attempt, oid, info)
         try:
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
                 span = (self.p.quick_seconds if attempt < self.p.quick_tries
-                        else self.p.reprice_seconds)
-                o = await self._poll_order(oid, max(0.0, min(span, left)))
+                        else self.p.hold_seconds)
+                o = await self._poll_order(oid, max(0.0, min(span, left)), fast=attempt == 0)
                 attempt += 1
                 st = order_status(o)
                 if st == "filled":
@@ -512,6 +515,9 @@ class QqqSpreadRunner:
                     continue                     # never start a late replacement
                 if new is None or round(new, 2) == round(price, 2):
                     continue
+                if (attempt > self.p.quick_tries and (self.clock.now() - replaced_at)
+                        .total_seconds() < self.p.min_replace_seconds):
+                    continue                     # hold phase: the request budget's guard
                 final = await self.broker.cancel_confirmed(oid)
                 if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                     continue                     # cancel unconfirmed: never send a second order
@@ -527,6 +533,7 @@ class QqqSpreadRunner:
                     return done("rejected_on_reprice", sent.get("detail", ""))
                 oid = sent["order_id"]
                 out["order_ids"].append(oid)
+                replaced_at = self.clock.now()
                 sent_try(attempt, oid, info)
         except BaseException:
             # Worker stopped or a step failed: never leave an untracked order resting.
