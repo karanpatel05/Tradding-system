@@ -324,7 +324,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--width", type=float, action="append")
     ap.add_argument("--fee", type=float, action="append",
-                    help="$ per contract per executed fill (default 0.10 and 1.00)")
+                    help="$ per contract per executed fill (default 0.61, measured, and 1.00)")
     ap.add_argument("--carry-minutes", type=int, default=0)
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--stop-bars", type=int, default=5, choices=[1, 5],
@@ -334,7 +334,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT / "results")
     a = ap.parse_args()
     widths = a.width or [0.0, 0.05, 0.10]
-    fees = a.fee or [0.55, 1.00]
+    fees = a.fee or [0.61, 1.00]
     spot = {d: v for d, v in load_spot().items()
             if (not a.since or d >= a.since) and (not a.until or d <= a.until)}
     days = prepare(spot, a.carry_minutes)

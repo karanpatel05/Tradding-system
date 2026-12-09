@@ -31,10 +31,11 @@ COST_MODEL = {
     "schedule_date": "2026-11-17",
     "source_url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
     "description": (
-        "The backtest uses Alpaca's November 17, 2026 index option rates for every session: $0 "
-        "commission, a $0.50 index-option fee, $0.015 exchange regulatory fee and $0.025 clearing fee "
-        "per contract, $0 Cboe XSP fee under 10 contracts, and audit-trail and SEC fees under a cent, "
-        "about $0.55 per contract per fill. Cash settlement at expiration carries no fee."
+        "The backtest uses the fee rates measured on the live Alpaca account (ADR-0012; "
+        "alpaca-fees-2026-12-08): $0 commission, a $0.50 index contract fee, a $0.07 index "
+        "option exchange fee (charged at 10 contracts), $0.025 clearing and $0.015 exchange "
+        "regulatory fees per contract, and audit-trail and SEC fees under a cent: about $0.61 "
+        "per contract per fill. Cash settlement at expiration carries no fee."
     ),
 }
 

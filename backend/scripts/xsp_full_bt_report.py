@@ -13,13 +13,13 @@ from pathlib import Path
 
 from scripts.xsp_full_bt_data import OUT
 
-HEAD = ("carry15_1m", "w0.05_fee0.55")
+HEAD = ("carry15_1m", "w0.05_fee0.61")
 GRID = (("carry15_1m", "≤15 min carry, 1-min stops"), ("carry15", "≤15 min carry, 5-min stops"),
         ("strict_1m", "09:45 trade only, 1-min stops"))
 REPORT = Path(__file__).resolve().parents[2] / "docs" / "research" / "xsp-iron-fly-full-backtest.md"
-FEES_NOTE = ("Alpaca Brokerage Fee Schedule (revised 2026-11-17): $0 commission, $0.50 "
-             "index-option fee, ORF $0.015, OCC $0.025, Cboe XSP $0 under 10 contracts "
-             "($0.07 from 10), CAT and SEC fees under a cent: about $0.55 per contract per fill.")
+FEES_NOTE = ("Fee rates measured on the live Alpaca account (ADR-0012, alpaca-fees-2026-12-08): "
+             "$0 commission, $0.50 index contract fee, $0.07 index option exchange fee, OCC "
+             "$0.025, ORF $0.015, TAF/SEC/CAT under a cent: about $0.61 per contract per fill.")
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -134,8 +134,8 @@ def main() -> None:
                            "max_drawdown": ag["max_drawdown"], "stop_hit_rate": ag["stop_hit_rate"],
                            "equity_5k_end": e["end"], "equity_5k_min": e["min_equity"],
                            "equity_skipped_days": e["equity_skipped_days"]})
-    c1 = runs["carry15_1m_confirm"]["by_width"]["w0.05_fee0.55"]["aggregate"]
-    c5 = runs["carry15_confirm"]["by_width"]["w0.05_fee0.55"]["aggregate"]
+    c1 = runs["carry15_1m_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
+    c5 = runs["carry15_confirm"]["by_width"]["w0.05_fee0.61"]["aggregate"]
     a.dest.mkdir(parents=True, exist_ok=True)
     pub_csv = a.dest / "xsp_full_backtest_days.csv"
     if pub_csv.resolve() != src_csv.resolve():
@@ -153,7 +153,7 @@ def main() -> None:
         "fees_note": FEES_NOTE,
         "headline": {"run": HEAD[0], "entry": "first trade at/after 09:45, else a leg's last "
                      "trade from up to 15 min earlier", "stops": "1-minute bars",
-                     "width": 0.05, "fee_per_contract": 0.55, **{k: agg[k] for k in (
+                     "width": 0.05, "fee_per_contract": 0.61, **{k: agg[k] for k in (
                          "sessions", "traded", "data_gap_skips", "rule_skips", "total_pnl",
                          "avg_pnl", "median_pnl", "win_rate", "avg_win", "avg_loss",
                          "profit_factor", "best_day", "worst_day", "max_drawdown", "peak",
@@ -171,7 +171,7 @@ def main() -> None:
                                                       for y, v in x["aggregate"]["per_year"].items()
                                                       if v["traded"]}
                                for tag, x in runs[HEAD[0]]["by_width"].items()
-                               if x["fee_per_contract"] == 0.55},
+                               if x["fee_per_contract"] == 0.61},
         "worst_days": agg["worst_days"],
         "data_gaps": {"total": agg["data_gap_skips"], "reasons": agg["data_gap_reasons"],
                       "missing_legs": agg["data_gap_missing_legs"]},
@@ -203,7 +203,7 @@ def main() -> None:
     w("## Bottom line")
     w("")
     w(f"- **About breakeven at realistic costs.** With a $0.05 bid/ask spread per leg, "
-      f"Alpaca's fees (~$0.55 per contract) and stops tested on 1-minute bars, 1 fly made "
+      f"Alpaca's fees (~$0.61 per contract) and stops tested on 1-minute bars, 1 fly made "
       f"{_money(agg['total_pnl'])} over {agg['traded']} traded days "
       f"({'+' if agg['avg_pnl'] >= 0 else '−'}${abs(agg['avg_pnl']):.2f} a day), win rate {_pct(agg['win_rate'])}, max drawdown "
       f"{_money(agg['max_drawdown'])}.")
@@ -211,12 +211,12 @@ def main() -> None:
       f"$0.05 spread and fees, the answer ranges from {_money(agg['total_pnl'])} (1-minute "
       f"bars, stop on the first touch, the closest match to the live 1-second check) to "
       f"{_money(c1['total_pnl'])} if the touch must hold into the next minute, and "
-      f"{_money(m[('carry15', 0.05, 0.55)]['total_pnl'])} on 5-minute bars. The 5-minute "
+      f"{_money(m[('carry15', 0.05, 0.61)]['total_pnl'])} on 5-minute bars. The 5-minute "
       "version misses jumps between minutes and fills them too kindly.")
-    w(f"- **Spread is the other swing.** 1-minute stops, $0.55 fees: "
-      f"{_money(m[('carry15_1m', 0.0, 0.55)]['total_pnl'])} at $0.00, "
-      f"{_money(m[('carry15_1m', 0.05, 0.55)]['total_pnl'])} at $0.05, "
-      f"{_money(m[('carry15_1m', 0.1, 0.55)]['total_pnl'])} at $0.10.")
+    w(f"- **Spread is the other swing.** 1-minute stops, $0.61 fees: "
+      f"{_money(m[('carry15_1m', 0.0, 0.61)]['total_pnl'])} at $0.00, "
+      f"{_money(m[('carry15_1m', 0.05, 0.61)]['total_pnl'])} at $0.05, "
+      f"{_money(m[('carry15_1m', 0.1, 0.61)]['total_pnl'])} at $0.10.")
     skip_eq = next((c["equity"] for c in curve if c.get("skipped")), None)
     w(f"- **A $5,000 account wouldn't have survived.** Sized at 1 fly per $5,000 (at least "
       f"1 while equity covers the day's max loss), it was down to ${skip_eq:,.0f} by "
@@ -268,7 +268,7 @@ def main() -> None:
           f"{_pct(r['win_rate'])} | {r['profit_factor'] or '—'} | {_money(r['max_drawdown'])} | "
           f"${r['equity_5k_end']:,.0f} |")
     w("")
-    w(f"Optimistic bounds ($0.05, $0.55 fees): requiring the touch to hold into the next "
+    w(f"Optimistic bounds ($0.05, $0.61 fees): requiring the touch to hold into the next "
       f"minute gives {_money(c1['total_pnl'])}; into the next 5-minute bar gives "
       f"{_money(c5['total_pnl'])}. The live stop confirms within about a second, so the "
       "headline uses the first touch.")
@@ -320,8 +320,8 @@ def main() -> None:
     w(f"- **Rule skips: {agg['rule_skips']}.** " + ", ".join(
         f"{k} ({v})" for k, v in agg["rule_skip_reasons"].items()) + ".")
     w(f"- Requiring a trade between 09:45 and 09:50 for every leg leaves "
-      f"{m[('strict_1m', 0.05, 0.55)]['traded']} days ({_money(m[('strict_1m', 0.05, 0.55)]['total_pnl'])} "
-      "at $0.05 / $0.55); see the grid.")
+      f"{m[('strict_1m', 0.05, 0.61)]['traded']} days ({_money(m[('strict_1m', 0.05, 0.61)]['total_pnl'])} "
+      "at $0.05 / $0.61); see the grid.")
     w("")
     w("## Reconciliation with the earlier replays")
     w("")
