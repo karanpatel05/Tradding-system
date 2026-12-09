@@ -35,7 +35,8 @@ COST_MODEL = {
 
 
 QQQ_COST_MODEL = {
-    "schedule_date": "2026-12-07",
+    "schedule_date": "2026-11-17",
+    "observed": "2026-12-07",            # the paper account's actual FEE activities
     "source_url": "https://files.alpaca.markets/disclosures/library/BrokFeeSched.pdf",
     "description": (
         "The backtest uses the fees Alpaca actually charges on QQQ option fills, for every session. "
@@ -45,7 +46,8 @@ QQQ_COST_MODEL = {
         f"fee is ${TAF_PER_CONTRACT_SOLD} per contract sold: Alpaca's November 17, 2026 schedule lists "
         "it as $0, but the paper account is charged it (December 7, 2026 fee activities). Broker "
         "commissions are $0. Each strategy is modeled as its own account. Each fee type is rounded "
-        "up to the next cent on the daily total."
+        "up to the next cent on the daily total. Sessions priced before the TAF was added were "
+        "re-priced with it once, so the whole history uses these rates."
     ),
 }
 
