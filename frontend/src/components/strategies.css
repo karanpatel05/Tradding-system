@@ -362,6 +362,27 @@
 .strat-panel-legs .strat-legs { margin: 0; }
 .strat-panel-legs .strat-legs :is(th, td) { padding: 7px 6px; }
 .strat-panel-legs .strat-live-empty:first-of-type { border-top: 0; padding-top: 0; }
+/* The strategy's own risk rules, inside the panel's first column. */
+.strat-risk {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.strat-risk.halted { border-color: color-mix(in srgb, var(--neg) 55%, transparent); background: color-mix(in srgb, var(--neg) 8%, var(--panel)); }
+.strat-risk-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.strat-risk-head h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.strat-risk-ok, .strat-risk-halt { font-size: 12px; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.strat-risk-ok { color: var(--muted); border: 1px solid var(--border-soft); }
+.strat-risk-halt { color: var(--neg); border: 1px solid color-mix(in srgb, var(--neg) 55%, transparent); font-weight: 500; }
+.strat-risk-reason { margin: 0; font-size: 12px; color: var(--text); }
+.strat-risk-reason.warn { color: var(--amber); }
+.strat-risk-figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin: 0; }
+.strat-risk-rule { margin: 0; font-size: 12px; color: var(--faint); }
+.strat-risk-figures dt { font-size: 11px; color: var(--muted); }
+.strat-risk-figures dd { margin: 3px 0 0; font-family: var(--num); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .strat-archive-item { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .strat-soon { color: var(--faint); }
 @media (max-width: 1200px) {

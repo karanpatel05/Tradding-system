@@ -244,3 +244,34 @@ export function todayPnl(liveRow, realizedFallback = null) {
     pending: Boolean(liveRow.expiry_unconfirmed || liveRow.expiry?.status === "expiry_pending"),
   };
 }
+
+// The strategy's own risk rules from /api/strategies/{key}/risk, or null. Only the
+// strategy-specific shape (source "strategy", XSP and QQQ) is read: the old generic
+// engine response reported equity 0, a 0 limit and "halted" for these strategies, so it
+// is never shown. Missing figures stay null rather than becoming 0.
+export function riskFigures(risk) {
+  if (!risk || risk.source !== "strategy") return null;
+  const num = (v) => (Number.isFinite(v) ? v : null);
+  const limit = num(risk.daily_loss_limit);
+  const realized = num(risk.realized_today);
+  // Share of the daily-loss limit used by today's realized loss (0–100+), when both exist.
+  const used = limit != null && limit !== 0 && realized != null && realized < 0
+    ? (Math.abs(realized) / Math.abs(limit)) * 100 : null;
+  return {
+    halted: risk.halted === true,
+    haltReason: risk.halt_reason || null,
+    dailyLossLimit: limit != null && limit !== 0 ? -Math.abs(limit) : null,
+    dailyLossRule: risk.daily_loss_rule || null,
+    limitUsedPct: used,
+    realizedToday: realized,
+    equity: num(risk.equity),
+    equitySource: risk.equity_source || null,
+    equityBasis: risk.equity_basis === "today" ? "Today's 09:30 snapshot"
+      : risk.equity_basis === "projected" ? "Projected at live equity" : null,
+    maxRisk: num(risk.max_risk),
+    maxRiskRule: risk.max_risk_rule || null,
+    openPositions: Number.isFinite(risk.open_positions) ? risk.open_positions : null,
+    breached: risk.daily_loss_breached === true,
+    sessionStatus: risk.session_status || null,
+  };
+}

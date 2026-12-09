@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import { useStrategies, useStrategyRecords } from "../hooks/useStrategies.js";
+import { useStrategies, useStrategyRecords, useStrategyRisk } from "../hooks/useStrategies.js";
 import StrategyDetail from "./StrategyDetail.jsx";
 import { LiveUpdated, StrategyLegs, pnlAwaitingExpiry, useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import {
@@ -48,6 +48,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const showLive = detail ? tracked.some((s) => s.key === detail.key) : tracked.length > 0;
   const live = useLiveStrategyPositions(showLive, reloads);
   const records = useStrategyRecords(ready.map((s) => s.key), reloads);
+  const risks = useStrategyRisk(ready.map((s) => s.key), reloads);
   const holdings = detail ? live.snapshot?.strategies?.[detail.key] : undefined;
   const positionSymbols = holdings?.positions?.map((leg) => leg.symbol).join(",");
 
@@ -202,6 +203,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
                 s={s}
                 today={todays[i]}
                 record={records[s.key]}
+                risk={risks[s.key]}
                 actions={
                   <>
                     {canToggle(s) ? (

@@ -2,7 +2,7 @@
 // the fund, the booked net credit, month and year P&L, and the track record.
 // StrategyCard is the compact Overview card; StrategyPanel is the full-width
 // Strategies-page row that adds the rules, controls and today's legs.
-import { allocationBudget, fundSizing, netCreditParts, pnlPercent, recordFigures, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { allocationBudget, fundSizing, netCreditParts, pnlPercent, recordFigures, riskFigures, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, pct, signedPercent, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -134,8 +134,59 @@ export default function StrategyCard({ s, today, record, children }) {
   );
 }
 
+// The strategy's own risk rules: halt state (and reason, only when really halted), the
+// daily-loss limit and how much of it today's realized loss has used, and the equity it
+// sizes from. Renders nothing unless the server sends the strategy-specific shape.
+export function RiskCard({ risk, openLabel = "Open positions" }) {
+  const k = riskFigures(risk);
+  if (!k) return null;
+  return (
+    <section className={"strat-risk" + (k.halted ? " halted" : "")} aria-label="Risk">
+      <div className="strat-risk-head">
+        <h4>Risk</h4>
+        {k.halted ? <span className="strat-risk-halt">Halted</span> : <span className="strat-risk-ok">Not halted</span>}
+      </div>
+      {k.halted && <p className="strat-risk-reason">{k.haltReason || "The strategy reports a halt without a reason."}</p>}
+      {!k.halted && k.breached && <p className="strat-risk-reason warn">Today's realized loss has reached the daily-loss limit.</p>}
+      <dl className="strat-risk-figures">
+        <div title={k.dailyLossRule || undefined}>
+          <dt>Daily-loss limit</dt>
+          <dd className={k.dailyLossLimit != null ? "neg" : ""}>{k.dailyLossLimit != null ? signedUsd(k.dailyLossLimit) : "None"}</dd>
+          {k.dailyLossLimit != null && k.limitUsedPct != null && (
+            <span className="strat-sub-pct">{k.limitUsedPct > 0 && k.limitUsedPct < 1 ? "<1" : Math.min(999, Math.round(k.limitUsedPct))}% used today</span>
+          )}
+        </div>
+        <div>
+          <dt>Realized today</dt>
+          <dd className={tone(k.realizedToday)}>{signedUsd(k.realizedToday)}</dd>
+        </div>
+        <div title={k.equitySource || undefined}>
+          <dt>Fund</dt>
+          <dd>{k.equity != null ? usd(k.equity) : "—"}</dd>
+          {(k.equityBasis || k.equitySource) && <span className="strat-sub-pct">{k.equityBasis || k.equitySource}</span>}
+        </div>
+        <div title={k.maxRiskRule || undefined}>
+          <dt>Today's max loss</dt>
+          <dd className={k.maxRisk != null ? "neg" : ""}>{k.maxRisk != null ? signedUsd(-Math.abs(k.maxRisk)) : "After entry"}</dd>
+        </div>
+        <div>
+          <dt>{openLabel}</dt>
+          <dd>{k.openPositions ?? "—"}</dd>
+        </div>
+      </dl>
+      {k.dailyLossLimit == null && k.dailyLossRule && <p className="strat-risk-rule">No daily-loss limit: {k.dailyLossRule.replace(/^none:\s*/i, "")}</p>}
+    </section>
+  );
+}
+
+// What a strategy's open count counts: legs for an iron fly, spreads for a spread.
+const openLabelOf = (s) => {
+  const unit = fundSizing(s)?.unit;
+  return unit === "fly" ? "Open legs" : unit === "spread" ? "Open spreads" : "Open positions";
+};
+
 // Full-width row for the Strategies page: rules and controls | P&L and record | legs.
-export function StrategyPanel({ s, today, record, actions, legs }) {
+export function StrategyPanel({ s, today, record, risk, actions, legs }) {
   today = today || todayOf(s);
   const size = cardSizing(s);
   const r = recordFigures(record);
@@ -160,6 +211,7 @@ export function StrategyPanel({ s, today, record, actions, legs }) {
             <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>
           )}
         </dl>
+        <RiskCard risk={risk} openLabel={openLabelOf(s)} />
         {actions && <div className="strat-panel-actions">{actions}</div>}
       </div>
       <div className="strat-panel-pnl">

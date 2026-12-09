@@ -50,36 +50,56 @@ export function useLegsVersion(symbols) {
   return ref.current.version;
 }
 
-// Track records (/api/strategies/{key}/record), one short-lived cache per strategy,
-// shared by Overview and Strategies. Returns { [key]: record | null } (null: not loaded
-// or unavailable); `reloadKey` forces a fresh load when it changes.
-const recordCaches = new Map();
-const recordCache = (key) => {
-  if (!recordCaches.has(key)) recordCaches.set(key, createCachedResource(() => api.strategyRecord(key)));
-  return recordCaches.get(key);
-};
+// Per-strategy GETs (track record, risk) through one short-lived cache per strategy,
+// shared by every screen. Returns { [key]: value | null } (null: not loaded or
+// unavailable). `reloadKey` forces a fresh load when it changes; `refreshMs` re-reads
+// on an interval (still through the cache, so a fresh value is reused).
+function keyedCache(fetchOne) {
+  const caches = new Map();
+  return (key) => {
+    if (!caches.has(key)) caches.set(key, createCachedResource(() => fetchOne(key)));
+    return caches.get(key);
+  };
+}
 
-export function useStrategyRecords(keys, reloadKey = 0) {
+function useKeyed(cacheFor, keys, reloadKey = 0, refreshMs = 0) {
   const joined = keys.join(",");
-  const [records, setRecords] = useState(() =>
-    Object.fromEntries(keys.map((k) => [k, recordCache(k).peek()])));
+  const [values, setValues] = useState(() =>
+    Object.fromEntries(keys.map((k) => [k, cacheFor(k).peek()])));
   const lastReload = useRef(reloadKey);
   useEffect(() => {
     let alive = true;
-    // Only an explicit reload bypasses the cache; new keys still reuse fresh records.
-    const force = lastReload.current !== reloadKey;
+    const list = joined ? joined.split(",") : [];
+    const loadAll = (force) => {
+      for (const k of list) {
+        const cache = cacheFor(k);
+        if (cache.peek()) setValues((r) => (r[k] === cache.peek() ? r : { ...r, [k]: cache.peek() }));
+        cache
+          .load({ force })
+          .then((v) => alive && setValues((r) => ({ ...r, [k]: v })))
+          .catch(() => alive && setValues((r) => ({ ...r, [k]: r[k] ?? null })));
+      }
+    };
+    // Only an explicit reload bypasses the cache; new keys still reuse fresh values.
+    loadAll(lastReload.current !== reloadKey);
     lastReload.current = reloadKey;
-    for (const k of joined ? joined.split(",") : []) {
-      const cache = recordCache(k);
-      if (cache.peek()) setRecords((r) => (r[k] === cache.peek() ? r : { ...r, [k]: cache.peek() }));
-      cache
-        .load({ force })
-        .then((rec) => alive && setRecords((r) => ({ ...r, [k]: rec })))
-        .catch(() => alive && setRecords((r) => ({ ...r, [k]: r[k] ?? null })));
-    }
+    const timer = refreshMs ? setInterval(() => loadAll(false), refreshMs) : null;
     return () => {
       alive = false;
+      if (timer) clearInterval(timer);
     };
-  }, [joined, reloadKey]);
-  return records;
+  }, [cacheFor, joined, reloadKey, refreshMs]);
+  return values;
+}
+
+// Track records (/api/strategies/{key}/record), shared by Overview and Strategies.
+const recordCache = keyedCache((key) => api.strategyRecord(key));
+export function useStrategyRecords(keys, reloadKey = 0) {
+  return useKeyed(recordCache, keys, reloadKey);
+}
+
+// Each strategy's own risk figures (/api/strategies/{key}/risk), re-read every 30 s.
+const riskCache = keyedCache((key) => api.risk(key));
+export function useStrategyRisk(keys, reloadKey = 0) {
+  return useKeyed(riskCache, keys, reloadKey, 30000);
 }
