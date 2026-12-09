@@ -1,6 +1,8 @@
 # ADR-0003: XSP (cash-settled) replaces SPY as the live iron fly
 
-Status: Accepted · Date: 2026-12-03 (merged) · Source: PR #36, with #37, #39, #40 and #41 for the page, reports and backtest
+Status: Accepted. Its "SPY stays registered for its history" part is **superseded by
+ADR-0013**: the SPY strategy was removed on 2026-12-09, and its data was kept.
+Date: 2026-12-03 (merged) · Source: PR #36, with #37, #39, #40 and #41 for the page, reports and backtest
 
 ## Context
 

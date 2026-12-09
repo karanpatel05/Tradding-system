@@ -54,7 +54,7 @@ On 2026-11-25 an XSP short-call stop fired 3 s after entry, on a quote of **bid 
 
 ## 3. No double orders, no double closes (#22 lock)
 
-The 5-minute monitor or a starting worker could run between the kill switch's cancel and its close. It saw "no exit working" and sent a second close, over-closing into an opposite position. The fix was `orders.spy_share_lock()`, held by both `flatten_all` and `spy_settlement.dispose_delivered_shares`.
+The 5-minute monitor or a starting worker could run between the kill switch's cancel and its close. It saw "no exit working" and sent a second close, over-closing into an opposite position. The fix serialized the kill switch with the automatic share exit (a shared lock). The lesson stands for any automatic exit: one closer at a time, with the kill switch serialized against it. (The SPY delivered-share code was removed in ADR-0013.)
 
 - [ ] Every **new close path** is serialized with `flatten_all` and with every other closer of the same position. That includes broker stops (#43), stop take-over, pre-close flatten, QQQ exits and restart recovery.
   - Name the lock, or explain why no lock is needed.
@@ -70,7 +70,7 @@ QQQ sessions went **ambiguous** because Alpaca's fill activity says `side: "sell
 
 - [ ] Any code that matches broker activity to order legs normalizes Alpaca's vocabulary. See `iron_fly/expiry_evidence.py:_check_fills`.
 - [ ] Test fixtures use what the broker really sends (`sell_short`, `OPEXP`, `OPASN`, `OPEXC`), not what the code expects. A fixture written to match the code proves nothing.
-- [ ] Cash-settled XSP books settlement, not share delivery. Delivered-share logic stays SPY-only.
+- [ ] Cash-settled XSP books settlement at intrinsic, never share delivery. SPY was removed (ADR-0013); only the read-only legacy expiry reader (`broker/legacy_spy.py`, legs and shares) stays, and the ledger must keep calling it.
 - [ ] Booking is idempotent: re-running the expiry monitor or restarting never books twice.
 - [ ] Ambiguous evidence holds and alerts once. It never guesses a P&L.
 
@@ -96,9 +96,9 @@ On Dec 3 a Claude-app preview of the tracked `.claude/launch.json` "backend" con
 ## 7. Paper lock and routing gate
 
 - [ ] Every Alpaca write goes through `broker/alpaca_client.py:trading_base()` and `is_paper_url`, which allow exactly `https://paper-api.alpaca.markets`. No direct `httpx` call to a trading host.
-- [ ] Routing still refuses when the paper keys are missing (#16). `ENABLE_LIVE_ORDERS=false` still means simulated fills, and paths that must never be simulated, like the delivered-share exit, refuse outright.
+- [ ] Routing still refuses when the paper keys are missing (#16). `ENABLE_LIVE_ORDERS=false` still means simulated fills, and paths that must never be simulated refuse outright.
 - [ ] Nothing adds a live-money path to the app. **The real-money daemon `com.karan.spreadlive` is out of scope: no PR touches it, its plist or its config.**
-- [ ] XSP closes stay **capped limits, never market** (`stop_close_market=False`, #43), whatever the settings say.
+- [ ] XSP's app stop close rests at the **fresh mid, never a market order** (ADR-0011 final rule, #103), after cancel-confirming the broker stop. Kill switch, daily-loss and pre-close flattens stay **immediate and marketable**.
 
 ## 8. Sizing and allocation
 
@@ -124,7 +124,6 @@ On Dec 3 a Claude-app preview of the tracked `.claude/launch.json` "backend" con
 Don't flag these:
 - tokenless LAN access (app-token removal `1285647`);
 - SAFE_MODE removal;
-- SPY hold-to-expiry;
-- XSP replacing SPY (SPY is archived);
+- SPY removed from the app (ADR-0013; past days stay visible in the journal and calendar);
 - QQQ trading in-app on Alpaca paper, while the separate daemon routes real orders to Alpaca live;
 - `ENABLE_LIVE_ORDERS` defaulting to on (still paper-only, #16).

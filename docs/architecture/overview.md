@@ -1,12 +1,20 @@
 # Architecture overview
 
-Status: current as of `origin/main` 193402b, 2026-12-07.
+Status: current as of `origin/main` 66c258d, 2026-12-09.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
-Recent changes: #42 (single-trader lock and safe preview) and #43 (XSP broker stops)
-merged on 2026-12-03. ADR-0008 phases 1 and 2a (the settings write gate) and ADR-0009
-went live at the restart of 2026-12-03 23:42 ET. Any merge reaches the live service only
-after SYSTEM MAINTAINENCE restarts it.
+Recent changes, up to 2026-12-09:
+- **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
+  #103): entries rest at the exact fresh mid until filled or 15:00 ET, and XSP's stop
+  close works at the mid.
+- **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104).
+- **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
+  `trade_updates` listener in shadow mode (#113), are merged.
+- **The SPY iron fly is removed (ADR-0013):** steps 2 (UI, #106) and 3 (backend, #108)
+  are live, and step 4 (`iron_fly/`, #116) is in review.
+
+Any merge reaches the live service only after SYSTEM MAINTAINENCE restarts it, outside
+09:30–17:05 ET.
 
 ## 1. What the system is
 
@@ -24,7 +32,6 @@ Live strategies, both on the Alpaca paper account:
 | --- | --- | --- | --- |
 | `xsp_iron_fly` | XSP 0DTE iron fly (the live fly) | `backend/app/strategies/iron_fly/` | Cash-settled index (European, PM-settled) |
 | `qqq_credit_spread` | QQQ first-hour $1 credit spread | `backend/app/strategies/qqq_credit_spread/` | Physically settled ETF; closed flat at 15:50 |
-| `spy_iron_fly` | SPY 0DTE iron fly, **archived** | `backend/app/strategies/iron_fly/` (shared) | Physically settled; only finishes leftovers |
 
 The remaining strategies in `strategies/` (`breakout`, `daily_anomaly`, `ema_crossover`,
 `ema_scalper`, `mean_reversion`, `rr_test`) are legacy or research code. `registry.py`
@@ -60,7 +67,8 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 |    Tastytrade readiness refresher        (broker/status.py)                  |
 |    Alpaca status refresher               (services/alpaca_status.py)         |
 |    minute archive                        (services/minute_archive.py)        |
-|    SPY expiry monitor                    (iron_fly/spy_settlement.py)        |
+|    fee reconciler (next day)             (services/fee_reconciler.py)        |
+|    trade_updates listener, shadow mode   (broker/trade_stream.py)            |
 |    QQQ expiry monitor                    (qqq_credit_spread/expiry.py)       |
 |    09:30 fund snapshot scheduler         (services/fund_allocation.py)       |
 |                                                                              |
@@ -85,12 +93,12 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 | `auth/` | `host_guard.py` (DNS-rebinding guard); `routes.py` (Tastytrade connection status, credentials writer). There is no user login: see ADR-0001. |
 | `broker/` | `alpaca_client.py`: HTTP client with the paper lock and the `tsys-` tag. `orders.py`: every order path and `flatten_all`. `ledger.py`: app-owned positions. `account.py`: views. `status.py`: Tastytrade readiness. |
 | `engine/` | `manager.py`: task registry and kill switch. `worker.py`: generic and legacy strategy loop. `recovery.py` and `reconciliation.py`: broker vs local at startup. `order_store.py`: durable order intents. `risk.py`, `sizing.py`: legacy sizing. |
-| `strategies/` | `base.py`: `BaseStrategy` contract. `registry.py`: the strategy list and state seeding. `iron_fly/`: SPY and XSP. `qqq_credit_spread/`. Legacy packages. |
+| `strategies/` | `base.py`: `BaseStrategy` contract. `registry.py`: the strategy list and state seeding. `iron_fly/`: XSP (SPY removed, ADR-0013). `qqq_credit_spread/`. Legacy packages. |
 | `marketdata/` | `facade.py`: the only market-data entry point for consumers. Includes the mid sanity guard. |
 | `tastytrade/` | `session.py`: OAuth session. `streamer.py`: one shared DXLink socket with quote, trade and candle caches. |
 | `providers/` | Historical bars: Tastytrade history and the minute archive reader. |
 | `options/` | Black-Scholes, chain and combo helpers. They are mostly left over from the removed Options builder. |
-| `backtest/` | Generic backtest engine and metrics; the SPY fly backtest. |
+| `backtest/` | Generic backtest engine and metrics. |
 | `services/` | Cross-cutting services. `fund_allocation`; `alerts`, which go to the journal and log; `journal`; `market` and `market_stream`; `minute_archive` and `minute_store`; `chart_data`; Strategies-screen contracts (`strategy_controls`, `strategy_summary`, `strategy_positions`, `strategy_directory`, `strategy_performance`, `strategy_session`); backtest report builders. |
 | `routers/` | HTTP and WebSocket endpoints. Thin: they call services and strategies. |
 | `db/` | `models.py`: every table. `base.py`: async engine, `session_scope`, and `init_db`. There is no migration framework: `init_db` runs `create_all`, then `_ensure_added_columns`, which adds columns introduced later (idempotent `ALTER TABLE ... ADD COLUMN`). |
@@ -141,8 +149,10 @@ Key rules:
   because a PATCHed replacement can lose the tag.
 - **App ledger (`broker/ledger.py`).** Positions come from the fills of the app's own
   tagged orders, never from the account's raw positions. Expired legs are retired by
-  the ledger: cash-settled index roots such as XSP are dropped at expiry, and SPY and QQQ
-  legs are retired from broker expiry evidence. The one untagged order the ledger
+  the ledger: cash-settled index roots such as XSP are dropped at expiry, and QQQ legs
+  are retired from broker expiry evidence. **Past SPY legs and delivered shares** are
+  retired through the read-only, frozen `broker/legacy_spy.py` (ADR-0013). The order
+  history keeps SPY's tagged fills forever, so this module stays permanently. The one untagged order the ledger
   counts is Alpaca's own expiration-day risk close (see §5.1).
 - **Mleg sign convention.** On a multi-leg order, a negative `limit_price` is the least
   net credit accepted, and a positive one is the most debit paid. Alpaca paper confirmed
@@ -165,39 +175,51 @@ executor are injected into it, so a whole day can run in tests on simulated time
 is saved after every change. A restart therefore never enters a day twice and resumes
 open legs.
 
-### 4.1 Iron fly (`iron_fly/`): XSP live, SPY archived
+### 4.1 Iron fly (`iron_fly/`): XSP
 
-- `logic.py` holds the pure math. `params.py` holds `IronFlyParams.for_xsp()` and
-  `for_spy()`, read from `XSP_FLY_*`. `runner.py` holds `IronFlyRunner`. `store.py`
+- `logic.py` holds the pure math. `params.py` holds `IronFlyParams.for_xsp()`, read from
+  `XSP_FLY_*`. `runner.py` holds `IronFlyRunner`. `store.py`
   holds the `xsp_fly_sessions` row, one per strategy per day, the leg `TradeRecord`s and
   the halt flags. `feed.py` reads raw NBBO from the streamer cache. It deliberately
   skips the facade's mid guard, because a 1.5× stop is a 50% move.
-- **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then send
+- **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then work
   the 4-leg net-credit combo at the money with 10-point wings.
+  - **Final rule (ADR-0010, ADR-0011):** the combo rests at the exact fresh mid credit,
+    re-read every second and resent only on a 1¢ move, until filled or 15:00 ET. The
+    quantity is the one sized at 09:45.
+  - Every order is a complete 4-leg fly, and the quantity may fill across several orders.
+    Flies that fill get their stops and loss checks at once while the rest keeps working.
+  - Entry combos pass `position_intent="open"`, so they skip the per-try ledger scan,
+    with a positions-read guard (#79, #111).
 - **Intraday:** each short leg has its own 1.5× stop on the ask, with the stub-quote
   guard (#17). Wings are never stopped. There is no profit target.
-- **XSP stops (#43):** each short gets an Alpaca stop-limit `buy_to_close` as soon as
-  the entry fills (`XSP_FLY_BROKER_STOPS`, on by default). The trigger is the stop
-  minus $0.10, and the limit never exceeds the app's capped close; both are on the XSP
-  tick. A skipped, rejected or gapped stop is taken over by the app's guarded stop,
-  which closes with a limit capped near the mid and stepped on the XSP tick, never a
-  market order: `stop_close_market` is always False for XSP. See ADR-0006.
+- **XSP stops (#43, ADR-0011):** each short gets an Alpaca stop-limit `buy_to_close` as
+  soon as its fly fills (`XSP_FLY_BROKER_STOPS`, on by default): trigger at the stop
+  minus $0.10, with ADR-0006's capped limit.
+  - A skipped, rejected or gapped stop is taken over by the app. It cancels and confirms
+    the broker stop, then closes at the **fresh mid every second with no cap**, rounding
+    up to the cent, or to the nickel at or above $3. It never sends a market order.
+  - While that close works, no broker stop rests; `seconds_unprotected` is logged.
+  - Emergency flattens stay marketable.
 - **XSP close:** the runner settles the surviving legs at intrinsic value against the
   XSP settlement value, read 60 s after the close and retried for 60 min. An unsettled
   day is booked on the next start. There is no assignment and no share delivery.
   Alpaca does the real cash settlement; the app's number only sets the booked P&L.
-- **SPY (archived):** it never opens a fly. On boot an active SPY becomes `exiting`. It
-  only finishes its unfinished sessions, from broker expiry evidence and the
-  delivered-share sale, then stops. The broker stop-limit machinery from #30 lives here
-  and is shared with XSP since #43.
 
 ### 4.2 QQQ credit spread (`qqq_credit_spread/`)
 
 - **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
-  Green sells a $1 put spread, red sells a call spread, flat skips. The limit is the mid,
-  re-priced every 15 s, cancel-confirmed. Anything unfilled at 10:40 is cancelled.
-- **15:50 flat exit:** walk the limit from the mid to marketable, aiming to be flat by
-  15:55. On half days these times are 12:50 and 12:55.
+  Green sells a $1 put spread, red sells a call spread, flat skips.
+  - **Final rule (ADR-0010):** the limit is the exact fresh mid. It's read every second
+    and replaced only on a 1¢ move, at most every 3 s, cancel-confirmed, until filled or
+    15:00 ET, at the morning's quantity.
+  - Quotes are primed at 10:29 (#109).
+  - A runner that first starts after 10:40 marks the day missed.
+- **15:50 close:** the fresh mid every second, never above the $1.00 width. From 15:55
+  it switches to the takeable debit, still capped at $1.00 (the user's last resort). On
+  half days these times are 12:50 and 12:55.
+- **Fees:** a $0.04 per contract per fill estimate is booked in the leg rows; the next
+  day's real fees go into `strategy_fee_actuals` (ADR-0012).
 - The session row (`qqq_spread_sessions`) is written before any order. Every open or
   closed decision reads the fills of the app's own tagged orders.
 - If Alpaca liquidates the spread at 15:45 ET, the runner books it at Alpaca's fill
@@ -207,14 +229,12 @@ open legs.
 
 ## 5. Expiry evidence
 
-Physically settled ETF options (SPY, QQQ) are booked at expiry **only from Alpaca broker
-evidence**, never from intrinsic value:
+Physically settled ETF options (QQQ, and in the past SPY) are booked at expiry **only from
+Alpaca broker evidence**, never from intrinsic value:
 
 - `iron_fly/expiry_evidence.py` is a read-only reader of Alpaca non-trade activities
   (OPEXP, OPASN, OPEXC, OPXRC) and the linked stock trades. It is shared: the underlying
   and the tag prefix are parameters, and QQQ's `expiry.py` imports it.
-- `iron_fly/spy_settlement.py` runs `monitor_stopped_spy_expiries`, a lifespan task. It
-  runs even when the SPY worker is stopped.
 - `qqq_credit_spread/expiry.py` runs `monitor_qqq_expiries` at startup and every 5
   minutes, whether or not the worker runs. The outcome is one of four:
   - `settled`;
@@ -222,8 +242,6 @@ evidence**, never from intrinsic value:
     automatically;
   - pending: paper activities can post the next morning;
   - ambiguous: one alert per issue.
-- An unresolved SPY delivery keeps that session's final P&L pending and blocks the next
-  SPY entry.
 - XSP needs none of this: it is cash-settled and handled by the runner.
 
 ### 5.1 Alpaca's expiration-day liquidation (#52, #51, #56, #65)
@@ -272,7 +290,7 @@ runner's 15:50 flat exit.
 `fund_snapshots`. See ADR-0004.
 
 - The Allocation tab stores one percentage for each **listed** strategy, which today
-  means XSP and QQQ. Archived SPY is excluded, and a `spy_iron_fly` key is refused. The
+  means XSP and QQQ. A `spy_iron_fly` key is refused. The
   total must be 100%. Until the first save the split defaults to 50/50.
 - `run_snapshot_scheduler` reads Alpaca equity at **09:30 ET** on each trading day. It
   freezes `fund = equity × percent` and the whole-unit position for each strategy. The
@@ -291,7 +309,7 @@ runner's 15:50 flat exit.
 
 1. `init_db()` and `seed_strategy_state()`. This step includes `_stop_relisted_xsp_once`.
 2. **Startup recovery** (`engine/recovery.run_recovery`). It first books any confirmed
-   SPY and QQQ expiry evidence that arrived while the service was down. It then compares
+   QQQ expiry evidence that arrived while the service was down. It then compares
    the app's broker ledger with local open `TradeRecord`s and fly sessions, retrying
    when an expiry booking lands during the comparison. Any discrepancy is recorded
    with `send_alert`, in the journal and the log. Since SAFE_MODE was removed
@@ -405,5 +423,5 @@ Operational rules, which are team rules rather than code:
 | Store | Where | Contents |
 | --- | --- | --- |
 | `trading.db` (SQLite, async SQLAlchemy) | `backend/trading.db`, shared with the live service | `strategy_state`, `trades` (`TradeRecord`), `order_intents`, `xsp_fly_sessions`, `qqq_spread_sessions`, `fund_allocations`, `fund_snapshots`, `system_flags` (halt flags), `logs` and `journal_notes`, `worker_state`, `market_bars_1m`, `minute_archive_symbols`, legacy `option_positions` and `builder_positions` |
-| `backend/data_cache/` | Repo, shared | Published backtest CSVs (`spy_iron_fly/`, `qqq_credit_spread/`, XSP full backtest), history cache |
+| `backend/data_cache/` | Repo, shared | Published backtest CSVs (`qqq_credit_spread/`, the XSP full backtest), history cache. The old `spy_iron_fly/` files stay on disk, unused |
 | `backend/.env` | Repo, git-ignored, symlinked into the live worktree | Keys, routing switch, Tastytrade OAuth pair. Only the live service (and the hosted stack) writes it, from the API tab (ADR-0008). Each process keeps its Tastytrade session in memory; nothing is persisted (ADR-0009). |
