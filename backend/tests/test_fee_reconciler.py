@@ -187,3 +187,26 @@ def test_a_fee_credit_is_never_booked_as_a_cost():
     refund = {"id": "r1", "activity_type": "FEE", "activity_sub_type": "OCC",
               "date": "2026-12-07", "net_amount": "1.30"}
     assert fa.allocate(refund, bases) == {}
+
+
+def test_monitor_skips_passes_in_market_hours(monkeypatch):
+    """The wiring: monitor_fees runs no pass at 11:00 ET, one at 17:00 ET."""
+    calls = []
+
+    async def pass_():
+        calls.append(1)
+
+    class Stop(Exception):
+        pass
+
+    async def one_sleep(_):
+        raise Stop
+
+    monkeypatch.setattr(fr, "reconcile_pending", pass_)
+    monkeypatch.setattr(fr.asyncio, "sleep", one_sleep)
+    for hour, expected in ((11, 0), (17, 1)):
+        calls.clear()
+        monkeypatch.setattr(fr, "in_market_hours", lambda now=None, h=hour: 9 <= h < 16)
+        with pytest.raises(Stop):
+            asyncio.run(fr.monitor_fees())
+        assert len(calls) == expected
