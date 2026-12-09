@@ -64,12 +64,12 @@ def test_backtest_snapshot_prefers_longest_timeframe():
 
 
 def _fly_holdings(monkeypatch, realized):
-    """The SPY fly's today P&L comes from strategy_positions.holdings (its session row and
+    """The fly's today P&L comes from strategy_positions.holdings (its session row and
     leg records; covered in test_strategy_live_positions). Script it here."""
     from app.services import strategy_positions
 
     async def holdings(strat, today):
-        assert strat.key == "spy_iron_fly"
+        assert strat.key == "xsp_iron_fly"
         return {"positions": [], "closed_positions": [], "realized_pnl": realized}
     monkeypatch.setattr(strategy_positions, "holdings", holdings)
 
@@ -93,7 +93,7 @@ def test_list_exposes_category_universe_execution_and_session_pnl(client, monkey
     now = datetime.now(timezone.utc)
 
     async def recent(days):
-        return [_t(now, 42.0, key="spy_iron_fly"), _t(now, 8.0, key="spy_iron_fly"),
+        return [_t(now, 42.0, key="xsp_iron_fly"), _t(now, 8.0, key="xsp_iron_fly"),
                 _t(now, 500.0, key="qqq_credit_spread")]
 
     monkeypatch.setattr(r, "_closed_trades_since", recent)
@@ -103,8 +103,8 @@ def test_list_exposes_category_universe_execution_and_session_pnl(client, monkey
     assert body["session_date"] == ss.today_et().isoformat()
     assert by["xsp_iron_fly"]["universe"] == ["XSP"]                  # listed again
     assert by["xsp_iron_fly"]["execution"] == "Alpaca paper"
-    fly, qqq = by["spy_iron_fly"], by["qqq_credit_spread"]
-    assert fly["category"].startswith("Options") and fly["universe"] == ["SPY"]
+    fly, qqq = by["xsp_iron_fly"], by["qqq_credit_spread"]
+    assert fly["category"].startswith("Options") and fly["universe"] == ["XSP"]
     assert fly["execution"] == "Alpaca paper"
     assert fly["session_pnl"] == 50.0
     # In-app on Alpaca paper: today's P&L comes from its own session row (none yet),
@@ -121,7 +121,7 @@ def test_record_endpoint_sources(client, monkeypatch):
         "none", "sessions", "paper")
     assert client.get("/api/strategies/strategy_2/record").status_code == 409
     assert client.get("/api/strategies/nope/record").status_code == 404
-    fly = client.get("/api/strategies/spy_iron_fly/record").json()
+    fly = client.get("/api/strategies/xsp_iron_fly/record").json()
     assert fly["source"] in ("none", "paper")
     assert client.get("/api/strategies/xsp_iron_fly/record").json()["source"] in ("none", "paper")
 
@@ -155,20 +155,20 @@ def test_fly_record_and_pnl_come_from_its_session_store(client, monkeypatch):
     today = ss.today_et()
 
     async def recent_sessions(key, limit=10):
-        assert key == "spy_iron_fly"
+        assert key == "xsp_iron_fly"
         return [{"session_date": today, "status": "settled", "realized_pnl": 75.0},
                 {"session_date": date(2026, 11, 2), "status": "skipped", "realized_pnl": None}]
 
     async def recent(days):  # leg rows would double count; the session figure wins
         now = datetime.now(timezone.utc)
-        return [_t(now, 100.0, key="spy_iron_fly"), _t(now, -10.0, key="spy_iron_fly")]
+        return [_t(now, 100.0, key="xsp_iron_fly"), _t(now, -10.0, key="xsp_iron_fly")]
 
     monkeypatch.setattr(store, "recent_sessions", recent_sessions)
     monkeypatch.setattr(r, "_closed_trades_since", recent)
     _fly_holdings(monkeypatch, 75.0)
-    rec = client.get("/api/strategies/spy_iron_fly/record").json()
+    rec = client.get("/api/strategies/xsp_iron_fly/record").json()
     assert rec["source"] == "sessions" and rec["sessions"] == 1 and rec["skipped"] == 1
-    fly = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "spy_iron_fly")
+    fly = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == "xsp_iron_fly")
     assert fly["session_pnl"] == 75.0
 
 
@@ -211,9 +211,9 @@ def test_one_strategy_summary_error_does_not_blank_the_list(client, monkeypatch,
     monkeypatch.setattr(strategy_positions, "holdings", holdings_down)
     with caplog.at_level("WARNING", logger="trading.strategies"):
         resp = client.get("/api/strategies")
-        rec = client.get("/api/strategies/spy_iron_fly/record")
+        rec = client.get("/api/strategies/xsp_iron_fly/record")
     assert resp.status_code == 200
-    fly = next(s for s in resp.json()["strategies"] if s["key"] == "spy_iron_fly")
+    fly = next(s for s in resp.json()["strategies"] if s["key"] == "xsp_iron_fly")
     assert fly["session_pnl"] is None and fly["ready"] is True
     assert rec.status_code == 200 and rec.json()["source"] in ("none", "paper")
-    assert "spy_iron_fly" in caplog.text
+    assert "xsp_iron_fly" in caplog.text

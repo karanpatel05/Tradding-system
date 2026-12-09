@@ -11,7 +11,8 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-KEY = "spy_iron_fly"
+KEY = "spy_iron_fly"        # the SpyIronFlyStrategy class (until ADR-0013 step 4)
+FLY = "xsp_iron_fly"        # the registered fly: routes, halt, kill switch
 
 
 @pytest.fixture
@@ -31,25 +32,29 @@ def test_strategies_routes_for_the_fly_never_500(client, monkeypatch, tmp_path):
     from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))   # empty cache
-    for path in ("", f"/{KEY}", f"/{KEY}/position", f"/{KEY}/positions", f"/{KEY}/risk",
-                 f"/{KEY}/backtest/last", f"/{KEY}/selection-history"):
+    for path in ("", f"/{FLY}", f"/{FLY}/position", f"/{FLY}/positions", f"/{FLY}/risk",
+                 f"/{FLY}/backtest/last", f"/{FLY}/selection-history"):
         r = client.get(f"/api/strategies{path}")
         assert r.status_code == 200, (path, r.text)
-    assert client.get(f"/api/strategies/{KEY}").json()["overview"]["ready"] is True
+    assert client.get(f"/api/strategies/{FLY}").json()["overview"]["ready"] is True
     flags = {s["key"]: s["has_backtest_reports"]
              for s in client.get("/api/strategies").json()["strategies"]}
-    # SPY and QQQ have bundled histories even when the writable cache is empty.
-    assert {key for key, present in flags.items() if present} == {KEY, "qqq_credit_spread"}
+    # QQQ has a bundled history even when the writable cache is empty.
+    assert {key for key, present in flags.items() if present} == {"qqq_credit_spread"}
+    # The SPY iron fly is removed from the app (ADR-0013).
+    assert KEY not in flags
+    assert client.get(f"/api/strategies/{KEY}").status_code == 404
+    assert client.get(f"/api/strategies/{KEY}/sessions").status_code == 404
 
 
 def test_sessions_view_and_clear_halt(client):
     from app.strategies.iron_fly import store
-    asyncio.run(store.set_halt("test breach", key=KEY))
-    r = client.get(f"/api/strategies/{KEY}/sessions")
+    asyncio.run(store.set_halt("test breach", key=FLY))
+    r = client.get(f"/api/strategies/{FLY}/sessions")
     assert r.status_code == 200 and r.json()["halt"] == "test breach"
-    r = client.post(f"/api/strategies/{KEY}/clear-halt")
+    r = client.post(f"/api/strategies/{FLY}/clear-halt")
     assert r.json() == {"cleared": True}
-    assert asyncio.run(store.halt_reason(key=KEY)) is None
+    assert asyncio.run(store.halt_reason(key=FLY)) is None
 
 
 def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
@@ -61,7 +66,7 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
 
     async def set_scanning():
         async with session_scope() as s:
-            (await s.get(StrategyState, KEY)).status = "scanning"
+            (await s.get(StrategyState, FLY)).status = "scanning"
     asyncio.run(set_scanning())
 
     async def flat():
@@ -69,7 +74,7 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
     monkeypatch.setattr(dashboard, "flatten_all", flat)
     r = client.post("/api/kill")
     assert r.status_code == 200, r.text
-    assert KEY in r.json()["strategies_stopped"]
+    assert FLY in r.json()["strategies_stopped"]
 
     started = []
 
@@ -78,7 +83,7 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
         started.append(wid)
     monkeypatch.setattr(engine_manager, "start_worker", fake_start)
     asyncio.run(main._resume_active_workers())     # what boot does
-    assert KEY not in started
+    assert FLY not in started
 
 
 def test_build_runner_wires_alpaca_executor_and_live_feed():

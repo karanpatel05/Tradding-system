@@ -14,18 +14,17 @@ from app.db.base import session_scope
 from app.db.models import StrategyState, SystemFlag
 from app.strategies.base import BaseStrategy, ComingSoonStrategy
 from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
-from app.strategies.iron_fly.strategy import SpyIronFlyStrategy, XspIronFlyStrategy
+from app.strategies.iron_fly.strategy import XspIronFlyStrategy
 
 settings = get_settings()
 
-# XSP (cash-settled) is the live fly. SPY stays registered so its history and any
-# unfinished session remain manageable; the operator pauses it.
+# XSP (cash-settled) is the live fly. The SPY iron fly was removed from the app
+# (ADR-0013); its DB rows stay for the record and the ledger reads its frozen expiry
+# history through app.broker.legacy_spy.
 _qqq = QqqCreditSpreadStrategy()
-_spy = SpyIronFlyStrategy()
 _xsp = XspIronFlyStrategy()
 _STRATEGIES: dict[str, BaseStrategy] = {
     _qqq.key: _qqq,
-    _spy.key: _spy,
     _xsp.key: _xsp,
     **{
         f"strategy_{i}": ComingSoonStrategy(key=f"strategy_{i}", name=f"Strategy {i}")

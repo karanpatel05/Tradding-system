@@ -25,12 +25,12 @@ def test_clear_halt_checks_browser_origin_before_acting(monkeypatch, headers, ex
     monkeypatch.setattr(iron_fly, "log_event", log_event)
     monkeypatch.setattr(get_settings(), "allowed_hosts", "testserver,trading.example.test")
     client = TestClient(app, base_url="http://127.0.0.1:8000")
-    response = client.post("/api/strategies/spy_iron_fly/clear-halt", headers=headers)
+    response = client.post("/api/strategies/xsp_iron_fly/clear-halt", headers=headers)
     assert response.status_code == expected_status
     if expected_status != 200:
         clear_halt.assert_not_awaited()
         log_event.assert_not_awaited()
     else:
         assert response.json() == {"cleared": True}
-        clear_halt.assert_awaited_once_with(key="spy_iron_fly")
+        clear_halt.assert_awaited_once_with(key="xsp_iron_fly")
         log_event.assert_awaited_once()

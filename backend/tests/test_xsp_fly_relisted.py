@@ -66,10 +66,10 @@ def client(tmp_path, monkeypatch):
         asyncio.run(engine.dispose())
 
 
-def test_registry_lists_the_spy_and_xsp_flies():
+def test_registry_lists_xsp_and_not_the_removed_spy_fly():
     keys = {s.key for s in registry.list_strategies()}
-    assert {SPY, XSP} <= keys
-    assert registry.get_strategy(SPY).params.ticker == "SPY"
+    assert XSP in keys and SPY not in keys            # SPY removed (ADR-0013)
+    assert registry.get_strategy(SPY) is None
     assert registry.get_strategy(XSP).params.ticker == "XSP"
 
 
@@ -81,30 +81,6 @@ def test_xsp_routes_exist(client):
     for path in ("", "/record", "/pnl", "/positions", "/position", "/risk"):
         r = client.get(f"/api/strategies/{XSP}{path}")
         assert r.status_code == 200, (path, r.text)
-
-
-def test_strategy_endpoints_keep_the_old_xsp_rows_off_the_spy_fly(client):
-    r = client.get("/api/strategies")
-    assert r.status_code == 200, r.text
-    rows = {s["key"]: s for s in r.json()["strategies"]}
-    assert XSP in rows and SPY in rows
-    assert rows[SPY]["session_pnl"] == 0.0            # the XSP trade is not the SPY fly's
-
-    r = client.get("/api/strategies/live-positions")
-    assert r.status_code == 200, r.text
-    snapshots = r.json()["strategies"]
-    assert snapshots[SPY]["positions"] == [] and snapshots[SPY]["closed_positions"] == []
-    assert snapshots[XSP]["positions"] == []          # the 2026-11-20 leg is past expiry
-
-    r = client.get(f"/api/strategies/{SPY}/sessions")
-    assert r.status_code == 200, r.text
-    assert r.json()["sessions"] == [] and r.json()["halt"] is None
-    for path in ("", "/record", "/pnl", "/positions", "/position", "/risk"):
-        r = client.get(f"/api/strategies/{SPY}{path}")
-        assert r.status_code == 200, (path, r.text)
-    assert client.get(f"/api/strategies/{SPY}/record").json()["source"] == "none"
-    assert client.get(f"/api/strategies/{SPY}/pnl").json()["total"] in (0, 0.0, None)
-    assert client.get("/api/journal/calendar").status_code == 200
 
 
 @pytest.mark.asyncio
@@ -119,7 +95,6 @@ async def test_first_boot_never_auto_starts_xsp_from_an_old_status(client, monke
     assert started == []
     async with session_scope() as db:
         assert (await db.get(StrategyState, XSP)).status == "idle"     # was "scanning"
-        assert (await db.get(StrategyState, SPY)).status == "idle"
         flag = await db.get(SystemFlag, registry.XSP_RELIST_FLAG)
         assert flag is not None and "'scanning'" in flag.reason
     # The old open XSP session never blocks or feeds the SPY fly.

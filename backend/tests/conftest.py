@@ -4,16 +4,6 @@ import pytest
 from app.services import market
 
 
-@pytest.fixture
-def spy_bundle(tmp_path, monkeypatch):
-    """Isolate synthetic SPY data from the history shipped with the app."""
-    from app.services import spy_research_report as report
-
-    path = tmp_path / "bundled_spy.csv"
-    monkeypatch.setattr(report, "bundled_csv_path", lambda: path)
-    return path
-
-
 @pytest.fixture(autouse=True)
 def _never_write_real_env(monkeypatch, tmp_path):
     """The settings file (app.settings_file.env_path) is a temp file in every test,
