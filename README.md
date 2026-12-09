@@ -157,15 +157,15 @@ docker-compose.yml       postgres + backend (serves the built UI) + caddy
 
 ## Frontend: operator console
 
-![Operator console overview (concept preview with sample data)](frontend/redesign-preview/overview.jpg)
+![Overview: market board (XSP first), account figures and the QQQ and XSP strategy cards](docs/images/dashboard.png)
 
-<sub>Screenshot of the concept preview (`redesign.html`, sample data). The real app uses the
-same layout, filled with live data from the API.</sub>
+<sub>The live app (7f1b15a) on 2026-12-09 after the close, Alpaca paper account. The sidebar
+account card is hidden. Figures are paper P&L.</sub>
 
-The UI is a dark navigation rail with a light workspace. A persistent toolbar shows feed
-status, paper/simulated order mode, the data and broker sources, and the **Emergency
-stop**. Connection banners appear above every screen. Broker reconciliation issues are
-recorded in the journal, and each strategy manages its own entry checks.
+The UI is dark throughout: a navigation rail and a workspace. A persistent toolbar shows feed
+status, the order mode (Alpaca paper) and the **Emergency stop**. A footer shows the data,
+broker and order sources. Connection banners appear above every screen. Broker
+reconciliation issues are recorded in the journal, and each strategy manages its own entry checks.
 
 | Screen | What it shows |
 | --- | --- |
@@ -175,6 +175,8 @@ recorded in the journal, and each strategy manages its own entry checks.
 | **Allocation** | Split of the live Alpaca account equity between XSP and QQQ, with today's frozen fund and position |
 | **Journal** | Month calendar of sessions with per-day session detail |
 | **Connections** | Tastytrade market data, Alpaca paper, and order-routing settings |
+
+![Journal: December 2026 calendar with each session's P&L and trade count](docs/images/journal.png)
 
 ### One-minute market archive
 
@@ -202,9 +204,9 @@ Notes:
 
 ### Concept preview (sample data)
 
-`frontend/redesign.html` is a standalone, sample-data version of the design. It runs on
-browser-local state, resets on reload and never calls the broker or app APIs. Screenshots
-of all five screens are in `frontend/redesign-preview/`.
+`frontend/redesign.html` is a standalone, sample-data version of the original design. It runs on
+browser-local state, resets on reload and never calls the broker or app APIs. Its screenshots
+in `frontend/redesign-preview/` show the earlier light-workspace concept, not the live app.
 
 ```bash
 cd frontend
@@ -367,6 +369,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
   see "Daily backtest refresh job" below) publishes it one hour after each exchange close,
   including early closes, with catch-up at login or wake.
 
+![QQQ strategy panel: fund, position, Risk card (no daily-loss limit), today's P&L and closed legs](docs/images/qqq-risk.png)
+
 **XSP 0DTE Iron Fly** (`xsp_iron_fly`) is the live fly. XSP (Mini-SPX) options are
 cash-settled, European and PM-settled, so there is **no assignment or share delivery**:
 whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_fly/`
@@ -525,6 +529,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   `~/Library/Application Support/TradingSystem/retired-launchagents/`. The job runs from the
   live checkout: each refresh picks up new code at its next run, while the loop itself changes
   only when the job is reinstalled.
+
+![XSP strategy panel: fund, 11 flies, Risk card (daily-loss limit −$1,000 × flies), today's P&L and closed legs](docs/images/xsp-risk.png)
 
 **SPY 0DTE Iron Fly: removed** (ADR-0013, 2026-12-09, the user's decision). The strategy,
 its code, its backtests and its daily refresh are gone from the app.
