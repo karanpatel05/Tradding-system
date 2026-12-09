@@ -31,16 +31,28 @@ notes.
      co-reviews).
    - QQQ: books a 0.04 per contract per fill estimate in its runner, since that's its
      store (QQQ LIVE).
-   - Each session carries `fees_status: "estimated"`. The intraday risk checks
-     (XSP's daily-loss check) keep using the estimate.
+   - Each session carries `fees_status: "estimated"`. The intraday risk checks keep
+     using the estimate: XSP's daily-loss check computes `mtm + extra_pnl − fees` from
+     the session's `fees` field.
+   - **Source of the estimates:** BACKEND's measurement of the actual paper FEE
+     activities (`alpaca-fees-2026-12-08.md` in the team's shared notes). They are about
+     $0.61 per contract per fill for XSP and $0.04 for QQQ. The build's tests pin these
+     values.
+   - **QQQ's expiry booking moves with its runner.** `qqq_credit_spread/expiry.py`
+     keeps `FEES = 0.0` to match the runner, so it must use the same 0.04 estimate, or
+     the runner's sessions and the expiry-booked sessions disagree. The XSP settlement
+     and expiry paths must likewise use the session's estimate.
 2. **Next day: a separate true-up record, not a rewrite of the session.**
    - A new table, `strategy_fee_actuals`, keyed on (strategy_key, day): estimated,
      actual, the FEE row ids, status and booked_at. A backend reconciler fills it from
      Alpaca's FEE rows once they post. It runs read-only (GET
      `/v2/account/activities`) at startup and on a schedule, like the expiry monitors.
-   - **The strategy session rows aren't rewritten.** That keeps XSP's leg-fee-sum
-     invariant (runner.py, around line 2116) and avoids races with the runners'
-     stale-copy saves.
+   - **The strategy session rows aren't rewritten,** and the reconciler only looks at
+     terminal days, never today's open or closing session. So it can't change an
+     intraday daily-loss evaluation or race a runner's loop.
+   - Leaving the session rows alone keeps XSP's leg-fee-sum invariant (runner.py,
+     around line 2116), so that check needs no change. It also avoids races with the
+     runners' stale-copy saves.
    - The P&L views (directory today, month and year; the calendar; the journal) show
      `realized_pnl + (estimated − actual)` with a `fees: "estimated" | "actual"` flag.
    - A read-only endpoint, `GET /api/account/activities?date=&types=`, is observer-safe
@@ -99,8 +111,10 @@ notes.
 
 - BACKEND: the activities reader, the `strategy_fee_actuals` table, the reconciler,
   the endpoint and the P&L views' true-up.
-- The strategy owners: XSP changes its estimate default (0.61); QQQ LIVE adds its 0.04
-  estimate and `fees_status` to its session rows.
+- The strategy owners:
+  - XSP changes its estimate default (0.61) and checks its settlement path uses it;
+  - QQQ LIVE adds its 0.04 estimate and `fees_status` to its session rows, **and to
+    the expiry booking** (`qqq_credit_spread/expiry.py`, `FEES`).
 - QA: tests for idempotency (the same row twice, a restart, a late row), attribution
   (shared account; per-execution rows versus the daily split; the unallocated
   remainder) and the view arithmetic (no double count).
