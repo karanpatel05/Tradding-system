@@ -297,16 +297,25 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "Once per trading day, select the PM-settled XSP options expiring that day "
         "(skip the day if none is listed).",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order priced from the live mid: the mid, then "
-        "$0.05 and $0.10 below it, each try resting 1 second and re-priced from a fresh mid; never "
-        "more than $0.10 below the mid. Skip after 20 tries or when prices, spread or risk checks fail.",
+        "Enter all four legs as one net-credit limit order at the exact fresh mid credit "
+        "(rounded up to the cent), re-read every second and re-sent only when the mid moves "
+        "a cent, until every sized fly fills or 15:00 ET. No price concession and no re-cut: "
+        "the quantity stays as sized at 09:45. Every order is a complete iron fly; flies "
+        "that fill early get their stop levels and Alpaca stop-limits at once (re-sized as "
+        "more fill), and a stop touch, the daily-loss limit or stale quotes on them ends "
+        "the chase. Skip the day if nothing fills by 15:00, or when prices, spread or risk "
+        "checks fail.",
+        "If the entry fills unpaired, the missing legs are bought or sold at the fresh mid "
+        "(5 tries), then at the takeable price for up to 60 seconds; still unpaired, the "
+        "excess is unwound and the strategy halts with an alert.",
         "Each short's stop is 1.5× its entry fill, on the ask. Right after entry, Alpaca holds "
         "a buy-to-close stop-limit for it on XSP's price step: trigger about $0.10 below the "
         "stop, limit at the stop plus max($0.30, 10%), never above that cap.",
-        "If that stop is skipped, gapped or rejected (the ask at or over the stop on a fresh, "
-        "two-sided, sane quote, confirmed), the app cancels it and buys back with a limit "
-        "capped near the mid that steps up per attempt, never a market order. On a stubby "
-        "quote near the trigger the Alpaca stop is paused. Wings are never stopped.",
+        "When the app's own stop fires (the ask at or over the stop on a fresh, two-sided, "
+        "sane quote), it cancels the Alpaca stop and buys back at the fresh mid (to the cent; "
+        "to the next nickel at or above $3.00), re-read every second until filled, no price "
+        "cap, never a market order. On a stubby quote near the trigger the Alpaca stop is "
+        "paused. Wings are never stopped. Kill switch and flattens stay immediate.",
         "Hold remaining contracts to the 4:00 pm PM cash settlement, booked at intrinsic "
         "against the XSP settlement value. XSP is cash-settled: no assignment or delivery risk.",
         "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, "
