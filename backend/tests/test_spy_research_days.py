@@ -53,7 +53,7 @@ def test_half_day_stop_on_gap_through_and_execution_fees():
         amounts, reason = price_session(client, SESSION)
     assert reason is None
     assert {k: amounts[k] for k in ("gross_pnl_usd", "commissions_usd", "fees_usd", "net_pnl_usd")} == {
-        "gross_pnl_usd": "50.000000", "commissions_usd": "0.00", "fees_usd": "0.23", "net_pnl_usd": "49.770000"}
+        "gross_pnl_usd": "50.000000", "commissions_usd": "0.00", "fees_usd": "0.24", "net_pnl_usd": "49.760000"}   # + TAF $0.01
     # The legs behind that P&L: body 500 (499.5 rounds up), $10 wings, the call
     # stopped at its 1.70 gap-through open, everything else expired at intrinsic.
     assert {k: v for k, v in amounts.items() if k not in ("gross_pnl_usd", "commissions_usd", "fees_usd",
@@ -83,7 +83,7 @@ def test_intrinsic_settlement_does_not_incur_option_execution_fees():
     # Both the call and call wing settle ITM. Only four contracts traded.
     amounts = price_fly(500, 520, {"P": 1.5, "C": 1.0}, {"P": .1, "C": .2}, {"C": None, "P": None})
     assert amounts == {"gross_pnl_usd": "-780.000000", "commissions_usd": "0.00",
-                       "fees_usd": "0.18", "net_pnl_usd": "-780.180000"}
+                       "fees_usd": "0.19", "net_pnl_usd": "-780.190000"}   # + TAF $0.01
 
 
 def test_archived_session_with_no_option_bars_is_an_entry_gap():
