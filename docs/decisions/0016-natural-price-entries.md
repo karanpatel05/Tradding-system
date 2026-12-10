@@ -1,7 +1,7 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
 Status: **Approved, not built.** QQQ: PR #124 (open; checked against this ADR at
-d61201d). XSP: being built. This
+ded096a). XSP: being built. This
 ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
 "Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
@@ -70,7 +70,8 @@ parked ADR-0015.
   If the gap is wider, the app re-reads every second for about 10 s; if it persists, it
   **skips the day** with an alert and no order. In QQQ's #124 the skip reason is
   `no_trade:stub_quote_at_signal`, and a stub that clears within the 10 s enters at the
-  real natural, which then becomes the floor. This is the one skip this ADR adds to ADR-0010's "no skipped days":
+  real natural, which then becomes the floor. The gap and the wait are settings:
+  `stub_gap` (0.05; 0 < x ≤ 0.5) and `stub_wait_seconds` (10; 0–30). This is the one skip this ADR adds to ADR-0010's "no skipped days":
   it applies only at the signal, before any order. Once the floor is set, the entry works
   until filled or 15:00 as above.
 
