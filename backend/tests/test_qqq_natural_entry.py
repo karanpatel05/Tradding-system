@@ -1,7 +1,8 @@
 """QQQ entry at the natural (user decision 2026-12-10, amending ADR-0010's final rule):
-every try is priced at the fresh natural credit (short bid - long ask), never below
-min_credit, re-read every 1 s and replaced at most every 3 s, at the sized quantity
-until filled or 15:00. Each try logs the legs' displayed top-of-book sizes (log only).
+every try is priced at the fresh natural credit (short bid - long ask), never below the
+natural at the 10:30 signal (nor min_credit) - below it the order rests at that floor -
+re-read every 1 s and replaced at most every 3 s, at the sized quantity until filled or
+15:00. Each try logs the legs' displayed top-of-book sizes (log only).
 The close keeps the mid rule."""
 from datetime import timedelta
 
@@ -47,21 +48,54 @@ def test_each_try_is_priced_at_the_natural_and_logs_the_book():
         {"symbol": LONG, "side": "buy", "bid": 1.47, "ask": 1.48, "bid_size": 60, "ask_size": 12}]
 
 
-@pytest.mark.asyncio
-async def test_a_moving_natural_is_followed_at_most_every_3s_and_tries_carry_sizes():
-    clock, r = _nat_runner()
-    b = _TimedBroker(clock)
+async def _moving(r, step, seconds=10):
+    """The short's bid moves ``step`` a second; the floor is the signal's natural 0.34."""
+    b = _TimedBroker(r.clock)
     quotes = {k: dict(v) for k, v in Q.items()}
     r.broker = b
 
     async def reprice(attempt):
-        quotes[SHORT]["bid"] = round(quotes[SHORT]["bid"] - 0.01, 2)   # natural falls 1c/s
-        return r._entry_price(quotes, SHORT, LONG, attempt)
-    work = await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0), True,
-                               START + timedelta(seconds=10), reprice, cancel_at_deadline=True)
+        quotes[SHORT]["bid"] = round(quotes[SHORT]["bid"] + step, 2)
+        return r._entry_price(quotes, SHORT, LONG, attempt, floor=0.34)
+    work = await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34),
+                               True, START + timedelta(seconds=seconds), reprice,
+                               cancel_at_deadline=True)
+    return b, work
+
+
+@pytest.mark.asyncio
+async def test_a_rising_natural_is_followed_at_most_every_3s_and_tries_carry_sizes():
+    clock, r = _nat_runner()
+    b, work = await _moving(r, +0.01)
     assert [round((t - START).total_seconds(), 2) for t, _ in b.submits] == [0, 3.0, 6.0, 9.0]
-    assert [p for _, p in b.submits] == [0.34, 0.31, 0.28, 0.25]   # the fresh natural each time
+    assert [p for _, p in b.submits] == [0.34, 0.37, 0.40, 0.43]   # the fresh natural each time
     assert all(t["legs"][0]["bid_size"] == 40 and t["natural"] == t["limit"] for t in work["tries"])
+
+
+@pytest.mark.asyncio
+async def test_a_falling_natural_rests_at_the_signal_floor():
+    """The user's floor: never less than the natural at the signal. The natural falls
+    0.34 -> 0.25, but the order rests at 0.34 (same price: no replacement)."""
+    clock, r = _nat_runner()
+    b, work = await _moving(r, -0.01)
+    assert [p for _, p in b.submits] == [0.34] and b.cancels == [10.0]
+    assert work["tries"][0]["floor"] == 0.34
+
+
+@pytest.mark.asyncio
+async def test_a_natural_that_falls_then_recovers_is_followed_back_up_from_the_floor():
+    clock, r = _nat_runner()
+    b = _TimedBroker(clock)
+    quotes = {k: dict(v) for k, v in Q.items()}
+    bids = iter([1.80, 1.79, 1.79, 1.86, 1.86, 1.86, 1.86])         # natural .32 .31 .31 .38
+    r.broker = b
+
+    async def reprice(attempt):
+        quotes[SHORT]["bid"] = next(bids, 1.86)
+        return r._entry_price(quotes, SHORT, LONG, attempt, floor=0.34)
+    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34), True,
+                        START + timedelta(seconds=8), reprice, cancel_at_deadline=True)
+    assert [p for _, p in b.submits] == [0.34, 0.38]                 # floor, then the natural
 
 
 @pytest.mark.asyncio
@@ -113,6 +147,7 @@ async def test_a_day_enters_at_the_natural_and_still_closes_at_the_mid():
     assert sess["status"] == "open" and sess["data"]["entry_price"] == "natural"
     assert broker.submits[0]["price"] == 0.22 and sess["data"]["filled_credit"] == 0.22
     assert sess["data"]["natural_credit"] == 0.22 and sess["data"]["observed_credit"] == 0.25
+    assert sess["data"]["entry_floor"] == 0.22                     # the signal's natural
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
     assert closing_submits(broker)[0]["price"] == 0.25              # the close: mid debit
 

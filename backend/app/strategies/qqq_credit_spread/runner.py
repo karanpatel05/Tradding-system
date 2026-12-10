@@ -373,9 +373,13 @@ class QqqSpreadRunner:
         await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
                         f"(Alpaca paper)", category="signal", data=signal.to_dict())
 
+        # The user's floor (2026-12-10): never less than the natural at the signal.
+        signal_floor = first["limit"] if self.p.entry_price == "natural" else None
+        data["entry_floor"] = signal_floor
+
         async def reprice(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
-            return self._entry_price(q, s, l, attempt)
+            return self._entry_price(q, s, l, attempt, floor=signal_floor)
 
         # The same quantity as sized at 10:30 until filled or 15:00 (the user: "keep
         # trying to fill at mid prices every sec at same quantity"; a higher max loss
@@ -463,11 +467,14 @@ class QqqSpreadRunner:
         data["fees"] = round(float(data.get("fees") or 0.0) + fee, 2)
         data["fees_status"] = "estimated"
 
-    def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
+    def _entry_price(self, quotes: dict, s: str, l: str, attempt: int,
+                     floor: float | None = None) -> dict | None:
         """The entry's limit for this try, from a fresh quote. ``entry_price`` "natural"
         (the user, 2026-12-10): the natural credit (short bid - long ask), never below
-        min_credit. "mid" (rollback): the mid credit minus this try's concession. The
-        legs' displayed top-of-book sizes are recorded with every try (log only)."""
+        ``floor`` - the natural at the 10:30 signal - nor min_credit; a live natural
+        below the floor rests at the floor. "mid" (rollback): the mid credit minus this
+        try's concession. The legs' displayed top-of-book sizes are recorded with
+        every try (log only)."""
         mid = L.mid_credit(quotes, s, l)
         if mid is None:
             return None
@@ -477,8 +484,10 @@ class QqqSpreadRunner:
             natural = L.natural_credit(quotes, s, l)
             if natural is None:
                 return None
-            return {**info, "limit": L.natural_entry_limit(natural, self.p.min_credit),
-                    "natural": round(natural, 4), "concession": None}
+            lowest = max(self.p.min_credit, floor or 0.0)
+            return {**info, "limit": L.natural_entry_limit(natural, lowest),
+                    "natural": round(natural, 4), "floor": round(lowest, 2),
+                    "concession": None}
         give = L.concession(attempt, self.p.mid_concessions)
         return {**info, "limit": L.mid_entry_limit(mid, give, self.p.min_credit),
                 "concession": give}
@@ -594,8 +603,8 @@ class QqqSpreadRunner:
             out["tries"].append({"attempt": attempt, "order_id": oid,
                                  "submitted_at": self.clock.now().isoformat(),
                                  **{k: info.get(k) for k in
-                                    ("limit", "mid", "natural", "concession", "takeable",
-                                     "legs", "decided_at")}})
+                                    ("limit", "mid", "natural", "floor", "concession",
+                                     "takeable", "legs", "decided_at")}})
         fills: list[tuple[int, float | None, dict]] = []
 
         def record(o: dict | None) -> int:
