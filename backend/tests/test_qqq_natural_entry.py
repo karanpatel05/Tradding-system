@@ -164,3 +164,36 @@ async def test_a_missing_natural_at_the_signal_skips_like_a_missing_quote():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and sess["reason"] == "no_trade:missing_option_quote"
     assert broker.submits == []
+
+
+@pytest.mark.asyncio
+async def test_a_missing_natural_mid_session_keeps_the_resting_order_at_the_floor():
+    clock, r = _nat_runner()
+    b = _TimedBroker(clock)
+    r.broker = b
+
+    async def reprice(attempt):
+        return r._entry_price({SHORT: {**Q[SHORT], "bid": None}, LONG: Q[LONG]}, SHORT, LONG,
+                              attempt, floor=0.34)              # no natural: None
+    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34), True,
+                        START + timedelta(seconds=6), reprice, cancel_at_deadline=True)
+    assert [p for _, p in b.submits] == [0.34] and b.cancels == [6.0]
+
+
+@pytest.mark.asyncio
+async def test_a_signal_natural_below_min_credit_enters_at_the_002_floor():
+    """Mid credit 0.05 (>= 0.02, so the signal stand-down passes) but natural 0.00: the
+    day ENTERS - an order is sent with floor and limit min_credit 0.02 - and, nothing
+    filling it here, ends unfilled at 15:00 (not a stand-down skip). A MID below 0.02
+    still skips at the signal, as before."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {SHORT: {"bid": .22, "ask": .30, "mid": .26},
+                   LONG: {"bid": .20, "ask": .22, "mid": .21}}  # mid .05, natural .00
+    broker = FakeBroker(feed, fill_open=False)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["entry_floor"] == 0.02 and broker.submits[0]["price"] == 0.02
+    assert {o["price"] for o in broker.submits} == {0.02}         # never below the floor
+    assert sess["reason"].startswith("entry_unfilled")            # entered, not stood down
