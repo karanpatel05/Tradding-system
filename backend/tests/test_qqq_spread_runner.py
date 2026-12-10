@@ -184,10 +184,13 @@ class FakeBroker:
                 if o["status"] == "new" and {o["s"], o["l"]} & symbols]
 
 
-def make(clock, feed, broker, max_contracts=1, fees_per_contract=0.0):
+def make(clock, feed, broker, max_contracts=1, fees_per_contract=0.0, entry_price="mid"):
     # Fees 0 here: these tests pin gross P&L; the ADR-0012 estimate is tested in
     # test_qqq_fees.
-    params = QqqSpreadParams(max_contracts=max_contracts, fees_per_contract=fees_per_contract)
+    # entry_price "mid": these tests pin the mid credit (0.25); the natural entry is
+    # tested in test_qqq_natural_entry.
+    params = QqqSpreadParams(max_contracts=max_contracts, fees_per_contract=fees_per_contract,
+                             entry_price=entry_price)
     journal: list[str] = []
     alerts: list[str] = []
 

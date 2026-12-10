@@ -47,6 +47,17 @@ PRIME_LEAD = 60.0
 PRIME_MARGIN = 2.0
 
 
+def _leg_book(quotes: dict, s: str, l: str) -> list[dict]:
+    """Each leg's displayed top of book at this try, for the logs and the latency
+    recorder (never used to decide): [{symbol, side, bid, ask, bid_size, ask_size}]."""
+    out = []
+    for sym, side in ((s, "sell"), (l, "buy")):
+        q = quotes.get(sym) or {}
+        out.append({"symbol": sym, "side": side, "bid": q.get("bid"), "ask": q.get("ask"),
+                    "bid_size": q.get("bid_size"), "ask_size": q.get("ask_size")})
+    return out
+
+
 def _pricing(v) -> tuple[float | None, dict]:
     """(limit, pricing info) from what a pricing callback returns: a limit, a pricing
     dict (limit, mid, concession, decided_at, ...) or None."""
@@ -349,8 +360,12 @@ class QqqSpreadRunner:
                                                 f"{self.p.min_credit:.2f} minimum")
             return
         first = self._entry_price(quotes, s, l, 0)
+        if first is None:                        # no valid natural (a bid or ask missing)
+            await self._finish(sess, "skipped", "no_trade:missing_option_quote")
+            return
         credit = first["limit"]
         data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
+                    natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
         sess["status"] = "entering"
         await self.store.save(sess)              # durable BEFORE the order
@@ -449,14 +464,24 @@ class QqqSpreadRunner:
         data["fees_status"] = "estimated"
 
     def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
-        """The mid rule for the entry: current mid credit minus this try's concession."""
+        """The entry's limit for this try, from a fresh quote. ``entry_price`` "natural"
+        (the user, 2026-12-10): the natural credit (short bid - long ask), never below
+        min_credit. "mid" (rollback): the mid credit minus this try's concession. The
+        legs' displayed top-of-book sizes are recorded with every try (log only)."""
         mid = L.mid_credit(quotes, s, l)
         if mid is None:
             return None
-        give = L.concession(attempt, self.p.mid_concessions)
-        return {"limit": L.mid_entry_limit(mid, give, self.p.min_credit),
-                "mid": round(mid, 4), "concession": give,
+        info = {"mid": round(mid, 4), "legs": _leg_book(quotes, s, l),
                 "decided_at": self.clock.now().isoformat()}
+        if self.p.entry_price == "natural":
+            natural = L.natural_credit(quotes, s, l)
+            if natural is None:
+                return None
+            return {**info, "limit": L.natural_entry_limit(natural, self.p.min_credit),
+                    "natural": round(natural, 4), "concession": None}
+        give = L.concession(attempt, self.p.mid_concessions)
+        return {**info, "limit": L.mid_entry_limit(mid, give, self.p.min_credit),
+                "concession": give}
 
     def _close_price(self, quotes: dict, s: str, l: str, attempt: int,
                      width: float) -> dict | None:
@@ -496,7 +521,8 @@ class QqqSpreadRunner:
         while True:
             kw = {"ref": ref} if ref is not None else {}
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
-                                       attempt=attempt):
+                                       natural_at_send=info.get("natural"),
+                                       legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
             if sent.get("transmitted"):
                 return sent, price, info
@@ -568,8 +594,8 @@ class QqqSpreadRunner:
             out["tries"].append({"attempt": attempt, "order_id": oid,
                                  "submitted_at": self.clock.now().isoformat(),
                                  **{k: info.get(k) for k in
-                                    ("limit", "mid", "concession", "takeable",
-                                     "decided_at")}})
+                                    ("limit", "mid", "natural", "concession", "takeable",
+                                     "legs", "decided_at")}})
         fills: list[tuple[int, float | None, dict]] = []
 
         def record(o: dict | None) -> int:

@@ -205,6 +205,24 @@ def mid_credit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
     return float(short["mid"]) - float(long["mid"])
 
 
+def natural_credit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
+    """The vertical's natural (takeable) credit: sell the short at its bid, buy the long
+    at its ask. None when a quote is missing or invalid."""
+    short, long = quotes.get(short_occ), quotes.get(long_occ)
+    if not short or not long:
+        return None
+    sb, la = short.get("bid"), long.get("ask")
+    if sb is None or la is None or not math.isfinite(float(sb)) or not math.isfinite(float(la)):
+        return None
+    return float(sb) - float(la)
+
+
+def natural_entry_limit(natural: float, min_credit: float) -> float:
+    """Entry credit limit at the natural (user decision 2026-12-10): the natural credit,
+    rounded down to the cent, never below the strategy's min credit."""
+    return max(round(min_credit, 2), _floor_cent(natural))
+
+
 def mid_debit(quotes: dict, short_occ: str, long_occ: str) -> float | None:
     """The vertical's current mid debit to close, (ask+bid short - ask+bid long) / 2,
     or None when a quote is missing or invalid."""
