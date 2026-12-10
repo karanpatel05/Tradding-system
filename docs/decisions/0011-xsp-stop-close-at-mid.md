@@ -3,7 +3,9 @@
 Status: **Accepted.** The user's final rule of 2026-12-08, relayed by the PM, built in #103
 (merged 2026-12-09) and updated by the "complete iron fly" rule below. Earlier versions of this ADR (a trigger at
 level − 0.25, then a limit never above the level) were **withdrawn** by the user the
-same day and are not part of the decision.
+same day and are not part of the decision. **The XSP entry price is superseded by
+[ADR-0016](0016-natural-price-entries.md)** (the fresh natural credit, 2026-12-10); the
+complete-iron-fly rule, the stop close and the broker stop-limit are unchanged.
 Date: 2026-12-08 · Amends: ADR-0006 for the **app's** XSP stop close. The XSP broker
 stop-limit's prices from ADR-0006 are unchanged. (SPY was removed by ADR-0013.)
 

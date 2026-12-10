@@ -322,10 +322,11 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
-  - **Pricing (user's final rule, ADR-0010):** the limit is the **exact fresh mid** credit,
-    rounded up to the cent. Every second the app re-reads the quotes and the order, and
-    replaces the order (cancel-confirmed, then a new tagged order) only when the limit
-    moves by at least $0.01, at most every 3 s.
+  - **Pricing (ADR-0016, the user's decision of 2026-12-10):** the limit is the **fresh
+    natural credit** (short bid − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02).
+    Every second the app re-reads the quotes and the order, and replaces the order
+    (cancel-confirmed, then a new tagged order) only when the limit moves by at least
+    $0.01, at most every 3 s.
   - It keeps working until filled or **15:00 ET** (half days: the 12:50 close), at the size
     taken at 10:30, with no
     concession and no re-cut. A runner that first starts after 10:40 marks the day
@@ -380,8 +381,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   a 1.5× ask stop per short with the stub-quote guard, a half-day skip, and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
-- **Entry pricing (user's final rule, ADR-0010/0011).** The combo rests at the **exact
-  fresh mid credit**, rounded up to the cent. Every second the app re-reads the four
+- **Entry pricing (ADR-0016, the user's decision of 2026-12-10).** The combo is sent at the
+  **fresh natural credit** (the two short bids − the two long asks), never below the
+  strategy's floor. Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
@@ -405,7 +407,7 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   re-enters. If the entry fills unpaired (legged path), the missing legs go at the fresh
   mid (5 tries, 1 s each), then at the takeable price for up to 60 s; still unpaired,
   the excess is unwound and the strategy halts with an alert. There is no drift guard
-  by default (`entry_max_drift` is opt-in): the order follows the live mid wherever it
+  by default (`entry_max_drift` is opt-in): the order follows the live natural wherever it
   moves, while sizing and max loss stay as fixed at the signal. At 09:44 the app looks
   up the chain and subscribes the spot plus the strikes around the expected body (body
   ±2, each wing ±2), so 09:45 finds live quotes; priming is best effort and changes no
@@ -590,6 +592,12 @@ its code, its backtests and its daily refresh are gone from the app.
 - **Pending decision, not built:** using Alpaca's order replace (PATCH) for XSP's 1¢
   entry resends (ADR-0015) waits for a paper test and the user's decision. Until then
   every resend is cancel, confirm, resend.
+- **Top-of-book size is logged:** each order's send-time leg quotes keep `bid_size` and
+  `ask_size`, and `GET /api/orders/latency` lists as `depth_short` the legs whose displayed
+  size at the touch was below the order quantity (`broker/latency.py`).
+  **Alpaca paper ignores displayed size:** a natural-price (marketable) entry fills its
+  full quantity at once on paper. A real account at 50+ QQQ spreads or 10+ XSP flies
+  could fill only part at the touch, so paper fill speed is an upper bound (ADR-0016).
 
 ## Operations
 

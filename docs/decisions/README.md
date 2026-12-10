@@ -24,12 +24,13 @@ Status values:
 | [0007](0007-no-direct-pushes-to-main.md) | Changes reach `main` only by PR | Accepted (team convention) |
 | [0008](0008-only-live-service-writes-settings-and-db.md) | Only the live service writes the real `.env` and `trading.db` | Accepted (phases 1 and 2a: #61, #62); phase 2b approved, not built |
 | [0009](0009-tastytrade-session-isolation.md) | Tastytrade session isolation (the store file is unused; remove it; future persistence per process) | Accepted (#61, #62, #58) |
-| [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; final rule: entries at the exact mid until 15:00) | Accepted (#95, #103; infrastructure #77, #81, #111, #112) |
+| [0010](0010-sub-second-fills.md) | Sub-second fills for XSP and QQQ (infrastructure first; final rule: the QQQ close at the mid; entry pricing superseded by ADR-0016) | Accepted (#95, #103; infrastructure #77, #81, #111, #112) |
 | [0011](0011-xsp-stop-close-at-mid.md) | XSP stop close at the fresh mid, no cap; complete-iron-fly entries; broker stop-limit unchanged (amends ADR-0006) | Accepted (#103) |
 | [0012](0012-book-real-alpaca-fees.md) | Book Alpaca's real fees, reconciled the next day (better same-day estimates) | Accepted (#98, #99, #100, #104) |
 | [0013](0013-remove-spy-strategy.md) | Remove the archived SPY iron fly from the app (data kept; legacy ledger retirement stays) | Accepted (#105, #106, #108, #116, #119, #117) |
 | [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Accepted; steps 1–2 live (#112, #113; shadow on since 2026-12-09) |
 | 0015 (not yet written) | Replace (PATCH) for XSP entry combo resends | Pending XSP's paper test and the user's decision |
+| [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the minimum credit (supersedes the entry part of ADR-0010/0011) | Approved, not built (QQQ LIVE and XSP building) |
 
 Template:
 

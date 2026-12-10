@@ -5,8 +5,8 @@ Owner: ARCHITECT. Update this file in the same PR as any change to a component o
 
 Recent changes, up to 2026-12-09:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
-  #103): entries rest at the exact fresh mid until filled or 15:00 ET, and XSP's stop
-  close works at the mid.
+  #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
+  price (ADR-0016)**, floored at each strategy's minimum credit, until filled or 15:00 ET.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
   `trade_updates` listener in shadow mode (#113), are live. Shadow mode has been on
@@ -185,9 +185,9 @@ open legs.
   skips the facade's mid guard, because a 1.5× stop is a 50% move.
 - **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then work
   the 4-leg net-credit combo at the money with 10-point wings.
-  - **Final rule (ADR-0010, ADR-0011):** the combo rests at the exact fresh mid credit,
-    re-read every second and resent only on a 1¢ move, until filled or 15:00 ET. The
-    quantity is the one sized at 09:45.
+  - **Entry price (ADR-0016):** the combo is sent at the fresh natural credit (short bids
+    − long asks), never below the floor, re-read every second and resent only on a 1¢
+    move, until filled or 15:00 ET. The quantity is the one sized at 09:45.
   - Every order is a complete 4-leg fly, and the quantity may fill across several orders.
     Flies that fill get their stops and loss checks at once while the rest keeps working.
   - Entry combos pass `position_intent="open"`, so they skip the per-try ledger scan,
@@ -211,9 +211,10 @@ open legs.
 
 - **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
   Green sells a $1 put spread, red sells a call spread, flat skips.
-  - **Final rule (ADR-0010):** the limit is the exact fresh mid. It's read every second
-    and replaced only on a 1¢ move, at most every 3 s, cancel-confirmed, until filled or
-    15:00 ET, at the morning's quantity.
+  - **Entry price (ADR-0016):** the limit is the fresh natural credit (short bid − long
+    ask), never below `min_credit` (0.02). It's read every second and replaced only on a
+    1¢ move, at most every 3 s, cancel-confirmed, until filled or 15:00 ET, at the
+    morning's quantity.
   - Quotes are primed at 10:29 (#109).
   - A runner that first starts after 10:40 marks the day missed.
 - **15:50 close:** the fresh mid every second, never above the $1.00 width. From 15:55

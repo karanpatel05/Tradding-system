@@ -1,6 +1,9 @@
 # ADR-0010: Sub-second fills for XSP and QQQ
 
 Status: **Accepted.** The final rule is live for both strategies: QQQ in #95, XSP in #103.
+**Entry pricing is superseded by [ADR-0016](0016-natural-price-entries.md)** (2026-12-10:
+entries at the fresh natural price, floored at the minimum credit). The QQQ close, the
+emergency exits and the rest of this ADR are unchanged.
 Infrastructure:
 - instrumentation, #81 and #87;
 - QQQ fast reads, #77;
