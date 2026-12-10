@@ -87,9 +87,11 @@ async def test_the_first_order_goes_at_the_fresh_natural_credit_and_fills():
 
 
 @pytest.mark.asyncio
-async def test_the_floor_holds_when_the_natural_is_below_it_then_fills_there():
+async def test_the_floor_holds_when_the_natural_is_below_it_then_fills_there(monkeypatch):
     """With a floor above the natural, the order rests at the floor (never chases lower)
-    and fills once the natural reaches it."""
+    and fills once the natural reaches it; the rest-at-floor is logged (once each way)."""
+    logs = _logs(monkeypatch)
+
     def prep(clock, feed, alp):
         _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # natural 3.76
                        (at(D, 9, 46), (2.02, 2.04), (0.10, 0.12))])   # natural 3.80
@@ -97,6 +99,12 @@ async def test_the_floor_holds_when_the_natural_is_below_it_then_fills_there():
     assert s["status"] in ("open", "settled"), s["reason"]
     assert [x["limit"] for x in seen] == [3.80]                   # never below the floor
     assert s["entry_time"] >= at(D, 9, 46)                        # filled when it got there
+    # Logged once when it starts (not every second); here the resting order filled the
+    # moment the natural reached the floor, so no "no longer held" line follows.
+    held = [m for m, d in logs if m.startswith("entry resting at the floor 3.80")]
+    assert len(held) == 1
+    tries = [m for m, d in logs if m.startswith("entry try")]
+    assert tries and "[held at the floor]" in tries[0]
 
 
 @pytest.mark.asyncio
@@ -128,3 +136,18 @@ async def test_the_default_floor_is_the_signals_natural_and_each_try_logs_sizes(
     assert t["natural"] == pytest.approx(3.76) and t["limit"] == pytest.approx(3.76)
     assert t["basis"] == "natural" and len(t["legs"]) == 4
     assert all((x["bid_size"], x["ask_size"]) == (7, 9) for x in t["legs"])
+
+
+@pytest.mark.asyncio
+async def test_leaving_the_floor_without_a_fill_is_logged_once(monkeypatch):
+    logs = _logs(monkeypatch)
+
+    def prep(clock, feed, alp):
+        alp.open_polls = 10 ** 6                                   # nothing ever fills
+        _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # natural 3.76
+                       (at(D, 9, 46), (2.02, 2.04), (0.10, 0.12))])   # natural 3.80
+    s, seen, alp, _ = await _run(replace(NAT, entry_min_credit=3.80), prep=prep)
+    held = [m for m, d in logs if m.startswith("entry resting at the floor 3.80")]
+    back = [m for m, d in logs if m.startswith("entry no longer held at the floor")]
+    assert len(held) == 1 and len(back) == 1
+    assert [x["limit"] for x in seen] == [3.80]           # limit unchanged: no resend

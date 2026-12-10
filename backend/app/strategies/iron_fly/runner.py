@@ -1452,8 +1452,10 @@ class IronFlyRunner:
                          "ask_size": getattr(q, "ask_size", None)})
         sizes = ", ".join(f"{x['role']} {x['bid']}x{x['bid_size']}/{x['ask']}x{x['ask_size']}"
                           for x in legs)
-        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f} (natural {nat_c:.2f}, "
-                        f"mid {mid_c:.2f}, floor {floor:.2f}; order {w['oid']}): {sizes}",
+        held = " [held at the floor]" if nat_c < floor - L.EPS else ""
+        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f}{held} (natural "
+                        f"{nat_c:.2f}, mid {mid_c:.2f}, floor {floor:.2f}; order {w['oid']}): "
+                        f"{sizes}",
                         category="trade",
                         data={"limit": w["limit"], "natural": round(nat_c, 4),
                               "mid": round(mid_c, 4), "floor": round(floor, 4),
@@ -1485,6 +1487,7 @@ class IronFlyRunner:
         # (the credit the sizing's max loss per fly assumed).
         min_credit = (float(p.entry_min_credit) if p.entry_min_credit is not None
                       else float(plan.get("natural_credit") or 0.0))
+        at_floor = False                      # live natural below the floor (logged once)
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
         self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
@@ -1609,9 +1612,22 @@ class IronFlyRunner:
                 drifted = True
                 break
             if p.entry_price_basis == "natural":
-                # User 2026-12-10: the fresh natural credit, never below the floor.
+                # User 2026-12-10: the fresh natural credit, never below the floor (the
+                # signal's natural credit). Below it, the order rests at the floor.
                 limit = max(L.round_to_tick(nat_c, p.tick, "down"),
                             L.round_to_tick(min_credit, p.tick, "up"))
+                below = nat_c < min_credit - L.EPS
+                if below != at_floor:
+                    at_floor = below
+                    await self._log(
+                        (f"entry resting at the floor {min_credit:.2f}: live natural "
+                         f"{nat_c:.2f} is below the signal's natural credit")
+                        if below else
+                        (f"entry no longer held at the floor: live natural {nat_c:.2f} is "
+                         f"back at or above {min_credit:.2f}"),
+                        category="decision",
+                        data={"floor": round(min_credit, 4), "natural": round(nat_c, 4),
+                              "at_floor": below})
             else:
                 concession = L.entry_concession(refreshes, mid_tries=p.entry_mid_tries,
                                                 step=p.entry_reprice_step,
