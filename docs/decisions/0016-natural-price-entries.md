@@ -1,7 +1,7 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
-Status: **Approved, not built.** QQQ: PR #124 (open; being updated for the signal-natural
-floor). XSP: being built. This
+Status: **Approved, not built.** QQQ: PR #124 (open; checked against this ADR at
+21ab5f2). XSP: being built. This
 ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
 "Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
@@ -51,8 +51,10 @@ parked ADR-0015.
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
-    or ask at the signal skips the day as a missing quote. `entry_price = "natural"` is
-    the default; `"mid"` restores the exact-mid rule for rollback (PR #124).
+    or ask at the signal skips the day as a missing quote. The signal's floor is saved
+    as `entry_floor` in the session data, and each try logs its `floor`.
+    `entry_price = "natural"` is the default; `"mid"` restores the exact-mid rule for
+    rollback (PR #124).
 
 ### Unchanged from ADR-0010's final rule
 
@@ -127,10 +129,10 @@ parked ADR-0015.
   drops below its signal value and stays there, the order rests at the floor until 15:00
   and the day ends without a position (or with only what filled). That is the price of
   never exceeding the maximum loss taken at the signal.
-- **QQQ's stand-down check** at the signal compared the **mid** credit with `min_credit`
-  in #124 at 9ce80a6. Whether the update moves it to the natural is checked against
-  #124's new head before this ADR is accepted. Either way, a day whose natural is below
-  0.02 rests at 0.02; at a $1-wide spread with a credit near 0.50 this is rare.
+- **QQQ's stand-down check** at the signal stays on the **mid** credit against
+  `min_credit` (#124 keeps it, deliberately). A day whose mid is at least 0.02 enters
+  even when its natural is lower; its floor is then 0.02 and the order rests there until
+  the book improves or 15:00. At a $1-wide spread with a credit near 0.50 this is rare.
 - **Request budget.** The natural moves a full tick whenever one leg's touch moves (the
   mid moves half as much), so the 1¢ guard can fire more often while an order rests. A
   marketable order rarely rests, so overall traffic should fall. The QQQ 3 s minimum and
