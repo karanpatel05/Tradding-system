@@ -1,7 +1,7 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
 Status: **Accepted, pending PRs #124 (QQQ, checked at ded096a) and #126 (XSP, checked at
-ec220db).** It becomes "Accepted" once both are on `main`; this PR merges with or after
+04e0838).** It becomes "Accepted" once both are on `main`; this PR merges with or after
 them. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
 pricing. Closes, stops and emergency exits in those ADRs are unchanged.
@@ -55,8 +55,9 @@ parked ADR-0015.
     `entry_price_basis = "natural"` is the default; `"mid"` restores the exact-mid rule
     for rollback. `entry_min_credit` (default `None`) may only **raise** the floor:
     floor = max(signal natural, `entry_min_credit`), never below the signal's natural,
-    which keeps the user's max-loss intent (decided by the PM on 2026-12-10; #126 is
-    being updated from ec220db, where the setting replaced the floor).
+    which keeps the user's max-loss intent (decided by the PM on 2026-12-10; in #126
+    since 04e0838, with a test that a setting below the signal's natural never lowers
+    the limit).
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
