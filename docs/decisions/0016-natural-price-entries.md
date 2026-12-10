@@ -11,9 +11,11 @@ pricing. Closes, stops and emergency exits in those ADRs are unchanged.
 ADR-0010's final rule (2026-12-08) rested both entries at the **exact fresh mid** until
 filled or 15:00 ET. A limit at the mid fills only when someone takes it:
 
-- **XSP:** in Alpaca's records, no first try at the mid ever filled. At the signal,
-  natural was 0.07–0.12 below the mid on the four x10 days (0.18 on 11-25)
-  (`xsp-fill-and-stop-analysis-2026-12-08.md` in the team's shared notes).
+- **XSP:** in Alpaca's records, no first try at the mid ever filled. At the signal the
+  natural was 0.03–0.13 below the mid on the 10-fly days (8.5¢ on average) and 0.18 on
+  the 1-lot 11-25 (`xsp-fill-and-stop-analysis-2026-12-08.md` in the team's shared notes,
+  and #126's table). On 2026-12-10 the exact-mid entry filled after 54 s and 28
+  refreshes.
 - **QQQ:** mid − natural was 0.01–0.03 over 10 sessions, a mean of 0.0205: about $2 a
   spread, or about $107 a day at 52 spreads (`qqq-fill-pricing-2026-12-08.md`).
 
@@ -77,10 +79,12 @@ parked ADR-0015.
   If the gap is wider, the app re-reads every second for about 10 s; if it persists, it
   **skips the day** with an alert and no order. In QQQ's #124 the skip reason is
   `no_trade:stub_quote_at_signal`, and a stub that clears within the 10 s enters at the
-  real natural, which then becomes the floor. The gap and the wait are settings:
-  `stub_gap` (0.05; 0 < x ≤ 0.5) and `stub_wait_seconds` (10; 0–30). This is the one skip this ADR adds to ADR-0010's "no skipped days":
-  it applies only at the signal, before any order. Once the floor is set, the entry works
-  until filled or 15:00 as above.
+  real natural, which then becomes the floor. QQQ's gap and wait are settings:
+  `stub_gap` (0.05; 0 < x ≤ 0.5) and `stub_wait_seconds` (10; 0–30).
+
+  This is the one skip this ADR adds to ADR-0010's "no skipped days": it applies only at
+  the signal, before any order. Once the floor is set, the entry works until filled or
+  15:00 as above.
 
 ### Unchanged from ADR-0010's final rule
 
@@ -98,8 +102,8 @@ parked ADR-0015.
   - **QQQ:** only the feed's freshness check (`option_quotes` `max_age`). There is no
     per-leg width limit and no stub check. The signal-natural floor bounds later tries:
     a wide book after the signal can't fill below the signal's natural. The signal's own
-    signal's own natural must pass the stub guard (within 0.05 of the mid) before it
-    becomes the floor; later tries have no width check.
+    natural must pass the stub guard (within 0.05 of the mid) before it becomes the
+    floor; later tries have no width check.
 - **A restart mid-entry** cancels the working order and never re-enters that day.
 - **Strikes are fixed at the signal.**
 
@@ -143,11 +147,12 @@ parked ADR-0015.
   before the order fills.
 - **Each entry gives up the half-spreads.** Against the mid, the cost is mid − natural:
   - **QQQ:** about 0.02 a spread (about $2), roughly $100 a day at 52 spreads;
-  - **XSP:** about 0.07–0.12 a fly ($7–12), roughly $70–120 a day at 10 flies.
+  - **XSP:** about 0.085 a fly on average ($8.50), roughly $85 a day at 10 flies.
 
-  Those figures are from the signal quotes. Against what was actually booked the gap was
-  smaller: on the four x10 days before 2026-12-08, XSP's old concession ladder booked about
-  0.05 above the natural on average.
+  Those figures are from the signal quotes. Against what was actually booked the gap is
+  smaller: recent XSP fills averaged about 0.035 above the signal's natural, so a fill
+  at the natural is about 0.03–0.05 a fly less credit, roughly $30–50 a day at 10 flies
+  (#126). Alpaca sometimes fills better than the limit.
 - **Max loss.**
   - **XSP:** the maximum loss is sized from the natural credit at the signal
     (`iron_fly/runner.py`, `max_loss_per_fly(..., nat_c, ...)`), and the floor is that
@@ -176,11 +181,15 @@ parked ADR-0015.
 - **The backtest matches better.** The XSP full backtest already prices entries at the
   natural (`xsp-fill-and-stop-analysis-2026-12-08.md`).
 
-## Where in the code (planned)
+## Where in the code
 
-- `backend/app/strategies/qqq_credit_spread/logic.py` and `runner.py`: entry limit from
-  the natural credit, floor at `min_credit`;
-- `backend/app/strategies/iron_fly/logic.py` (`combo_credits` already returns the
-  natural), `runner.py`, `alpaca_executor.py` and `params.py`: entry limit from the
-  natural credit, the floor;
-- the tests next to each. QQQ LIVE and XSP own these files.
+- **QQQ (#124):** `backend/app/strategies/qqq_credit_spread/logic.py`
+  (`natural_credit`, `natural_entry_limit`), `runner.py` (the signal floor, the stub
+  guard, per-try leg book), `params.py` (`entry_price`, `stub_gap`,
+  `stub_wait_seconds`), `feed.py`; tests in `backend/tests/test_qqq_natural_entry.py`.
+- **XSP (#126):** `backend/app/strategies/iron_fly/runner.py` (the floor, the stub guard,
+  entry-try journal lines), `params.py` (`entry_price_basis`, `entry_min_credit`,
+  `entry_max_natural_gap`, `entry_stub_wait_seconds`), `feed.py` (quote sizes);
+  `logic.combo_credits` already returned the natural. Tests in
+  `backend/tests/test_fly_natural_entry.py`.
+- QQQ LIVE and XSP own these files.
