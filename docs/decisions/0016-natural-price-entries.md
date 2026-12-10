@@ -1,8 +1,8 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
-Status: **Approved, not built.** QQQ LIVE and XSP are building it; this ADR becomes
-"Accepted, pending PR #N" once their PRs are open and checked against it, and "Accepted"
-once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
+Status: **Approved, not built.** QQQ: built in PR #124 (open). XSP: being built. This
+ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
+"Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
 pricing. Closes, stops and emergency exits in those ADRs are unchanged.
 
@@ -16,6 +16,10 @@ filled or 15:00 ET. A limit at the mid fills only when someone takes it:
   (`xsp-fill-and-stop-analysis-2026-12-08.md` in the team's shared notes).
 - **QQQ:** mid − natural was 0.01–0.03 over 10 sessions, a mean of 0.0205: about $2 a
   spread, or about $107 a day at 52 spreads (`qqq-fill-pricing-2026-12-08.md`).
+
+On 2026-12-10 the QQQ entry's exact-mid chase took 6 min 53 s and 98 orders: the mid
+fell from 0.51 to 0.41, the orders followed it down, and the fill came at 0.42 against a
+natural of 0.49 at the signal, about −$378 on 54 spreads (QQQ LIVE, PR #124).
 
 ADR-0010 kept the immediately fillable prices "on the decision sheet" in case the mid
 rule fell short of the sub-second goal. The user had earlier declined them: QQQ's
@@ -32,15 +36,19 @@ strategy's minimum credit.
   - **XSP:** the two short bids − the two long asks, sent as one complete 4-leg iron-fly
     order (ADR-0011's complete-fly rule is unchanged).
 
-  Natural is built from quoted prices, so it is already on the cent: no rounding.
+  The natural is **rounded down** to the cent: a no-op for penny quotes, and it never
+  asks for more than the touch gives.
 - **Floor at the strategy's minimum credit.** The entry never sends a limit below it.
-  - **QQQ:** `qqq_spread_min_credit` (0.02 today).
+  - **QQQ (PR #124):** `qqq_spread_min_credit` (0.02 today). The limit is
+    max(natural, 0.02): when the natural is below the floor, the order **rests at the
+    floor** and fills only if the book improves. A missing bid or ask at the signal skips
+    the day as a missing quote. The setting `entry_price = "natural"` is the default;
+    `"mid"` restores the exact-mid rule for rollback.
   - **XSP:** there is no separate minimum-credit setting today; the executor only refuses
     a credit of 0 or less (`alpaca_executor.combo`). XSP's PR states the floor it builds,
     and this ADR records it before it is accepted.
-  - **What happens below the floor** (limit = max(natural, floor), resting at the floor;
-    or no order until natural is back above it) is stated by each code PR and recorded
-    here before acceptance.
+  - **Below the floor (XSP):** whether the order rests at the floor or waits without an
+    order is stated by XSP's PR and recorded here before acceptance.
 
 ### Unchanged from ADR-0010's final rule
 
@@ -101,10 +109,11 @@ strategy's minimum credit.
   the sized maximum, as ADR-0010 already accepts (no quantity re-cut). QQQ's maximum loss
   is (width − credit) × qty × 100, so a lower credit raises it by (mid − natural) × qty
   × 100 compared with the mid.
-- **QQQ's stand-down check** at the signal compares the **mid** credit with
-  `min_credit` (`qqq_credit_spread/runner.py`). Under this rule the order price is the
-  natural, so QQQ's PR either moves that check to the natural or records why it stays on
-  the mid.
+- **QQQ's stand-down check** at the signal still compares the **mid** credit with
+  `min_credit` (`qqq_credit_spread/runner.py`; unchanged by PR #124). A day whose mid is
+  at or above 0.02 but whose natural is below it therefore enters, and its order rests at
+  the 0.02 floor until the book improves or 15:00. At a $1-wide spread with a credit near
+  0.50 this is rare.
 - **Request budget.** The natural moves a full tick whenever one leg's touch moves (the
   mid moves half as much), so the 1¢ guard can fire more often while an order rests. A
   marketable order rarely rests, so overall traffic should fall. The QQQ 3 s minimum and

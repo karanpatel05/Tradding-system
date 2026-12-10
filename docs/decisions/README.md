@@ -30,7 +30,7 @@ Status values:
 | [0013](0013-remove-spy-strategy.md) | Remove the archived SPY iron fly from the app (data kept; legacy ledger retirement stays) | Accepted (#105, #106, #108, #116, #119, #117) |
 | [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Accepted; steps 1–2 live (#112, #113; shadow on since 2026-12-09) |
 | 0015 (not yet written) | Replace (PATCH) for XSP entry combo resends | Pending XSP's paper test and the user's decision |
-| [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the minimum credit (supersedes the entry part of ADR-0010/0011) | Approved, not built (QQQ LIVE and XSP building) |
+| [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the minimum credit (supersedes the entry part of ADR-0010/0011) | Approved, not built (QQQ in PR #124; XSP building) |
 
 Template:
 
