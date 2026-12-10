@@ -32,6 +32,16 @@ class QqqSpreadParams:
     hold_seconds: float = 1.0
     min_replace_seconds: float = 3.0
     entry_deadline: str = "15:00"
+    # The entry's price (user decision 2026-12-10, amending ADR-0010's final rule): every
+    # try at the fresh NATURAL credit (short bid - long ask), floored at min_credit.
+    # "mid" is the earlier exact-mid rule, kept as a setting for rollback. The close
+    # keeps the mid rule either way.
+    entry_price: str = "natural"
+    # Stub guard at the signal (user decision 2026-12-10): the natural must be within
+    # stub_gap of the mid; otherwise re-read every second for up to stub_wait_seconds,
+    # then skip the day.
+    stub_gap: float = 0.05
+    stub_wait_seconds: float = 10.0
     # ADR-0012: the same-day fee estimate, per option contract per fill (each leg of
     # each entry, close or Alpaca liquidation fill; none on a worthless expiry). The
     # next-day true-up (BACKEND's strategy_fee_actuals) replaces it in the views.
@@ -65,6 +75,10 @@ class QqqSpreadParams:
                 raise ValueError
         except ValueError:
             errs.append("entry_deadline must be HH:MM ET between 10:00 and 15:59")
+        if not 0 < self.stub_gap <= 0.5 or not 0 <= self.stub_wait_seconds <= 30:
+            errs.append("need 0 < stub_gap <= 0.5 and 0 <= stub_wait_seconds <= 30")
+        if self.entry_price not in ("natural", "mid"):
+            errs.append("entry_price must be 'natural' or 'mid'")
         if not 0 <= self.fees_per_contract <= 1:
             errs.append("fees_per_contract must be between 0 and 1")
         if not 0.5 <= self.hold_seconds <= self.reprice_seconds or self.min_replace_seconds < 0:

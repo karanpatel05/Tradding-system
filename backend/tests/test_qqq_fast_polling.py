@@ -51,7 +51,8 @@ def _runner(**params):
     clock = FakeClock(START)
     feed = FakeFeed(clock, day_bars())
     r = make(clock, feed, FakeBroker(feed))
-    r.p = QqqSpreadParams(**{"quick_tries": 0, "hold_seconds": 15.0, **params})
+    r.p = QqqSpreadParams(**{"quick_tries": 0, "hold_seconds": 15.0, "entry_price": "mid",
+                             **params})
     return clock, r
 
 

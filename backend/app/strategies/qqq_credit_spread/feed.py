@@ -77,7 +77,9 @@ class TastytradeSpreadFeed:
         if bid is None or ask is None or bid < 0 or ask <= 0 or ask < bid:
             return None
         return {"bid": float(bid), "ask": float(ask),
-                "mid": round((float(bid) + float(ask)) / 2, 4)}
+                "mid": round((float(bid) + float(ask)) / 2, 4),
+                # displayed top-of-book size (logged, never used to decide)
+                "bid_size": q.get("bid_size"), "ask_size": q.get("ask_size")}
 
     async def option_quotes(self, occs: list[str], expiry: date,
                             max_age: float = MAX_QUOTE_AGE) -> dict[str, dict]:

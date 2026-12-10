@@ -42,9 +42,28 @@ BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 
 # Waits (s) between attempts to place an order that wasn't placed: a 429 or an unknown
 # state (ADR-0010: back off; a 429 is never an order outcome).
 SEND_BACKOFF = (1, 2, 4, 8, 15)
+# The natural entry's stub guard re-reads the quotes this often (params.stub_*).
+STUB_STEP = 1.0
 # 10:29 priming: how long before the entry it starts, and the margin it must leave.
 PRIME_LEAD = 60.0
 PRIME_MARGIN = 2.0
+
+
+def _stub_gap(price: dict, gap: float) -> bool:
+    """The signal's natural more than ``gap`` below its mid (a stub quote?)."""
+    natural, mid = price.get("natural"), price.get("mid")
+    return natural is not None and mid is not None and natural < mid - gap - 1e-9
+
+
+def _leg_book(quotes: dict, s: str, l: str) -> list[dict]:
+    """Each leg's displayed top of book at this try, for the logs and the latency
+    recorder (never used to decide): [{symbol, side, bid, ask, bid_size, ask_size}]."""
+    out = []
+    for sym, side in ((s, "sell"), (l, "buy")):
+        q = quotes.get(sym) or {}
+        out.append({"symbol": sym, "side": side, "bid": q.get("bid"), "ask": q.get("ask"),
+                    "bid_size": q.get("bid_size"), "ask_size": q.get("ask_size")})
+    return out
 
 
 def _pricing(v) -> tuple[float | None, dict]:
@@ -349,8 +368,38 @@ class QqqSpreadRunner:
                                                 f"{self.p.min_credit:.2f} minimum")
             return
         first = self._entry_price(quotes, s, l, 0)
+        if first is None:                        # no valid natural (a bid or ask missing)
+            await self._finish(sess, "skipped", "no_trade:missing_option_quote")
+            return
+        if self.p.entry_price == "natural":
+            # Stub guard (the user, 2026-12-10): the signal's natural sets the floor, so
+            # it must not be a stub. Re-read while natural < mid - stub_gap, up to
+            # stub_wait_seconds (on the runner's clock); a gap that persists skips the
+            # day. A read with no natural never passes.
+            gap, wait = self.p.stub_gap, self.p.stub_wait_seconds
+            waited = 0.0
+            while _stub_gap(first, gap) and waited < wait:
+                await self.clock.sleep(STUB_STEP)
+                waited += STUB_STEP
+                q = await self.feed.option_quotes([s, l], plan.day)
+                fresh = self._entry_price(q, s, l, 0)
+                if fresh is not None:
+                    quotes, first = q, fresh
+            if _stub_gap(first, gap):
+                why = (f"no_trade:stub_quote_at_signal (natural {first['natural']:.2f} vs mid "
+                       f"{first['mid']:.3f} after {wait:.0f} s)")
+                data.update(entry_quotes=quotes, observed_credit=first["mid"],
+                            natural_credit=first["natural"])
+                await self._finish(sess, "skipped", why)
+                await self._alert(f"QQQ entry skipped: the natural credit {first['natural']:.2f} "
+                                  f"stayed more than {gap:.2f} below the mid "
+                                  f"{first['mid']:.3f} for {wait:.0f} s at the signal "
+                                  f"(a stub quote?) - no order was sent")
+                return
+            data["entry_quotes"] = quotes
         credit = first["limit"]
         data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
+                    natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
         sess["status"] = "entering"
         await self.store.save(sess)              # durable BEFORE the order
@@ -358,9 +407,13 @@ class QqqSpreadRunner:
         await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
                         f"(Alpaca paper)", category="signal", data=signal.to_dict())
 
+        # The user's floor (2026-12-10): never less than the natural at the signal.
+        signal_floor = first["limit"] if self.p.entry_price == "natural" else None
+        data["entry_floor"] = signal_floor
+
         async def reprice(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
-            return self._entry_price(q, s, l, attempt)
+            return self._entry_price(q, s, l, attempt, floor=signal_floor)
 
         # The same quantity as sized at 10:30 until filled or 15:00 (the user: "keep
         # trying to fill at mid prices every sec at same quantity"; a higher max loss
@@ -448,15 +501,30 @@ class QqqSpreadRunner:
         data["fees"] = round(float(data.get("fees") or 0.0) + fee, 2)
         data["fees_status"] = "estimated"
 
-    def _entry_price(self, quotes: dict, s: str, l: str, attempt: int) -> dict | None:
-        """The mid rule for the entry: current mid credit minus this try's concession."""
+    def _entry_price(self, quotes: dict, s: str, l: str, attempt: int,
+                     floor: float | None = None) -> dict | None:
+        """The entry's limit for this try, from a fresh quote. ``entry_price`` "natural"
+        (the user, 2026-12-10): the natural credit (short bid - long ask), never below
+        ``floor`` - the natural at the 10:30 signal - nor min_credit; a live natural
+        below the floor rests at the floor. "mid" (rollback): the mid credit minus this
+        try's concession. The legs' displayed top-of-book sizes are recorded with
+        every try (log only)."""
         mid = L.mid_credit(quotes, s, l)
         if mid is None:
             return None
-        give = L.concession(attempt, self.p.mid_concessions)
-        return {"limit": L.mid_entry_limit(mid, give, self.p.min_credit),
-                "mid": round(mid, 4), "concession": give,
+        info = {"mid": round(mid, 4), "legs": _leg_book(quotes, s, l),
                 "decided_at": self.clock.now().isoformat()}
+        if self.p.entry_price == "natural":
+            natural = L.natural_credit(quotes, s, l)
+            if natural is None:
+                return None
+            lowest = max(self.p.min_credit, floor or 0.0)
+            return {**info, "limit": L.natural_entry_limit(natural, lowest),
+                    "natural": round(natural, 4), "floor": round(lowest, 2),
+                    "concession": None}
+        give = L.concession(attempt, self.p.mid_concessions)
+        return {**info, "limit": L.mid_entry_limit(mid, give, self.p.min_credit),
+                "concession": give}
 
     def _close_price(self, quotes: dict, s: str, l: str, attempt: int,
                      width: float) -> dict | None:
@@ -496,7 +564,8 @@ class QqqSpreadRunner:
         while True:
             kw = {"ref": ref} if ref is not None else {}
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
-                                       attempt=attempt):
+                                       natural_at_send=info.get("natural"),
+                                       legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
             if sent.get("transmitted"):
                 return sent, price, info
@@ -568,8 +637,8 @@ class QqqSpreadRunner:
             out["tries"].append({"attempt": attempt, "order_id": oid,
                                  "submitted_at": self.clock.now().isoformat(),
                                  **{k: info.get(k) for k in
-                                    ("limit", "mid", "concession", "takeable",
-                                     "decided_at")}})
+                                    ("limit", "mid", "natural", "floor", "concession",
+                                     "takeable", "legs", "decided_at")}})
         fills: list[tuple[int, float | None, dict]] = []
 
         def record(o: dict | None) -> int:
