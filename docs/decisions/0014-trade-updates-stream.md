@@ -56,7 +56,11 @@ cheapest fix (see Rollout).
   set, and stops before the lock is released (ADR-0010 condition 1).
 - It keeps only the app's own events: `client_order_id` starts with `tsys-`, plus a
   broker-origin event for a symbol the app holds, as a wakeup for #52 liquidations.
-  Everything else is dropped.
+  Everything else is dropped. The held contracts are seeded from the ledger
+  (`app_net_positions()`) at every connect and reconnect and refreshed every 60 s (#121),
+  so a liquidation of a position opened before a restart is still seen. (BACKEND's
+  2026-12-09 shadow finding: a 15:45 liquidation of such a QQQ position had been
+  filtered out.)
 - For each order it keeps the **latest snapshot by rank**: status rank (new < partially
   filled < terminal), then filled_qty, then event timestamp. A duplicate or out-of-order
   event never moves an order backwards.
