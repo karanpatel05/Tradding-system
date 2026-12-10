@@ -1,8 +1,9 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
-Status: **Accepted, pending PRs #124 (QQQ, checked at ded096a) and #126 (XSP, checked at
-04e0838).** It becomes "Accepted" once both are on `main`; this PR merges with or after
-them. · Date: 2026-12-10 · Source: the user's decision, relayed by the
+Status: **Accepted** (#124 for QQQ, #126 for XSP; this ADR in #125). Live on 6386275 since
+2026-12-10 12:46 ET, a mid-session restart at the user's override; SYSTEM MAINTAINENCE
+reports both strategies on entry basis "natural" (QQQ stub guard 0.05 / 10 s; XSP
+`entry_min_credit` unset, raise-only). · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
 pricing. Closes, stops and emergency exits in those ADRs are unchanged.
 
