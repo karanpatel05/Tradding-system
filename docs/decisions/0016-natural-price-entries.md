@@ -53,9 +53,10 @@ parked ADR-0015.
     down, floor). (QQQ rounds its floor down; with penny quotes both are no-ops.) A line is logged when the entry starts and
     stops resting at the floor, and such tries carry a "[held at the floor]" tag.
     `entry_price_basis = "natural"` is the default; `"mid"` restores the exact-mid rule
-    for rollback. `entry_min_credit` (default `None`) is an optional fixed floor that
-    **replaces** the signal's natural when set; a value below the signal's natural would
-    give up the max-loss bound, so setting it is a user decision.
+    for rollback. `entry_min_credit` (default `None`) may only **raise** the floor:
+    floor = max(signal natural, `entry_min_credit`), never below the signal's natural,
+    which keeps the user's max-loss intent (decided by the PM on 2026-12-10; #126 is
+    being updated from ec220db, where the setting replaced the floor).
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
