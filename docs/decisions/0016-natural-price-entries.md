@@ -1,6 +1,7 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
-Status: **Approved, not built.** QQQ: built in PR #124 (open). XSP: being built. This
+Status: **Approved, not built.** QQQ: PR #124 (open; being updated for the signal-natural
+floor). XSP: being built. This
 ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
 "Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
@@ -24,8 +25,10 @@ natural of 0.49 at the signal, about −$378 on 54 spreads (QQQ LIVE, PR #124).
 ADR-0010 kept the immediately fillable prices "on the decision sheet" in case the mid
 rule fell short of the sub-second goal. The user had earlier declined them: QQQ's
 natural-credit entry, and XSP's natural − 0.05. On 2026-12-10 the user reversed that:
-"go with option a, natural price with both strategies", with the floor at the
-strategy's minimum credit.
+"go with option a, natural price with both strategies", first with the floor at
+the strategy's minimum credit. The same day the user set the floor for both strategies
+at the natural credit at the signal (QQQ keeping 0.02 as the absolute minimum), and
+parked ADR-0015.
 
 ## Decision
 
@@ -38,39 +41,36 @@ strategy's minimum credit.
 
   The natural is **rounded down** to the cent: a no-op for penny quotes, and it never
   asks for more than the touch gives.
-- **Floor at the strategy's minimum credit.** The entry never sends a limit below it.
-  - **QQQ (PR #124):** `qqq_spread_min_credit` (0.02 today). The limit is
-    max(natural, 0.02): when the natural is below the floor, the order **rests at the
-    floor** and fills only if the book improves. A missing bid or ask at the signal skips
-    the day as a missing quote. The setting `entry_price = "natural"` is the default;
-    `"mid"` restores the exact-mid rule for rollback.
-  - **Open (QQQ): is 0.02 enough?** CODE REVIEWER asked the user, via the PM on #124,
-    whether to keep the 0.02 floor alone, or to add a small guard: the minimum checked
-    on the natural at the signal, a natural floor relative to the mid or a fixed credit,
-    or a per-leg width limit. The user's answer is recorded here before this ADR moves
-    to Accepted.
-  - **XSP (the user's choice, relayed by the PM on 2026-12-10):** the fly has no
-    minimum-credit setting, so the floor is **the natural credit at the 09:45 signal**:
-    never take less, so a fill can't exceed the maximum loss the quantity was sized for.
-    When the fresh natural is below it, the order **rests at the floor** until filled or
-    15:00 ET.
+- **Floor: the natural credit at the signal** (the user's choice, relayed by the PM on
+  2026-12-10, for both strategies). The entry never sends a limit below it, so a fill
+  can't carry more risk than the maximum loss taken at the signal. When the fresh natural
+  is below the floor, the order **rests at the floor** (a working limit) until filled or
+  15:00 ET.
+  - **XSP:** the fly has no minimum-credit setting; the floor is the natural at the
+    09:45 signal. No new setting.
+  - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
+    (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
+    This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
+    or ask at the signal skips the day as a missing quote. `entry_price = "natural"` is
+    the default; `"mid"` restores the exact-mid rule for rollback (PR #124).
 
 ### Unchanged from ADR-0010's final rule
 
 - **Rhythm and the resend guard:** read the quotes and the order every 1 s; cancel,
   confirm and resend only when the limit moves by at least 1¢, and for QQQ at most every
   3 s. A 429 backs off and is never an order outcome. One order at a time, remainder only.
-- **No PATCH** (ADR-0010 condition 4). ADR-0015 (replace for XSP entry combos) stays
-  pending on its own.
+- **No PATCH** (ADR-0010 condition 4). ADR-0015 (replace for XSP entry combos) is
+  **parked** (the user, 2026-12-10): not pursued, revisited only if natural entries
+  still need many resends.
 - **Quantity and deadline:** the same quantity as sized at the signal, no re-cut, until
   filled or 15:00 ET (half days: the 12:50 close). No skipped day for an unfilled entry.
 - **Quote guards on every send** (they differ by strategy):
   - **XSP:** freshness, `max_leg_spread` (0.15 a leg) and the stub-quote checks;
     `entry_max_drift` stays off.
   - **QQQ:** only the feed's freshness check (`option_quotes` `max_age`). There is no
-    per-leg width limit and no stub check. At the natural every try is marketable, so
-    today nothing in QQQ stops a wide or stub book from setting the fill price; see the
-    open question under the floor.
+    per-leg width limit and no stub check. The signal-natural floor bounds later tries:
+    a wide book after the signal can't fill below the signal's natural. The signal's own
+    natural is still taken from whatever book is shown at 10:30, unchecked for width.
 - **A restart mid-entry** cancels the working order and never re-enters that day.
 - **Strikes are fixed at the signal.**
 
@@ -119,24 +119,25 @@ strategy's minimum credit.
     same credit. A fill can therefore never carry more risk than the sizing allowed. This
     **removes, for XSP, the late-fill risk ADR-0010 accepted** (a credit that shrinks over
     the hours).
-  - **QQQ:** the maximum loss is (width − credit) × qty × 100, so a natural fill raises
-    it by (mid − natural) × qty × 100 compared with the mid. The 0.02 floor doesn't bound
-    that; ADR-0010's accepted late-fill risk still applies to QQQ.
-- **XSP may not fill on a day the market moves against the fly.** If the natural drops
-  below its 09:45 value and stays there, the order rests at the floor until 15:00 and the
-  day ends without a position (or with only the flies that filled). That is the price of
-  never exceeding the sized maximum loss.
-- **QQQ's stand-down check** at the signal still compares the **mid** credit with
-  `min_credit` (`qqq_credit_spread/runner.py`; unchanged by PR #124). A day whose mid is
-  at or above 0.02 but whose natural is below it therefore enters, and its order rests at
-  the 0.02 floor until the book improves or 15:00. At a $1-wide spread with a credit near
-  0.50 this is rare.
+  - **QQQ:** the maximum loss is (width − credit) × qty × 100. Against the mid, a natural
+    fill raises it by (mid − natural) × qty × 100. The signal-natural floor caps it at
+    (width − signal natural) × qty × 100, so a later fill can't add risk either: this
+    **removes ADR-0010's accepted late-fill risk for QQQ too**.
+- **Either strategy may not fill on a day the market moves against it.** If the natural
+  drops below its signal value and stays there, the order rests at the floor until 15:00
+  and the day ends without a position (or with only what filled). That is the price of
+  never exceeding the maximum loss taken at the signal.
+- **QQQ's stand-down check** at the signal compared the **mid** credit with `min_credit`
+  in #124 at 9ce80a6. Whether the update moves it to the natural is checked against
+  #124's new head before this ADR is accepted. Either way, a day whose natural is below
+  0.02 rests at 0.02; at a $1-wide spread with a credit near 0.50 this is rare.
 - **Request budget.** The natural moves a full tick whenever one leg's touch moves (the
   mid moves half as much), so the 1¢ guard can fire more often while an order rests. A
   marketable order rarely rests, so overall traffic should fall. The QQQ 3 s minimum and
   the 429 backoff still bound it.
-- **ADR-0015 (PATCH for XSP entry resends) matters much less.** With marketable entries,
-  resends are rare, so the time a replace would save is small.
+- **ADR-0015 (PATCH for XSP entry resends) is parked.** With marketable entries resends
+  should be rare, so the time a replace would save is small. The user parked it on
+  2026-12-10, to revisit only if natural entries still need many resends.
 - **The backtest matches better.** The XSP full backtest already prices entries at the
   natural (`xsp-fill-and-stop-analysis-2026-12-08.md`).
 

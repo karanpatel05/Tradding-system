@@ -6,7 +6,7 @@ Owner: ARCHITECT. Update this file in the same PR as any change to a component o
 Recent changes, up to 2026-12-09:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
-  price (ADR-0016)**, floored at each strategy's minimum credit, until filled or 15:00 ET.
+  price (ADR-0016)**, floored at the natural credit at the signal, until filled or 15:00 ET.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
   `trade_updates` listener in shadow mode (#113), are live. Shadow mode has been on
@@ -213,7 +213,8 @@ open legs.
 - **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
   Green sells a $1 put spread, red sells a call spread, flat skips.
   - **Entry price (ADR-0016):** the limit is the fresh natural credit (short bid − long
-    ask), never below `min_credit` (0.02). It's read every second and replaced only on a
+    ask), never below the 10:30 signal's natural nor `min_credit` (0.02). It's read
+    every second and replaced only on a
     1¢ move, at most every 3 s, cancel-confirmed, until filled or 15:00 ET, at the
     morning's quantity.
   - Quotes are primed at 10:29 (#109).

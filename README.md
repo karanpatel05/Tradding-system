@@ -323,7 +323,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
   - **Pricing (ADR-0016, the user's decision of 2026-12-10):** the limit is the **fresh
-    natural credit** (short bid − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02).
+    natural credit** (short bid − long ask), never below the natural at the 10:30 signal
+    nor `QQQ_SPREAD_MIN_CREDIT` (0.02); below that floor the order rests at it.
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.
@@ -590,9 +591,9 @@ its code, its backtests and its daily refresh are gone from the app.
     read from the ledger at every connect and reconnect, and every 60 s (#121).
   - `GET /api/orders/latency` shows its status and per-order timings.
   - Next steps (QQQ, then XSP, waiting on events) come after the shadow data is reviewed.
-- **Pending decision, not built:** using Alpaca's order replace (PATCH) for XSP's 1¢
-  entry resends (ADR-0015) waits for a paper test and the user's decision. Until then
-  every resend is cancel, confirm, resend.
+- **Parked, not built:** Alpaca's order replace (PATCH) for XSP entry resends (ADR-0015).
+  The user parked it on 2026-12-10, since natural-price entries should rarely resend.
+  Every resend stays cancel, confirm, resend.
 - **Top-of-book size is logged:** each order's send-time leg quotes keep `bid_size` and
   `ask_size`, and `GET /api/orders/latency` lists as `depth_short` the legs whose displayed
   size at the touch was below the order quantity (`broker/latency.py`).
