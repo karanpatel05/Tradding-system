@@ -47,7 +47,8 @@ parked ADR-0015.
   is below the floor, the order **rests at the floor** (a working limit) until filled or
   15:00 ET.
   - **XSP:** the fly has no minimum-credit setting; the floor is the natural at the
-    09:45 signal. No new setting.
+    09:45 signal. No new setting. A try held at the floor logs a "[held at the floor]"
+    line.
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
@@ -100,8 +101,10 @@ parked ADR-0015.
   backstop close at the fresh mid with no cap (ADR-0011).
 - **Emergency exits** (kill switch, daily-loss flatten, pre-close flatten) stay
   marketable.
-- **XSP's unpaired-leg completion** (legged path: the fresh mid for 5 tries, then the
-  takeable price for up to 60 s) is unchanged unless XSP's PR says otherwise.
+- **XSP's unpaired-leg completion** is unchanged (XSP confirmed, 2026-12-10): the fresh
+  mid for 5 tries, then the takeable price for up to 60 s, then unwind the excess and
+  halt. It runs only on the legged path for executors without combos; live Alpaca always
+  enters with the 4-leg combo.
 
 ### Top-of-book size
 
