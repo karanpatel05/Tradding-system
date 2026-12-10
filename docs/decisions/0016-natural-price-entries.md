@@ -58,10 +58,18 @@ parked ADR-0015.
     - a missing natural mid-session keeps the resting order at its last limit;
     - `entry_price = "natural"` is the default; `"mid"` restores the exact-mid rule for
       rollback and ignores the floor.
-  - **Open (QQQ): a stub quote at the 10:30 signal.** With no width or stub check on QQQ
-    (see the quote guards below), a stub book at the signal would set a floor of a few
-    cents, which then bounds nothing. QQQ LIVE raised it; the PM is taking it to the user.
-    The answer is recorded here before this ADR moves to Accepted.
+- **Stub guard at the signal (the user, 2026-12-10, both strategies).** A stub book at
+  the signal would set a floor of a few cents that then bounds nothing (QQQ LIVE raised
+  it). So at the entry signal the natural must be within a threshold of the mid:
+  - **QQQ:** mid − natural ≤ 0.05;
+  - **XSP:** the threshold is proposed in XSP's PR and recorded here before acceptance.
+    For scale, natural was 0.07–0.12 below the mid on the four x10 days, and 0.18 on
+    11-25, so a threshold below that would skip ordinary days.
+
+  If the gap is wider, the app re-reads every second for about 10 s; if it persists, it
+  **skips the day**. This is the one skip this ADR adds to ADR-0010's "no skipped days":
+  it applies only at the signal, before any order. Once the floor is set, the entry works
+  until filled or 15:00 as above.
 
 ### Unchanged from ADR-0010's final rule
 
@@ -79,8 +87,8 @@ parked ADR-0015.
   - **QQQ:** only the feed's freshness check (`option_quotes` `max_age`). There is no
     per-leg width limit and no stub check. The signal-natural floor bounds later tries:
     a wide book after the signal can't fill below the signal's natural. The signal's own
-    natural is still taken from whatever book is shown at 10:30, unchecked for width
-    (the open stub-quote question above).
+    signal's own natural must pass the stub guard (within 0.05 of the mid) before it
+    becomes the floor; later tries have no width check.
 - **A restart mid-entry** cancels the working order and never re-enters that day.
 - **Strikes are fixed at the signal.**
 
