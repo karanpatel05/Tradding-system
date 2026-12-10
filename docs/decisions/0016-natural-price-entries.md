@@ -44,6 +44,11 @@ strategy's minimum credit.
     floor** and fills only if the book improves. A missing bid or ask at the signal skips
     the day as a missing quote. The setting `entry_price = "natural"` is the default;
     `"mid"` restores the exact-mid rule for rollback.
+  - **Open (QQQ): is 0.02 enough?** CODE REVIEWER asked the user, via the PM on #124,
+    whether to keep the 0.02 floor alone, or to add a small guard: the minimum checked
+    on the natural at the signal, a natural floor relative to the mid or a fixed credit,
+    or a per-leg width limit. The user's answer is recorded here before this ADR moves
+    to Accepted.
   - **XSP (the user's choice, relayed by the PM on 2026-12-10):** the fly has no
     minimum-credit setting, so the floor is **the natural credit at the 09:45 signal**:
     never take less, so a fill can't exceed the maximum loss the quantity was sized for.
@@ -59,8 +64,13 @@ strategy's minimum credit.
   pending on its own.
 - **Quantity and deadline:** the same quantity as sized at the signal, no re-cut, until
   filled or 15:00 ET (half days: the 12:50 close). No skipped day for an unfilled entry.
-- **Quote guards on every send:** freshness, `max_leg_spread`, the stub-quote checks.
-  `entry_max_drift` stays off.
+- **Quote guards on every send** (they differ by strategy):
+  - **XSP:** freshness, `max_leg_spread` (0.15 a leg) and the stub-quote checks;
+    `entry_max_drift` stays off.
+  - **QQQ:** only the feed's freshness check (`option_quotes` `max_age`). There is no
+    per-leg width limit and no stub check. At the natural every try is marketable, so
+    today nothing in QQQ stops a wide or stub book from setting the fill price; see the
+    open question under the floor.
 - **A restart mid-entry** cancels the working order and never re-enters that day.
 - **Strikes are fixed at the signal.**
 
