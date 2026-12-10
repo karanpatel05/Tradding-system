@@ -186,7 +186,8 @@ open legs.
 - **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then work
   the 4-leg net-credit combo at the money with 10-point wings.
   - **Entry price (ADR-0016):** the combo is sent at the fresh natural credit (short bids
-    − long asks), never below the floor, re-read every second and resent only on a 1¢
+    − long asks), never below the 09:45 signal's natural (so a fill never exceeds the
+    sized max loss), re-read every second and resent only on a 1¢
     move, until filled or 15:00 ET. The quantity is the one sized at 09:45.
   - Every order is a complete 4-leg fly, and the quantity may fill across several orders.
     Flies that fill get their stops and loss checks at once while the rest keeps working.

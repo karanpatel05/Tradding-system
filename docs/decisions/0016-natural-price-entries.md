@@ -44,11 +44,11 @@ strategy's minimum credit.
     floor** and fills only if the book improves. A missing bid or ask at the signal skips
     the day as a missing quote. The setting `entry_price = "natural"` is the default;
     `"mid"` restores the exact-mid rule for rollback.
-  - **XSP:** there is no separate minimum-credit setting today; the executor only refuses
-    a credit of 0 or less (`alpaca_executor.combo`). XSP's PR states the floor it builds,
-    and this ADR records it before it is accepted.
-  - **Below the floor (XSP):** whether the order rests at the floor or waits without an
-    order is stated by XSP's PR and recorded here before acceptance.
+  - **XSP (the user's choice, relayed by the PM on 2026-12-10):** the fly has no
+    minimum-credit setting, so the floor is **the natural credit at the 09:45 signal**:
+    never take less, so a fill can't exceed the maximum loss the quantity was sized for.
+    When the fresh natural is below it, the order **rests at the floor** until filled or
+    15:00 ET.
 
 ### Unchanged from ADR-0010's final rule
 
@@ -103,12 +103,19 @@ strategy's minimum credit.
   Those figures are from the signal quotes. Against what was actually booked the gap was
   smaller: on the four x10 days before 2026-12-08, XSP's old concession ladder booked about
   0.05 above the natural on average.
-- **Max loss.** XSP already sizes its maximum loss from the natural credit at the signal
-  (`iron_fly/runner.py`, `max_loss_per_fly(..., nat_c, ...)`), so a fill at the natural
-  matches the sizing check. A natural that shrinks before the fill still adds risk beyond
-  the sized maximum, as ADR-0010 already accepts (no quantity re-cut). QQQ's maximum loss
-  is (width − credit) × qty × 100, so a lower credit raises it by (mid − natural) × qty
-  × 100 compared with the mid.
+- **Max loss.**
+  - **XSP:** the maximum loss is sized from the natural credit at the signal
+    (`iron_fly/runner.py`, `max_loss_per_fly(..., nat_c, ...)`), and the floor is that
+    same credit. A fill can therefore never carry more risk than the sizing allowed. This
+    **removes, for XSP, the late-fill risk ADR-0010 accepted** (a credit that shrinks over
+    the hours).
+  - **QQQ:** the maximum loss is (width − credit) × qty × 100, so a natural fill raises
+    it by (mid − natural) × qty × 100 compared with the mid. The 0.02 floor doesn't bound
+    that; ADR-0010's accepted late-fill risk still applies to QQQ.
+- **XSP may not fill on a day the market moves against the fly.** If the natural drops
+  below its 09:45 value and stays there, the order rests at the floor until 15:00 and the
+  day ends without a position (or with only the flies that filled). That is the price of
+  never exceeding the sized maximum loss.
 - **QQQ's stand-down check** at the signal still compares the **mid** credit with
   `min_credit` (`qqq_credit_spread/runner.py`; unchanged by PR #124). A day whose mid is
   at or above 0.02 but whose natural is below it therefore enters, and its order rests at

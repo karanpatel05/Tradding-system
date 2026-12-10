@@ -383,7 +383,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
 - **Entry pricing (ADR-0016, the user's decision of 2026-12-10).** The combo is sent at the
   **fresh natural credit** (the two short bids − the two long asks), never below the
-  strategy's floor. Every second the app re-reads the four
+  natural credit at the 09:45 signal (so a fill can't exceed the sized max loss; below
+  it, the order rests at that floor). Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
