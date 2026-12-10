@@ -48,8 +48,9 @@ parked ADR-0015.
   is below the floor, the order **rests at the floor** (a working limit) until filled or
   15:00 ET.
   - **XSP (#126):** the floor is the natural at the 09:45 signal (short bids − long
-    asks, rounded down to the cent), the same credit the sizing's max loss per fly uses.
-    Each try is max(fresh natural, floor). A line is logged when the entry starts and
+    asks), the same credit the sizing's max loss per fly uses, **rounded up** to the cent
+    so it is never below the signal's natural. Each try is max(fresh natural rounded
+    down, floor). (QQQ rounds its floor down; with penny quotes both are no-ops.) A line is logged when the entry starts and
     stops resting at the floor, and such tries carry a "[held at the floor]" tag.
     `entry_price_basis = "natural"` is the default; `"mid"` restores the exact-mid rule
     for rollback. `entry_min_credit` (default `None`) is an optional fixed floor that
