@@ -197,3 +197,25 @@ async def test_a_signal_natural_below_min_credit_enters_at_the_002_floor():
     assert sess["data"]["entry_floor"] == 0.02 and broker.submits[0]["price"] == 0.02
     assert {o["price"] for o in broker.submits} == {0.02}         # never below the floor
     assert sess["reason"].startswith("entry_unfilled")            # entered, not stood down
+
+
+@pytest.mark.asyncio
+async def test_a_live_day_never_sends_below_the_signal_natural_when_it_falls():
+    """Run level (the runner's own reprice closure applies the floor): the signal's
+    natural is 0.22; right after the first order the short's bid drops so the live
+    natural is 0.18. Every entry order stays at >= 0.22 - the same price, so it just
+    rests - and the floor recorded is the signal's natural."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed, fill_open=False)
+
+    def natural_falls(n):
+        if n == 1:
+            feed.quotes[SHORT] = {"bid": .40, "ask": .48, "mid": .44}    # natural .18
+    broker.on_submit = natural_falls
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert sess["data"]["entry_floor"] == 0.22 == entries[0]
+    assert entries and min(entries) >= 0.22
