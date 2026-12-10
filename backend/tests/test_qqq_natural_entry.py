@@ -287,3 +287,10 @@ async def test_the_mid_rollback_has_no_stub_guard():
     clock, feed, broker, alerts, sess = await _stub_day(stub_reads=10_000, entry_price="mid")
     assert sess["status"] in ("open", "entering", "skipped")
     assert not sess["reason"].startswith("no_trade:stub_quote_at_signal")
+
+
+def test_the_stub_guard_settings_are_validated():
+    assert QqqSpreadParams().stub_gap == 0.05 and QqqSpreadParams().stub_wait_seconds == 10.0
+    assert QqqSpreadParams(stub_gap=0).validate()
+    assert QqqSpreadParams(stub_gap=0.6).validate()
+    assert QqqSpreadParams(stub_wait_seconds=60).validate()

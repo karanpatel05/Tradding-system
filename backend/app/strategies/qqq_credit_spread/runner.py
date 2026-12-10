@@ -42,19 +42,17 @@ BAR_SETTLE = 15.0              # wait up to this long after 10:30 for the 10:30 
 # Waits (s) between attempts to place an order that wasn't placed: a 429 or an unknown
 # state (ADR-0010: back off; a 429 is never an order outcome).
 SEND_BACKOFF = (1, 2, 4, 8, 15)
-# The natural entry's stub guard at the signal (user decision 2026-12-10).
-STUB_GAP = 0.05
-STUB_WAIT = 10.0
+# The natural entry's stub guard re-reads the quotes this often (params.stub_*).
 STUB_STEP = 1.0
 # 10:29 priming: how long before the entry it starts, and the margin it must leave.
 PRIME_LEAD = 60.0
 PRIME_MARGIN = 2.0
 
 
-def _stub_gap(price: dict) -> bool:
-    """The signal's natural more than STUB_GAP below its mid (a stub quote?)."""
+def _stub_gap(price: dict, gap: float) -> bool:
+    """The signal's natural more than ``gap`` below its mid (a stub quote?)."""
     natural, mid = price.get("natural"), price.get("mid")
-    return natural is not None and mid is not None and natural < mid - STUB_GAP - 1e-9
+    return natural is not None and mid is not None and natural < mid - gap - 1e-9
 
 
 def _leg_book(quotes: dict, s: str, l: str) -> list[dict]:
@@ -375,25 +373,27 @@ class QqqSpreadRunner:
             return
         if self.p.entry_price == "natural":
             # Stub guard (the user, 2026-12-10): the signal's natural sets the floor, so
-            # it must not be a stub. Re-read while natural < mid - STUB_GAP, up to
-            # STUB_WAIT seconds; a gap that persists skips the day.
+            # it must not be a stub. Re-read while natural < mid - stub_gap, up to
+            # stub_wait_seconds (on the runner's clock); a gap that persists skips the
+            # day. A read with no natural never passes.
+            gap, wait = self.p.stub_gap, self.p.stub_wait_seconds
             waited = 0.0
-            while _stub_gap(first) and waited < STUB_WAIT:
+            while _stub_gap(first, gap) and waited < wait:
                 await self.clock.sleep(STUB_STEP)
                 waited += STUB_STEP
                 q = await self.feed.option_quotes([s, l], plan.day)
                 fresh = self._entry_price(q, s, l, 0)
                 if fresh is not None:
                     quotes, first = q, fresh
-            if _stub_gap(first):
+            if _stub_gap(first, gap):
                 why = (f"no_trade:stub_quote_at_signal (natural {first['natural']:.2f} vs mid "
-                       f"{first['mid']:.3f} after {STUB_WAIT:.0f} s)")
+                       f"{first['mid']:.3f} after {wait:.0f} s)")
                 data.update(entry_quotes=quotes, observed_credit=first["mid"],
                             natural_credit=first["natural"])
                 await self._finish(sess, "skipped", why)
                 await self._alert(f"QQQ entry skipped: the natural credit {first['natural']:.2f} "
-                                  f"stayed more than {STUB_GAP:.2f} below the mid "
-                                  f"{first['mid']:.3f} for {STUB_WAIT:.0f} s at the signal "
+                                  f"stayed more than {gap:.2f} below the mid "
+                                  f"{first['mid']:.3f} for {wait:.0f} s at the signal "
                                   f"(a stub quote?) - no order was sent")
                 return
             data["entry_quotes"] = quotes
