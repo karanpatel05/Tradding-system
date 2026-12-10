@@ -1399,7 +1399,8 @@ async def test_restart_while_the_entry_rests_at_the_mid_never_re_enters(monkeypa
     clock = SimClock(at(D, 9, 0))
     feed, ex, alp = _setup(clock, flat(600.0))
     params = replace(live_params(monkeypatch), entry_mid_tries=0, entry_reprice_step=0.0,
-                     max_entry_concession=0.0)            # the real final rule: exact mid only
+                     max_entry_concession=0.0,            # the exact-mid rule (it rests)
+                     entry_price_basis="mid")
     await _crash_at(make(clock, feed, params, executor=ex).run_session(D), clock,
                     at(D, 9, 50))
     mid = await store.get_session(KEY, D)

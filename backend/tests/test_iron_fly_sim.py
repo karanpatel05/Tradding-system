@@ -184,7 +184,9 @@ class FakeFeed:
         if fn is not None:
             o = fn(now)
             if o is not None:
-                return Quote(o[0], o[1], o[2] if len(o) > 2 else now)
+                # (bid, ask[, receive_ts[, bid_size, ask_size]])
+                return Quote(o[0], o[1], o[2] if len(o) > 2 and o[2] is not None else now,
+                             *o[3:5])
         r, k, exp = self.meta[symbol]
         close = cal.close_time(exp)
         T = max((close - now).total_seconds(), 0) / (365 * 24 * 3600)
@@ -607,7 +609,7 @@ async def test_daily_loss_breach_can_flatten():
 async def test_combo_partial_fills_accumulate_to_target(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
-    params = P
+    params = replace(P, entry_price_basis="mid")        # the ladder this test walks
     runner = make(clock, feed, params, equity=10_000,
                   executor=TestExec(feed, clock, max_fill_qty=1))
     s = await runner.run_session(D)
