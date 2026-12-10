@@ -219,3 +219,71 @@ async def test_a_live_day_never_sends_below_the_signal_natural_when_it_falls():
     entries = [o["price"] for o in broker.submits if o["opening"]]
     assert sess["data"]["entry_floor"] == 0.22 == entries[0]
     assert entries and min(entries) >= 0.22
+
+
+# --- the stub guard at the signal (user decision 2026-12-10) -----------------------------
+STUB = {SHORT: {"bid": .30, "ask": .48, "mid": .46},     # short bid flashing low:
+        LONG: {"bid": .20, "ask": .22, "mid": .21}}      # natural .08 vs mid .25
+GOOD = {SHORT: {"bid": .44, "ask": .48, "mid": .46},     # natural .22 vs mid .25
+        LONG: {"bid": .20, "ask": .22, "mid": .21}}
+
+
+class _StubFeed(FakeFeed):
+    """The first ``stub_reads`` option-quote reads return the stub, then the good book."""
+    def __init__(self, clock, bars, stub_reads):
+        super().__init__(clock, bars)
+        self.stub_reads, self.reads = stub_reads, []
+
+    async def option_quotes(self, occs, expiry, max_age=30.0):
+        self.reads.append(self.clock.now())
+        book = STUB if len(self.reads) <= self.stub_reads else GOOD
+        return {k: dict(v) for k, v in book.items()}
+
+
+async def _stub_day(stub_reads, entry_price="natural"):
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _StubFeed(clock, day_bars(), stub_reads)
+    broker = FakeBroker(feed)
+    alerts = []
+    r = make(clock, feed, broker, entry_price=entry_price)
+    real = r._alert
+
+    async def alert(msg, *a, **k):
+        alerts.append(msg)
+        return await real(msg, *a, **k)
+    r._alert = alert
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    return clock, feed, broker, alerts, await store.get_session(KEY, DAY)
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_clears_within_10s_enters_at_the_real_natural():
+    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=4)   # 1 at signal + 3 s
+    assert sess["status"] == "open" and alerts == []
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert entries[0] == 0.22 and sess["data"]["entry_floor"] == 0.22   # never the 0.08 stub
+    assert (feed.reads[4] - feed.reads[0]).total_seconds() == pytest.approx(4.0)
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_persists_skips_the_day_with_an_alert_and_no_order():
+    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=10_000)
+    assert sess["status"] == "skipped"
+    assert sess["reason"].startswith("no_trade:stub_quote_at_signal (natural 0.08 vs mid 0.250")
+    assert broker.submits == [] and len(alerts) == 1 and "stub quote" in alerts[0]
+    assert (feed.reads[-1] - feed.reads[0]).total_seconds() == pytest.approx(10.0)
+
+
+@pytest.mark.asyncio
+async def test_a_normal_book_is_not_delayed_by_the_stub_guard():
+    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=0)
+    first_order = next(o for o in broker.submits if o["opening"])
+    assert first_order["price"] == 0.22 and len(feed.reads) >= 1
+    assert sess["data"]["decided_at"] == feed.reads[0].isoformat()     # priced off read 1
+
+
+@pytest.mark.asyncio
+async def test_the_mid_rollback_has_no_stub_guard():
+    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=10_000, entry_price="mid")
+    assert sess["status"] in ("open", "entering", "skipped")
+    assert not sess["reason"].startswith("no_trade:stub_quote_at_signal")
