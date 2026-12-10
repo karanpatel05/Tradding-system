@@ -25,6 +25,9 @@ from tests.test_iron_fly_alpaca import PA, _bound_fake, _clean, _runner
 from tests.test_iron_fly_sim import D, FakeFeed, SimClock, at, flat
 
 ROLES = ("short_call", "short_put", "long_call", "long_put")
+# Every test here is about the 12-08 mid rule and its ladder (entry_price_basis "mid");
+# the live 12-10 natural price is covered by tests/test_fly_natural_entry.py.
+PA = replace(PA, entry_price_basis="mid")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -78,6 +81,7 @@ async def _run(params=PA, *, half_spread=0.02, path=None, prep=None):
 
 def test_defaults_are_the_users_final_rule():
     p = IronFlyParams()
+    assert (p.entry_price_basis, p.entry_min_credit) == ("natural", None)    # user 12-10
     assert (p.entry_mid_tries, p.entry_reprice_step, p.max_entry_concession) == (0, 0.0, 0.0)
     assert (p.entry_window_seconds, p.entry_max_tries, p.entry_fill_cutoff) == (
         1.0, None, time(15, 0))
@@ -91,9 +95,12 @@ def test_defaults_are_the_users_final_rule():
 
 # The live rule on its real defaults (PA pins the earlier ladder for the runner tests).
 # A short entry cutoff keeps the "never fills at the mid" cases quick in sim time.
+# The 12-08 exact-mid rule, kept as entry_price_basis "mid" (the live default is the
+# 12-10 natural price; see tests/test_fly_natural_entry.py). These tests cover the resting,
+# resend, 429, ambiguous-POST and chase-protection machinery, which both bases share.
 PN = replace(PA, **{f: getattr(IronFlyParams(), f) for f in (
     "entry_mid_tries", "entry_reprice_step", "max_entry_concession", "entry_max_tries")},
-    entry_fill_cutoff=time(9, 50))
+    entry_fill_cutoff=time(9, 50), entry_price_basis="mid")
 
 
 def _exact(feed, *, short=(2.00, 2.01), wing=(0.10, 0.11), stale_until=None, after=None):

@@ -40,13 +40,24 @@ class IronFlyParams:
     tick: float = 0.01
     fees_per_contract: float = 1.00         # $ per contract per fill (open or close)
     limit_through: float = 0.05             # marketable-limit offset through the touch
-    # Entry (user's FINAL rule 2026-12-08, ADR-0010): the combo is priced at the exact
-    # FRESH mid credit (rounded up to the cent), re-read every entry_window_seconds and
-    # resent only when that moves the limit by >= 1 cent (otherwise the order keeps
-    # resting at the mid), until every sized fly fills or entry_fill_cutoff (15:00 ET).
-    # No concession, no skipped day for an unfilled entry, same quantity as sized at the
-    # signal. (entry_mid_tries / entry_reprice_step / max_entry_concession describe an
-    # optional concession ladder; all off by default.)
+    # Entry (user 2026-12-10, replacing the 12-08 exact-mid rule): each try is priced at
+    # the FRESH natural credit of the 4-leg fly (short bids - long asks; "natural"),
+    # never below the floor: the natural credit at the signal (which the sizing's max loss
+    # per fly assumed), or entry_min_credit when that is higher (it can only raise it). Re-read every entry_window_seconds and resent
+    # only when that moves the limit by >= 1 cent, until every sized fly fills or
+    # entry_fill_cutoff (15:00 ET); same quantity as sized at the signal; every order is
+    # a complete 4-leg fly. entry_price_basis "mid" restores the 12-08 rule (exact fresh
+    # mid, rounded up; with the optional concession ladder below, all off by default).
+    entry_price_basis: str = "natural"
+    entry_min_credit: float | None = None
+    # Stub-at-signal guard (user 2026-12-10): at the signal the fly's natural credit must
+    # be within entry_max_natural_gap of its mid (else a stub quote would make the floor,
+    # the signal's natural, tiny). Re-read every second for up to entry_stub_wait_seconds,
+    # then skip the day (logged and alerted). 0.20: above every gap on record (<= 0.13 on
+    # the 10-fly days, 0.18 on the 1-lot 11-25), under the 0.30 that four legs each just
+    # inside max_leg_spread (0.15) could reach.
+    entry_max_natural_gap: float = 0.20
+    entry_stub_wait_seconds: float = 10.0
     entry_mid_tries: int = 0
     entry_reprice_step: float = 0.0
     entry_reprice_seconds: float = 0.0      # pause between refreshes (none)
@@ -166,6 +177,12 @@ class IronFlyParams:
             errs.append("entry_window_seconds must be > 0 and entry_max_tries >= 1")
         if self.entry_mid_tries < 0:
             errs.append("entry_mid_tries must be >= 0")
+        if self.entry_price_basis not in ("natural", "mid"):
+            errs.append("entry_price_basis must be 'natural' or 'mid'")
+        if self.entry_min_credit is not None and self.entry_min_credit < 0:
+            errs.append("entry_min_credit must be >= 0")
+        if self.entry_max_natural_gap <= 0 or self.entry_stub_wait_seconds < 0:
+            errs.append("entry_max_natural_gap must be > 0 and entry_stub_wait_seconds >= 0")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
             errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):

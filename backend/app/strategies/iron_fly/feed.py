@@ -29,6 +29,8 @@ class Quote:
     bid: float | None
     ask: float | None
     ts: datetime | None          # receive time (aware UTC)
+    bid_size: float | None = None   # contracts at the touch (log only)
+    ask_size: float | None = None
 
     def age(self, now: datetime) -> float | None:
         return None if self.ts is None else (now - self.ts).total_seconds()
@@ -144,7 +146,8 @@ class TastytradeFeed:
         q, ts = self._streamer().cached_quote(symbol)
         if not q:
             return None
-        return Quote(bid=q.get("bid"), ask=q.get("ask"), ts=_utc(ts))
+        return Quote(bid=q.get("bid"), ask=q.get("ask"), ts=_utc(ts),
+                     bid_size=q.get("bid_size"), ask_size=q.get("ask_size"))
 
     async def settlement_price(self, ticker: str, d: date, close_dt: datetime,
                                now: datetime) -> float | None:

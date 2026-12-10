@@ -381,7 +381,7 @@ async def test_xsp_combo_limits_are_pennies_and_single_legs_round_to_nickels():
     penny limit on Alpaca paper, 2026-11-25); a single XSP leg from $3.00 trades in nickels."""
     clock = SimClock(at(D, 9, 0))
     feed = XspFeed(clock, flat(600.2))
-    s = await make(clock, feed).run_session(D)
+    s = await make(clock, feed, replace(P, entry_price_basis="mid")).run_session(D)
     combos = [b["limit_price"] for b in fly_fakes.CURRENT.bodies if b.get("order_class") == "mleg"]
     assert combos == ["-3.77", "-3.72", "-3.67"]             # mid, then 0.05 concessions
     assert any(round(abs(float(c)) * 100) % 5 for c in combos)  # not nickel-rounded

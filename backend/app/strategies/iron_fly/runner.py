@@ -623,10 +623,39 @@ class IronFlyRunner:
         entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
         deadline = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
         last = None
+        stub_since = None
         while True:
             plan, why, permanent = await self._plan(d, close_dt)
             if plan:
-                break
+                # Stub-at-signal guard (user 2026-12-10): the fly's natural must be within
+                # entry_max_natural_gap of its mid, or the floor (the signal's natural)
+                # could be tiny. Re-read each second for up to entry_stub_wait_seconds.
+                mid_c, nat_c = float(plan["mid_credit"]), float(plan["natural_credit"])
+                gap = mid_c - nat_c
+                if (self.p.entry_price_basis != "natural"     # it guards the natural floor
+                        or gap <= self.p.entry_max_natural_gap + L.EPS):
+                    break
+                now = self.clock.now()
+                stub_since = stub_since or now
+                waited = (now - stub_since).total_seconds()
+                gap_note = (f"natural {nat_c:.2f} is {gap:.2f} below the mid {mid_c:.2f} "
+                            f"(more than {self.p.entry_max_natural_gap:.2f}: a stub quote?)")
+                if waited >= self.p.entry_stub_wait_seconds - L.EPS:
+                    why = f"stub quote at the signal: {gap_note} for {waited:.0f}s"
+                    s = await store.create_session(self.key, d, status="skipped", reason=why,
+                                                   mode=self.p.mode, ticker=self.p.ticker)
+                    await self._log(f"{d}: entry skipped ({why})", level="warning",
+                                    data={"mid": mid_c, "natural": nat_c, "gap": round(gap, 4),
+                                          "quotes": plan.get("quotes")})
+                    await self._alert(f"{self._alert_prefix}_entry_stub",
+                                      f"{self.p.ticker} fly: no entry today: {why}")
+                    return s
+                why = f"waiting for the stub to clear: {gap_note}"
+                if why != last:
+                    await self._log(f"{d}: entry waiting ({why})")
+                    last = why
+                await self.clock.sleep(1.0)
+                continue
             if permanent or self.clock.now() >= deadline:
                 if not permanent:
                     why = f"entry window closed: {why}"
@@ -686,7 +715,9 @@ class IronFlyRunner:
         if qty == 0:
             s["status"] = "skipped" if s["status"] == "entering" else s["status"]
             s["reason"] = s.get("reason") or (
-                "entry not filled at the mid" if not self.p.max_entry_concession else
+                ("entry not filled at the natural credit"
+                 if self.p.entry_price_basis == "natural" else "entry not filled at the mid")
+                if not self.p.max_entry_concession else
                 f"entry not filled within {self.p.max_entry_concession:.2f} of mid")
             if self._last_miss:
                 s["reason"] += f" (last attempt: {self._last_miss})"
@@ -1436,14 +1467,40 @@ class IronFlyRunner:
                 return f"the broker stop for {leg['role']} filled during the chase"
         return await self._protect_filled(s)
 
+    async def _log_entry_try(self, s: dict, w: dict, mid_c: float, nat_c: float,
+                             floor: float) -> None:
+        """One journal line per entry order sent (not per 1 s refresh): the limit, the
+        live mid and natural credit, the floor, and each leg's top of book with its
+        sizes (log only; ADR-0010 depth measurement)."""
+        legs = []
+        for l in s["legs"]:
+            q = self.feed.quote(l["symbol"])
+            legs.append({"role": l["role"], "bid": getattr(q, "bid", None),
+                         "ask": getattr(q, "ask", None),
+                         "bid_size": getattr(q, "bid_size", None),
+                         "ask_size": getattr(q, "ask_size", None)})
+        sizes = ", ".join(f"{x['role']} {x['bid']}x{x['bid_size']}/{x['ask']}x{x['ask_size']}"
+                          for x in legs)
+        held = " [held at the floor]" if nat_c < floor - L.EPS else ""
+        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f}{held} (natural "
+                        f"{nat_c:.2f}, mid {mid_c:.2f}, floor {floor:.2f}; order {w['oid']}): "
+                        f"{sizes}",
+                        category="trade",
+                        data={"limit": w["limit"], "natural": round(nat_c, 4),
+                              "mid": round(mid_c, 4), "floor": round(floor, 4),
+                              "basis": self.p.entry_price_basis, "order_id": w["oid"],
+                              "legs": legs})
+
     def _entry_cutoff(self, s: dict) -> datetime:
         d = s["session_date"]
         return min(s["close_time"], datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
 
     async def _enter_combo(self, s: dict, plan: dict) -> None:
-        """Entry (user's FINAL rule, ADR-0010): the combo rests at the exact FRESH mid
-        credit (rounded up to the cent; an optional concession ladder is off by default).
-        Every entry_window_seconds the quotes (with the signal's per-leg guards) and the
+        """Entry (user 2026-12-10): the 4-leg combo is priced at the FRESH natural credit
+        (short bids - long asks), never below the floor (entry_min_credit, else the
+        signal's natural credit). entry_price_basis "mid" keeps the 12-08 rule (exact fresh
+        mid rounded up; optional concession ladder, off by default). Every
+        entry_window_seconds the quotes (with the signal's per-leg guards) and the
         order are read again; the order is cancelled, confirmed terminal and resent for the
         remainder only when the fresh limit differs by >= 1 cent. Runs until every sized
         fly fills, entry_fill_cutoff (15:00 ET), the close, or a pause: no skipped day for
@@ -1455,6 +1512,12 @@ class IronFlyRunner:
         p = self.p
         target, filled, refreshes = plan["qty"], 0, 0
         signal_mid = float(plan["mid_credit"])
+        # Floor of a natural-priced entry: the signal's natural credit (user's option 1; the
+        # credit the sizing's max loss per fly assumed). entry_min_credit can only RAISE it,
+        # never lower it below the signal's natural.
+        min_credit = max(float(p.entry_min_credit or 0.0),
+                         float(plan.get("natural_credit") or 0.0))
+        at_floor = False                      # live natural below the floor (logged once)
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
         self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
@@ -1572,16 +1635,34 @@ class IronFlyRunner:
                 else:
                     await self.clock.sleep(p.entry_quote_wait_seconds)
                 continue
-            mid_c, _ = L.combo_credits(quotes)
+            mid_c, nat_c = L.combo_credits(quotes)
             if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
                 self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "
                                    f"at the signal (> {p.entry_max_drift:.2f})")
                 drifted = True
                 break
-            concession = L.entry_concession(refreshes, mid_tries=p.entry_mid_tries,
-                                            step=p.entry_reprice_step,
-                                            cap=p.max_entry_concession)
-            limit = L.round_to_tick(mid_c - concession, p.tick, "up")
+            if p.entry_price_basis == "natural":
+                # User 2026-12-10: the fresh natural credit, never below the floor (the
+                # signal's natural credit). Below it, the order rests at the floor.
+                limit = max(L.round_to_tick(nat_c, p.tick, "down"),
+                            L.round_to_tick(min_credit, p.tick, "up"))
+                below = nat_c < min_credit - L.EPS
+                if below != at_floor:
+                    at_floor = below
+                    await self._log(
+                        (f"entry resting at the floor {min_credit:.2f}: live natural "
+                         f"{nat_c:.2f} is below the signal's natural credit")
+                        if below else
+                        (f"entry no longer held at the floor: live natural {nat_c:.2f} is "
+                         f"back at or above {min_credit:.2f}"),
+                        category="decision",
+                        data={"floor": round(min_credit, 4), "natural": round(nat_c, 4),
+                              "at_floor": below})
+            else:
+                concession = L.entry_concession(refreshes, mid_tries=p.entry_mid_tries,
+                                                step=p.entry_reprice_step,
+                                                cap=p.max_entry_concession)
+                limit = L.round_to_tick(mid_c - concession, p.tick, "up")
             refreshes += 1
             stats["refreshes"] = refreshes
             if working and abs(limit - working["limit"]) < p.tick - L.EPS:
@@ -1617,6 +1698,7 @@ class IronFlyRunner:
                            "booked": 0, "notional": {}}
                 stats["resends"] += 1
                 stats["limits"].append(round(limit, 2))
+                await self._log_entry_try(s, working, mid_c, nat_c, min_credit)
                 o = await rest_read(working["oid"])
             if not await book(o, working, final=False):
                 return
