@@ -151,3 +151,47 @@ async def test_leaving_the_floor_without_a_fill_is_logged_once(monkeypatch):
     back = [m for m, d in logs if m.startswith("entry no longer held at the floor")]
     assert len(held) == 1 and len(back) == 1
     assert [x["limit"] for x in seen] == [3.80]           # limit unchanged: no resend
+
+
+# --- the stub-at-signal guard (user 2026-12-10) ------------------------------------------
+# Each leg stays inside max_leg_spread (0.15), but together they put the fly's natural
+# 0.27 below its mid: shorts 1.95/2.09, wings 0.05/0.18 -> mid 3.81, natural 3.54.
+STUB = ((1.95, 2.09), (0.05, 0.18))
+CLEAN = ((2.00, 2.02), (0.10, 0.12))                  # mid 3.80, natural 3.76
+
+
+async def _run_alerts(steps, monkeypatch):
+    from tests.test_iron_fly_alpaca import _bound_fake, _runner
+    from tests.test_iron_fly_sim import FakeFeed, SimClock, flat
+    logs = _logs(monkeypatch)
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = await _bound_fake(clock, feed)
+    _script(feed, [(t, short, wing) for t, (short, wing) in steps])
+    alerts = []
+    s = await _runner(clock, feed, alp, NAT, alerts=alerts).run_session(D)
+    return s, alerts, logs, alp
+
+
+@pytest.mark.asyncio
+async def test_a_stub_at_the_signal_that_clears_within_ten_seconds_enters_on_the_clean_book(
+        monkeypatch):
+    s, alerts, logs, alp = await _run_alerts(
+        [(at(D, 9, 0), STUB), (at(D, 9, 45, 4), CLEAN)], monkeypatch)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert at(D, 9, 45, 4) <= s["entry_time"] <= at(D, 9, 45, 10)
+    waits = [m for m, d in logs if "waiting for the stub to clear" in m]
+    assert len(waits) == 1 and "0.27 below the mid 3.81" in waits[0]
+    tries = [d for m, d in logs if m.startswith("entry try")]
+    assert tries[0]["floor"] == pytest.approx(3.76)        # floored at the CLEAN natural
+    assert not [k for k, _ in alerts if k.endswith("_entry_stub")]
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_persists_skips_the_day_with_a_log_and_an_alert(monkeypatch):
+    s, alerts, logs, alp = await _run_alerts([(at(D, 9, 0), STUB)], monkeypatch)
+    assert s["status"] == "skipped" and "stub quote at the signal" in s["reason"], s["reason"]
+    assert "0.27 below the mid 3.81" in s["reason"] and "for 10s" in s["reason"]
+    stub_alerts = [m for k, m in alerts if k == "xsp_fly_entry_stub"]
+    assert len(stub_alerts) == 1 and "no entry today" in stub_alerts[0]
+    assert not [b for b in alp.bodies if b.get("order_class") == "mleg"]    # nothing sent

@@ -50,6 +50,14 @@ class IronFlyParams:
     # mid, rounded up; with the optional concession ladder below, all off by default).
     entry_price_basis: str = "natural"
     entry_min_credit: float | None = None
+    # Stub-at-signal guard (user 2026-12-10): at the signal the fly's natural credit must
+    # be within entry_max_natural_gap of its mid (else a stub quote would make the floor,
+    # the signal's natural, tiny). Re-read every second for up to entry_stub_wait_seconds,
+    # then skip the day (logged and alerted). 0.20: above every gap on record (<= 0.13 on
+    # the 10-fly days, 0.18 on the 1-lot 11-25), under the 0.30 that four legs each just
+    # inside max_leg_spread (0.15) could reach.
+    entry_max_natural_gap: float = 0.20
+    entry_stub_wait_seconds: float = 10.0
     entry_mid_tries: int = 0
     entry_reprice_step: float = 0.0
     entry_reprice_seconds: float = 0.0      # pause between refreshes (none)
@@ -173,6 +181,8 @@ class IronFlyParams:
             errs.append("entry_price_basis must be 'natural' or 'mid'")
         if self.entry_min_credit is not None and self.entry_min_credit < 0:
             errs.append("entry_min_credit must be >= 0")
+        if self.entry_max_natural_gap <= 0 or self.entry_stub_wait_seconds < 0:
+            errs.append("entry_max_natural_gap must be > 0 and entry_stub_wait_seconds >= 0")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
             errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):

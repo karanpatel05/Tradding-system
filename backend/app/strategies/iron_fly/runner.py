@@ -623,10 +623,39 @@ class IronFlyRunner:
         entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
         deadline = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
         last = None
+        stub_since = None
         while True:
             plan, why, permanent = await self._plan(d, close_dt)
             if plan:
-                break
+                # Stub-at-signal guard (user 2026-12-10): the fly's natural must be within
+                # entry_max_natural_gap of its mid, or the floor (the signal's natural)
+                # could be tiny. Re-read each second for up to entry_stub_wait_seconds.
+                mid_c, nat_c = float(plan["mid_credit"]), float(plan["natural_credit"])
+                gap = mid_c - nat_c
+                if (self.p.entry_price_basis != "natural"     # it guards the natural floor
+                        or gap <= self.p.entry_max_natural_gap + L.EPS):
+                    break
+                now = self.clock.now()
+                stub_since = stub_since or now
+                waited = (now - stub_since).total_seconds()
+                gap_note = (f"natural {nat_c:.2f} is {gap:.2f} below the mid {mid_c:.2f} "
+                            f"(more than {self.p.entry_max_natural_gap:.2f}: a stub quote?)")
+                if waited >= self.p.entry_stub_wait_seconds - L.EPS:
+                    why = f"stub quote at the signal: {gap_note} for {waited:.0f}s"
+                    s = await store.create_session(self.key, d, status="skipped", reason=why,
+                                                   mode=self.p.mode, ticker=self.p.ticker)
+                    await self._log(f"{d}: entry skipped ({why})", level="warning",
+                                    data={"mid": mid_c, "natural": nat_c, "gap": round(gap, 4),
+                                          "quotes": plan.get("quotes")})
+                    await self._alert(f"{self._alert_prefix}_entry_stub",
+                                      f"{self.p.ticker} fly: no entry today: {why}")
+                    return s
+                why = f"waiting for the stub to clear: {gap_note}"
+                if why != last:
+                    await self._log(f"{d}: entry waiting ({why})")
+                    last = why
+                await self.clock.sleep(1.0)
+                continue
             if permanent or self.clock.now() >= deadline:
                 if not permanent:
                     why = f"entry window closed: {why}"
