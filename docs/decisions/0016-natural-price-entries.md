@@ -1,9 +1,8 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
-Status: **Approved, not built.** QQQ: PR #124 (open; checked against this ADR at
-ded096a). XSP: being built. This
-ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
-"Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
+Status: **Accepted, pending PRs #124 (QQQ, checked at ded096a) and #126 (XSP, checked at
+ec220db).** It becomes "Accepted" once both are on `main`; this PR merges with or after
+them. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
 pricing. Closes, stops and emergency exits in those ADRs are unchanged.
 
@@ -46,9 +45,14 @@ parked ADR-0015.
   can't carry more risk than the maximum loss taken at the signal. When the fresh natural
   is below the floor, the order **rests at the floor** (a working limit) until filled or
   15:00 ET.
-  - **XSP:** the fly has no minimum-credit setting; the floor is the natural at the
-    09:45 signal. No new setting. A try held at the floor logs a "[held at the floor]"
-    line.
+  - **XSP (#126):** the floor is the natural at the 09:45 signal (short bids − long
+    asks, rounded down to the cent), the same credit the sizing's max loss per fly uses.
+    Each try is max(fresh natural, floor). A line is logged when the entry starts and
+    stops resting at the floor, and such tries carry a "[held at the floor]" tag.
+    `entry_price_basis = "natural"` is the default; `"mid"` restores the exact-mid rule
+    for rollback. `entry_min_credit` (default `None`) is an optional fixed floor that
+    **replaces** the signal's natural when set; a value below the signal's natural would
+    give up the max-loss bound, so setting it is a user decision.
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
@@ -63,9 +67,12 @@ parked ADR-0015.
   the signal would set a floor of a few cents that then bounds nothing (QQQ LIVE raised
   it). So at the entry signal the natural must be within a threshold of the mid:
   - **QQQ:** mid − natural ≤ 0.05;
-  - **XSP:** the threshold is proposed in XSP's PR and recorded here before acceptance.
-    For scale, natural was 0.07–0.12 below the mid on the four x10 days, and 0.18 on
-    11-25, so a threshold below that would skip ordinary days.
+  - **XSP (#126):** mid − natural ≤ 0.20 (`entry_max_natural_gap`). That's above every
+    gap on record (0.03–0.13 on the 10-fly days, 0.18 on the 1-lot 11-25) and under the
+    0.30 that four legs each just inside `max_leg_spread` (0.15) could reach; a single
+    stubbed leg is already refused by `max_leg_spread`. The wait is
+    `entry_stub_wait_seconds` (10), the alert `xsp_fly_entry_stub`, and the guard
+    applies only to the natural basis.
 
   If the gap is wider, the app re-reads every second for about 10 s; if it persists, it
   **skips the day** with an alert and no order. In QQQ's #124 the skip reason is
@@ -111,12 +118,16 @@ parked ADR-0015.
 
 ### Top-of-book size
 
-- **Logging (already built, ADR-0010 task 1):** the Tastytrade streamer records
-  `bid_size` and `ask_size` at the touch with every quote. Each order's latency record
-  keeps its send-time leg quotes with those sizes, and `GET /api/orders/latency` reports
-  `depth_short`: the legs whose displayed size (the bid for a leg sold, the ask for a leg
-  bought) was below the order quantity (`backend/app/broker/latency.py`). The code PRs
-  keep passing the leg quotes with their sizes on every entry send.
+- **Logging (log only; no decision uses it):** the Tastytrade streamer records
+  `bid_size` and `ask_size` at the touch with every quote (ADR-0010 task 1).
+  - **QQQ (#124):** each try's leg book, with sizes, goes into `entry_order.tries` and
+    the latency recorder's order context, so `GET /api/orders/latency` reports
+    `depth_short`: the legs whose displayed size (the bid for a leg sold, the ask for a
+    leg bought) was below the order quantity (`backend/app/broker/latency.py`).
+  - **XSP (#126):** the feed's quotes now carry the sizes, and one "entry try" journal
+    line per order sent records the limit, natural, mid, floor and every leg's bid and
+    ask with sizes. XSP's combo orders don't pass leg context to the latency recorder,
+    so `depth_short` stays empty for XSP.
 - **Paper fills ignore displayed size.** Alpaca's paper simulator fills a marketable
   order for its full quantity at the touch, whatever size is displayed. On paper a
   natural-price entry should therefore fill at once and in full. That overstates how a

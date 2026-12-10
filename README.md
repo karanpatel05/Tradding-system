@@ -388,8 +388,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   **fresh natural credit** (the two short bids − the two long asks), never below the
   natural credit at the 09:45 signal (so a fill can't exceed the sized max loss; below
   it, the order rests at that floor). At the signal the natural must be within a
-  threshold of the mid (a stub-quote guard; the value is set in XSP's PR): otherwise it
-  re-reads every second for about 10 s, then skips the day. Every second the app re-reads the four
+  $0.20 of the mid (a stub-quote guard, `entry_max_natural_gap`): otherwise it
+  re-reads every second for about 10 s, then skips the day with an alert. Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
@@ -598,9 +598,10 @@ its code, its backtests and its daily refresh are gone from the app.
 - **Parked, not built:** Alpaca's order replace (PATCH) for XSP entry resends (ADR-0015).
   The user parked it on 2026-12-10, since natural-price entries should rarely resend.
   Every resend stays cancel, confirm, resend.
-- **Top-of-book size is logged:** each order's send-time leg quotes keep `bid_size` and
-  `ask_size`, and `GET /api/orders/latency` lists as `depth_short` the legs whose displayed
-  size at the touch was below the order quantity (`broker/latency.py`).
+- **Top-of-book size is logged** (log only). QQQ keeps each try's leg quotes with
+  `bid_size` and `ask_size`, and `GET /api/orders/latency` lists as `depth_short` the legs
+  whose displayed size was below the order quantity. XSP writes one "entry try" journal
+  line per order with every leg's bid, ask and sizes.
   **Alpaca paper ignores displayed size:** a natural-price (marketable) entry fills its
   full quantity at once on paper. A real account at 50+ QQQ spreads or 10+ XSP flies
   could fill only part at the touch, so paper fill speed is an upper bound (ADR-0016).
