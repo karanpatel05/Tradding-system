@@ -1,7 +1,7 @@
 # ADR-0016: Entries at the fresh natural price (XSP and QQQ)
 
 Status: **Approved, not built.** QQQ: PR #124 (open; checked against this ADR at
-21ab5f2). XSP: being built. This
+a4e9338). XSP: being built. This
 ADR becomes "Accepted, pending PR #N" once both PRs are open and checked against it, and
 "Accepted" once they are on `main`. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
@@ -51,10 +51,17 @@ parked ADR-0015.
   - **QQQ:** the floor is the natural at the 10:30 signal, and `qqq_spread_min_credit`
     (0.02) stays the absolute minimum: limit = max(fresh natural, signal natural, 0.02).
     This answers CODE REVIEWER's question on #124 (is 0.02 alone enough?). A missing bid
-    or ask at the signal skips the day as a missing quote. The signal's floor is saved
-    as `entry_floor` in the session data, and each try logs its `floor`.
-    `entry_price = "natural"` is the default; `"mid"` restores the exact-mid rule for
-    rollback (PR #124).
+    or ask at the signal skips the day as a missing quote. In #124:
+    - the floor is the signal's natural rounded down to the cent, fixed at the signal
+      (`entry_floor` in the session data); each try is max(live natural rounded down,
+      floor) and logs its `floor`;
+    - a missing natural mid-session keeps the resting order at its last limit;
+    - `entry_price = "natural"` is the default; `"mid"` restores the exact-mid rule for
+      rollback and ignores the floor.
+  - **Open (QQQ): a stub quote at the 10:30 signal.** With no width or stub check on QQQ
+    (see the quote guards below), a stub book at the signal would set a floor of a few
+    cents, which then bounds nothing. QQQ LIVE raised it; the PM is taking it to the user.
+    The answer is recorded here before this ADR moves to Accepted.
 
 ### Unchanged from ADR-0010's final rule
 
@@ -72,7 +79,8 @@ parked ADR-0015.
   - **QQQ:** only the feed's freshness check (`option_quotes` `max_age`). There is no
     per-leg width limit and no stub check. The signal-natural floor bounds later tries:
     a wide book after the signal can't fill below the signal's natural. The signal's own
-    natural is still taken from whatever book is shown at 10:30, unchecked for width.
+    natural is still taken from whatever book is shown at 10:30, unchecked for width
+    (the open stub-quote question above).
 - **A restart mid-entry** cancels the working order and never re-enters that day.
 - **Strikes are fixed at the signal.**
 
