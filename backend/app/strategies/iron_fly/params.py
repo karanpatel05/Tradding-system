@@ -42,8 +42,8 @@ class IronFlyParams:
     limit_through: float = 0.05             # marketable-limit offset through the touch
     # Entry (user 2026-12-10, replacing the 12-08 exact-mid rule): each try is priced at
     # the FRESH natural credit of the 4-leg fly (short bids - long asks; "natural"),
-    # never below entry_min_credit (None: the natural credit at the signal, which the
-    # sizing's max loss per fly assumed). Re-read every entry_window_seconds and resent
+    # never below the floor: the natural credit at the signal (which the sizing's max loss
+    # per fly assumed), or entry_min_credit when that is higher (it can only raise it). Re-read every entry_window_seconds and resent
     # only when that moves the limit by >= 1 cent, until every sized fly fills or
     # entry_fill_cutoff (15:00 ET); same quantity as sized at the signal; every order is
     # a complete 4-leg fly. entry_price_basis "mid" restores the 12-08 rule (exact fresh

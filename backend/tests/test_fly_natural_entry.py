@@ -195,3 +195,27 @@ async def test_a_stub_that_persists_skips_the_day_with_a_log_and_an_alert(monkey
     stub_alerts = [m for k, m in alerts if k == "xsp_fly_entry_stub"]
     assert len(stub_alerts) == 1 and "no entry today" in stub_alerts[0]
     assert not [b for b in alp.bodies if b.get("order_class") == "mleg"]    # nothing sent
+
+
+@pytest.mark.asyncio
+async def test_a_min_credit_setting_below_the_signal_natural_never_lowers_the_floor():
+    """The user's floor is the signal's natural (the max loss the sizing assumed):
+    entry_min_credit can only raise it."""
+    def prep(clock, feed, alp):
+        alp.open_polls = 10 ** 6                                   # keep it resting
+        _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # signal natural 3.76
+                       (at(D, 9, 46), (1.95, 2.02), (0.10, 0.12))])   # natural 3.66 later
+    s, seen, alp, _ = await _run(replace(NAT, entry_min_credit=3.00), prep=prep)
+    assert [x["limit"] for x in seen] == [3.76]           # never 3.66 / 3.00
+
+
+@pytest.mark.asyncio
+async def test_an_off_tick_natural_rounds_down_to_the_cent():
+    """A natural between cents (a sub-penny quote) is rounded DOWN for the limit (and the
+    floor, the signal's natural, UP: it never accepts less than the signal's natural)."""
+    def prep(clock, feed, alp):
+        alp.open_polls = 10 ** 6
+        _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),      # signal natural 3.76
+                       (at(D, 9, 46), (2.0125, 2.03), (0.10, 0.12))])  # natural 3.785
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert [x["limit"] for x in seen] == [3.76, 3.78]

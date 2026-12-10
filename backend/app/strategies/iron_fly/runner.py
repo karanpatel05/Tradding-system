@@ -1512,10 +1512,11 @@ class IronFlyRunner:
         p = self.p
         target, filled, refreshes = plan["qty"], 0, 0
         signal_mid = float(plan["mid_credit"])
-        # Floor of a natural-priced entry: the setting, else the signal's natural credit
-        # (the credit the sizing's max loss per fly assumed).
-        min_credit = (float(p.entry_min_credit) if p.entry_min_credit is not None
-                      else float(plan.get("natural_credit") or 0.0))
+        # Floor of a natural-priced entry: the signal's natural credit (user's option 1; the
+        # credit the sizing's max loss per fly assumed). entry_min_credit can only RAISE it,
+        # never lower it below the signal's natural.
+        min_credit = max(float(p.entry_min_credit or 0.0),
+                         float(plan.get("natural_credit") or 0.0))
         at_floor = False                      # live natural below the floor (logged once)
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
