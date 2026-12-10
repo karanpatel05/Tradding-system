@@ -1,6 +1,9 @@
 # ADR-0010: Sub-second fills for XSP and QQQ
 
 Status: **Accepted.** The final rule is live for both strategies: QQQ in #95, XSP in #103.
+**Entry pricing is superseded by [ADR-0016](0016-natural-price-entries.md)** (2026-12-10:
+entries at the fresh natural price, floored at the minimum credit). The QQQ close, the
+emergency exits and the rest of this ADR are unchanged.
 Infrastructure:
 - instrumentation, #81 and #87;
 - QQQ fast reads, #77;
@@ -9,9 +12,9 @@ Infrastructure:
 - the persistent HTTP client, #112;
 - step 7 (the event stream) continues as ADR-0014.
 
-Proposed: ADR-0015 would allow replace (PATCH) for XSP entry combos, superseding
-condition 4 for those only. It is pending XSP's paper test and the user's explicit
-decision. A 2026-12-09 paper test returned 200 in 250 ms and kept the legs, the
+Parked: ADR-0015 would have allowed replace (PATCH) for XSP entry combos, superseding
+condition 4 for those only. The user parked it on 2026-12-10 (not pursued; revisit only
+if natural entries under ADR-0016 still need many resends), so condition 4 stands. A 2026-12-09 paper test returned 200 in 250 ms and kept the legs, the
 quantity and the client id; the in-flight partial-fill case is still unverified.
 The user set the goal on 2026-12-08 ("i want both
 startegy to fill orders under 1 sec"), relayed by the PM. That accepts the revised order
