@@ -74,7 +74,7 @@ async def test_not_held_when_the_close_is_not_at_the_cap():
     feed.spot_price = 640.0                                  # quotes stay cheap (mid 0.25)
     sess = await store.get_session(KEY, DAY)
     assert "held_to_expiry" not in sess["data"]
-    assert _held_fields(sess["data"]) == {}
+    assert _held_fields(sess["data"], sess["status"]) == {}
 
 
 @pytest.mark.asyncio
@@ -132,3 +132,53 @@ async def test_no_held_fields_once_the_expiry_is_booked():
     strat = QqqCreditSpreadStrategy()
     strat.key = KEY
     assert await strat.held_state(DAY) == {}
+
+
+
+@pytest.mark.asyncio
+async def test_noted_at_1555_but_filled_before_1600_shows_no_held_fields():
+    """CODE REVIEWER F1: QQQ comes back so the $1.00 cap becomes fillable after the note;
+    the day closes normally and the dashboard must not say 'awaiting exercise'."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    feed.quotes, feed.spot_price = {k: dict(v) for k, v in DEEP.items()}, 640.0
+    await run_until(r, clock, PLAN.close_deadline + timedelta(minutes=1), max_steps=800)
+    assert "held_to_expiry" in (await store.get_session(KEY, DAY))["data"]     # noted at 15:55
+    feed.quotes = {SHORT: {"bid": 10.20, "ask": 10.40, "mid": 10.30},
+                   LONG: {"bid": 9.35, "ask": 9.45, "mid": 9.40}}              # mid 0.90 < 1.00
+    oid = (await store.get_session(KEY, DAY))["data"]["closes"][-1]["working_order_id"]
+    await broker.get_order(oid)          # the fake fills on a read; Alpaca fills on its own
+    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=900)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed"
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    assert not any(k.startswith("held_") for k in await strat.session_today(DAY))
+    row = next(x for x in (await strat.status_view())["sessions"]
+               if x["session_date"] == DAY.isoformat())
+    assert not any(k.startswith("held_") for k in row)
+    assert await strat.held_state(DAY) == {}
+
+
+@pytest.mark.asyncio
+async def test_both_itm_but_resting_below_the_cap_is_not_noted():
+    """CODE REVIEWER N1: QQQ beyond both strikes, but the order rests below the $1.00
+    width (here at 0.90: zero-width quotes, the takeable equals the mid), so it can still
+    fill and is not 'held to expiry'."""
+    from tests.test_qqq_mid_rule import _TakeableBroker
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = _TakeableBroker(feed)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    broker.hold = True
+    feed.quotes = {SHORT: {"bid": 10.30, "ask": 10.30, "mid": 10.30},
+                   LONG: {"bid": 9.40, "ask": 9.40, "mid": 9.40}}              # mid = takeable 0.90
+    feed.spot_price = 640.0
+    await run_until(r, clock, PLAN.close_deadline + timedelta(minutes=1), max_steps=800)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["last_resort"].get("kept_resting") is True
+    assert "held_to_expiry" not in sess["data"]

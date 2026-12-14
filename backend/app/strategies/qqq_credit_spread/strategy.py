@@ -160,15 +160,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         {} on any other day or once the expiry has been booked."""
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, day)
-        if not sess or sess["status"] not in ("closing", "expiry_pending"):
-            return {}
-        return _held_fields(sess["data"])
+        return _held_fields(sess["data"], sess["status"]) if sess else {}
 
     async def session_today(self, today) -> dict | None:
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, today)
         return ({"status": sess["status"], "reason": sess["reason"],
-                 "realized_pnl": sess["realized_pnl"], **_held_fields(sess["data"])}
+                 "realized_pnl": sess["realized_pnl"],
+                 **_held_fields(sess["data"], sess["status"])}
                 if sess else None)
 
     def schedule(self, day) -> list[dict]:
@@ -273,7 +272,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 "entry_quantity": d.get("entry_quantity"),
                 "filled_credit": d.get("filled_credit"),
                 "exit_debit": d.get("exit_debit"),
-                **_held_fields(d),
+                **_held_fields(d, s["status"]),
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
@@ -350,12 +349,18 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return True, pid
 
 
-def _held_fields(data: dict) -> dict:
+# Statuses in which a 15:55 held-to-expiry note still describes the day: holding until
+# the close, then expiry_pending. Closed (the capped order filled after all), settled
+# (expiry booked) or error (it left the money) never show it.
+HELD_VISIBLE = ("open", "closing", "expiry_pending")
+
+
+def _held_fields(data: dict, status: str) -> dict:
     """A spread held to expiry at max loss (runner._note_held_to_expiry), for the
-    dashboard: the expected P&L at expiry, what it waits on, and the day it should
-    book. Empty for any other day."""
+    dashboard: the expected P&L at expiry, what it waits on, the day it should book
+    and why. Empty for any other day, and once the day ended any other way."""
     held = (data or {}).get("held_to_expiry")
-    if not held:
+    if not held or status not in HELD_VISIBLE:
         return {}
     return {"held_expected_pnl": held.get("expected_pnl"),
             "held_settles": held.get("settles"),
