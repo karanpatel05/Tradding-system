@@ -53,6 +53,19 @@ def holdings_block(snapshot) -> dict | None:
             "realized_pnl": snapshot.get("realized_pnl")}
 
 
+async def held_of(strat, today) -> dict:
+    """Flat ``held_*`` fields for a spread knowingly held to expiry at max loss (the
+    strategy's optional ``held_state`` hook, QQQ only today); {} otherwise or on error."""
+    hook = getattr(strat, "held_state", None)
+    if not strat.ready or hook is None:
+        return {}
+    try:
+        return dict(await hook(today) or {})
+    except Exception as exc:  # noqa: BLE001 - one strategy's store must not blank the list
+        logger.warning("Held state unavailable for %s: %s", strat.key, exc)
+        return {}
+
+
 async def entry_credit_of(strat, today) -> dict | None:
     """The strategy's ``entry_credit`` hook with the total added; None when it has no
     entry today, the hook fails, or a value is missing or not a positive number."""
@@ -96,7 +109,8 @@ async def blocks(strat, state, running: bool, as_of: datetime, *, holdings=_UNSE
         "holdings": holdings,
         "session": {"phase": phase(strat, status, running, holdings),
                     "realized_pnl": holdings["realized_pnl"] if holdings else None,
-                    "entry_credit": await entry_credit_of(strat, as_of.date())},
+                    "entry_credit": await entry_credit_of(strat, as_of.date()),
+                    **await held_of(strat, as_of.date())},
         "links": links(strat.key) if strat.ready else None,
     }
 

@@ -106,3 +106,29 @@ async def test_expiry_books_an_expiry_pending_day_as_settled(broker, monkeypatch
     out = await expiry.reconcile_qqq_expiry(sess, now=AFTER_DEC2)
     assert out["status"] == "settled" and out["realized_pnl"] == -60.0
     assert (await qstore.get_session(sess["strategy_key"], DEC2))["status"] == "settled"
+
+
+@pytest.mark.asyncio
+async def test_the_strategies_summary_session_block_carries_the_held_fields():
+    """The Strategies page reads only the /api/strategies summary: its session block
+    gets the same flat held_* fields (plus held_reason) on a held day only."""
+    from app.services import strategy_directory
+    r, broker, sess = await _deep_day()
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    held = await strategy_directory.held_of(strat, DAY)
+    assert held == {"held_expected_pnl": -75.0,
+                    "held_settles": "awaiting broker exercise/assignment",
+                    "held_settles_on": (DAY + timedelta(days=1)).isoformat(),
+                    "held_reason": sess["reason"]}
+    assert await strategy_directory.held_of(strat, DAY - timedelta(days=1)) == {}
+
+
+@pytest.mark.asyncio
+async def test_no_held_fields_once_the_expiry_is_booked():
+    r, broker, sess = await _deep_day()
+    sess["status"] = "settled"
+    await store.save(sess)
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    assert await strat.held_state(DAY) == {}

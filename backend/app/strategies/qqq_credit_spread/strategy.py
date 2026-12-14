@@ -154,6 +154,16 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return round(sess["realized_pnl"], 2)
         return None
 
+    async def held_state(self, day) -> dict:
+        """The day's held-to-expiry fields for the /api/strategies session block
+        (strategy_directory.held_of), only while the day is still awaiting expiry:
+        {} on any other day or once the expiry has been booked."""
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, day)
+        if not sess or sess["status"] not in ("closing", "expiry_pending"):
+            return {}
+        return _held_fields(sess["data"])
+
     async def session_today(self, today) -> dict | None:
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, today)
@@ -349,4 +359,5 @@ def _held_fields(data: dict) -> dict:
         return {}
     return {"held_expected_pnl": held.get("expected_pnl"),
             "held_settles": held.get("settles"),
-            "held_settles_on": held.get("settles_on")}
+            "held_settles_on": held.get("settles_on"),
+            "held_reason": held.get("reason")}
