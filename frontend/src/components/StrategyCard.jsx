@@ -53,6 +53,13 @@ export function NetCredit({ s }) {
   );
 }
 
+// The reason without the parts the notice already says (its title, and the settle line).
+const heldReasonText = (h) => {
+  let t = h.reason.replace(/^held to expiry at max loss:\s*/i, "");
+  if (!h.settled && h.settles) t = t.replace(new RegExp(`[;,.]?\\s*${h.settles.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\s*$`, "i"), "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
 // A spread knowingly held to expiry at max loss: a calm, expected state, not an error.
 // Shows the reason, the expected P&L at expiry and when it settles.
 export function HeldNotice({ row, compact = false }) {
@@ -67,7 +74,7 @@ export function HeldNotice({ row, compact = false }) {
           {h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}
         </span>
       </div>
-      {!compact && h.reason && <p className="strat-held-reason">{h.reason.replace(/^held to expiry at max loss:\s*/i, "")}</p>}
+      {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
       {!h.settled && <p className="strat-held-when">Settles {day ? `next morning (${day})` : "next morning"} · {h.settles}</p>}
     </div>
   );
