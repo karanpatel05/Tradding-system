@@ -86,6 +86,11 @@ WATCH_ALERT_AFTER = 180.0
 CLOSE_REJECT_BACKOFF = (15.0, 30.0, 60.0, 60.0)
 CLOSE_MAX_REJECTS = 4
 CLOSED_OUTSIDE = "closed outside the app"
+# A spread knowingly held to expiry (both legs ITM, the $1.00-capped close can't fill):
+# its own status, not "error"; the expiry reconciler books it the next morning.
+EXPIRY_PENDING = "expiry_pending"
+HELD_REASON = ("held to expiry at max loss: the spread is worth its full $1.00 width, so "
+               "the capped close can't fill; awaiting broker exercise/assignment")
 BROKER_LIQUIDATION = "closed by Alpaca expiration liquidation"
 FLAT_CONFIRM_DELAY = 3.0       # a flat account must read flat twice, this far apart
 
@@ -1155,6 +1160,7 @@ class QqqSpreadRunner:
             if first and working and not await self._last_resort_moved(plan, sess):
                 # Already resting at the takeable limit (e.g. deep ITM: both at the cap).
                 sess["data"]["last_resort"] = {"at": now.isoformat(), "kept_resting": True}
+                await self._note_held_to_expiry(plan, sess)
                 await self.store.save(sess)
             elif first or not working or await self._last_resort_moved(plan, sess):
                 if not first and not working:
@@ -1163,6 +1169,41 @@ class QqqSpreadRunner:
                 await self._last_resort(plan, sess, now)
                 return
         await self.clock.sleep(self.p.reprice_seconds)
+
+    async def _both_itm(self, sess: dict) -> bool | None:
+        """Both legs in the money at the current QQQ price (None when no fresh price):
+        puts when QQQ is below both strikes, calls when above both."""
+        sig = sess["data"].get("signal") or {}
+        lo, hi = sorted((float(sig["short_strike"]), float(sig["long_strike"])))
+        spot = await self.feed.spot()
+        if spot is None:
+            return None
+        return spot < lo if sig.get("right") == "P" else spot > hi
+
+    async def _note_held_to_expiry(self, plan: L.SessionPlan, sess: dict) -> None:
+        """At the 15:55 last resort: an order resting at the $1.00 width cap with both
+        legs ITM can't fill (the spread is worth its full width), so the spread is held
+        to expiry at max loss - the same as a $1.00 close. Records it once for the
+        dashboard and logs it plainly; no price or order changes."""
+        data = sess["data"]
+        if data.get("held_to_expiry"):
+            return
+        width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
+        last = (data.get("closes") or [{}])[-1].get("last_limit")
+        if last is None or last < round(width, 2) - 1e-9 or not await self._both_itm(sess):
+            return
+        qty = int(data.get("open_qty") or 0)
+        credit = float(data.get("filled_credit") or 0.0)
+        fees = float(data.get("fees") or 0.0)
+        expected = round((credit - width) * qty * 100 - fees, 2)
+        nxt = L.next_session_day(plan.day)
+        data["held_to_expiry"] = {
+            "at": self.clock.now().isoformat(), "reason": HELD_REASON,
+            "expected_pnl": expected, "settles": "awaiting broker exercise/assignment",
+            "settles_on": nxt.isoformat() if nxt else None}
+        await self._log(f"QQQ spread deep ITM, resting at the ${width:.2f} cap; expiry = max "
+                        f"loss (expected ${expected:+,.2f} for {qty} spreads, awaiting broker "
+                        f"exercise/assignment)", level="info")
 
     async def _last_resort_moved(self, plan: L.SessionPlan, sess: dict) -> bool:
         """True when the takeable limit now differs by a cent or more from the resting
@@ -1212,6 +1253,17 @@ class QqqSpreadRunner:
         sess = await self.store.get_session(self.key, plan.day)
         if sess and sess["status"] in HOLDING and not sess["data"].get("after_close_alerted"):
             sess["data"]["after_close_alerted"] = True
+            held = sess["data"].get("held_to_expiry")
+            if held and await self._both_itm(sess):
+                # Knowingly held to expiry (recorded at 15:55, still both ITM): not an
+                # error. The expiry reconciler books it ("settled") the next morning.
+                sess["status"], sess["reason"] = EXPIRY_PENDING, HELD_REASON
+                await self.store.save(sess)
+                await self._alert(f"QQQ spread held to expiry at max loss: expected "
+                                  f"${held['expected_pnl']:+,.2f}, awaiting broker "
+                                  f"exercise/assignment (both legs ITM; the $1.00-capped "
+                                  f"close could not fill)", held, info=True)
+                return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)
             await self._alert("QQQ spread still open after the close (Alpaca paper): it "

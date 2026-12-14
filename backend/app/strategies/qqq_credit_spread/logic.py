@@ -59,6 +59,15 @@ def session_plan(d: date, final_close_seconds: int = 600,
                        c - timedelta(seconds=close_deadline_seconds), )
 
 
+def next_session_day(d: date) -> date | None:
+    """The next exchange session after ``d`` (when an expiry books), or None."""
+    for n in range(1, 11):
+        nxt = d + timedelta(days=n)
+        if session_plan(nxt) is not None:
+            return nxt
+    return None
+
+
 def within_grace(target: datetime, now: datetime, grace_minutes: int) -> bool:
     """True only from the scheduled moment until ``grace_minutes`` after it."""
     delta = now - target

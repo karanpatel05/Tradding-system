@@ -18,9 +18,9 @@ logger = logging.getLogger("trading.qqq_spread.store")
 # Booked from broker expiration evidence (``expiry.reconcile_qqq_expiry``). Their
 # ``data["expiry"]`` retires the legs in the app ledger, so no stale copy may undo them.
 EXPIRY_BOOKED = ("settled", "shares_open")
-# Rows that can still hold expired legs: the runner's after-close error, or a day
-# never resolved from a holding state.
-EXPIRY_CANDIDATES = ("error", "entering", "open", "closing")
+# Rows that can still hold expired legs: the runner's after-close error or
+# expiry_pending (knowingly held to expiry), or a day never resolved from a holding state.
+EXPIRY_CANDIDATES = ("error", "expiry_pending", "entering", "open", "closing")
 
 
 def _aware(dt):

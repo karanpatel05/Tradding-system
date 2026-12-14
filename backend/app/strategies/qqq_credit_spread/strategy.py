@@ -158,7 +158,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, today)
         return ({"status": sess["status"], "reason": sess["reason"],
-                 "realized_pnl": sess["realized_pnl"]} if sess else None)
+                 "realized_pnl": sess["realized_pnl"], **_held_fields(sess["data"])}
+                if sess else None)
 
     def schedule(self, day) -> list[dict]:
         from app.strategies.qqq_credit_spread import logic as L
@@ -262,6 +263,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 "entry_quantity": d.get("entry_quantity"),
                 "filled_credit": d.get("filled_credit"),
                 "exit_debit": d.get("exit_debit"),
+                **_held_fields(d),
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
@@ -336,3 +338,15 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         except OSError:  # e.g. PermissionError: the pid exists
             return True, pid
         return True, pid
+
+
+def _held_fields(data: dict) -> dict:
+    """A spread held to expiry at max loss (runner._note_held_to_expiry), for the
+    dashboard: the expected P&L at expiry, what it waits on, and the day it should
+    book. Empty for any other day."""
+    held = (data or {}).get("held_to_expiry")
+    if not held:
+        return {}
+    return {"held_expected_pnl": held.get("expected_pnl"),
+            "held_settles": held.get("settles"),
+            "held_settles_on": held.get("settles_on")}

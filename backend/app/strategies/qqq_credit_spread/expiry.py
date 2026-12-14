@@ -64,6 +64,8 @@ def eligible(sess: dict, now: datetime) -> bool:
     close = _close(sess["session_date"])
     if close is None or now < close:
         return False
+    if sess["status"] == "expiry_pending":
+        return True                      # runner._after_close: knowingly held to expiry
     if sess["status"] == "error":
         reason = sess.get("reason") or ""
         return reason == AFTER_CLOSE_REASON or reason.startswith(STALE_REASON_PREFIX)
