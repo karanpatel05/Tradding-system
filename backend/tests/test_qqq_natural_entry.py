@@ -294,3 +294,30 @@ def test_the_stub_guard_settings_are_validated():
     assert QqqSpreadParams(stub_gap=0).validate()
     assert QqqSpreadParams(stub_gap=0.6).validate()
     assert QqqSpreadParams(stub_wait_seconds=60).validate()
+
+
+@pytest.mark.asyncio
+async def test_the_signal_floor_is_on_the_first_try_and_in_the_entry_log():
+    """12-14: try 0 recorded floor 0.02 (min_credit) because it is priced before the
+    floor exists. It now carries the signal floor, and the 'QQQ entry' journal line
+    names it, so monitors see the floor actually in force."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    tries = sess["data"]["entry_order"]["tries"]
+    assert sess["data"]["entry_floor"] == 0.22 and tries[0]["floor"] == 0.22
+    line = next(m for m in r.journal if m.startswith("QQQ entry: sell"))
+    assert "@ 0.22 credit, floor 0.22 (Alpaca paper)" in line
+
+
+@pytest.mark.asyncio
+async def test_the_mid_rollback_logs_no_floor():
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    r = make(clock, feed, FakeBroker(feed), entry_price="mid")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    line = next(m for m in r.journal if m.startswith("QQQ entry: sell"))
+    assert "floor" not in line
