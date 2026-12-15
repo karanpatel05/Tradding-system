@@ -634,7 +634,7 @@ class IronFlyRunner:
         fund_since: datetime | None = None    # the first failed fund read
         # Bad data at the signal (a stub, a missing quote, a wide leg, a stale spot) is
         # waited out, never skipped (user 2026-12-15): re-checked every second up to the
-        # entry cutoff (15:00 ET, or an earlier close). Only an unreadable fund snapshot
+        # entry cutoff (min(15:00, close - 30 min): 12:30 on a half day). Only an unreadable fund snapshot
         # still skips at the end of the entry_grace_seconds window (user's choice).
         entry_cutoff = self._cutoff_for(d, close_dt)
         while True:
