@@ -34,8 +34,14 @@ for both XSP and QQQ.
   - **On later tries:** no new order is sent at a stubbed price; the app keeps
     re-reading, and a resting order is left as it is. The entry continues once the book
     is back within the threshold. So a bad print mid-entry can't sell for cents.
-  - **No price- or quote-based skip remains.** Once a day has a signal and a size, the
-    only way it goes unentered is no fill by 15:00. The skips that come before pricing
+- **Data problems at the signal hold too** (the user, relayed by the PM): a missing
+  quote, a leg spread wider than allowed (XSP `max_leg_spread`) or a stale spot no longer
+  skips the day after a grace window. Both strategies re-check every 1 s until the entry
+  cutoff and enter once the data is clean; nothing is ever sent on bad data. This
+  supersedes XSP's 120 s `entry_grace_seconds` skip and QQQ's missing-quote skip at the
+  signal (ADR-0016). If the data never clears, the day ends unfilled at the cutoff.
+  - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
+    size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour and late start after
     10:40, and a fund snapshot or sizing that is unavailable. XSP's half-day skip is to
     be **removed** (the user decided XSP trades half days); early-close timing affects
@@ -66,9 +72,10 @@ for both XSP and QQQ.
   × 100, so each cent of credit lost after the signal is a cent more of risk per unit, on
   the quantity sized at the signal. ADR-0016 had removed this risk; ADR-0010 had accepted
   it.
-- **No skipped days for price or quotes.** An entry no longer rests at a floor the market
-  has left, and a stubbed book only delays it. A signalled, sized day goes unentered only
-  if nothing fills by 15:00 (for example, a book that stays stubbed all day).
+- **No skipped days for price, quotes or data.** An entry no longer rests at a floor the
+  market has left, and a stubbed book or bad data only delays it. A signalled, sized day
+  goes unentered only if nothing fills by the entry cutoff (for example, a book that
+  stays stubbed all day).
 - **A restart during a signal-time wait ends the day**, as any mid-entry restart does
   today: the runner never re-enters, and the day is marked missed once past QQQ's 10-minute
   grace window. Restarts are outside market hours by rule, so this should not occur.
