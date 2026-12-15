@@ -1,6 +1,7 @@
 # ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
-Status: **Approved, not built.** XSP: PR #136 (checked at 620b5ae). QQQ: branch
+Status: **Approved, not built.** XSP: PRs #136 (checked at fbd0fdd) and #139, the
+wait-resume (checked at 95f7413). QQQ: branch
 `feat/qqq-entry-no-floor` (checked at d4628a5), PR to come. This ADR becomes "Accepted,
 pending PRs" once both PRs are open and checked, and "Accepted" once they are live. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
@@ -109,10 +110,22 @@ for both XSP and QQQ.
   sent). Once an order has been sent, a mid-entry restart still cancels and never
   re-enters. For XSP the signal-time wait runs before the session's entry row: a worker
   that first starts more than `entry_grace_seconds` (120 s) after 09:45 records the day as
-  missed, so a restart during XSP's wait ends the day (#136). **Decided to change:** the
-  user chose "yes, resume the wait like QQQ"; XSP will save its 09:45 data or stub wait
-  and resume it after a restart, in a small PR stacked on #138. Recorded here once that
-  PR is checked. Restarts are outside market hours by rule,
+  missed. The user then chose "yes, resume the wait like QQQ" (#139, stacked on #138):
+  - when the 09:45 wait starts, the day is saved as `waiting`, with
+    `reconciliation.entry_waiting` {since, kind, why}, before any order;
+  - a fresh runner finding it resumes the wait instead of applying the late-start rule,
+    re-planning live strikes and size every second, and enters once clean, up to the
+    cutoff; a resume at or after the cutoff ends unfilled with an alert;
+  - `waiting` becomes `entering` (legs, body, qty) and is saved before the first POST, so
+    a crash after that POST is cancelled by its `tsys-` id on the next restart;
+  - a halt during a wait skips the day; a pause, stop or kill closes the row as skipped,
+    with no order; an earlier day's `waiting` row is closed by `recover_stale`;
+  - `has_unfinished` excludes `waiting` (nothing was sent), so a wait never holds an exit
+    or flatten open.
+  - A transient error inside the wait (a DB, chain, fund or subscribe read) is logged and
+    retried the next second, never ending the wait (#136).
+  - The fund snapshot, read once the quotes are clean, gets its own grace from its first
+    failed read; an unreadable snapshot still skips after that grace (a kept skip). Restarts are outside market hours by rule,
   so this should rarely matter.
 - **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
   signal is still read from the first hour's bars, and the entry goes out when they
