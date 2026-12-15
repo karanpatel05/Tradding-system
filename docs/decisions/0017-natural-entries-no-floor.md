@@ -112,8 +112,7 @@ for both XSP and QQQ.
   09:45:00 to 09:56:45 (479 refreshes, many resends between 4.28 and 4.45) before it
   filled (XSP session). Multi-leg combos on paper don't always fill at a limit equal to
   the summed leg quotes, so XSP entries can rest and resend for minutes, and the spot can
-  drift away from the body meanwhile. Why paper does this is not yet known. QQQ's
-  two-leg entries have filled promptly at the natural.
+  drift away from the body meanwhile. Why paper does this is not yet known.
 - **Directional drift is filled, not avoided.** Strikes stay fixed at the signal, so a late
   fill after a big move enters a fly or spread far from where it was planned, at that
   moment's natural.
