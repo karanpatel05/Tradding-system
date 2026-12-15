@@ -132,5 +132,12 @@ for both XSP and QQQ.
 
 ## Where in the code
 
-To be filled from the code PRs: `qqq_credit_spread/runner.py` and `params.py` (QQQ LIVE);
-`iron_fly/runner.py` and `params.py` (XSP).
+- **XSP (#136):** `backend/app/strategies/iron_fly/runner.py` (`_enter_combo`: the
+  natural with no floor and the per-try stub hold; `_enter` and `_plan`: the signal-time
+  data and stub waits, `min_minutes_to_close` measured at min(now, entry + grace)),
+  `params.py` (`entry_min_credit` optional and unset); tests in
+  `test_fly_natural_entry.py` and `test_iron_fly_sim.py`.
+- **QQQ (branch `feat/qqq-entry-no-floor`, PR to come):**
+  `backend/app/strategies/qqq_credit_spread/runner.py` (the quote gate, bars wait,
+  deadline edge guard, resumable `entry_waiting`), a comment in `params.py`; tests in
+  `test_qqq_natural_entry.py`.
