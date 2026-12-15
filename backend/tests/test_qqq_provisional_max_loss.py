@@ -131,6 +131,11 @@ async def test_the_reconciler_confirms_the_provisional_figure_without_double_cou
     assert cal[0]["realized_pnl"] == -60.0 and "pnl_status" not in cal[0]
     detail = await journal.get_day_detail(DEC2)
     assert detail["realized_pnl"] == -60.0 and "pnl_status" not in detail
+    # The marker stays on the row (status "confirmed") but the calendar day is booked,
+    # no longer provisional (CODE REVIEWER N1).
+    rows = await qstore.recent_sessions(out["strategy_key"], 10)
+    day = daily_from_sessions(rows)[DEC2.isoformat()]
+    assert (day["pnl"], day["status"]) == (-60.0, "settled") and "pnl_status" not in day
 
 
 @pytest.mark.asyncio
@@ -171,6 +176,8 @@ async def test_delivered_shares_replace_the_provisional_figure_and_alert(broker,
     assert out["status"] == "shares_open" and out["realized_pnl"] is None
     assert out["data"]["provisional_pnl"]["status"] == "superseded"
     assert "pnl_status" not in (await journal.get_day_detail(DEC2))
+    day = daily_from_sessions(await qstore.recent_sessions(out["strategy_key"], 10))[DEC2.isoformat()]
+    assert day["pnl"] is None and "pnl_status" not in day
     assert any("Delivered -100 QQQ shares" in m for _, m in broker["alerts"])
     short, long, shares = await _trades()
     assert (short.status, long.status, shares.status) == ("closed", "closed", "open")
