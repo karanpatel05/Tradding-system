@@ -6,9 +6,9 @@ Owner: ARCHITECT. Update this file in the same PR as any change to a component o
 Recent changes, up to 2026-12-10:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
-  price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, with a stub guard at
-  the signal, until filled or 15:00 ET. ADR-0017 (2026-12-15)
-  removes the signal floor and adds a stub hold on every later try.
+  price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, until filled or
+  15:00 ET. ADR-0017 (2026-12-15) removes the signal floor and turns the stub guard into
+  a hold, at the signal and on every try: no day is skipped.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104). XSP's leg
   rows take their fees from the booked fills (#122).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the

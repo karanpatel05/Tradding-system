@@ -1,10 +1,11 @@
-# ADR-0017: Natural-price entries without a signal floor; stub hold on every try
+# ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
 Status: **Approved, not built.** QQQ LIVE and XSP are building it. This ADR becomes
 "Accepted, pending PR #N" once their PRs are open and checked against it, and "Accepted"
 once they are live. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
-raise-only `entry_min_credit`). The rest of ADR-0016 is unchanged.
+raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
+is unchanged.
 
 ## Context
 
@@ -24,20 +25,21 @@ for both XSP and QQQ.
   - **QQQ** keeps `qqq_spread_min_credit` (0.02) as the absolute minimum: every try is
     max(fresh natural, 0.02). `entry_floor` is gone from the session data; each try
     records `min_credit` instead of `floor` (QQQ LIVE, branch `feat/qqq-entry-no-floor`).
-- **The stub guard at the signal stays as approved in ADR-0016:** the natural must be
-  within QQQ 0.05 / XSP 0.20 of the mid; otherwise re-read every second for about 10 s,
-  then skip the day with an alert and no order. This is the only skip left.
-- **New: the same stub check on every later try, as a hold, never a skip** (requested of
-  both strategies by the PM). If a later try's natural is more than the threshold below
-  its mid, no new order is sent at that price: the app keeps re-reading, and a resting
-  order is left as it is. The entry continues once the book is back within the threshold.
-  So a bad print mid-entry can't sell the position for cents.
+- **The stub check holds and never skips, at the signal and on every later try** (the
+  user, relayed by the PM). The thresholds are ADR-0016's: the natural must be within
+  QQQ 0.05 / XSP 0.20 of the mid.
+  - **At the signal:** a stubbed book sends no order; the app re-reads every 1 s until
+    the book is clean, then enters at the fresh natural. If it never clears, the day ends
+    unfilled at 15:00.
+  - **On later tries:** no new order is sent at a stubbed price; the app keeps
+    re-reading, and a resting order is left as it is. The entry continues once the book
+    is back within the threshold. So a bad print mid-entry can't sell for cents.
+  - **No skip rules remain.** The only way a day goes unentered is no fill by 15:00.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
   - **XSP:** recorded from XSP's PR before acceptance.
-  - **Open:** QQQ LIVE asked the PM whether the 10:30 signal guard's skip should also
-    become a hold. Until the user answers, the signal skip stands.
+  - QQQ's signal-time hold replacing the 10 s skip is recorded from QQQ LIVE's PR.
 - **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
   3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
   closes, stops, emergency exits and XSP's legged completion path; the size logging and
@@ -51,8 +53,12 @@ for both XSP and QQQ.
   × 100, so each cent of credit lost after the signal is a cent more of risk per unit, on
   the quantity sized at the signal. ADR-0016 had removed this risk; ADR-0010 had accepted
   it.
-- **Fewer days without a position.** An entry no longer rests at a floor the market has
-  left; outside a stub at the signal, the entry fills at whatever the natural is.
+- **No skipped days.** An entry no longer rests at a floor the market has left, and a
+  stubbed book only delays it. A day goes unentered only if nothing fills by 15:00 (for
+  example, a book that stays stubbed all day).
+- **A late signal-time entry is possible.** If the book at the signal stays stubbed for a
+  long time, the entry starts later, at that moment's natural, with strikes and quantity
+  still from the signal.
 - **Directional drift is filled, not avoided.** Strikes stay fixed at the signal, so a late
   fill after a big move enters a fly or spread far from where it was planned, at that
   moment's natural.

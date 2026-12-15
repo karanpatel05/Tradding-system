@@ -31,7 +31,7 @@ Status values:
 | [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Accepted; steps 1–2 live (#112, #113; shadow on since 2026-12-09) |
 | 0015 (not written) | Replace (PATCH) for XSP entry combo resends | Parked: not pursued (the user, 2026-12-10); revisit only if natural entries still need many resends |
 | [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the signal's natural credit (supersedes the entry part of ADR-0010/0011) | Accepted (#124, #126; live since 2026-12-10); floor superseded by ADR-0017 |
-| [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; stub hold on every later try (supersedes ADR-0016's floor) | Approved, not built (QQQ LIVE and XSP building) |
+| [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; the stub check holds and never skips (supersedes ADR-0016's floor and signal skip) | Approved, not built (QQQ LIVE and XSP building) |
 
 Template:
 

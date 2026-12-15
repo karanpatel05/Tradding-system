@@ -326,8 +326,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02). There is no floor at the
     10:30 signal's natural (the user, 2026-12-15: "i don't want to skip any day"), so
     fills below it are accepted. At the signal the natural must be within $0.05 of the
-    mid (a stub-quote guard): otherwise it re-reads every second for about 10 s, then
-    skips the day. On every later try a book that looks stubbed the same way never sets
+    mid (a stub-quote guard): otherwise no order is sent and it re-reads every second
+    until the book is clean, then enters; it never skips. On every later try a book that looks stubbed the same way never sets
     the price: the resting order is kept and the quotes re-read (counted in
     `entry_stub_holds`, one warning per stubbed stretch); it never skips.
     Every second the app re-reads the quotes and the order, and replaces the order
@@ -391,9 +391,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   (the two short bids − the two long asks), with no floor at the signal's natural (the
   user, 2026-12-15), so a late fill can carry more max loss than the sizing assumed. At
   the signal the natural must be within $0.20 of the mid (a stub-quote guard,
-  `entry_max_natural_gap`): otherwise it re-reads every second for about 10 s, then
-  skips the day with an alert. On later tries the same check only holds: a stubby book
-  sends nothing new until it clears. Every second the app re-reads the four
+  `entry_max_natural_gap`): otherwise no order is sent and it re-reads every second until
+  the book is clean, then enters. On later tries the same check holds the same way. No
+  day is skipped: only no fill by 15:00 leaves it unentered. Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
