@@ -1,7 +1,9 @@
-"""XSP iron fly entry, user rule 2026-12-10: each try is priced at the FRESH natural credit
-of the 4-leg fly (short call bid + short put bid - long call ask - long put ask), never
-below the floor (entry_min_credit, else the natural credit at the signal, which the
-sizing's max loss assumed). Same 1 s re-read and 1-cent-move resend, same quantity, every
+"""XSP iron fly entry, user rule 2026-12-10, floor removed 2026-12-15 ("No floor at all"):
+each try is priced at the FRESH natural credit of the 4-leg fly (short call bid + short
+put bid - long call ask - long put ask), with no floor (entry_min_credit, unset by
+default, can only raise it). A book whose natural is more than 0.20 below its mid (a stub
+or a gap) is never priced: the resting order keeps resting and the book is read again
+next second, never a skip. Same 1 s re-read and 1-cent-move resend, same quantity, every
 order a complete 4-leg fly, until filled or 15:00. Each order sent logs the legs' top of
 book with sizes. Fake Alpaca (combo fills when its natural reaches the limit), simulated
 clock.
@@ -23,7 +25,7 @@ from tests.test_fly_mid_entry import _run
 from tests.test_iron_fly_alpaca import PA, _clean
 from tests.test_iron_fly_sim import D, at
 
-# The live entry rule on its real defaults (natural, floor = signal natural, no ladder).
+# The live entry rule on its real defaults (natural, no floor, no ladder).
 NAT = replace(PA, **{f: getattr(IronFlyParams(), f) for f in (
     "entry_price_basis", "entry_min_credit", "entry_mid_tries", "entry_reprice_step",
     "max_entry_concession", "entry_max_tries")}, entry_fill_cutoff=time(9, 50))
@@ -70,7 +72,7 @@ def _logs(monkeypatch):
     return out
 
 
-def test_the_live_default_is_the_natural_price_floored_at_the_signal():
+def test_the_live_default_is_the_natural_price_with_no_floor():
     p = IronFlyParams()
     assert (p.entry_price_basis, p.entry_min_credit) == ("natural", None)
     assert IronFlyParams(entry_price_basis="bid").validate()
@@ -87,24 +89,17 @@ async def test_the_first_order_goes_at_the_fresh_natural_credit_and_fills():
 
 
 @pytest.mark.asyncio
-async def test_the_floor_holds_when_the_natural_is_below_it_then_fills_there(monkeypatch):
-    """With a floor above the natural, the order rests at the floor (never chases lower)
-    and fills once the natural reaches it; the rest-at-floor is logged (once each way)."""
-    logs = _logs(monkeypatch)
+async def test_an_optional_min_credit_still_raises_the_limit_and_fills_there():
+    """entry_min_credit (unset by default) is an optional minimum: set above the natural,
+    the order rests there and fills once the natural reaches it."""
 
     def prep(clock, feed, alp):
         _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # natural 3.76
                        (at(D, 9, 46), (2.02, 2.04), (0.10, 0.12))])   # natural 3.80
     s, seen, alp, _ = await _run(replace(NAT, entry_min_credit=3.80), prep=prep)
     assert s["status"] in ("open", "settled"), s["reason"]
-    assert [x["limit"] for x in seen] == [3.80]                   # never below the floor
+    assert [x["limit"] for x in seen] == [3.80]                   # never below the minimum
     assert s["entry_time"] >= at(D, 9, 46)                        # filled when it got there
-    # Logged once when it starts (not every second); here the resting order filled the
-    # moment the natural reached the floor, so no "no longer held" line follows.
-    held = [m for m, d in logs if m.startswith("entry resting at the floor 3.80")]
-    assert len(held) == 1
-    tries = [m for m, d in logs if m.startswith("entry try")]
-    assert tries and "[held at the floor]" in tries[0]
 
 
 @pytest.mark.asyncio
@@ -121,36 +116,22 @@ async def test_a_one_cent_natural_move_resends_and_a_sub_cent_move_does_not():
 
 
 @pytest.mark.asyncio
-async def test_the_default_floor_is_the_signals_natural_and_each_try_logs_sizes(monkeypatch):
+async def test_each_try_logs_the_natural_the_mid_and_sizes_and_no_floor(monkeypatch):
     logs = _logs(monkeypatch)
 
     def prep(clock, feed, alp):
         _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12))], sizes=(7, 9))
     s, seen, alp, _ = await _run(NAT, prep=prep)
     assert s["status"] in ("open", "settled"), s["reason"]
-    signal = next(d for m, d in logs if d and "natural_credit" in d)
-    tries = [d for m, d in logs if m.startswith("entry try")]
+    tries = [(m, d) for m, d in logs if m.startswith("entry try")]
     assert len(tries) == 1
-    t = tries[0]
-    assert t["floor"] == pytest.approx(signal["natural_credit"]) == pytest.approx(3.76)
+    m, t = tries[0]
+    assert "floor" not in m and "floor" not in t and t["stub_held"] is False
+    assert t["min_credit"] is None
     assert t["natural"] == pytest.approx(3.76) and t["limit"] == pytest.approx(3.76)
+    assert t["mid"] == pytest.approx(3.80)
     assert t["basis"] == "natural" and len(t["legs"]) == 4
     assert all((x["bid_size"], x["ask_size"]) == (7, 9) for x in t["legs"])
-
-
-@pytest.mark.asyncio
-async def test_leaving_the_floor_without_a_fill_is_logged_once(monkeypatch):
-    logs = _logs(monkeypatch)
-
-    def prep(clock, feed, alp):
-        alp.open_polls = 10 ** 6                                   # nothing ever fills
-        _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # natural 3.76
-                       (at(D, 9, 46), (2.02, 2.04), (0.10, 0.12))])   # natural 3.80
-    s, seen, alp, _ = await _run(replace(NAT, entry_min_credit=3.80), prep=prep)
-    held = [m for m, d in logs if m.startswith("entry resting at the floor 3.80")]
-    back = [m for m, d in logs if m.startswith("entry no longer held at the floor")]
-    assert len(held) == 1 and len(back) == 1
-    assert [x["limit"] for x in seen] == [3.80]           # limit unchanged: no resend
 
 
 # --- the stub-at-signal guard (user 2026-12-10) ------------------------------------------
@@ -183,36 +164,108 @@ async def test_a_stub_at_the_signal_that_clears_within_ten_seconds_enters_on_the
     waits = [m for m, d in logs if "waiting for the stub to clear" in m]
     assert len(waits) == 1 and "0.27 below the mid 3.81" in waits[0]
     tries = [d for m, d in logs if m.startswith("entry try")]
-    assert tries[0]["floor"] == pytest.approx(3.76)        # floored at the CLEAN natural
+    assert tries[0]["limit"] == pytest.approx(3.76)        # priced at the CLEAN natural
     assert not [k for k, _ in alerts if k.endswith("_entry_stub")]
 
 
 @pytest.mark.asyncio
-async def test_a_stub_that_persists_skips_the_day_with_a_log_and_an_alert(monkeypatch):
-    s, alerts, logs, alp = await _run_alerts([(at(D, 9, 0), STUB)], monkeypatch)
-    assert s["status"] == "skipped" and "stub quote at the signal" in s["reason"], s["reason"]
-    assert "0.27 below the mid 3.81" in s["reason"] and "for 10s" in s["reason"]
+async def test_a_stub_at_the_signal_never_skips_and_enters_when_it_clears_later(monkeypatch):
+    """User 2026-12-15: the signal's stub guard never skips. Past the 10 s mark it alerts
+    once and keeps re-reading with no order; the first order goes at the fresh natural
+    once the book is clean (here 30 s after the signal)."""
+    s, alerts, logs, alp = await _run_alerts(
+        [(at(D, 9, 0), STUB), (at(D, 9, 45, 30), CLEAN)], monkeypatch)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert s["entry_time"] >= at(D, 9, 45, 30)
+    tries = [d for m, d in logs if m.startswith("entry try")]
+    assert tries[0]["limit"] == pytest.approx(3.76)
     stub_alerts = [m for k, m in alerts if k == "xsp_fly_entry_stub"]
-    assert len(stub_alerts) == 1 and "no entry today" in stub_alerts[0]
+    assert len(stub_alerts) == 1 and "still re-reading" in stub_alerts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_stub_at_the_signal_that_never_clears_ends_unfilled_at_the_cutoff(
+        monkeypatch):
+    s, alerts, logs, alp = await _run_alerts([(at(D, 9, 0), STUB)], monkeypatch)
+    assert s["status"] == "skipped", s["reason"]
+    assert "09:50 ET entry cutoff" in s["reason"] and "stubbed from the signal" in s["reason"]
+    assert "0.27 below the mid 3.81" in s["reason"]
+    stub_alerts = [m for k, m in alerts if k == "xsp_fly_entry_stub"]
+    assert len(stub_alerts) == 2                     # once at 10 s, once at the cutoff
+    assert "still re-reading" in stub_alerts[0] and "no entry today" in stub_alerts[1]
     assert not [b for b in alp.bodies if b.get("order_class") == "mleg"]    # nothing sent
 
 
 @pytest.mark.asyncio
-async def test_a_min_credit_setting_below_the_signal_natural_never_lowers_the_floor():
-    """The user's floor is the signal's natural (the max loss the sizing assumed):
-    entry_min_credit can only raise it."""
+async def test_a_passing_quote_miss_during_a_signal_stub_does_not_skip(monkeypatch):
+    """At the end of the 120 s grace window, a moment with a missing leg quote keeps waiting
+    (the stub already holds the entry), and it enters once clean."""
+    s, alerts, logs, alp = await _run_alerts(
+        [(at(D, 9, 0), STUB), (at(D, 9, 47), ((None, None), CLEAN[1])),
+         (at(D, 9, 47, 5), CLEAN)], monkeypatch)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert s["entry_time"] >= at(D, 9, 47, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_natural_falling_below_the_signal_value_is_followed_with_no_floor():
+    """No floor (user 2026-12-15): the limit follows the live natural down past the
+    signal's natural credit."""
     def prep(clock, feed, alp):
         alp.open_polls = 10 ** 6                                   # keep it resting
         _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # signal natural 3.76
                        (at(D, 9, 46), (1.95, 2.02), (0.10, 0.12))])   # natural 3.66 later
-    s, seen, alp, _ = await _run(replace(NAT, entry_min_credit=3.00), prep=prep)
-    assert [x["limit"] for x in seen] == [3.76]           # never 3.66 / 3.00
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert [x["limit"] for x in seen] == [3.76, 3.66]
+
+
+@pytest.mark.asyncio
+async def test_a_natural_below_the_signal_value_fills_there():
+    """The fake combo fills once its natural reaches the limit: here only after the
+    limit follows the natural below the signal's value."""
+    def prep(clock, feed, alp):
+        _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),     # signal natural 3.76
+                       (at(D, 9, 45, 1), (1.95, 2.02), (0.10, 0.12))])  # natural 3.66
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert seen[-1]["limit"] == pytest.approx(3.66)
+    assert min(x["limit"] for x in seen) < 3.76
+
+
+# --- the stub guard on every later try (user 2026-12-15) ----------------------------------
+@pytest.mark.asyncio
+async def test_a_stub_mid_entry_is_held_not_sent_and_the_resting_order_keeps_resting(
+        monkeypatch):
+    logs = _logs(monkeypatch)
+
+    def prep(clock, feed, alp):
+        alp.open_polls = 10 ** 6                                   # nothing ever fills
+        _script(feed, [(at(D, 9, 0), *CLEAN),                         # 3.76: first order
+                       (at(D, 9, 46), *STUB),                         # natural 3.54, mid 3.81
+                       (at(D, 9, 47), (2.01, 2.03), (0.10, 0.12))])   # clean again: 3.78
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert [x["limit"] for x in seen] == [3.76, 3.78]     # never 3.54; no resend in the stub
+    held = [m for m, d in logs if m.startswith("entry held for a stub")]
+    cleared = [m for m, d in logs if m.startswith("entry stub cleared")]
+    assert len(held) == 1 and "0.27 below the mid 3.81" in held[0]
+    assert len(cleared) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_lasts_never_skips_before_the_cutoff():
+    def prep(clock, feed, alp):
+        alp.open_polls = 10 ** 6
+        _script(feed, [(at(D, 9, 0), *CLEAN), (at(D, 9, 46), *STUB)])
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert [x["limit"] for x in seen] == [3.76]          # nothing sent at the stub price
+    assert s["status"] == "skipped", s["reason"]
+    assert "09:50 ET entry cutoff" in s["reason"] and "held for a stub" in s["reason"]
+    assert "stub quote at the signal" not in s["reason"]
 
 
 @pytest.mark.asyncio
 async def test_an_off_tick_natural_rounds_down_to_the_cent():
-    """A natural between cents (a sub-penny quote) is rounded DOWN for the limit (and the
-    floor, the signal's natural, UP: it never accepts less than the signal's natural)."""
+    """A natural between cents (a sub-penny quote) is rounded DOWN for the limit."""
     def prep(clock, feed, alp):
         alp.open_polls = 10 ** 6
         _script(feed, [(at(D, 9, 0), (2.00, 2.02), (0.10, 0.12)),      # signal natural 3.76
