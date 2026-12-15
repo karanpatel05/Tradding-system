@@ -37,7 +37,6 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `strategies/iron_fly/**` | XSP strategy | Includes `expiry_evidence.py` (QQQ imports it: see Shared hotspots). |
 | `strategies/qqq_credit_spread/**` | QQQ LIVE STRATEGY | |
 | `strategies/base.py`, `strategies/registry.py` | BACKEND | Hotspot: every strategy registers here. |
-| `strategies/{breakout,daily_anomaly,ema_crossover,ema_scalper,mean_reversion,rr_test}/` | BACKEND | Legacy, not traded. Kept for now; removal needs an ARCHITECT design first. |
 | `broker/**` | BACKEND | `orders.py` index-option helpers are a hotspot. |
 | `engine/**` | BACKEND | Kill switch, worker, recovery, reconciliation, order store, `trader_lock.py` (#42). |
 | `auth/**` | BACKEND | Host guard, connection routes. |
@@ -68,7 +67,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | --- | --- | --- |
 | `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `refresh_xsp_backtest.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
 | `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
-| `backend/scripts/` (rest: legacy research runners) | BACKEND | Kept for now; removal to be designed. |
+| `backend/scripts/daily_backtest.py` | BACKEND | Shared exchange-calendar and CSV publishing helpers for the backtest refreshes. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
 | `backend/tests/fly_fakes.py` | XSP strategy | Hotspot for anyone touching fly tests. |
 | `backend/tests/test_*` | Owner of the module under test | |
@@ -98,7 +97,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `docs/superpowers/specs/**`, `plans/**` | Author of each spec | New non-trivial specs get ARCHITECT review before build. |
 | `README.md` | Shared, see below | Each section belongs to the owner of what it describes. |
 | Branches, merges, PR state | VERSION CONTROL | |
-| **Anything not listed here** (e.g. `backend/app/data/`, `frontend/OPERATOR_CONSOLE.md`, `generated_images/`, `chart-tools-sample.svg`) | Ask ARCHITECT before editing | ARCHITECT assigns it and updates this file. |
+| **Anything not listed here** (e.g. `backend/app/data/`, `frontend/OPERATOR_CONSOLE.md`, `docs/images/chart-tools-sample.svg`) | Ask ARCHITECT before editing | ARCHITECT assigns it and updates this file. |
 
 ## Shared hotspots
 

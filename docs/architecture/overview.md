@@ -53,9 +53,9 @@ Live strategies, both on the Alpaca paper account:
 | `xsp_iron_fly` | XSP 0DTE iron fly (the live fly) | `backend/app/strategies/iron_fly/` | Cash-settled index (European, PM-settled) |
 | `qqq_credit_spread` | QQQ first-hour $1 credit spread | `backend/app/strategies/qqq_credit_spread/` | Physically settled ETF; closed flat at 15:50 |
 
-The remaining strategies in `strategies/` (`breakout`, `daily_anomaly`, `ema_crossover`,
-`ema_scalper`, `mean_reversion`, `rr_test`) are legacy or research code. `registry.py`
-lists them, and none of them trades.
+These two are the only strategies in `strategies/`. The legacy research strategies
+(`breakout`, `daily_anomaly`, `ema_crossover`, `ema_scalper`, `mean_reversion`, `rr_test`),
+their research scripts and the parameter optimizer were removed on 2026-12-15.
 
 **Outside this repo:** the external real-money process `com.karan.spreadlive` (its own
 LaunchAgent and code). This system must never modify, restart or share an account with

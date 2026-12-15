@@ -167,51 +167,6 @@ export const api = {
     }
     return result;
   },
-  // Streaming optimizer: POSTs a grid/objective, reads NDJSON progress lines while
-  // the watchlist history is fetched, resolves with the final ranked result.
-  optimizeStream: async (key, body = {}, onProgress) => {
-    const res = await fetch(`${API_BASE}/api/strategies/${key}/optimize/stream`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok || !res.body) {
-      let detail;
-      try { detail = (await res.json()).detail; } catch { detail = res.statusText; }
-      const err = new Error(typeof detail === "string" ? detail : "Optimization failed");
-      err.status = res.status;
-      throw err;
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    let result = null;
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        const msg = JSON.parse(line);
-        if (msg.type === "progress") onProgress?.(msg);
-        else if (msg.type === "result") result = msg.result;
-        else if (msg.type === "error") throw new Error(msg.detail || "Optimization failed");
-      }
-    }
-    return result;
-  },
-  selectionHistory: (key, cfg = {}) => {
-    const q = new URLSearchParams();
-    Object.entries(cfg).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && v !== "") q.set(k, v);
-    });
-    const qs = q.toString();
-    return request(`/api/strategies/${key}/selection-history${qs ? `?${qs}` : ""}`);
-  },
 
   calendar: (start, end) => {
     const q = new URLSearchParams();

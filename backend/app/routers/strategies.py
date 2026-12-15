@@ -362,7 +362,7 @@ async def detail(key: str) -> dict:
                         "pending_settlement": False, "positions": None,
                         "ledger": f"/api/strategies/live-positions?strategy={key}"}
     elif position is not None:
-        # Untracked strategies (e.g. the equity crossover) keep their trade-ledger view.
+        # Untracked strategies keep their trade-ledger view.
         holdings = {"available": True, "open_legs": len(await _visible_open_trades(key)),
                     "closed_today": None, "pending_settlement": False, "positions": None}
     session = await strategy_session.session_state(strat, status_now, running, holdings, today_et())
@@ -551,8 +551,7 @@ async def set_direction(key: str, body: DirectionBody) -> dict:
 
 @router.get("/{key}/positions")
 async def positions(key: str) -> dict:
-    """All currently-open positions for this (multi-position) strategy, newest
-    first. The crossover holds up to one position per watchlist symbol."""
+    """All currently-open trade-ledger positions for this strategy, newest first."""
     _require_ready(key)
     rows = await _visible_open_trades(key)
     out = [{
@@ -628,8 +627,7 @@ async def backtest(
 ) -> dict:
     """Backtest results. Blocked (409) for Coming-Soon strategies — matching the
     spec that backtests aren't shown until rules exist. Query params carry the
-    strategy page's backtest-config controls (``direction`` = long/short/both for
-    the multi-position crossover)."""
+    strategy page's backtest-config controls (``direction`` = long/short/both)."""
     strat = _require_ready(key)
     if strat.external_runner or strat.backtest_note:
         return {"data_available": False,
@@ -752,85 +750,6 @@ async def backtest_stream(
                 task.cancel()
 
     return StreamingResponse(generate(), media_type="application/x-ndjson")
-
-
-class OptimizeBody(BaseModel):
-    grid: dict[str, list[float]] | None = Field(
-        default=None, description="param-field → list of values to sweep (None = default grid)")
-    directions: list[str] | None = Field(default=None, description="subset of long/short/both")
-    objective: str = Field(default="net_profit", description="metric to rank by (higher = better)")
-    capital: float = Field(default=2000.0, ge=0)
-    # Realistic per-side slippage so the ranking reflects keepable (net-of-cost) profit
-    # rather than a cost-free mirage. 0 = gross.
-    slippage_per_side_bps: float = Field(default=5.0, ge=0)
-    start: str | None = None
-    end: str | None = None
-
-
-@router.post("/{key}/optimize/stream")
-async def optimize_stream(key: str, body: OptimizeBody) -> StreamingResponse:
-    """Grid-search the strategy's params over the watchlist, ranked by ``objective``.
-    Streams NDJSON: ``{"type":"progress",...}`` while the watchlist history is
-    fetched once, then ``{"type":"result","result":{...}}`` with the ranked combos
-    (or ``{"type":"error",...}``). Multi-position (crossover) only."""
-    strat = _require_ready(key)
-    if not (getattr(strat, "is_multi_position", False) and hasattr(strat, "optimize")):
-        raise HTTPException(status_code=400,
-                            detail="Optimization is only available for the multi-position crossover.")
-    directions = [d.lower() for d in (body.directions or ["long", "short", "both"])
-                  if d.lower() in ("long", "short", "both")] or ["both"]
-    symbols = get_settings().watchlist_symbols
-
-    queue: asyncio.Queue = asyncio.Queue()
-
-    def on_progress(scanned: int, total: int, sym: str) -> None:
-        queue.put_nowait({"type": "progress", "scanned": scanned, "total": total, "symbol": sym})
-
-    async def runner() -> None:
-        try:
-            result = await strat.optimize(
-                symbols, grid=body.grid, directions=directions, objective=body.objective,
-                capital=body.capital, start=body.start, end=body.end,
-                slippage_per_side_bps=body.slippage_per_side_bps, on_progress=on_progress)
-            await queue.put({"type": "result", "result": result})
-        except Exception as exc:  # noqa: BLE001 — surface as a stream error, not a 500
-            await queue.put({"type": "error", "detail": str(exc) or repr(exc)})
-        finally:
-            await queue.put(None)
-
-    async def generate():
-        task = asyncio.create_task(runner())
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield json.dumps(item) + "\n"
-        finally:
-            if not task.done():
-                task.cancel()
-
-    return StreamingResponse(generate(), media_type="application/x-ndjson")
-
-
-@router.get("/{key}/selection-history")
-async def selection_history(
-    key: str,
-    start: str | None = None,
-    end: str | None = None,
-    capital: float = 2000.0,
-) -> dict:
-    """Per-day daily-stock-selection history across the universe (Section 8).
-
-    Heavy: scans every universe symbol's cached history. Degrades to an empty list
-    with a note when no candle data is cached yet (e.g. before sign-in)."""
-    strat = _require_ready(key)
-    if not hasattr(strat, "selection_history"):
-        return {"days": [], "universe_size": 0, "note": "Not supported for this strategy."}
-    from app.engine.universe import get_universe
-
-    universe = await get_universe()
-    return await strat.selection_history(universe, start=start, end=end, capital=capital)
 
 
 @router.post("/{key}/stop")

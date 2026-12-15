@@ -15,13 +15,6 @@ def _run() -> None:
             return []
     b = Bare()
     assert b.backfill_specs("AAPL") == [] and b.bar_interval() == "5m"
-
-    from app.strategies.ema_scalper.strategy import EmaScalperStrategy
-    s = EmaScalperStrategy()
-    assert s.bar_interval() == s.params.candle_interval
-    specs = s.backfill_specs("AAPL")
-    assert specs == [("AAPL", s.params.candle_interval)], specs
-    assert s.backfill_specs(None) == []
     print("PASS: strategy resilience hooks")
     print("\nALL BACKFILL-SPECS TESTS PASSED")
 
