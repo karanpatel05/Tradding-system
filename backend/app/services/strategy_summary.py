@@ -114,16 +114,28 @@ def session_record(sessions: list[dict]) -> dict | None:
 
 def daily_from_sessions(sessions: list[dict]) -> dict[str, dict]:
     """One row per session_date from a strategy's own session store. A day carries
-    a P&L only when it counts as a session (see ``session_record``); skipped, missed,
-    open or killed days keep their status with ``pnl`` None."""
+    a P&L only when it counts as a session (see ``session_record``), or while its
+    provisional max loss awaits the broker (``pnl_status: "provisional"``); skipped,
+    missed, open or killed days keep their status with ``pnl`` None."""
     out: dict[str, dict] = {}
     for s in sessions:
         d = str(s.get("session_date") or "")[:10]
         if not d:
             continue
-        pnl = round(float(s["realized_pnl"]), 2) if _counts_as_session(s) else None
-        out[d] = {"date": d, "pnl": pnl, "status": s.get("status") or "unknown"}
+        provisional = _provisional(s)
+        pnl = (round(float(s["realized_pnl"]), 2)
+               if _counts_as_session(s) or provisional else None)
+        out[d] = {"date": d, "pnl": pnl, "status": s.get("status") or "unknown",
+                  **({"pnl_status": "provisional"} if provisional else {})}
     return out
+
+
+def _provisional(s: dict) -> bool:
+    """A QQQ spread held to expiry with its max loss booked provisionally (until the
+    broker's exercise/assignment is booked): its day shows that P&L, marked. Only rows
+    carrying the QQQ marker; an iron fly's expiry_pending day is unchanged."""
+    return (s.get("status") == "expiry_pending" and s.get("realized_pnl") is not None
+            and bool((s.get("data") or {}).get("provisional_pnl")))
 
 
 def daily_from_trades(trades) -> dict[str, dict]:

@@ -332,11 +332,19 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         result["data"]["fees"] = result_fees
         result["data"]["fees_status"] = "estimated"
     day = sess["session_date"].isoformat()
+    # A spread held to expiry carries a provisional max loss in realized_pnl (the
+    # runner's _book_provisional): the actual outcome is added to the P&L booked before
+    # it (``base``), never on top of the provisional figure.
+    provisional = sess["data"].get("provisional_pnl")
+    prior = provisional.get("base") if provisional else sess.get("realized_pnl")
     if shares:
         result.update(status="shares_open", realized_pnl=None,
                       reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
+        if provisional:
+            result["data"]["provisional_pnl"] = {**provisional, "status": "superseded",
+                                                 "actual": None, "booked_at": now.isoformat()}
     else:
-        realized = round((sess.get("realized_pnl") or 0.0) + gross - fees, 2)
+        realized = round((prior or 0.0) + gross - fees, 2)
         delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
         liq = "".join(f"; {role} closed by Alpaca's expiration liquidation @ {v['price']:.2f}"
                       for role, v in liquidated_proof.items())
@@ -346,6 +354,14 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
                               (" with offsetting share deliveries" if delivered else "") +
                               (liq if proof_legs else "") +
                               f"; P&L ${realized:+,.2f}"))
+        if provisional:
+            change = round(realized - float(provisional["pnl"]), 2)
+            result["data"]["provisional_pnl"] = {
+                **provisional, "status": "confirmed" if change == 0 else "adjusted",
+                "actual": realized, "adjustment": change, "booked_at": now.isoformat()}
+            result["reason"] += (" (matches the provisional max loss)" if change == 0 else
+                                 f" (provisional ${float(provisional['pnl']):+,.2f} adjusted "
+                                 f"by ${change:+,.2f})")
     try:
         row, booked = await store.record_expiry(result, sess["status"], closes, close, stock)
     except ValueError as exc:

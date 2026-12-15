@@ -219,6 +219,51 @@ async def close_leg_trades_unpriced(trade_ids: dict, now: datetime) -> None:
                 tr.exit_time = now.astimezone(timezone.utc)
 
 
+# --- provisional max loss while held to expiry ---------------------------------------
+PROVISIONAL_REASON = "max loss, awaiting broker exercise/assignment"
+
+
+async def provisional_max_loss(trade_ids: dict, originals: dict | None, width: float,
+                               fee_per_contract: float) -> float | None:
+    """What the expiry reconciler books for the open legs of a spread held to expiry
+    with both legs ITM, if the broker exercises and assigns them as expected: the spread
+    worth its full ``width`` (carried on the short leg, the long at 0, as
+    ``expiry._settlement`` values paired deliveries), net of each row's settlement fee
+    estimate (``row_fee``, no new fill). Leg records stay open. None unless both legs
+    are open."""
+    total = 0.0
+    async with session_scope() as s:
+        rows = {side: await s.get(TradeRecord, tid) for side, tid in (trade_ids or {}).items()}
+        if set(rows) != {"sell", "buy"} or any(r is None or r.status != "open"
+                                               for r in rows.values()):
+            return None
+        for side, tr in rows.items():
+            held = int(tr.quantity or 0)
+            if held <= 0:
+                return None
+            sign, exit_px = (1, width) if side == "sell" else (-1, 0.0)
+            total += round(sign * ((tr.entry_price or 0) - exit_px) * held * 100, 2)
+            total -= row_fee(fee_per_contract, held, tr.pnl is not None,
+                             _original(originals, tr.id), final_fill=False)
+    return round(total, 2)
+
+
+async def provisional_by_day(start: date, end: date) -> dict[date, float]:
+    """{session_date: provisional realized P&L} for spreads held to expiry whose broker
+    outcome is not booked yet (``expiry_pending`` with ``data.provisional_pnl``), for
+    the journal. Once the reconciler books the day its legs carry the actual P&L."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.status == "expiry_pending",
+            QqqSpreadSession.session_date >= start,
+            QqqSpreadSession.session_date <= end))).scalars().all()
+    out: dict[date, float] = {}
+    for r in rows:
+        if (r.data or {}).get("provisional_pnl") and r.realized_pnl is not None:
+            out[r.session_date] = round(out.get(r.session_date, 0.0) + r.realized_pnl, 2)
+    return out
+
+
 # --- broker-confirmed expiration (see expiry.py) ----------------------------------
 async def expiry_candidates(key: str, through: date) -> list[dict]:
     """Days up to ``through`` that may still hold expired legs."""
