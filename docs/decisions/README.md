@@ -32,6 +32,8 @@ Status values:
 | 0015 (not written) | Replace (PATCH) for XSP entry combo resends | Parked: not pursued (the user, 2026-12-10); revisit only if natural entries still need many resends |
 | [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the signal's natural credit (supersedes the entry part of ADR-0010/0011) | Accepted (#124, #126; live since 2026-12-10); floor superseded by ADR-0017 |
 | [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; the stub check and bad signal data hold and never skip (supersedes ADR-0016's floor and signal skips) | Approved, not built (QQQ LIVE and XSP building) |
+| [0018](0018-xsp-trades-half-days.md) | XSP trades half days: late-start guard 60 min, entry cutoff min(15:00, close − 30) | Approved, not built (XSP branch) |
+| [0019](0019-xsp-recenter-unfilled-entry.md) | Re-center an unfilled XSP fly on the live spot (1.0 pt, 3 s, 30 s cooldown; quantity fixed) | Approved, not built (XSP branch) |
 
 Template:
 

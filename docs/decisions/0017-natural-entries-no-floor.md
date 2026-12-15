@@ -71,10 +71,9 @@ for both XSP and QQQ.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
-    after 10:40, and a fund snapshot or sizing that is unavailable or gives zero units. XSP's half-day skip is to
-    be **removed** (the user decided XSP trades half days); early-close timing affects
-    entry, stops and settlement, so it comes as XSP's own plan and PR with its own
-    docs, not in this ADR. Until that lands, XSP still skips half days.
+    after 10:40, and a fund snapshot or sizing that is unavailable or gives zero units. XSP's half-day skip is
+    removed by [ADR-0018](0018-xsp-trades-half-days.md); until that lands, XSP still
+    skips half days.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
@@ -120,7 +119,8 @@ for both XSP and QQQ.
   filled (XSP session). Multi-leg combos on paper don't always fill at a limit equal to
   the summed leg quotes, so XSP entries can rest and resend for minutes, and the spot can
   drift away from the body meanwhile. Why paper does this is not yet known.
-- **Directional drift is filled, not avoided.** Strikes stay fixed at the signal, so a late
+- **Directional drift is filled, not avoided** (for XSP with nothing filled, see
+  [ADR-0019](0019-xsp-recenter-unfilled-entry.md): it re-centers). Strikes stay fixed at the signal, so a late
   fill after a big move enters a fly or spread far from where it was planned, at that
   moment's natural.
 - **The per-try stub hold is the remaining guard against a bad book.** QQQ has no per-leg

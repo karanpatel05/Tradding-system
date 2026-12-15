@@ -387,7 +387,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
 (`XspIronFlyStrategy`; XSP-only since ADR-0013).
 
 - **Rules:** a 09:45 ET at-the-money iron fly with 10-point wings as one net-credit order,
-  a 1.5× ask stop per short with the stub-quote guard, a half-day skip, and
+  a 1.5× ask stop per short with the stub-quote guard, half days traded (ADR-0018: the
+  entry cutoff is 12:30 on a 13:00 close, and a worker must start at least 60 min before
+  the close), and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
 - **Entry pricing (ADR-0016, ADR-0017).** The combo is sent at the **live natural credit**
@@ -398,7 +400,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   the book is clean, then enters. On later tries the same check holds the same way. No
   day is skipped for price, quotes or data: a missing quote, a too-wide leg or a stale
   spot at 09:45 is re-checked every second until clean (no more 2-minute grace skip), and
-  only no fill by the entry cutoff leaves the day unentered. Every second the app re-reads the four
+  only no fill by the entry cutoff leaves the day unentered. While nothing has filled, the
+  fly **re-centers** on the live spot when spot stays 1.0 pt or more from the body for 3 s
+  (30 s cooldown; same quantity; ADR-0019). Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
