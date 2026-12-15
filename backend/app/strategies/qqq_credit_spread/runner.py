@@ -361,20 +361,47 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", f"no_trade:{reason}")
             return
         s, l = signal.short_symbol, signal.long_symbol
-        quotes = await self.feed.option_quotes([s, l], plan.day)
-        credit, reason = L.spread_limit_credit(quotes, s, l)
-        data.update(signal=signal.to_dict(), quantity=qty, entry_quotes=quotes)
-        if credit is None:
-            await self._finish(sess, "skipped", f"no_trade:{reason}")
-            return
+        data.update(signal=signal.to_dict(), quantity=qty)
+        # Bad quote data at the signal (the user, 2026-12-15, "Wait until cutoff"): a leg
+        # with no fresh valid quote (the feed drops stale, one-sided or crossed quotes),
+        # a non-positive mid credit, or no natural is never traded on and no longer skips
+        # the day: re-check every second, no order, until the data is clean, then price
+        # the first order off that clean read; still bad at the 15:00 entry deadline ->
+        # the day ends unfilled. A clean credit below min_credit still stands down.
+        entry_deadline = self._entry_deadline(plan)
+        bad_since, bad_why = None, None
+        while True:
+            quotes = await self.feed.option_quotes([s, l], plan.day)
+            credit, reason = L.spread_limit_credit(quotes, s, l)
+            first = self._entry_price(quotes, s, l, 0) if credit is not None else None
+            if credit is not None and first is not None:
+                break
+            bad_why = reason or "missing_option_quote"     # no natural: a bid or ask missing
+            now = self.clock.now()
+            if bad_since is None:
+                bad_since = now
+                await self._log(f"QQQ entry: bad quote data at the signal ({bad_why}); "
+                                f"re-checking every second, no order sent", level="warning")
+            if now + timedelta(seconds=STUB_STEP) >= entry_deadline:
+                data.update(entry_quotes=quotes, entry_data_wait={
+                    "seconds": (now - bad_since).total_seconds(), "reason": bad_why,
+                    "cleared": False})
+                await self._finish(sess, "skipped",
+                                   f"entry_unfilled (no clean quote data from the signal to "
+                                   f"{entry_deadline:%H:%M}: {bad_why}; no order was sent)")
+                await self._alert(f"QQQ entry unfilled: bad quote data ({bad_why}) from the "
+                                  f"10:30 signal to {entry_deadline:%H:%M} - no order was sent")
+                return
+            await self.clock.sleep(STUB_STEP)
+        if bad_since is not None:
+            data["entry_data_wait"] = {
+                "seconds": (self.clock.now() - bad_since).total_seconds(),
+                "reason": bad_why, "cleared": True}
+        data["entry_quotes"] = quotes
         if credit < self.p.min_credit:
             data["observed_credit"] = credit
             await self._finish(sess, "skipped", f"no_trade:credit {credit:.4f} below the "
                                                 f"{self.p.min_credit:.2f} minimum")
-            return
-        first = self._entry_price(quotes, s, l, 0)
-        if first is None:                        # no valid natural (a bid or ask missing)
-            await self._finish(sess, "skipped", "no_trade:missing_option_quote")
             return
         if self.p.entry_price == "natural":
             # Stub guard (the user, 2026-12-10; no skip since 2026-12-15, "Keep waiting,

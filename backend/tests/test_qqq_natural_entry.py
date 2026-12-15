@@ -155,17 +155,82 @@ async def test_a_day_enters_at_the_natural_and_still_closes_at_the_mid():
 
 
 @pytest.mark.asyncio
-async def test_a_missing_natural_at_the_signal_skips_like_a_missing_quote():
+async def test_a_missing_natural_all_day_waits_to_1500_and_never_trades():
+    """"Wait until cutoff" (2026-12-15): bad quote data at the signal no longer skips;
+    it is re-checked every second with no order, and never clearing ends the day
+    unfilled at 15:00 (one warning, one alert)."""
+    from datetime import datetime, time
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
     feed.quotes = {SHORT: {"bid": None, "ask": .48, "mid": .46},
                    LONG: {"bid": .20, "ask": .22, "mid": .21}}
     broker = FakeBroker(feed)
     r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, datetime.combine(DAY, time(15, 2), PLAN.entry.tzinfo),
+                    max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and sess["reason"] == (
+        "entry_unfilled (no clean quote data from the signal to 15:00: "
+        "missing_option_quote; no order was sent)")
+    assert broker.submits == []
+    assert sess["data"]["entry_data_wait"]["cleared"] is False
+    assert len([m for m in r.journal if "bad quote data at the signal" in m]) == 1
+    assert any("bad quote data" in m for m in r.alerts)
+
+
+class _BadThenGoodFeed(FakeFeed):
+    """The first ``bad_reads`` option-quote reads return ``bad``; then GOOD."""
+    def __init__(self, clock, bars, bad, bad_reads):
+        super().__init__(clock, bars)
+        self.bad, self.bad_reads, self.reads = bad, bad_reads, []
+
+    async def option_quotes(self, occs, expiry, max_age=30.0):
+        self.reads.append(self.clock.now())
+        book = self.bad if len(self.reads) <= self.bad_reads else GOOD
+        return {k: dict(v) for k, v in book.items() if v is not None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad,why", [
+    ({SHORT: None, LONG: {"bid": .20, "ask": .22, "mid": .21}}, "missing_option_quote"),
+    ({SHORT: {"bid": .10, "ask": .12, "mid": .11},
+      LONG: {"bid": .20, "ask": .22, "mid": .21}}, "nonpositive_credit_at_mid"),
+    ({SHORT: {"bid": None, "ask": .48, "mid": .46},
+      LONG: {"bid": .20, "ask": .22, "mid": .21}}, "missing_option_quote"),
+])
+async def test_bad_quote_data_at_the_signal_waits_then_enters_off_the_clean_read(bad, why):
+    """A missing (stale/invalid) leg quote, a non-positive mid credit or a missing
+    natural at 10:30: no order while bad, re-checked every second; at the first clean
+    read (90 s later, past the old 10:40 grace) the first order goes at its natural."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _BadThenGoodFeed(clock, day_bars(), bad, bad_reads=90)
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=15))
+    sess = await store.get_session(KEY, DAY)
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert sess["status"] == "open" and entries[0] == 0.22
+    assert sess["data"]["decided_at"] == feed.reads[90].isoformat()   # the clean read
+    assert sess["data"]["entry_data_wait"] == {"seconds": 90.0, "reason": why,
+                                                "cleared": True}
+    assert all((b - a).total_seconds() == pytest.approx(1.0)
+               for a, b in zip(feed.reads[:90], feed.reads[1:91]))   # every second
+    assert r.alerts == []
+
+
+@pytest.mark.asyncio
+async def test_a_clean_credit_below_min_credit_still_stands_down_at_once():
+    """Clean data, mid credit 0.01 < 0.02: the strategy's stand-down, not bad data."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {SHORT: {"bid": .20, "ask": .24, "mid": .22},
+                   LONG: {"bid": .20, "ask": .22, "mid": .21}}
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "skipped" and sess["reason"] == "no_trade:missing_option_quote"
-    assert broker.submits == []
+    assert sess["status"] == "skipped" and sess["reason"].startswith("no_trade:credit 0.0100 below")
+    assert broker.submits == [] and "entry_data_wait" not in sess["data"]
 
 
 @pytest.mark.asyncio
