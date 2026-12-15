@@ -6,6 +6,7 @@ kill switch reported "Flatten incomplete". Until 09:30 ET on the next session da
 of a session awaiting expiry evidence that the account shows FLAT in exactly the app's
 quantity is "awaiting broker expiry booking" (info): no alert, no drift warning, never
 ordered. Anything else still fails closed, and nothing is retired without evidence."""
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -195,3 +196,43 @@ async def test_the_routing_off_kill_switch_reports_awaiting_too(broker, monkeypa
     with pytest.raises(RuntimeError, match="not flat"):
         await orders.flatten_all()
     assert broker["writes"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_kill_switch_closes_a_real_position_and_still_reports_awaiting(
+        broker, monkeypatch):  # noqa: F811
+    """CODE REVIEWER N1: an awaiting QQQ leg next to a real app position the account
+    holds. The kill switch closes the real one; the settle poll still reads the awaiting
+    legs from the ledger, which must not turn into a "still open" failure."""
+    from app.broker import alpaca_client as ac
+    _at(monkeypatch, NIGHT)
+    await dec2(broker)
+    stock = {"id": "stk-open", "client_order_id": ac.tag("manual-QQQ-stk-open"),
+             "symbol": "QQQ", "side": "buy", "qty": "10", "filled_qty": "10",
+             "filled_avg_price": "630", "status": "filled", "order_class": "simple",
+             "asset_class": "us_equity"}
+    broker["orders"]["stk-open"] = stock
+    broker["positions"] = [{"symbol": "QQQ", "qty": "10", "side": "long",
+                            "avg_entry_price": "630", "asset_class": "us_equity"}]
+    assert await ledger.app_net_positions() == {C663: -1, C664: 1, "QQQ": 10}
+    fake = ac.request
+    sent = []
+
+    async def request(method, path, *, params=None, json=None, **kw):
+        if method == "POST" and path == "/v2/orders":     # fills at once, account flat
+            sent.append(json)
+            order = {**stock, "id": "stk-close", "client_order_id": json["client_order_id"],
+                     "side": json["side"], "qty": json["qty"], "filled_qty": json["qty"]}
+            broker["orders"]["stk-close"] = order
+            broker["positions"] = []
+            return order
+        return await fake(method, path, params=params, json=json, **kw)
+    monkeypatch.setattr(ac, "request", request)
+    monkeypatch.setattr(ledger, "request", request)
+    # A real settle wait: the poll must not keep waiting on the awaiting legs.
+    monkeypatch.setattr(orders, "_FLATTEN_WAIT", 30)
+    monkeypatch.setattr(orders, "_FLATTEN_STEP", 0.01)
+    out = await asyncio.wait_for(orders.flatten_all(), timeout=5)
+    assert [(o["symbol"], o["side"], o["qty"]) for o in sent] == [("QQQ", "sell", "10")]
+    assert out == (f"awaiting broker expiry booking: {C663} x1, {C664} x1 (flat at Alpaca, "
+                   "nothing sent); Flattened 1 position(s): QQQ x10")
