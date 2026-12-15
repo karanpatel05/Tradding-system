@@ -110,7 +110,10 @@ for both XSP and QQQ.
   sent). Once an order has been sent, a mid-entry restart still cancels and never
   re-enters. For XSP the signal-time wait runs before the session's entry row: a worker
   that first starts more than `entry_grace_seconds` (120 s) after 09:45 records the day as
-  missed, so a restart during XSP's wait ends the day (#136). Restarts are outside market hours by rule,
+  missed, so a restart during XSP's wait ends the day (#136). **Decided to change:** the
+  user chose "yes, resume the wait like QQQ"; XSP will save its 09:45 data or stub wait
+  and resume it after a restart, in a small PR stacked on #138. Recorded here once that
+  PR is checked. Restarts are outside market hours by rule,
   so this should rarely matter.
 - **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
   signal is still read from the first hour's bars, and the entry goes out when they
