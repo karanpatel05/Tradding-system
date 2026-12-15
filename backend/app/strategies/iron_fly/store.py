@@ -18,7 +18,9 @@ _HALT_FLAGS = {"xsp_iron_fly": HALT_FLAG}
 # (ADR-0013); its session rows and its "spy_fly_halt" flag stay in the DB for the record,
 # and the ledger reads its frozen expiry proofs through broker/legacy_spy.py.
 FLY_KEYS = tuple(_HALT_FLAGS)
-_UNFINISHED = ("entering", "open", "error")
+# "waiting": the 09:45 entry is waiting for clean data or a clean book (no order sent);
+# a restart resumes it (user 2026-12-15).
+_UNFINISHED = ("waiting", "entering", "open", "error")
 
 _FIELDS = ("status", "reason", "mode", "ticker", "expiry", "close_time", "spot_at_entry",
            "body_strike", "contracts", "mid_credit", "net_credit", "max_loss", "legs",
@@ -96,9 +98,12 @@ async def unfinished_before(key: str, d: date) -> list[dict]:
 
 
 async def has_unfinished(key: str) -> bool:
+    """Open exposure or an entry in flight. A "waiting" day has sent nothing, so it
+    doesn't hold a stop/exit open (a pause or restart closes it as skipped)."""
     async with session_scope() as s:
         return (await s.scalar(select(IronFlySession.id).where(
-            IronFlySession.strategy_key == key, IronFlySession.status.in_(_UNFINISHED)
+            IronFlySession.strategy_key == key,
+            IronFlySession.status.in_(tuple(x for x in _UNFINISHED if x != "waiting"))
         ).limit(1))) is not None
 
 

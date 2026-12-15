@@ -216,7 +216,21 @@ class IronFlyRunner:
             return None
         close_dt = cal.close_time(d)
         s = await store.get_session(self.key, d)
-        if s is not None:
+        if s is not None and s["status"] == "waiting":
+            # A 09:45 wait that began in time (user 2026-12-15, like QQQ's
+            # data.entry_waiting): a restart resumes it off live data instead of finishing
+            # the day as a late start. Nothing was sent while waiting.
+            if manage_only or await self._entries_paused():
+                s.update(status="skipped", reason="strategy paused during the entry wait "
+                         "(no order was sent)", closed_time=self.clock.now())
+                await store.save(s)
+                return s
+            w = (s.get("reconciliation") or {}).get("entry_waiting") or {}
+            await self._log(f"{d}: restart: resuming the entry wait that began at "
+                            f"{w.get('since')} ({w.get('kind')}: {w.get('why')})",
+                            level="warning", category="action")
+            s = await self._enter(d, close_dt, waiting=s)
+        elif s is not None:
             s = await self._recover_today(s)
         else:
             if manage_only or await self._entries_paused():
@@ -443,6 +457,15 @@ class IronFlyRunner:
 
     async def _recover_stale_cash(self, s: dict) -> None:
         """XSP: book an unsettled earlier day from the index settlement value."""
+        if s["status"] == "waiting":
+            # A 09:45 wait whose day ended before a restart could resume it: no order was
+            # ever sent, nothing to book.
+            s.update(status="skipped", closed_time=self.clock.now(),
+                     reason="entry wait interrupted by a restart; the day ended before it "
+                            "resumed (no order was sent)")
+            await store.save(s)
+            await self._log(f"{s['session_date']}: {s['reason']}", level="warning")
+            return
         if s["status"] == "error":
             # Book an interrupted day only once Alpaca confirms its fills.
             if not hasattr(self.ex, "check_positions") or s.get("mode") != "alpaca_paper":
@@ -635,19 +658,66 @@ class IronFlyRunner:
                 "qty": sz.quantity, "sizing": sz.__dict__, "equity": equity,
                 "fund": fund, "close": close_eff}, "", False
 
-    async def _enter(self, d: date, close_dt: datetime) -> dict | None:
+    async def _enter(self, d: date, close_dt: datetime,
+                     waiting: dict | None = None) -> dict | None:
+        """The 09:45 signal: plan, wait out bad data or a stub (saved as a "waiting" row so
+        a restart resumes it), then the entry. ``waiting``: that row, on a resume."""
         entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
         deadline = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
+        if waiting is not None:
+            # A resumed wait: the fund snapshot gets its own grace from the resume.
+            deadline = max(deadline, self.clock.now()
+                           + timedelta(seconds=self.p.entry_grace_seconds))
+        row = waiting                         # the day's "waiting" row, once one is saved
         last = None
         stub_since = None
-        stub_alerted = wait_alerted = False
+        stub_alerted = False
         fund_since: datetime | None = None    # the first failed fund read
+        wait_alerted = waiting is not None    # alerted before the restart
+
+        async def mark_waiting(kind: str, why: str) -> None:
+            """Persist the wait once, before any order, so a restart resumes it."""
+            nonlocal row
+            if row is not None:
+                return
+            now = self.clock.now()
+            row = await store.create_session(
+                self.key, d, status="waiting", reason=f"waiting: {why}", mode=self.p.mode,
+                ticker=self.p.ticker,
+                reconciliation={"entry_waiting": {"since": _iso(now), "kind": kind,
+                                                  "why": why}})
+            if row is None:                   # another writer has today's row
+                row = await store.get_session(self.key, d)
+
+        async def end_day(status: str, why: str) -> dict | None:
+            """End the day with no order sent: on the waiting row if there is one."""
+            if row is None:
+                return await store.create_session(self.key, d, status=status, reason=why,
+                                                  mode=self.p.mode, ticker=self.p.ticker)
+            row.update(status=status, reason=why, closed_time=self.clock.now())
+            await store.save(row)
+            return row
         # Bad data at the signal (a stub, a missing quote, a wide leg, a stale spot) is
         # waited out, never skipped (user 2026-12-15): re-checked every second up to the
         # entry cutoff (min(15:00, close - 30 min): 12:30 on a half day). Only an unreadable fund snapshot
         # still skips at the end of the entry_grace_seconds window (user's choice).
         entry_cutoff = self._cutoff_for(d, close_dt)
         while True:
+            if waiting is not None and self.clock.now() >= entry_cutoff:
+                why = (f"not filled by the {entry_cutoff:%H:%M} ET entry cutoff: the entry "
+                       "wait was interrupted by a restart and resumed after the cutoff (no "
+                       "order sent)")
+                s = await end_day("skipped", why)
+                await self._log(f"{d}: entry ended unfilled ({why})", level="warning")
+                await self._alert(f"{self._alert_prefix}_entry_wait",
+                                  f"{self.p.ticker} fly: no entry today: {why}")
+                return s
+            if row is not None and await self._entries_paused():
+                # Paused, stopped or killed mid-wait: nothing was sent; close the day.
+                s = await end_day("skipped", "strategy paused during the entry wait (no "
+                                  "order was sent)")
+                await self._log(f"{d}: entry skipped ({s['reason']})")
+                return s
             try:
                 plan, why, permanent = await self._plan(d, close_dt)
             except asyncio.CancelledError:
@@ -678,8 +748,7 @@ class IronFlyRunner:
                     why = (f"not filled by the {entry_cutoff:%H:%M} ET entry "
                            f"cutoff: the book stayed stubbed from the signal ({gap_note}; "
                            f"{waited:.0f}s, no order sent)")
-                    s = await store.create_session(self.key, d, status="skipped", reason=why,
-                                                   mode=self.p.mode, ticker=self.p.ticker)
+                    s = await end_day("skipped", why)
                     await self._log(f"{d}: entry ended unfilled ({why})", level="warning",
                                     data={"mid": mid_c, "natural": nat_c, "gap": round(gap, 4),
                                           "quotes": plan.get("quotes")})
@@ -696,6 +765,7 @@ class IronFlyRunner:
                     await self._alert(f"{self._alert_prefix}_entry_stub",
                                       f"{self.p.ticker} fly: {msg}")
                 why = f"waiting for the stub to clear: {gap_note}"
+                await mark_waiting("stub", why)
                 if why != last:
                     await self._log(f"{d}: entry waiting ({why})")
                     last = why
@@ -716,8 +786,7 @@ class IronFlyRunner:
                     why = (f"not filled by the {entry_cutoff:%H:%M} ET entry "
                            f"cutoff: the signal's data never came clean (last: {why}; no "
                            "order sent)")
-                s = await store.create_session(self.key, d, status="skipped", reason=why,
-                                               mode=self.p.mode, ticker=self.p.ticker)
+                s = await end_day("skipped", why)
                 if not permanent and why.endswith(FUND_UNAVAILABLE):
                     await self._alert(f"{self._alert_prefix}_fund", why)
                 await self._log(f"{d}: entry skipped ({why})")
@@ -733,6 +802,8 @@ class IronFlyRunner:
                 await self._log(f"{d}: {msg}", level="warning")
                 await self._alert(f"{self._alert_prefix}_entry_wait",
                                   f"{self.p.ticker} fly: {msg}")
+            if not fund_miss:
+                await mark_waiting("data", why)
             if why != last:
                 await self._log(f"{d}: entry waiting ({why})")
                 last = why
@@ -742,14 +813,25 @@ class IronFlyRunner:
         self._entry_stats = None
         plan["deadline"] = deadline
         legs = [dict(l, qty=0, exit_qty=0, status="pending") for l in plan["legs"]]
-        s = await store.create_session(
-            self.key, d, status="entering", mode=self.p.mode, ticker=self.p.ticker,
-            expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
-            body_strike=plan["body"], contracts=plan["qty"], mid_credit=plan["mid_credit"],
-            legs=legs, fills=[], extra_pnl=0.0, fees=0.0,
-            reconciliation=({"fund": plan["fund"]} if plan.get("fund") else {}) or None)
-        if s is None:   # another writer created today's row: never double-enter
-            return await store.get_session(self.key, d)
+        rec = ({"fund": plan["fund"]} if plan.get("fund") else {})
+        if row is not None and (row.get("reconciliation") or {}).get("entry_waiting"):
+            rec["entry_waiting"] = dict(row["reconciliation"]["entry_waiting"],
+                                        cleared=_iso(self.clock.now()))
+        fields = dict(status="entering", reason="", mode=self.p.mode, ticker=self.p.ticker,
+                      expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
+                      body_strike=plan["body"], contracts=plan["qty"],
+                      mid_credit=plan["mid_credit"], legs=legs, fills=[], extra_pnl=0.0,
+                      fees=0.0, reconciliation=rec or None)
+        if row is None:
+            s = await store.create_session(self.key, d, **fields)
+            if s is None:   # another writer created today's row: never double-enter
+                return await store.get_session(self.key, d)
+        elif row.get("status") != "waiting":  # not ours to enter on (another writer)
+            return row
+        else:
+            s = row
+            s.update(fields)
+            await store.save(s)
         # Re-read the intent after claiming the day's row. A pause that raced the
         # entry plan can still stop the first order. Once it is sent we manage its
         # fills and their eventual exit through the normal recovery path.
@@ -2793,7 +2875,7 @@ class IronFlyRunner:
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
         prior = s.get("reconciliation") or {}
         s["reconciliation"] = reconcile_session(s, states) | {
-            k: prior[k] for k in ("fund", "recenters") if prior.get(k)}
+            k: prior[k] for k in ("fund", "recenters", "entry_waiting") if prior.get(k)}
         if hasattr(self.ex, "check_positions") and s.get("mode") == "alpaca_paper":
             # Cash settlement is not an order: Alpaca still shows the settled legs until
             # it posts the settlement (~21:00 ET; visible the next day on paper), so the
