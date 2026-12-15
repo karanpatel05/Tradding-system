@@ -107,6 +107,13 @@ for both XSP and QQQ.
 - **A late signal-time entry is possible.** If the book at the signal stays stubbed for a
   long time, the entry starts later, at that moment's natural, with strikes and quantity
   still from the signal.
+- **XSP's natural is not always marketable on Alpaca paper** (correcting ADR-0016's
+  "fills become immediate"). On 2026-12-15 the XSP combo at the natural rested from
+  09:45:00 to 09:56:45 (479 refreshes, many resends between 4.28 and 4.45) before it
+  filled (XSP session). Multi-leg combos on paper don't always fill at a limit equal to
+  the summed leg quotes, so XSP entries can rest and resend for minutes, and the spot can
+  drift away from the body meanwhile. Why paper does this is not yet known. QQQ's
+  two-leg entries have filled promptly at the natural.
 - **Directional drift is filled, not avoided.** Strikes stay fixed at the signal, so a late
   fill after a big move enters a fly or spread far from where it was planned, at that
   moment's natural.
