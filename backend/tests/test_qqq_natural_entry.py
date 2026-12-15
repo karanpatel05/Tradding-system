@@ -386,3 +386,86 @@ async def test_a_stub_that_lasts_all_day_never_skips_before_1500():
     assert "stub" not in sess["reason"]
     cancels = [m for m in r.journal if "stub" in m and "skip" in m]
     assert cancels == []
+
+
+class _ScheduleFeed(FakeFeed):
+    """Books by seconds since the first entry order: [(until_s, book), ...], then the last."""
+    def __init__(self, clock, bars, schedule):
+        super().__init__(clock, bars)
+        self.schedule, self.sent_at, self.override = schedule, None, None
+
+    async def option_quotes(self, occs, expiry, max_age=30.0):
+        if self.override is not None:
+            book = self.override
+        elif self.sent_at is None:
+            book = GOOD
+        else:
+            gone = (self.clock.now() - self.sent_at).total_seconds()
+            book = next((b for until, b in self.schedule if gone < until), self.schedule[-1][1])
+        return {k: dict(v) for k, v in book.items()}
+
+
+@pytest.mark.asyncio
+async def test_each_stubbed_stretch_warns_once_and_counts_only_stubbed_reads():
+    """STUB 5 s, real 5 s, STUB 5 s, real: two warnings (one per stretch); the count is
+    the stubbed reads only; never priced at the stub."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _ScheduleFeed(clock, day_bars(), [(5, STUB), (10, AFTER), (15, STUB), (10**9, AFTER)])
+    broker = FakeBroker(feed, fill_open=False)
+    reads = []
+    real = feed.option_quotes
+
+    async def counting(occs, expiry, max_age=30.0):
+        book = await real(occs, expiry, max_age)
+        reads.append(book[SHORT]["bid"] == STUB[SHORT]["bid"])
+        return book
+    feed.option_quotes = counting
+
+    def first_sent(n):
+        if feed.sent_at is None:
+            feed.sent_at = clock.now()
+    broker.on_submit = first_sent
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert 0.08 not in entries and entries[:2] == [0.22, 0.20]
+    assert len([m for m in r.journal if "the book looks stubbed" in m]) == 2
+    assert sess["data"]["entry_stub_holds"]["count"] == sum(reads)
+
+
+class _Once429Broker(FakeBroker):
+    """Refuses the first replacement entry order with a 429; the book turns stubbed
+    during the backoff (the feed's override), so the resend's re-price reads a stub."""
+    def __init__(self, feed, **kw):
+        super().__init__(feed, **kw)
+        self.refused = []
+
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        opens = [o for o in self.submits if o["opening"]]
+        if opening and len(opens) == 1 and not self.refused:
+            self.refused.append(price)
+            self.feed.override = STUB
+            return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
+        return await super().submit_spread(s, l, qty, price, opening)
+
+
+@pytest.mark.asyncio
+async def test_a_429_resend_during_a_stub_keeps_the_last_real_limit():
+    """The first replacement (at the real natural 0.20) is refused with a 429 and the
+    book stubs during the backoff: the resend's re-price is held (None), so it goes out at
+    0.20 - never at the stub natural 0.08."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _ScheduleFeed(clock, day_bars(), [(10**9, AFTER)])
+    broker = _Once429Broker(feed, fill_open=False)
+    broker.feed = feed
+
+    def first_sent(n):
+        if feed.sent_at is None:
+            feed.sent_at = clock.now()
+    broker.on_submit = first_sent
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=1), max_steps=400)
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert broker.refused == [0.20]
+    assert entries[:2] == [0.22, 0.20] and 0.08 not in entries

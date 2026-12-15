@@ -322,11 +322,15 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
-  - **Pricing (ADR-0016, the user's decision of 2026-12-10):** the limit is the **fresh
-    natural credit** (short bid − long ask), never below the natural at the 10:30 signal
-    nor `QQQ_SPREAD_MIN_CREDIT` (0.02); below that floor the order rests at it. At the
+  - **Pricing (ADR-0016, the user's decisions of 2026-12-10 and 2026-12-15):** the limit
+    is the **fresh natural credit** (short bid − long ask), never below
+    `QQQ_SPREAD_MIN_CREDIT` (0.02). There is **no floor** at the 10:30 signal's natural
+    (2026-12-15: "i don't want to skip any day"), so fills below it are accepted. At the
     signal the natural must be within $0.05 of the mid (a stub-quote guard): otherwise
-    it re-reads every second for about 10 s, then skips the day.
+    it re-reads every second for about 10 s, then skips the day. On every later try a
+    book that looks stubbed the same way never sets the price: the resting order is kept
+    and the quotes re-read (counted in `entry_stub_holds`, one warning per stubbed
+    stretch); it never skips.
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.
