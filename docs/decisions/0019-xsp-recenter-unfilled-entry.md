@@ -52,9 +52,13 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
   accepted. Each re-center's credit is logged.
 - More requests on choppy mornings: each re-center is a cancel-confirm, a subscription and a
   new order, bounded by the 30 s cooldown.
-- The backtest never re-centers, so live and backtest diverge on re-centered days.
-- Restart: once a re-center is saved, a restart resumes on the new body (XSP's test: a crash
-  8 s after a re-center).
+- **Backtest:** the replay does not turn re-centering off today (`recenter_distance`
+  defaults to 1.0); whether it should is with XSP (CODE REVIEWER). This line is updated
+  with the answer.
+- **Restart after a re-center:** the saved new legs let the restart find the order resting
+  on the new strikes, cancel it by its `tsys-` id and end the day as failed before any
+  fill, like any mid-entry restart once an order has been sent (XSP's test: a crash 8 s
+  after a re-center).
 
 ## Where in the code
 
