@@ -60,8 +60,11 @@ def _order_symbol(o: dict) -> str:
 async def fetch_snapshot() -> dict:
     """Broker truth = the app's own Alpaca ledger (tagged orders only): app-owned net
     positions (avg price from the account), app-owned open orders, and `issues` where the
-    shared account holds less than the app owns. Untagged positions are ignored. Alpaca
-    unconfigured -> empty snapshot (nothing can have been transmitted)."""
+    shared account holds less than the app owns. A QQQ leg held through expiry that the
+    account already shows flat before the broker's expiry activities post is not an
+    issue but listed under `awaiting` (until 09:30 ET the next session day). Untagged
+    positions are ignored. Alpaca unconfigured -> empty snapshot (nothing can have been
+    transmitted)."""
     if not alpaca_client.configured():
         return {"positions": [], "fills": [], "orders": [], "issues": []}
     try:
@@ -75,8 +78,27 @@ async def fetch_snapshot() -> dict:
                  for sym, qty in net.items()]
     orders = [BrokerOrder(_order_symbol(o), o.get("id"), o.get("client_order_id"),
                           str(o.get("status") or "")) for o in open_orders]
+    pending = await _awaiting_expiry(net, account)
     return {"positions": positions, "fills": [], "orders": orders,
-            "issues": _account_issues(net, account)}
+            "issues": _account_issues(net, account, pending),
+            "awaiting": [f"{sym}: account 0, app-owned {qty} ({AWAITING})"
+                         for sym, qty in sorted(pending.items())]}
+
+
+AWAITING = "awaiting broker expiry booking"
+
+
+async def _awaiting_expiry(net: dict[str, int], account: dict[str, dict]) -> dict[str, int]:
+    """QQQ legs held through expiry that the account already shows flat in exactly the
+    app's quantity while the broker's expiry activities haven't posted
+    (``qqq_credit_spread.expiry.awaiting_booking``): deferred by ``_account_issues``,
+    reported as info. Only looked up when such a gap exists; {} on any error."""
+    gaps = {sym for sym, qty in net.items() if (account.get(sym) or {}).get("qty", 0) == 0}
+    if not gaps:
+        return {}
+    from app.strategies.qqq_credit_spread.expiry import awaiting_or_empty
+    awaiting = await awaiting_or_empty()
+    return {sym: net[sym] for sym in gaps if awaiting.get(sym) == net[sym]}
 
 
 @dataclass
