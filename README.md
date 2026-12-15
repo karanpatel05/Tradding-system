@@ -322,11 +322,19 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
-  - **Pricing (ADR-0016, the user's decision of 2026-12-10):** the limit is the **fresh
-    natural credit** (short bid − long ask), never below the natural at the 10:30 signal
-    nor `QQQ_SPREAD_MIN_CREDIT` (0.02); below that floor the order rests at it. At the
-    signal the natural must be within $0.05 of the mid (a stub-quote guard): otherwise
-    it re-reads every second for about 10 s, then skips the day.
+  - **Pricing (ADR-0016, ADR-0017):** the limit is the **live natural credit** (short bid
+    − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02). There is no floor at the
+    10:30 signal's natural (the user, 2026-12-15: "i don't want to skip any day"), so
+    fills below it are accepted. At the signal the natural must be within $0.05 of the
+    mid (a stub-quote guard): otherwise no order is sent and it re-reads every second
+    until the book is clean, then enters; it never skips. On every later try a book
+    that looks stubbed the same way never sets the price: the resting order is kept and
+    the quotes re-read; it never skips. A missing quote
+    at the signal also holds: re-checked every second until clean, never a skip. So do
+    missing first-hour bars at 10:30 (re-fetched every 5 s) and a mid credit under 0.02:
+    both wait, up to 15:00, instead of skipping. No first order goes out in the last 15 s
+    before the deadline. A crash or service restart during the wait resumes it; a
+    pause, stop or kill switch ends it and skips the day, with no order.
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.

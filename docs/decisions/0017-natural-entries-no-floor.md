@@ -1,9 +1,8 @@
 # ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
 Status: **Accepted for XSP** (#136, merged 2026-12-15, checked at fbd0fdd); XSP's
-wait-resume is pending in #139 (checked at 95f7413). **QQQ: approved, PR pending** (branch
-`feat/qqq-entry-no-floor`, checked at d4628a5); the README's QQQ section changes with that
-PR. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+wait-resume is pending in #139 (checked at 95f7413). **QQQ: Accepted** (#141, merged
+2026-12-15, checked at e9342e3; live after the next restart). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
 raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
 is unchanged.
@@ -57,7 +56,7 @@ for both XSP and QQQ.
       not to late bars;
     - a clean mid credit under `min_credit` (0.02) at the signal **waits** until it is
       ≥ 0.02, up to 15:00; the stand-down is removed (ADR-0016 had kept it).
-    - As built on `feat/qqq-entry-no-floor` (checked at d4628a5): the stub, bad-quote
+    - As built in #141 (checked at e9342e3): the stub, bad-quote
       and low-credit waits are **one gate**. The first order is priced only off a read
       that is fresh and valid (no missing, one-sided or crossed leg), with a mid credit
       > 0 and ≥ 0.02, a natural, and no stub; quotes are re-read every 1 s with no
@@ -67,9 +66,19 @@ for both XSP and QQQ.
       re-fetched every 5 s until 09:30–10:29 is usable (`entry_bars_wait`).
     - **Deadline edge guard:** no first order within `reprice_seconds` (15 s) of the
       entry deadline (15:00, or a half day's close).
-    - **A restart resumes the wait:** `entry_waiting` is saved when a wait starts, and
-      a restart picks it up; the late-start rule doesn't apply to a resumed wait. The
+    - **A crash or service restart resumes the wait:** `entry_waiting` is saved when a
+      wait starts, and a restart picks it up; the late-start rule doesn't apply to a
+      resumed wait, and a resumed wait retries the fund read for its own grace. The
       late-start check is otherwise done once, on the runner's own start.
+    - **A deliberate pause, stop or kill switch ends the wait:** the day is skipped with
+      no order, and a later Start the same day can't resume it and enter late. The
+      mechanism is an **optional** per-strategy hook, `end_entry_wait(reason)`, called
+      on every pause path in `strategy_controls` (UI or `POST /{key}/stop`) and by the
+      kill switch (`dashboard._end_entry_waits`, right after the workers are cancelled
+      and before any ledger read). A strategy without the hook is skipped. If the hook
+      fails, the pause or kill still succeeds, and the failure is logged and journaled at
+      error level ("check the session before starting again"). XSP's wait-resume (#139)
+      adds its own `end_entry_wait` on this shared hook.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
@@ -77,8 +86,8 @@ for both XSP and QQQ.
     removed by [ADR-0018](0018-xsp-trades-half-days.md) (#137, merged; live after the
     next restart).
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
-    it never sells at the stub and never skips. Holds are recorded in
-    `entry_stub_holds`, with one warning per stubbed stretch.
+    it never sells at the stub and never skips. Holds are logged, one warning per
+    stubbed stretch (at d4628a5 the signal-time waits are recorded in `entry_quote_wait`).
   - **XSP (#136):** the same: a natural more than `entry_max_natural_gap` (0.20) below
     the mid is "held for a stub" (logged once per stretch); the resting combo keeps
     resting and is re-read each second, never cancelled for a stub, and with none resting
