@@ -402,8 +402,9 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
-  price concession, no 2-minute window and no re-cut: the quantity stays as sized at
-  09:45, and never more flies than sized fill (an over-fill halts). Every order is a
+  price concession, no 2-minute window and no re-cut: the quantity stays as sized when
+  the first order is sent (during a 09:45 data or stub wait, strikes and size are
+  re-picked from live data each second), and never more flies than sized fill (an over-fill halts). Every order is a
   complete iron fly; the quantity may fill across several of them (user, 2026-12-08).
   Flies that fill while the rest is still working are complete positions and are
   protected at once:
