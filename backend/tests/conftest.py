@@ -105,3 +105,14 @@ def _no_trade_stream(monkeypatch):
     tests (test_trade_stream.py) turn it back on with a fake websocket."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "trade_stream_shadow", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_spot(monkeypatch):
+    """The open-P&L far-OTM check never reads a real feed in tests (spot unknown, so an
+    unquoted short stays unknown); tests that need a spot set it themselves."""
+    from app.services import strategy_positions
+
+    async def unknown(root):
+        return None
+    monkeypatch.setattr(strategy_positions, "_spot", unknown)

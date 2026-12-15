@@ -411,8 +411,8 @@ async def tracked_holdings(strat, as_of: datetime) -> dict:
     return apply_display_cutoff(await holdings(strat, as_of.date()), as_of)
 
 
-# Last good mark per symbol, kept for the ET session it was read in. An unquoted LONG
-# leg is valued at it (else $0) so one missing quote doesn't blank the open P&L.
+# Last good mark per symbol, kept for the ET session it was read in. An unquoted leg is
+# valued at it so one missing quote doesn't blank the open P&L (see live_positions).
 _last_marks: dict[str, tuple[date, float]] = {}
 
 
@@ -426,14 +426,46 @@ def _last_mark(symbol: str, day: date) -> float | None:
     return seen[1] if seen and seen[0] == day else None
 
 
+# An unquoted SHORT option with no last mark today is valued at $0 only when it is this
+# far out of the money (fraction of the underlying's spot): a far-OTM option with a stub
+# or zero bid is worth about nothing. Nearer the money (or spot unknown) it stays unknown:
+# the cost to buy back a short has no bound.
+SHORT_FAR_OTM_FRACTION = 0.01
+
+
+async def _spot(root: str) -> float | None:
+    """The underlying's current price for the far-OTM test, or None (never raises)."""
+    from app.marketdata import facade
+    from app.services.market import CASH_INDICES
+    try:
+        q = await (facade.index_quote(root) if root in CASH_INDICES else facade.stock_quote(root))
+        price = (q or {}).get("price")
+        price = float(price) if price is not None else None
+        return price if price is not None and math.isfinite(price) and price > 0 else None
+    except Exception:  # noqa: BLE001 - display only: unknown stays unknown
+        return None
+
+
+def _far_otm(symbol: str, spot: float | None) -> bool:
+    contract = parse_occ(symbol)
+    if not contract or spot is None:
+        return False
+    _root, _expiry, right, strike = contract
+    margin = SHORT_FAR_OTM_FRACTION * spot
+    distance = (strike - spot) if right == "C" else (spot - strike)
+    return distance >= margin
+
+
 async def live_positions(strat, as_of: datetime) -> dict:
     """Every tracked leg with its current mark, unrealized and realized P&L.
 
-    A LONG leg without a usable quote is valued at its last mark this session, else $0
-    for an option (its floor), and the result is ``approximate`` with the reason; its
-    ``mark`` stays null. A SHORT leg without a quote leaves the open P&L unknown (null):
-    the cost to buy it back has no bound. Long stock with no quote and no last mark
-    stays unknown too ($0 is no floor worth showing for shares)."""
+    A leg without a usable quote is valued at its last mark this session; failing that,
+    a LONG option at $0 (its floor) and a SHORT option at $0 only when it is far out of
+    the money (``SHORT_FAR_OTM_FRACTION`` of the underlying's spot beyond its strike).
+    Either way the leg and the total are ``approximate`` with the reason, and the leg's
+    ``mark`` stays null. A SHORT option near or in the money with no quote and no last
+    mark leaves the open P&L unknown (null): the cost to buy it back has no bound. Long
+    stock with no quote and no last mark stays unknown too ($0 is no floor for shares)."""
     snapshot = await tracked_holdings(strat, as_of)
     active = snapshot["positions"]
     if active is None:
@@ -442,6 +474,7 @@ async def live_positions(strat, as_of: datetime) -> dict:
     day = as_of.astimezone(ET).date()
     _remember_marks(marks, day)
     estimated = []
+    spots: dict[str, float | None] = {}          # read only for an unquoted short
     for position in active:
         symbol = position["symbol"]
         mark = marks.get(symbol)
@@ -449,13 +482,22 @@ async def live_positions(strat, as_of: datetime) -> dict:
         action = "SELL" if position["side"] == "short" else "BUY"
         multiplier = 1 if symbol == "SPY" else 100
         value = mark
-        if mark is None and position["side"] == "long" and entry is not None:
+        if mark is None and entry is not None:
             last = _last_mark(symbol, day)
-            value = last if last is not None else (0.0 if multiplier == 100 else None)
+            why = None
+            if last is not None:
+                value, why = last, f"{symbol} at its last mark {last:.2f}"
+            elif multiplier == 100 and position["side"] == "long":
+                value, why = 0.0, f"{symbol} at $0"
+            elif multiplier == 100 and position["side"] == "short":
+                root = (parse_occ(symbol) or ("",))[0]
+                if root not in spots:
+                    spots[root] = await _spot(root)
+                if _far_otm(symbol, spots[root]):
+                    value, why = 0.0, f"{symbol} at $0 (far out of the money, spot {spots[root]:.2f})"
             if value is not None:
                 position.update(approximate=True, estimated_mark=value)
-                estimated.append(f"{symbol} at its last mark {value:.2f}" if last is not None
-                                 else f"{symbol} at $0")
+                estimated.append(why)
         position.update(mark=mark, unrealized_pnl=(
             round(leg_gross_pnl(action, entry, value, position["quantity"], multiplier), 2)
             if value is not None and entry is not None else None))
@@ -463,6 +505,6 @@ async def live_positions(strat, as_of: datetime) -> dict:
     total = None if None in pnls else round(sum(pnls), 2)
     out = {**snapshot, "unrealized_pnl": total, "approximate": bool(estimated) and total is not None}
     if out["approximate"]:
-        out["approximate_reason"] = ("No current quote for long leg(s) " + "; ".join(estimated)
+        out["approximate_reason"] = ("No current quote for leg(s) " + "; ".join(estimated)
                                      + "; open P&L is approximate")
     return out

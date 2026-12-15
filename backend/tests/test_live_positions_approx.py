@@ -28,6 +28,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(strategy_positions, "positions_as_of",
                         lambda: datetime.combine(TODAY, time(11, 0), ET))
     monkeypatch.setattr(strategy_positions, "_last_marks", {})
+
+    async def no_spot(root):               # never read a real feed; tests set it when needed
+        return None
+    monkeypatch.setattr(strategy_positions, "_spot", no_spot)
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/approx.db", poolclass=NullPool)
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
@@ -183,3 +187,52 @@ def test_uneven_partial_close_is_not_flagged(client, monkeypatch):
     asyncio.run(setup())
     _quotes(monkeypatch, {SHORT: 1.00, LONG: 0.70})
     assert "inconsistent" not in _qqq(client)
+
+
+
+def _spot_at(monkeypatch, price):
+    async def spot(root):
+        return price
+    monkeypatch.setattr(strategy_positions, "_spot", spot)
+
+
+def test_far_otm_short_without_a_quote_is_approximately_zero(client, monkeypatch):
+    """12-15: XSP's short call 8 points OTM had a stub quote and blanked the open P&L."""
+    asyncio.run(_open_spread())             # short 640P, long 639P
+    _quotes(monkeypatch, {LONG: 0.20})
+    _spot_at(monkeypatch, 660.0)            # 20 points (3%) above the short put
+    snap = _qqq(client)
+    short = next(p for p in snap["positions"] if p["symbol"] == SHORT)
+    assert short["mark"] is None and short["estimated_mark"] == 0.0 and short["approximate"]
+    assert short["unrealized_pnl"] == round((1.30 - 0.0) * 200, 2)
+    assert snap["unrealized_pnl"] is not None and snap["approximate"] is True
+    assert SHORT in snap["approximate_reason"] and "far out of the money" in snap["approximate_reason"]
+
+
+@pytest.mark.parametrize("spot", [640.5, 636.0, None], ids=["near", "itm", "spot-unknown"])
+def test_near_or_itm_short_without_a_quote_stays_unknown(client, monkeypatch, spot):
+    asyncio.run(_open_spread())
+    _quotes(monkeypatch, {LONG: 0.20})
+    _spot_at(monkeypatch, spot)
+    snap = _qqq(client)
+    short = next(p for p in snap["positions"] if p["symbol"] == SHORT)
+    assert short["unrealized_pnl"] is None and not short.get("approximate")
+    assert snap["unrealized_pnl"] is None and snap["approximate"] is False
+
+
+def test_unquoted_short_uses_its_last_mark_today(client, monkeypatch):
+    asyncio.run(_open_spread())
+    strategy_positions._last_marks[SHORT] = (TODAY, 0.85)
+    _quotes(monkeypatch, {LONG: 0.40})
+    _spot_at(monkeypatch, 641.0)            # near the money: the last mark, never $0
+    snap = _qqq(client)
+    short = next(p for p in snap["positions"] if p["symbol"] == SHORT)
+    assert short["estimated_mark"] == 0.85
+    assert short["unrealized_pnl"] == round((1.30 - 0.85) * 200, 2)
+    assert snap["approximate"] is True and "last mark 0.85" in snap["approximate_reason"]
+
+
+def test_far_otm_call_side_uses_strike_above_spot():
+    assert strategy_positions._far_otm("XSP261215C00701000", 693.0)      # 8 pts, 1.15%
+    assert not strategy_positions._far_otm("XSP261215C00701000", 697.0)  # 4 pts, 0.57%
+    assert not strategy_positions._far_otm("XSP261215C00701000", None)
