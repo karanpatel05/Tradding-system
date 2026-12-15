@@ -44,7 +44,12 @@ for both XSP and QQQ.
   - **XSP:** the same (the PM's briefing to both teams): the resting combo stays at its
     last clean price and is re-read each second, never cancelled for a stub; confirmed
     from XSP's PR before acceptance.
-  - QQQ's signal-time hold replacing the 10 s skip is recorded from QQQ LIVE's PR.
+  - **QQQ at 10:30** (branch `feat/qqq-entry-no-floor`; the user: "Keep waiting, never
+    skip"): no order until a clean read, then the first order at that read's natural.
+    `stub_wait_seconds` (10) is now only the delay before one warning. If the book never
+    clears, the day ends unfilled at the 15:00 deadline ("entry_unfilled (the book stayed
+    stubbed …)", one alert, no order sent). `no_trade:stub_quote_at_signal` is removed;
+    the session records `entry_stub_wait` = {seconds, cleared}.
 - **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
   3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
   closes, stops, emergency exits and XSP's legged completion path; the size logging and
@@ -61,6 +66,9 @@ for both XSP and QQQ.
 - **No skipped days for price or quotes.** An entry no longer rests at a floor the market
   has left, and a stubbed book only delays it. A signalled, sized day goes unentered only
   if nothing fills by 15:00 (for example, a book that stays stubbed all day).
+- **A restart during a signal-time wait ends the day**, as any mid-entry restart does
+  today: the runner never re-enters, and the day is marked missed once past QQQ's 10-minute
+  grace window. Restarts are outside market hours by rule, so this should not occur.
 - **A late signal-time entry is possible.** If the book at the signal stays stubbed for a
   long time, the entry starts later, at that moment's natural, with strikes and quantity
   still from the signal.
