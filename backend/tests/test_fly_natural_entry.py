@@ -286,9 +286,11 @@ async def test_a_fill_during_a_stub_hold_is_booked_and_protected_at_once(monkeyp
         alp.open_polls = 70                                   # fills ~70 s after sending
         _script(feed, [(at(D, 9, 0), *CLEAN),                 # 3.76: the first order
                        (at(D, 9, 46), (2.07, 2.21), (0.05, 0.18))])   # stub till the cutoff
-    s, seen, alp, _ = await _run(NAT, prep=prep)
+    s, seen, alp, _ = await _run(replace(NAT, broker_stops=True), prep=prep)
     assert [x["limit"] for x in seen] == [3.76]               # nothing sent in the stub
     assert any(m.startswith("entry held for a stub") for m, d in logs)
     assert s["status"] in ("open", "settled"), s["reason"]
     assert s["entry_time"] <= at(D, 9, 46, 30)                # booked during the hold
     assert all(l.get("stop_level") for l in s["legs"] if l["action"] == "SELL")
+    stops = [b for b in alp.bodies if b.get("type") in ("stop", "stop_limit")]
+    assert len(stops) == 2                                    # an Alpaca stop per short
