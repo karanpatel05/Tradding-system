@@ -110,6 +110,9 @@ async def kill_switch() -> dict:
     structured report so the UI can show whether exposure actually reached zero.
     """
     report = await engine_manager.kill_all(flatten=flatten_all)
+    # The workers are cancelled: end any saved entry wait now, before the ledger reads
+    # below, so an error there can't leave a wait that a later Start would resume.
+    await _end_entry_waits()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -128,7 +131,6 @@ async def kill_switch() -> dict:
     result = report.to_dict()
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
     result["strategies_stopped"] = await _mark_strategies_stopped()
-    await _end_entry_waits()
     return result
 
 

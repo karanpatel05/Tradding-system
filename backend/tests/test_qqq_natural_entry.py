@@ -854,7 +854,8 @@ async def test_the_kill_switch_ends_the_entry_wait(monkeypatch):
     strat = _strat(monkeypatch)
     monkeypatch.setattr("app.strategies.registry.list_strategies", lambda: [strat])
     await dashboard._end_entry_waits()
-    assert "await _end_entry_waits()" in inspect.getsource(dashboard.kill_switch)
+    src = inspect.getsource(dashboard.kill_switch)
+    assert src.index("await _end_entry_waits()") < src.index("_index_legs_still_held")  # first
     sess = await store.get_session(KEY, DAY)
     assert sess["reason"] == "kill switch during the entry wait (no order was sent)"
     sess = await _start_later(clock, feed, broker,
