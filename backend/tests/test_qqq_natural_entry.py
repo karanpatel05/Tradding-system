@@ -932,3 +932,32 @@ async def test_a_failing_end_entry_wait_still_reports_the_stop(monkeypatch):
     out = await strategy_controls.pause(strat)
     assert out["status"] == "stopped"
     assert any("Could not end the saved entry wait" in m and lvl == "error" for m, lvl in logged)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_end_entry_wait_in_the_kill_path_is_journaled(monkeypatch):
+    """BACKEND nit: like pause(), a failure in the kill path also writes an error-level
+    journal line for the strategy, not only the server log; other strategies still run."""
+    from app.routers import dashboard
+    strat = _strat(monkeypatch)
+    ran, logged = [], []
+
+    async def boom(reason):
+        raise RuntimeError("db hiccup")
+
+    class Other:
+        key = "other"
+
+        async def end_entry_wait(self, reason):
+            ran.append(reason)
+            return []
+
+    async def log_event(msg, **kw):
+        logged.append((msg, kw.get("level"), kw.get("strategy_key")))
+    strat.end_entry_wait = boom
+    monkeypatch.setattr("app.strategies.registry.list_strategies", lambda: [strat, Other()])
+    monkeypatch.setattr("app.services.journal.log_event", log_event)
+    await dashboard._end_entry_waits()
+    assert ran == ["kill switch during the entry wait (no order was sent)"]
+    assert ("Could not end the saved entry wait; check the session before starting again",
+            "error", KEY) in logged
