@@ -33,13 +33,15 @@ class QqqSpreadParams:
     min_replace_seconds: float = 3.0
     entry_deadline: str = "15:00"
     # The entry's price (user decision 2026-12-10, amending ADR-0010's final rule): every
-    # try at the fresh NATURAL credit (short bid - long ask), floored at min_credit.
+    # try at the fresh NATURAL credit (short bid - long ask), floored only at min_credit
+    # (no floor at the signal's natural since 2026-12-15).
     # "mid" is the earlier exact-mid rule, kept as a setting for rollback. The close
     # keeps the mid rule either way.
     entry_price: str = "natural"
-    # Stub guard at the signal (user decision 2026-12-10): the natural must be within
-    # stub_gap of the mid; otherwise re-read every second for up to stub_wait_seconds,
-    # then skip the day.
+    # Stub guard (user decisions 2026-12-10 and 2026-12-15): the natural must be within
+    # stub_gap of the mid. At the signal: re-read every second with no order until it
+    # is (a warning after stub_wait_seconds; unfilled at 15:00 if it never clears). On
+    # every later try a stubbed read keeps the resting order and re-reads. Never skips.
     stub_gap: float = 0.05
     stub_wait_seconds: float = 10.0
     # ADR-0012: the same-day fee estimate, per option contract per fill (each leg of

@@ -6,6 +6,8 @@ client never has to infer them from strategy names.
 """
 from __future__ import annotations
 
+import logging
+
 from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -21,6 +23,8 @@ LABELS = {
     "blocked": "Blocked",
     "paused": "Paused",
 }
+
+logger = logging.getLogger("trading.strategy_controls")
 
 
 def coming_soon_reason(strat) -> str:
@@ -108,6 +112,25 @@ def start_refusal(strat, state: StrategyState | None, running: bool) -> str | No
     return None
 
 
+async def _end_entry_wait(strat) -> None:
+    """A strategy waiting at its entry signal for clean data (the optional
+    ``end_entry_wait(reason) -> list`` hook) ends that wait as skipped on every pause
+    path, so a later Start never resumes it and enters late. A failure never fails the
+    pause itself: it is logged and journaled at error level."""
+    if not hasattr(strat, "end_entry_wait"):
+        return
+    try:
+        await strat.end_entry_wait("strategy paused or stopped during the entry wait (no order was sent)")
+    except Exception:  # noqa: BLE001 - the pause itself succeeded
+        logger.exception("Ending the entry wait failed for %s", strat.key)
+        try:                # the DB that failed the hook may fail this write too: never raise
+            await log_event("Could not end the saved entry wait; check the session before "
+                            "starting again", level="error", category="system",
+                            strategy_key=strat.key)
+        except Exception:  # noqa: BLE001
+            logger.exception("journal write failed for %s", strat.key)
+
+
 async def pause(strat) -> dict:
     """Stop new entries. A managed-exit strategy with an unfinished session keeps a
     worker managing that session (status ``exiting``); otherwise the worker stops."""
@@ -121,14 +144,13 @@ async def pause(strat) -> dict:
             st.status = "exiting"
         if engine_manager.is_running(key) and await strat.has_unfinished_session():
             # Let the in-flight order finish and persist its fills before the worker exits.
+            # Its worker keeps running here, so a saved entry wait is ended now (the
+            # strategy's hook must be safe to call while its worker runs).
+            await _end_entry_wait(strat)
             await log_event(managing, category="action", strategy_key=key)
             return {"key": key, "status": "exiting", "was_running": True}
     stopped = await engine_manager.stop_worker(key)
-    if hasattr(strat, "end_entry_wait"):
-        # A pending entry wait (nothing sent) ends with the pause: re-activating later
-        # the same day must not resume it and enter late.
-        await strat.end_entry_wait("strategy paused or stopped during the entry wait "
-                                   "(no order was sent)")
+    await _end_entry_wait(strat)
     if strat.managed_exit and await strat.has_unfinished_session():
         await engine_manager.start_worker(key, strat.manage_existing())
         await log_event(managing, category="action", strategy_key=key)
