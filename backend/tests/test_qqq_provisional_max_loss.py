@@ -191,3 +191,16 @@ async def test_live_positions_carry_the_provisional_figure_after_the_close(broke
     assert (snap["realized_pnl"], snap["pnl_status"], snap["expiry_unconfirmed"]) == (
         -60.0, "provisional", True)
     assert snap["positions"] == []
+
+
+def test_the_strategies_net_day_total_is_marked_provisional():
+    """The Strategies tab's NET day P&L (directory totals) sums the strategies' session
+    P&L; while one of them is provisional, so is the total."""
+    def row(pnl, **session):
+        return {"ready": True, "archived": False, "sizing": None,
+                "controls": {"running": True}, "holdings": {"open_legs": 0},
+                "session": {"realized_pnl": pnl, **session}}
+    held = strategy_directory.totals([row(-75.08, pnl_status="provisional"), row(12.0)])
+    assert (held["session_realized_pnl"], held["session_pnl_status"]) == (-63.08, "provisional")
+    plain = strategy_directory.totals([row(-75.08), row(12.0)])
+    assert "session_pnl_status" not in plain

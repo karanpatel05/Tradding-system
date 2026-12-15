@@ -130,4 +130,9 @@ def totals(summaries: list[dict]) -> dict:
             "open_legs": (sum(s["holdings"]["open_legs"] for s in tracked)
                           if all(s["holdings"]["open_legs"] is not None for s in tracked) else None),
             "session_realized_pnl": (round(sum(pnls), 2)
-                                     if tracked and all(p is not None for p in pnls) else None)}
+                                     if tracked and all(p is not None for p in pnls) else None),
+            # A QQQ max loss held to expiry is in that sum provisionally until the broker
+            # books it (held_of's pnl_status); the summed figure is marked the same way.
+            **({"session_pnl_status": "provisional"}
+               if any((s.get("session") or {}).get("pnl_status") == "provisional"
+                      for s in tracked) else {})}
