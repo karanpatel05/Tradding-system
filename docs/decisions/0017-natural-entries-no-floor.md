@@ -23,7 +23,7 @@ for both XSP and QQQ.
   as up. XSP's `entry_min_credit` floor is removed.
   - A credit of zero or less is never sent (the executors already refuse it).
   - **QQQ** keeps `qqq_spread_min_credit` (0.02) as the absolute minimum: every try is
-    max(fresh natural, 0.02). `entry_floor` is gone from the session data; each try
+    max(fresh natural, 0.02). The 0.02 is a sanity bound, not a signal floor. `entry_floor` is gone from the session data; each try
     records `min_credit` instead of `floor` (QQQ LIVE, branch `feat/qqq-entry-no-floor`).
 - **The stub check holds and never skips, at the signal and on every later try** (the
   user, relayed by the PM). The thresholds are ADR-0016's: the natural must be within
@@ -41,7 +41,9 @@ for both XSP and QQQ.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
-  - **XSP:** recorded from XSP's PR before acceptance.
+  - **XSP:** the same (the PM's briefing to both teams): the resting combo stays at its
+    last clean price and is re-read each second, never cancelled for a stub; confirmed
+    from XSP's PR before acceptance.
   - QQQ's signal-time hold replacing the 10 s skip is recorded from QQQ LIVE's PR.
 - **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
   3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
