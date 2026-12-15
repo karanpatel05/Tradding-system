@@ -401,15 +401,18 @@ class QqqSpreadRunner:
         data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
+        # The user's floor (2026-12-10): never less than the natural at the signal. The
+        # first try's own record carries it too (it was priced before the floor existed).
+        signal_floor = first["limit"] if self.p.entry_price == "natural" else None
+        data["entry_floor"] = signal_floor
+        if signal_floor is not None:
+            first["floor"] = signal_floor
         sess["status"] = "entering"
         await self.store.save(sess)              # durable BEFORE the order
         side = "put" if signal.right == "P" else "call"
-        await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
-                        f"(Alpaca paper)", category="signal", data=signal.to_dict())
-
-        # The user's floor (2026-12-10): never less than the natural at the signal.
-        signal_floor = first["limit"] if self.p.entry_price == "natural" else None
-        data["entry_floor"] = signal_floor
+        floor_note = f", floor {signal_floor:.2f}" if signal_floor is not None else ""
+        await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit"
+                        f"{floor_note} (Alpaca paper)", category="signal", data=signal.to_dict())
 
         async def reprice(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
