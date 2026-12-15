@@ -635,7 +635,7 @@ class IronFlyRunner:
         # waited out, never skipped (user 2026-12-15): re-checked every second up to the
         # entry cutoff (15:00 ET, or an earlier close). Only an unreadable fund snapshot
         # still skips at the end of the entry_grace_seconds window (user's choice).
-        entry_cutoff = min(close_dt, datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
+        entry_cutoff = self._cutoff_for(d, close_dt)
         while True:
             plan, why, permanent = await self._plan(d, close_dt)
             if plan:
@@ -656,7 +656,7 @@ class IronFlyRunner:
                 gap_note = (f"natural {nat_c:.2f} is {gap:.2f} below the mid {mid_c:.2f} "
                             f"(more than {self.p.entry_max_natural_gap:.2f}: a stub quote?)")
                 if now >= entry_cutoff:
-                    why = (f"not filled by the {self.p.entry_fill_cutoff:%H:%M} ET entry "
+                    why = (f"not filled by the {entry_cutoff:%H:%M} ET entry "
                            f"cutoff: the book stayed stubbed from the signal ({gap_note}; "
                            f"{waited:.0f}s, no order sent)")
                     s = await store.create_session(self.key, d, status="skipped", reason=why,
@@ -688,7 +688,7 @@ class IronFlyRunner:
                 if fund_miss:
                     why = f"entry window closed: {why}"
                 elif not permanent:
-                    why = (f"not filled by the {self.p.entry_fill_cutoff:%H:%M} ET entry "
+                    why = (f"not filled by the {entry_cutoff:%H:%M} ET entry "
                            f"cutoff: the signal's data never came clean (last: {why}; no "
                            "order sent)")
                 s = await store.create_session(self.key, d, status="skipped", reason=why,
@@ -1536,9 +1536,16 @@ class IronFlyRunner:
                               "basis": self.p.entry_price_basis, "order_id": w["oid"],
                               "legs": legs})
 
+    def _cutoff_for(self, d: date, close: datetime) -> datetime:
+        """The entry cutoff (ADR-0018): min(entry_fill_cutoff 15:00, close -
+        entry_fill_cutoff_before_close), i.e. 15:00 on a normal day and 12:30 on a 13:00
+        half day."""
+        return min(datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET),
+                   close.astimezone(ET)
+                   - timedelta(minutes=self.p.entry_fill_cutoff_before_close))
+
     def _entry_cutoff(self, s: dict) -> datetime:
-        d = s["session_date"]
-        return min(s["close_time"], datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
+        return self._cutoff_for(s["session_date"], s["close_time"])
 
     async def _enter_combo(self, s: dict, plan: dict) -> None:
         """Entry (user 2026-12-15, "No floor at all"): every try of the 4-leg combo is
@@ -1648,7 +1655,7 @@ class IronFlyRunner:
             if await self._entries_paused() or now >= cutoff:
                 if now >= cutoff:
                     prev = self._last_miss
-                    self._last_miss = (f"not filled by the {p.entry_fill_cutoff:%H:%M} ET "
+                    self._last_miss = (f"not filled by the {cutoff:%H:%M} ET "
                                        f"entry cutoff ({refreshes} refreshes, "
                                        f"{stats['resends']} orders)"
                                        + (f"; last: {prev}" if prev else ""))

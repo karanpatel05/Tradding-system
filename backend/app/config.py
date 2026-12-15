@@ -153,7 +153,11 @@ class Settings(BaseSettings):
     xsp_fly_flatten_on_daily_loss: bool = False
     xsp_fly_max_leg_spread: float = 0.15         # index points
     xsp_fly_max_quote_age: float = 5.0           # seconds
-    xsp_fly_min_minutes_to_close: float = 240.0  # skips 13:00 half days by default
+    # ADR-0018 (user 2026-12-15): XSP trades 13:00 half days. The gate only stops a day
+    # with under an hour left at the signal (195 min on a half day passes).
+    xsp_fly_min_minutes_to_close: float = 60.0
+    # Entry cutoff = min(15:00, close - this): 15:00 on a normal day, 12:30 on a half day.
+    xsp_fly_entry_fill_cutoff_before_close: float = 30.0   # minutes
     xsp_fly_entry_grace_seconds: float = 120.0
     # ADR-0012: the measured actual (alpaca-fees-2026-12-08.md, 12-07 paper FEE rows), the
     # same-day estimate; the next-day reconciler books Alpaca's real fees beside it.

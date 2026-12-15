@@ -423,26 +423,66 @@ async def test_holiday_does_nothing():
 
 
 @pytest.mark.asyncio
-async def test_half_day_skips_for_too_little_time():
+async def test_half_day_skips_when_the_gate_is_set_above_the_time_left():
+    """The gate is still a setting: set above 195 min, a half day skips at the signal."""
     d = date(2026, 11, 27)
     clock = SimClock(at(d, 9, 0))
-    s = await make(clock, FakeFeed(clock, flat())).run_session(d)
+    s = await make(clock, FakeFeed(clock, flat()),
+                   replace(P, min_minutes_to_close=240)).run_session(d)
     assert s["status"] == "skipped" and "early close" in s["reason"]
-    # Still skipped at the signal (195 min left < 240), not after a wait: the half-day
-    # skip stays in force until ADR-0018.
     assert clock.now() <= at(d, 9, 46) and "only 195 min" in s["reason"], s["reason"]
 
 
+def test_half_days_trade_by_default_with_a_1230_cutoff():
+    """ADR-0018 (user 2026-12-15): gate 60 min, cutoff min(15:00, close - 30)."""
+    from app.config import Settings
+    p = IronFlyParams.for_xsp(Settings())
+    assert (p.min_minutes_to_close, p.entry_fill_cutoff_before_close) == (60.0, 30.0)
+    assert p.entry_fill_cutoff == time(15, 0)
+    assert IronFlyParams(entry_fill_cutoff_before_close=-1).validate()
+    r = make(SimClock(at(D, 9, 0)), None, p)
+    half = date(2026, 11, 27)
+    assert r._cutoff_for(half, datetime.combine(half, time(13, 0), tzinfo=ET)) == at(half, 12, 30)
+    assert r._cutoff_for(D, datetime.combine(D, time(16, 0), tzinfo=ET)) == at(D, 15, 0)
+    r.p = replace(p, entry_fill_cutoff_before_close=90)       # the earlier of the two wins
+    assert r._cutoff_for(D, datetime.combine(D, time(16, 0), tzinfo=ET)) == at(D, 14, 30)
+
+
 @pytest.mark.asyncio
-async def test_half_day_allowed_when_configured_uses_1300_close(monkeypatch):
+async def test_a_half_day_enters_at_0945_and_settles_off_the_1300_close():
     d = date(2026, 11, 27)
     clock = SimClock(at(d, 9, 0))
     feed = FakeFeed(clock, flat())
-    s = await make(clock, feed, replace(P, min_minutes_to_close=60)).run_session(d)
-    assert s["status"] == "settled" and len(entry_fills(s)) == 4
+    s = await make(clock, feed).run_session(d)                 # the defaults: no skip
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(d, 9, 45) <= s["entry_time"] <= at(d, 9, 46)
     assert s["close_time"].astimezone(ET).time() == time(13, 0)
-    # Settled from the value read after the 13:00 bell (settlement_delay_seconds later).
+    # Settled from the value read after the 13:00 bell (settlement_delay_seconds later),
+    # and booked (the EOD check included) by then, not at 16:01.
     assert feed.settle_reads and at(d, 13, 0) < feed.settle_reads[-1] <= at(d, 13, 2)
+    assert s["closed_time"] <= at(d, 13, 5)
+    assert s["reconciliation"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_half_day_data_wait_ends_at_the_1230_cutoff():
+    d = date(2026, 11, 27)
+    clock = SimClock(at(d, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(d, 13, 0))
+    s = await make(clock, feed).run_session(d)
+    assert s["status"] == "skipped", s["reason"]
+    assert "12:30 ET entry cutoff" in s["reason"] and "early close" not in s["reason"]
+    assert at(d, 12, 30) <= clock.now() <= at(d, 12, 31)
+
+
+@pytest.mark.asyncio
+async def test_a_half_day_data_wait_that_clears_by_1215_still_enters():
+    d = date(2026, 11, 27)
+    clock = SimClock(at(d, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(d, 12, 15))
+    s = await make(clock, feed).run_session(d)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(d, 12, 15) <= s["entry_time"] <= at(d, 12, 16)
 
 
 @pytest.mark.asyncio
@@ -479,10 +519,10 @@ async def test_an_unreadable_fund_snapshot_still_skips_at_the_end_of_grace():
 @pytest.mark.asyncio
 async def test_a_data_wait_clearing_at_1400_enters_and_does_not_trip_the_240_guard():
     """min_minutes_to_close is measured at the signal: a wait that clears at 14:00 (120
-    min before the close, under the 240-min guard) still enters on a normal day."""
+    min before the close, under a 240-min gate) still enters on a normal day."""
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 14, 0))
-    s = await make(clock, feed).run_session(D)
+    s = await make(clock, feed, replace(P, min_minutes_to_close=240)).run_session(D)
     assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
     assert at(D, 14, 0) <= s["entry_time"] <= at(D, 14, 1)
 
@@ -712,7 +752,7 @@ async def test_leg_in_unwinds_cleanly_when_body_does_not_fill():
 @pytest.mark.asyncio
 async def test_multi_session_paper_week_over_thanksgiving(monkeypatch):
     """run_forever across Mon 11/23 .. Mon 11/30: three regular days, Thanksgiving
-    (closed), the 13:00 half day (skipped by default), then Monday. Each day's
+    (closed), the 13:00 half day (traded since ADR-0018), then Monday. Each day's
     surviving legs cash-settle at that day's close."""
     start = at(date(2026, 11, 23), 7, 0)
     paths = {
@@ -732,16 +772,18 @@ async def test_multi_session_paper_week_over_thanksgiving(monkeypatch):
     assert sorted(rows) == [date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 25),
                             date(2026, 11, 27), date(2026, 11, 30)]
     assert date(2026, 11, 26) not in rows
-    assert rows[date(2026, 11, 27)]["status"] == "skipped"
-    for d in (date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 30)):
+    for d in (date(2026, 11, 23), date(2026, 11, 24), date(2026, 11, 25), date(2026, 11, 27),
+              date(2026, 11, 30)):
         assert rows[d]["status"] == "settled", (d, rows[d]["reason"])
         assert rows[d]["settlement_price"] is not None
+        assert rows[d]["close_time"].astimezone(ET).time() == (
+            time(13, 0) if d == date(2026, 11, 27) else time(16, 0))
         assert rows[d]["realized_pnl"] == pytest.approx(
             L.option_premium_cash(rows[d]["fills"]) - rows[d]["fees"], abs=0.01)
     assert leg(rows[date(2026, 11, 24)], "short_call")["status"] == "stopped"
     assert leg(rows[date(2026, 11, 30)], "short_put")["status"] == "stopped"
     trs = await trades()
-    assert len(trs) == 16 and all(t.status == "closed" for t in trs)
+    assert len(trs) == 20 and all(t.status == "closed" for t in trs)
     assert sum(t.pnl for t in trs) == pytest.approx(
         sum(rows[d]["realized_pnl"] for d in rows if rows[d]["realized_pnl"] is not None),
         abs=0.05)
