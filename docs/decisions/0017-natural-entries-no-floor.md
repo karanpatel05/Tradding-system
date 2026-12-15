@@ -36,8 +36,11 @@ for both XSP and QQQ.
     is back within the threshold. So a bad print mid-entry can't sell for cents.
   - **No price- or quote-based skip remains.** Once a day has a signal and a size, the
     only way it goes unentered is no fill by 15:00. The skips that come before pricing
-    are unchanged: QQQ's flat first hour and late start after 10:40, XSP's half-day
-    skip, and a fund snapshot or sizing that is unavailable.
+    are kept (the user, relayed by the PM): QQQ's flat first hour and late start after
+    10:40, and a fund snapshot or sizing that is unavailable. XSP's half-day skip is to
+    be **removed** (the user decided XSP trades half days); early-close timing affects
+    entry, stops and settlement, so it comes as XSP's own plan and PR with its own
+    docs, not in this ADR. Until that lands, XSP still skips half days.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
