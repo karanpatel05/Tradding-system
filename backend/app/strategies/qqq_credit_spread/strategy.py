@@ -358,11 +358,17 @@ HELD_VISIBLE = ("open", "closing", "expiry_pending")
 def _held_fields(data: dict, status: str) -> dict:
     """A spread held to expiry at max loss (runner._note_held_to_expiry), for the
     dashboard: the expected P&L at expiry, what it waits on, the day it should book
-    and why. Empty for any other day, and once the day ended any other way."""
+    and why, plus ``pnl_status: "provisional"`` once the max loss is booked as the
+    day's realized P&L. Empty for any other day, and once the day ended any other way."""
     held = (data or {}).get("held_to_expiry")
     if not held or status not in HELD_VISIBLE:
         return {}
-    return {"held_expected_pnl": held.get("expected_pnl"),
-            "held_settles": held.get("settles"),
-            "held_settles_on": held.get("settles_on"),
-            "held_reason": held.get("reason")}
+    out = {"held_expected_pnl": held.get("expected_pnl"),
+           "held_settles": held.get("settles"),
+           "held_settles_on": held.get("settles_on"),
+           "held_reason": held.get("reason")}
+    # After the close the day's realized_pnl is the max loss, booked provisionally
+    # (runner._book_provisional) until the broker's exercise/assignment is booked.
+    if status == "expiry_pending" and (data or {}).get("provisional_pnl"):
+        out["pnl_status"] = "provisional"
+    return out

@@ -1259,18 +1259,51 @@ class QqqSpreadRunner:
             held = sess["data"].get("held_to_expiry")
             if held and await self._both_itm(sess):
                 # Knowingly held to expiry (recorded at 15:55, still both ITM): not an
-                # error. The expiry reconciler books it ("settled") the next morning.
+                # error. The max loss is booked now as a PROVISIONAL realized P&L (the
+                # leg records stay open); the expiry reconciler replaces it with the
+                # broker's actual outcome ("settled") the next morning.
                 sess["status"], sess["reason"] = EXPIRY_PENDING, HELD_REASON
+                figure = await self._book_provisional(sess)
                 await self.store.save(sess)
-                await self._alert(f"QQQ spread held to expiry at max loss: expected "
-                                  f"${held['expected_pnl']:+,.2f}, awaiting broker "
-                                  f"exercise/assignment (both legs ITM; the $1.00-capped "
-                                  f"close could not fill)", held, info=True)
+                what = (f"provisional P&L ${figure:+,.2f} booked" if figure is not None
+                        else f"expected ${held['expected_pnl']:+,.2f}")
+                await self._alert(f"QQQ spread held to expiry at max loss: {what}, awaiting "
+                                  f"broker exercise/assignment (both legs ITM; the "
+                                  f"$1.00-capped close could not fill)", held, info=True)
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)
             await self._alert("QQQ spread still open after the close (Alpaca paper): it "
                               "expires/settles at the broker - check the account")
+
+    async def _book_provisional(self, sess: dict) -> float | None:
+        """Book the held spread's max loss as the day's provisional realized P&L: what
+        was already booked (partial closes) plus what the reconciler will book for the
+        open legs if they are exercised/assigned as expected (store.provisional_max_loss,
+        recomputed from the leg records now, not the 15:55 estimate). ``base`` keeps the
+        pre-provisional figure so the reconciler adds the actual outcome to it, never to
+        the provisional one. None (and nothing booked) when the legs can't be read."""
+        data = sess["data"]
+        width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
+        try:
+            held_pnl = await self.store.provisional_max_loss(
+                data.get("trade_ids"), data.get("leg_quantity"), width,
+                self.p.fees_per_contract)
+        except Exception:  # noqa: BLE001 - the status change must not depend on it
+            logger.exception("QQQ provisional max loss could not be computed")
+            held_pnl = None
+        if held_pnl is None:
+            await self._log("QQQ spread held to expiry: no provisional P&L booked (leg "
+                            "records unreadable); the expiry reconciler books the day",
+                            level="warning")
+            return None
+        base = sess.get("realized_pnl")
+        total = round((base or 0.0) + held_pnl, 2)
+        data["provisional_pnl"] = {"pnl": total, "base": base, "status": "provisional",
+                                   "reason": self.store.PROVISIONAL_REASON,
+                                   "at": self.clock.now().isoformat()}
+        sess["realized_pnl"] = total
+        return total
 
     async def _resolve_stale(self, old: dict) -> None:
         """An earlier day still marked holding. The copy from ``unresolved_before`` may

@@ -120,7 +120,9 @@ async def test_the_strategies_summary_session_block_carries_the_held_fields():
     assert held == {"held_expected_pnl": -75.0,
                     "held_settles": "awaiting broker exercise/assignment",
                     "held_settles_on": (DAY + timedelta(days=1)).isoformat(),
-                    "held_reason": sess["reason"]}
+                    "held_reason": sess["reason"],
+                    # the max loss is the day's provisional P&L (test_qqq_provisional_max_loss)
+                    "pnl_status": "provisional"}
     assert await strategy_directory.held_of(strat, DAY - timedelta(days=1)) == {}
 
 

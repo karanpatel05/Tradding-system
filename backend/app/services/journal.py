@@ -85,6 +85,19 @@ async def _option_rows(session) -> list[dict]:
                             if r.status == "closed" else None})
     return rows
 
+async def _provisional(start: date, end: date) -> dict[date, float]:
+    """{day: provisional realized P&L} of QQQ spreads held to expiry at max loss whose
+    broker outcome isn't booked yet. Their leg records stay open (the ledger still
+    holds them) so no closed trade carries it; once the expiry reconciler books the day
+    the legs close on that same day with the actual P&L and this entry drops out."""
+    try:
+        from app.strategies.qqq_credit_spread.store import provisional_by_day
+        return await provisional_by_day(start, end)
+    except Exception:  # noqa: BLE001 - one strategy's store must not break the journal
+        logger.exception("QQQ provisional P&L unavailable for the journal")
+        return {}
+
+
 async def get_calendar(start: date, end: date) -> list[dict]:
     """Day-by-day summary between start and end (inclusive), by market (New York)
     date: stored times are UTC, and the UTC date rolls over at 19:00/20:00 ET.
@@ -123,9 +136,11 @@ async def get_calendar(start: date, end: date) -> list[dict]:
 
     from app.services.fee_reconciler import day_adjustments, trueups
     fee_adj = day_adjustments(await trueups())   # ADR-0012: booked days' real fees
+    provisional = await _provisional(start, end)
 
     days = []
-    for d in sorted(set(closed_by_day) | set(open_by_day) | set(opt_closed_by_day)):
+    for d in sorted(set(closed_by_day) | set(open_by_day) | set(opt_closed_by_day)
+                    | set(provisional)):
         day_trades = closed_by_day.get(d, [])
         day_opts = opt_closed_by_day.get(d, [])
         open_n = open_by_day.get(d, 0)
@@ -136,9 +151,12 @@ async def get_calendar(start: date, end: date) -> list[dict]:
         adj = fee_adj.get(d.isoformat())
         if adj is not None and closed_n:
             pnl += adj
+        pnl += provisional.get(d, 0.0)
         days.append({
             "date": d.isoformat(),
             "realized_pnl": round(pnl, 2),
+            **({"pnl_status": "provisional", "provisional_pnl": provisional[d]}
+               if d in provisional else {}),
             "fees": "actual" if adj is not None and closed_n else "estimated",
             "trade_count": closed_n + open_n,
             "closed_count": closed_n,
@@ -154,7 +172,8 @@ async def get_day_detail(day: date) -> dict:
 
     Includes closed trades (by ``exit_time``) and open trades taken that day (by
     ``entry_time``) so a live trade appears as soon as it's entered. Realized P&L
-    sums closed trades only."""
+    sums closed trades only, plus a QQQ spread's provisional max loss while it awaits
+    the broker's exercise/assignment (``pnl_status: "provisional"``)."""
     async with session_scope() as session:
         trades = (await session.execute(select(TradeRecord))).scalars().all()
         options = await _option_rows(session)
@@ -185,10 +204,15 @@ async def get_day_detail(day: date) -> dict:
         any(o["status"] == "closed" for o in day_opts)
     if adj is not None and closed_any:
         realized += adj                          # ADR-0012: booked days' real fees
+    provisional = (await _provisional(day, day)).get(day)
+    if provisional is not None:
+        realized += provisional
 
     return {
         "date": day.isoformat(),
         "realized_pnl": round(realized, 2),
+        **({"pnl_status": "provisional", "provisional_pnl": provisional}
+           if provisional is not None else {}),
         "fees": "actual" if adj is not None and closed_any else "estimated",
         "trades": [_trade_to_dict(t) for t in day_trades],
         "option_trades": [

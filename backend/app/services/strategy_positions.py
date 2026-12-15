@@ -311,6 +311,11 @@ async def holdings(strat, today: date) -> dict:
                 open_legs = None
             if spread and (spread.realized_pnl is not None or spread.status in ("closed", "error")):
                 realized = spread.realized_pnl
+            # Held to expiry at max loss: realized_pnl is that loss, booked provisionally
+            # until the broker's exercise/assignment is booked (the legs stay open).
+            if (spread and spread.status == "expiry_pending"
+                    and (spread.data or {}).get("provisional_pnl")):
+                snapshot["pnl_status"] = "provisional"
             if spread:
                 _spread_closes(closed, trades, spread)
                 snapshot.update(_spread_consistency(trades, spread))
