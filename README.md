@@ -381,20 +381,28 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
 (`XspIronFlyStrategy`; XSP-only since ADR-0013).
 
 - **Rules:** a 09:45 ET at-the-money iron fly with 10-point wings as one net-credit order,
-  a 1.5× ask stop per short with the stub-quote guard, a half-day skip, and
+  a 1.5× ask stop per short with the stub-quote guard, half days traded (ADR-0018: the
+  entry cutoff is 12:30 on a 13:00 close, and a worker must start at least 60 min before
+  the close), and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
-- **Entry pricing (ADR-0016, the user's decision of 2026-12-10).** The combo is sent at the
-  **fresh natural credit** (the two short bids − the two long asks), never below the
-  natural credit at the 09:45 signal (so a fill can't exceed the sized max loss; below
-  it, the order rests at that floor). At the signal the natural must be within a
-  $0.20 of the mid (a stub-quote guard, `entry_max_natural_gap`): otherwise it
-  re-reads every second for about 10 s, then skips the day with an alert. Every second the app re-reads the four
+- **Entry pricing (ADR-0016, ADR-0017).** The combo is sent at the **live natural credit**
+  (the two short bids − the two long asks), with no floor at the signal's natural (the
+  user, 2026-12-15), so a late fill can carry more max loss than the sizing assumed. At
+  the signal the natural must be within $0.20 of the mid (a stub-quote guard,
+  `entry_max_natural_gap`): otherwise no order is sent and it re-reads every second until
+  the book is clean, then enters. On later tries the same check holds the same way. No
+  day is skipped for price, quotes or data: a missing quote, a too-wide leg or a stale
+  spot at 09:45 is re-checked every second until clean (no more 2-minute grace skip), and
+  only no fill by the entry cutoff leaves the day unentered. While nothing has filled, the
+  fly **re-centers** on the live spot when spot stays 1.0 pt or more from the body for 3 s
+  (30 s cooldown; same quantity; ADR-0019). Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
-  keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
-  price concession, no 2-minute window and no re-cut: the quantity stays as sized at
-  09:45, and never more flies than sized fill (an over-fill halts). Every order is a
+  keeps going until every sized fly fills or **15:00 ET** (12:30 on a half day), with no
+  price concession, no 2-minute window and no re-cut: the quantity stays as sized when
+  the first order is sent (during a 09:45 data or stub wait, strikes and size are
+  re-picked from live data each second), and never more flies than sized fill (an over-fill halts). Every order is a
   complete iron fly; the quantity may fill across several of them (user, 2026-12-08).
   Flies that fill while the rest is still working are complete positions and are
   protected at once:

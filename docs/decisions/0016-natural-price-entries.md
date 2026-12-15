@@ -3,7 +3,10 @@
 Status: **Accepted** (#124 for QQQ, #126 for XSP; this ADR in #125). Live on 6386275 since
 2026-12-10 12:46 ET, a mid-session restart at the user's override; SYSTEM MAINTAINENCE
 reports both strategies on entry basis "natural" (QQQ stub guard 0.05 / 10 s; XSP
-`entry_min_credit` unset, raise-only). · Date: 2026-12-10 · Source: the user's decision, relayed by the
+`entry_min_credit` unset, raise-only). **The floor is superseded by
+[ADR-0017](0017-natural-entries-no-floor.md)** for XSP (#136) and, once its PR merges,
+for QQQ (2026-12-15: no floor; the stub check holds and never
+skips); the rest of this ADR stands. · Date: 2026-12-10 · Source: the user's decision, relayed by the
 PM · Supersedes: the **entry** part of ADR-0010's "Final rule" and ADR-0011's entry
 pricing. Closes, stops and emergency exits in those ADRs are unchanged.
 
