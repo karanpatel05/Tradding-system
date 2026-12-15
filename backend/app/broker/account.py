@@ -78,10 +78,19 @@ async def positions() -> list[NormalizedPosition]:
         a = None
     account = _mask((a or {}).get("account_number")) if isinstance(a, dict) else ""
     out: list[NormalizedPosition] = []
+    awaiting: dict[str, int] | None = None
     for sym, qty in sorted(ledger.items()):
         ap = acct_pos.get(sym) or {}
         acct_qty = ap.get("qty", 0)
         if acct_qty == 0 or (acct_qty > 0) != (qty > 0):
+            if acct_qty == 0:
+                if awaiting is None:          # looked up only when the account is flat
+                    from app.strategies.qqq_credit_spread.expiry import awaiting_or_empty
+                    awaiting = await awaiting_or_empty()
+                if awaiting.get(sym) == qty:  # QQQ leg flat before its expiry posts
+                    logger.info("%s: ledger %s, account flat: awaiting broker expiry "
+                                "booking; omitted", sym, qty)
+                    continue
             logger.warning("Ledger/account drift for %s: ledger %s vs account %s; omitted",
                            sym, qty, acct_qty)
             continue

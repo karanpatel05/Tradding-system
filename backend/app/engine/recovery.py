@@ -65,6 +65,8 @@ async def run_recovery() -> bool:
         if issues:
             await _report_discrepancies(reason, issues)
             return False
+        for line in snap.get("awaiting") or []:   # QQQ legs flat before expiry posts
+            await log_event(f"Recovery: {line}", category="system")
         break
     else:
         reason = "Expiry settlement changed throughout the recovery comparison"

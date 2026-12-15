@@ -72,6 +72,59 @@ def eligible(sess: dict, now: datetime) -> bool:
     return sess["status"] in HOLDING and sess["session_date"] < now.astimezone(L.ET).date()
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+AWAITING = "awaiting broker expiry booking"
+AWAITING_STATUSES = ("expiry_pending", "error")       # "error" only with AFTER_CLOSE_REASON
+AWAITING_UNTIL = (9, 30)                              # ET, on the next session day
+
+
+def _awaiting_deadline(day: date) -> datetime | None:
+    nxt = L.next_session_day(day)
+    return (datetime.combine(nxt, datetime.min.time(), L.ET).replace(
+        hour=AWAITING_UNTIL[0], minute=AWAITING_UNTIL[1]) if nxt else None)
+
+
+async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
+    """Legs a QQQ session held through its expiry whose broker outcome isn't booked yet:
+    {unpadded OCC symbol: the app's signed quantity}. Alpaca paper removes exercised,
+    assigned or expired contracts from the account hours before it posts the
+    OPASN/OPEXC/OPEXP activities this reconciler books from, so an account that is
+    FLAT in exactly this quantity is the expected gap, not a mismatch (callers check
+    flatness and the exact quantity; this only names the symbols). Only sessions
+    awaiting expiry evidence (expiry_pending, or error with the after-close reason),
+    from their expiry close until 09:30 ET on the next session day: after that a gap is
+    a real mismatch again. The ledger still holds the legs; nothing is retired here."""
+    now = now or _now()
+    out: dict[str, int] = {}
+    for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
+        if sess["status"] not in AWAITING_STATUSES or (
+                sess["status"] == "error" and sess.get("reason") != AFTER_CLOSE_REASON):
+            continue
+        close, until = _close(sess["session_date"]), _awaiting_deadline(sess["session_date"])
+        if close is None or until is None or not close <= now < until:
+            continue
+        for tr in (await store.leg_records(sess["data"].get("trade_ids") or {})).values():
+            if tr["status"] != "open" or tr["strategy_key"] != KEY:
+                continue
+            sym = ac.occ_unpadded(tr["symbol"])
+            qty = int(tr["quantity"] or 0) * (1 if tr["side"] == "buy" else -1)
+            out[sym] = out.get(sym, 0) + qty
+    return {sym: qty for sym, qty in out.items() if qty}
+
+
+async def awaiting_or_empty(now: datetime | None = None) -> dict[str, int]:
+    """``awaiting_booking`` for shared callers (recovery, the kill switch): {} on any
+    error, so an unreadable store keeps today's fail-closed behaviour."""
+    try:
+        return await awaiting_booking(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ awaiting-expiry lookup failed; treating none as awaiting")
+        return {}
+
+
 async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
     """The session's open legs, from their TradeRecords."""
     data = sess["data"]

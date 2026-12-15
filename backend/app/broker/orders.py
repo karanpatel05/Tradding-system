@@ -846,13 +846,20 @@ async def flatten_all() -> str:
     if not s.enable_live_orders:
         try:
             app_net = await app_net_positions()
+            acct = await account_positions() if app_net else {}
         except _LOOKUP_ERRORS as exc:
             raise RuntimeError(f"Flatten incomplete: {_UNREADABLE} ({exc})") from exc
+        # As below: QQQ legs flat at Alpaca before their expiry posts aren't "not flat".
+        from app.engine.reconciliation import AWAITING, _awaiting_expiry
+        awaiting = await _awaiting_expiry(app_net, acct)
+        app_net = {k: v for k, v in app_net.items() if k not in awaiting}
+        waiting = f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); " \
+            if awaiting else ""
         if not app_net:
-            return "No open positions."
+            return f"{waiting}No open positions."
         logger.warning("[FLATTEN-PAPER] would close %s — ENABLE_LIVE_ORDERS off",
                        _fmt(app_net))
-        raise RuntimeError(f"Flatten incomplete: not flat: {_fmt(app_net)} "
+        raise RuntimeError(f"Flatten incomplete: {waiting}not flat: {_fmt(app_net)} "
                            f"(paper: not transmitted)")
     if (blocked := _paper_lock_blocked()) is not None:
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
@@ -870,6 +877,15 @@ async def flatten_all() -> str:
     except _LOOKUP_ERRORS as exc:
         raise RuntimeError(f"Flatten incomplete: {note}{_UNREADABLE} ({exc}); "
                            f"{', '.join(failures) or 'no other failures'}") from exc
+
+    # QQQ legs held through expiry that the account already shows flat in exactly the
+    # app's quantity, before the broker's expiry activities post: nothing to close and
+    # never ordered; reported as awaiting, not as a failure (the ledger keeps them).
+    from app.engine.reconciliation import AWAITING, _awaiting_expiry
+    awaiting = await _awaiting_expiry(app_net, acct)
+    if awaiting:
+        app_net = {k: v for k, v in app_net.items() if k not in awaiting}
+        note += f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); "
 
     from app.engine.order_store import record_intent
     closed: list[str] = []
@@ -960,13 +976,14 @@ async def flatten_all() -> str:
                 remaining, poll_error = await app_net_positions(), None
             except _LOOKUP_ERRORS as exc:
                 poll_error = exc        # keep the last known `remaining`
-            unsettled = {k for k in remaining if k not in settle_left}
+            unsettled = {k for k in remaining if k not in settle_left and k not in awaiting}
             if (poll_error is None and not unsettled) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(_FLATTEN_STEP)
         if poll_error is not None:
             failures.append(f"position check failed ({poll_error})")
 
+    remaining = {k: v for k, v in remaining.items() if k not in awaiting}
     for sym, left in settle_left.items():     # worthless long wings: not a failure
         if remaining.get(sym, 0) > 0:
             remaining = {k: v for k, v in remaining.items() if k != sym}
