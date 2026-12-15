@@ -216,8 +216,11 @@ export default function CalendarTab() {
             </div>
             {detail.pnl_status === "provisional" && (
               <p className="cal-prov-note">
-                Provisional: includes the max loss of a spread held to expiry
-                {detail.provisional_pnl?.reason ? ` (${detail.provisional_pnl.reason})` : ""}. Replaced by the
+                Provisional: includes{" "}
+                {Number.isFinite(detail.provisional_pnl)
+                  ? `${detail.provisional_pnl < 0 ? "−" : "+"}$${Math.abs(detail.provisional_pnl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} `
+                  : ""}
+                max loss from a spread held to expiry, awaiting broker exercise/assignment. Replaced by the
                 confirmed figure once the broker settles it.
               </p>
             )}

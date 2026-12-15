@@ -4,7 +4,7 @@ import MarketOverview from "./MarketOverview.jsx";
 import StrategyCard, { todayOf } from "./StrategyCard.jsx";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { fundTotals, listedStrategies, pnlPercent, provisionalPart, sumKnown } from "./strategyData.js";
-import { signedPercent } from "./strategyUi.jsx";
+import { signedPercent, signedUsd } from "./strategyUi.jsx";
 
 const money = (n) =>
   n == null
@@ -120,7 +120,7 @@ export default function Dashboard({
           sub={[
             todayPct != null ? `${signedPercent(todayPct)} of ${money(funds.amount)} in funds` : todays.some((t) => t.live) ? "Realized + open" : "Realized today",
             todayMissing ? `partial: ${todayMissing} without data` : null,
-            todayProvisional != null ? `incl. ${signed(todayProvisional, money(todayProvisional))} provisional` : null,
+            todayProvisional != null ? `incl. ${signedUsd(todayProvisional)} provisional` : null,
           ].filter(Boolean).join(" · ")}
         />
         <Stat

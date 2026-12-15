@@ -380,6 +380,7 @@
 .strat-held-head b { font-size: 13px; font-weight: 600; color: var(--amber); }
 .strat-held.settled .strat-held-head b { color: var(--text); }
 .strat-held-pnl { font-family: var(--num); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.strat-held-pnl.booked { font-family: var(--sans); font-size: 12px; color: var(--amber); white-space: normal; }
 .strat-held-reason, .strat-held-when { margin: 0; font-size: 12px; color: var(--muted); }
 .sd-today .strat-held { margin-top: 16px; }
 /* The strategy's own risk rules, inside the panel's first column. */

@@ -73,7 +73,7 @@ export function HeldNotice({ row, compact = false }) {
       <div className="strat-held-head">
         <b>{h.settled ? "Settled at expiry — max loss" : "Held to expiry — max loss"}</b>
         {booked
-          ? <span className="strat-held-pnl">Booked provisionally</span>
+          ? <span className="strat-held-pnl booked">Booked as today's P&amp;L (provisional)</span>
           : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
       </div>
       {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
