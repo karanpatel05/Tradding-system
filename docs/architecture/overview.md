@@ -1,16 +1,19 @@
 # Architecture overview
 
-Status: current as of `origin/main` 9e24a7d, 2026-12-09.
+Status: current as of `origin/main` 6386275, 2026-12-10.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
-Recent changes, up to 2026-12-09:
+Recent changes, up to 2026-12-10:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
-  price (ADR-0016)**, floored at the natural credit at the signal, until filled or 15:00 ET.
-- **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104).
+  price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, floored at the natural
+  credit at the signal, with a stub guard at the signal, until filled or 15:00 ET.
+- **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104). XSP's leg
+  rows take their fees from the booked fills (#122).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
   `trade_updates` listener in shadow mode (#113), are live. Shadow mode has been on
-  since the 2026-12-09 13:33 ET restart.
+  since the 2026-12-09 13:33 ET restart. Its held-contract set is seeded from the ledger
+  at every connect and reconnect and refreshed every 60 s (#121).
 - **The SPY iron fly is removed (ADR-0013),** live on 9e24a7d. Past SPY days stay
   visible, and `broker/legacy_spy.py` retires past legs.
 
