@@ -8,7 +8,7 @@ Recent changes, up to 2026-12-10:
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
   price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, until filled or
   15:00 ET. ADR-0017 (2026-12-15) removes the signal floor and turns the stub guard into
-  a hold; it is merged for XSP (#136), QQQ's PR is pending. XSP also trades half days
+  a hold, for XSP (#136) and QQQ (#141). XSP also trades half days
   (ADR-0018, #137) and re-centers an unfilled fly (ADR-0019, #138).
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104). XSP's leg
   rows take their fees from the booked fills (#122).
@@ -217,8 +217,9 @@ open legs.
 
 - **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
   Green sells a $1 put spread, red sells a call spread, flat skips.
-  - **Entry price (ADR-0016):** the limit is the fresh natural credit (short bid − long
-    ask), never below the 10:30 signal's natural nor `min_credit` (0.02). It's read
+  - **Entry price (ADR-0016, ADR-0017):** the limit is the live natural credit (short bid
+    − long ask), never below `min_credit` (0.02), with no signal floor and a stub hold on
+    every try; bad quotes or bars at the signal wait instead of skipping. It's read
     every second and replaced only on a
     1¢ move, at most every 3 s, cancel-confirmed, until filled or 15:00 ET, at the
     morning's quantity.

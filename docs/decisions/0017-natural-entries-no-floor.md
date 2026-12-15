@@ -1,9 +1,8 @@
 # ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
 Status: **Accepted for XSP** (#136, merged 2026-12-15, checked at fbd0fdd); XSP's
-wait-resume is pending in #139 (checked at 95f7413). **QQQ: approved, PR pending** (branch
-`feat/qqq-entry-no-floor`, checked at d4628a5); the README's QQQ section changes with that
-PR. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+wait-resume is pending in #139 (checked at 95f7413). **QQQ: Accepted, pending PR #141**
+(checked at d4628a5). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
 raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
 is unchanged.
@@ -77,8 +76,8 @@ for both XSP and QQQ.
     removed by [ADR-0018](0018-xsp-trades-half-days.md) (#137, merged; live after the
     next restart).
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
-    it never sells at the stub and never skips. Holds are recorded in
-    `entry_stub_holds`, with one warning per stubbed stretch.
+    it never sells at the stub and never skips. Holds are logged, one warning per
+    stubbed stretch (at d4628a5 the signal-time waits are recorded in `entry_quote_wait`).
   - **XSP (#136):** the same: a natural more than `entry_max_natural_gap` (0.20) below
     the mid is "held for a stub" (logged once per stretch); the resting combo keeps
     resting and is re-read each second, never cancelled for a stub, and with none resting
