@@ -6,7 +6,7 @@ fixed by the spec; everything else here is execution hygiene or a risk limit.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import time
+from datetime import date, datetime, time, timedelta
 
 
 def _hhmm(s: str) -> time:
@@ -205,6 +205,12 @@ class IronFlyParams:
                         "recenter_cooldown_seconds must be >= 0")
         if self.entry_fill_cutoff_before_close < 0 or self.min_minutes_to_close < 0:
             errs.append("entry_fill_cutoff_before_close and min_minutes_to_close must be >= 0")
+        # On the shortest session (a 13:00 half day) the cutoff must still be after entry.
+        half = datetime.combine(date(2000, 1, 3), time(13, 0))
+        start = datetime.combine(date(2000, 1, 3), self.entry_time)
+        if (half - timedelta(minutes=self.entry_fill_cutoff_before_close)) <= start:
+            errs.append("entry_fill_cutoff_before_close puts a half day's entry cutoff at or "
+                        "before entry_time")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
             errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):

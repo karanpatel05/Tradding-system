@@ -272,3 +272,23 @@ async def test_an_off_tick_natural_rounds_down_to_the_cent():
                        (at(D, 9, 46), (2.0125, 2.03), (0.10, 0.12))])  # natural 3.785
     s, seen, alp, _ = await _run(NAT, prep=prep)
     assert [x["limit"] for x in seen] == [3.76, 3.78]
+
+
+@pytest.mark.asyncio
+async def test_a_fill_during_a_stub_hold_is_booked_and_protected_at_once(monkeypatch):
+    """CODE REVIEWER #136 S3: while the book is held for a stub, the resting order is
+    still read every second; a fill on it is booked and the fly activated right away,
+    not when the stub clears. The stub book here is still marketable for 3.76: shorts
+    2.07/2.21, wings 0.05/0.18 -> natural 3.78, mid 4.05 (0.27 below: a stub)."""
+    logs = _logs(monkeypatch)
+
+    def prep(clock, feed, alp):
+        alp.open_polls = 70                                   # fills ~70 s after sending
+        _script(feed, [(at(D, 9, 0), *CLEAN),                 # 3.76: the first order
+                       (at(D, 9, 46), (2.07, 2.21), (0.05, 0.18))])   # stub till the cutoff
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert [x["limit"] for x in seen] == [3.76]               # nothing sent in the stub
+    assert any(m.startswith("entry held for a stub") for m, d in logs)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert s["entry_time"] <= at(D, 9, 46, 30)                # booked during the hold
+    assert all(l.get("stop_level") for l in s["legs"] if l["action"] == "SELL")
