@@ -1,9 +1,10 @@
-"""QQQ entry at the natural (user decision 2026-12-10, amending ADR-0010's final rule):
-every try is priced at the fresh natural credit (short bid - long ask), never below the
-natural at the 10:30 signal (nor min_credit) - below it the order rests at that floor -
-re-read every 1 s and replaced at most every 3 s, at the sized quantity until filled or
-15:00. Each try logs the legs' displayed top-of-book sizes (log only).
-The close keeps the mid rule."""
+"""QQQ entry at the natural (user decisions 2026-12-10 and 2026-12-15, amending ADR-0010's
+final rule): every try is priced at the fresh natural credit (short bid - long ask), never
+below min_credit - NO floor at the 10:30 signal's natural ("i don't want to skip any
+day"; fills below it are accepted) - re-read every 1 s and replaced at most every 3 s, at
+the sized quantity until filled or 15:00. A try whose book looks stubbed (natural more
+than stub_gap below the mid) keeps the resting order and re-reads; it never skips. Each
+try logs the legs' displayed top-of-book sizes (log only). The close keeps the mid rule."""
 from datetime import timedelta
 
 import pytest
@@ -49,15 +50,15 @@ def test_each_try_is_priced_at_the_natural_and_logs_the_book():
 
 
 async def _moving(r, step, seconds=10):
-    """The short's bid moves ``step`` a second; the floor is the signal's natural 0.34."""
+    """The short's bid moves ``step`` a second from the signal's natural 0.34."""
     b = _TimedBroker(r.clock)
     quotes = {k: dict(v) for k, v in Q.items()}
     r.broker = b
 
     async def reprice(attempt):
         quotes[SHORT]["bid"] = round(quotes[SHORT]["bid"] + step, 2)
-        return r._entry_price(quotes, SHORT, LONG, attempt, floor=0.34)
-    work = await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34),
+        return r._entry_price(quotes, SHORT, LONG, attempt)
+    work = await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0),
                                True, START + timedelta(seconds=seconds), reprice,
                                cancel_at_deadline=True)
     return b, work
@@ -73,17 +74,18 @@ async def test_a_rising_natural_is_followed_at_most_every_3s_and_tries_carry_siz
 
 
 @pytest.mark.asyncio
-async def test_a_falling_natural_rests_at_the_signal_floor():
-    """The user's floor: never less than the natural at the signal. The natural falls
-    0.34 -> 0.25, but the order rests at 0.34 (same price: no replacement)."""
+async def test_a_falling_natural_is_followed_down_with_no_floor():
+    """No floor (2026-12-15): the natural falls 0.34 -> 0.25 and every replacement (at
+    most every 3 s) sells at the fresh natural, below the signal's 0.34."""
     clock, r = _nat_runner()
     b, work = await _moving(r, -0.01)
-    assert [p for _, p in b.submits] == [0.34] and b.cancels == [10.0]
-    assert work["tries"][0]["floor"] == 0.34
+    assert [round((t - START).total_seconds(), 2) for t, _ in b.submits] == [0, 3.0, 6.0, 9.0]
+    assert [p for _, p in b.submits] == [0.34, 0.31, 0.28, 0.25]
+    assert all(t["min_credit"] == 0.02 and "floor" not in t for t in work["tries"])
 
 
 @pytest.mark.asyncio
-async def test_a_natural_that_falls_then_recovers_is_followed_back_up_from_the_floor():
+async def test_a_natural_that_falls_then_recovers_is_followed_down_and_back_up():
     clock, r = _nat_runner()
     b = _TimedBroker(clock)
     quotes = {k: dict(v) for k, v in Q.items()}
@@ -92,10 +94,10 @@ async def test_a_natural_that_falls_then_recovers_is_followed_back_up_from_the_f
 
     async def reprice(attempt):
         quotes[SHORT]["bid"] = next(bids, 1.86)
-        return r._entry_price(quotes, SHORT, LONG, attempt, floor=0.34)
-    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34), True,
+        return r._entry_price(quotes, SHORT, LONG, attempt)
+    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0), True,
                         START + timedelta(seconds=8), reprice, cancel_at_deadline=True)
-    assert [p for _, p in b.submits] == [0.34, 0.38]                 # floor, then the natural
+    assert [p for _, p in b.submits] == [0.34, 0.31, 0.38]          # down, then back up
 
 
 @pytest.mark.asyncio
@@ -147,7 +149,7 @@ async def test_a_day_enters_at_the_natural_and_still_closes_at_the_mid():
     assert sess["status"] == "open" and sess["data"]["entry_price"] == "natural"
     assert broker.submits[0]["price"] == 0.22 and sess["data"]["filled_credit"] == 0.22
     assert sess["data"]["natural_credit"] == 0.22 and sess["data"]["observed_credit"] == 0.25
-    assert sess["data"]["entry_floor"] == 0.22                     # the signal's natural
+    assert "entry_floor" not in sess["data"]                       # no floor (2026-12-15)
     await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=800)
     assert closing_submits(broker)[0]["price"] == 0.25              # the close: mid debit
 
@@ -167,23 +169,23 @@ async def test_a_missing_natural_at_the_signal_skips_like_a_missing_quote():
 
 
 @pytest.mark.asyncio
-async def test_a_missing_natural_mid_session_keeps_the_resting_order_at_the_floor():
+async def test_a_missing_natural_mid_session_keeps_the_resting_order():
     clock, r = _nat_runner()
     b = _TimedBroker(clock)
     r.broker = b
 
     async def reprice(attempt):
         return r._entry_price({SHORT: {**Q[SHORT], "bid": None}, LONG: Q[LONG]}, SHORT, LONG,
-                              attempt, floor=0.34)              # no natural: None
-    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0, floor=0.34), True,
+                              attempt)                          # no natural: None
+    await r._work_order(SHORT, LONG, 54, r._entry_price(Q, SHORT, LONG, 0), True,
                         START + timedelta(seconds=6), reprice, cancel_at_deadline=True)
     assert [p for _, p in b.submits] == [0.34] and b.cancels == [6.0]
 
 
 @pytest.mark.asyncio
-async def test_a_signal_natural_below_min_credit_enters_at_the_002_floor():
+async def test_a_signal_natural_below_min_credit_enters_at_min_credit():
     """Mid credit 0.05 (>= 0.02, so the signal stand-down passes) but natural 0.00: the
-    day ENTERS - an order is sent with floor and limit min_credit 0.02 - and, nothing
+    day ENTERS - an order is sent at min_credit 0.02 - and, nothing
     filling it here, ends unfilled at 15:00 (not a stand-down skip). A MID below 0.02
     still skips at the signal, as before."""
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
@@ -194,17 +196,16 @@ async def test_a_signal_natural_below_min_credit_enters_at_the_002_floor():
     r = make(clock, feed, broker, entry_price="natural")
     await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
     sess = await store.get_session(KEY, DAY)
-    assert sess["data"]["entry_floor"] == 0.02 and broker.submits[0]["price"] == 0.02
-    assert {o["price"] for o in broker.submits} == {0.02}         # never below the floor
+    assert "entry_floor" not in sess["data"] and broker.submits[0]["price"] == 0.02
+    assert {o["price"] for o in broker.submits} == {0.02}         # never below min_credit
     assert sess["reason"].startswith("entry_unfilled")            # entered, not stood down
 
 
 @pytest.mark.asyncio
-async def test_a_live_day_never_sends_below_the_signal_natural_when_it_falls():
-    """Run level (the runner's own reprice closure applies the floor): the signal's
-    natural is 0.22; right after the first order the short's bid drops so the live
-    natural is 0.18. Every entry order stays at >= 0.22 - the same price, so it just
-    rests - and the floor recorded is the signal's natural."""
+async def test_a_live_day_follows_the_natural_below_the_signals():
+    """Run level (the runner's own reprice closure): the signal's natural is 0.22; right
+    after the first order the short's bid drops so the live natural is 0.18 (mid 0.23,
+    not a stub). With no floor the order is replaced at 0.18; no floor is recorded."""
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
     broker = FakeBroker(feed, fill_open=False)
@@ -217,8 +218,9 @@ async def test_a_live_day_never_sends_below_the_signal_natural_when_it_falls():
     await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
     sess = await store.get_session(KEY, DAY)
     entries = [o["price"] for o in broker.submits if o["opening"]]
-    assert sess["data"]["entry_floor"] == 0.22 == entries[0]
-    assert entries and min(entries) >= 0.22
+    assert entries[0] == 0.22 and 0.18 in entries and min(entries) == 0.18
+    assert "entry_floor" not in sess["data"]
+    assert sess["reason"].startswith("entry_unfilled")        # never filled here; no stub skip
 
 
 # --- the stub guard at the signal (user decision 2026-12-10) -----------------------------
@@ -261,7 +263,7 @@ async def test_a_stub_that_clears_within_10s_enters_at_the_real_natural():
     clock, feed, broker, alerts, sess = await _stub_day(stub_reads=4)   # 1 at signal + 3 s
     assert sess["status"] == "open" and alerts == []
     entries = [o["price"] for o in broker.submits if o["opening"]]
-    assert entries[0] == 0.22 and sess["data"]["entry_floor"] == 0.22   # never the 0.08 stub
+    assert entries[0] == 0.22 and min(entries) == 0.22              # never the 0.08 stub
     assert (feed.reads[4] - feed.reads[0]).total_seconds() == pytest.approx(4.0)
 
 
@@ -297,10 +299,9 @@ def test_the_stub_guard_settings_are_validated():
 
 
 @pytest.mark.asyncio
-async def test_the_signal_floor_is_on_the_first_try_and_in_the_entry_log():
-    """12-14: try 0 recorded floor 0.02 (min_credit) because it is priced before the
-    floor exists. It now carries the signal floor, and the 'QQQ entry' journal line
-    names it, so monitors see the floor actually in force."""
+async def test_no_floor_is_recorded_or_logged():
+    """No floor (2026-12-15): tries carry min_credit, no entry_floor is stored and the
+    'QQQ entry' journal line names no floor."""
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
     broker = FakeBroker(feed)
@@ -308,9 +309,9 @@ async def test_the_signal_floor_is_on_the_first_try_and_in_the_entry_log():
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     sess = await store.get_session(KEY, DAY)
     tries = sess["data"]["entry_order"]["tries"]
-    assert sess["data"]["entry_floor"] == 0.22 and tries[0]["floor"] == 0.22
+    assert "entry_floor" not in sess["data"] and tries[0]["min_credit"] == 0.02
     line = next(m for m in r.journal if m.startswith("QQQ entry: sell"))
-    assert "@ 0.22 credit, floor 0.22 (Alpaca paper)" in line
+    assert "@ 0.22 credit (Alpaca paper)" in line and "floor" not in line
 
 
 @pytest.mark.asyncio
@@ -321,3 +322,67 @@ async def test_the_mid_rollback_logs_no_floor():
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     line = next(m for m in r.journal if m.startswith("QQQ entry: sell"))
     assert "floor" not in line
+
+
+# --- a stubbed book after the first order (user decision 2026-12-15) ---------------------
+AFTER = {SHORT: {"bid": .42, "ask": .48, "mid": .45},    # natural .20 vs mid .24: real
+         LONG: {"bid": .20, "ask": .22, "mid": .21}}
+
+
+class _MidEntryStubFeed(FakeFeed):
+    """GOOD until the first entry order is sent; then STUB for ``stub_seconds`` (forever
+    when None); then AFTER (a real natural 0.20, below the signal's 0.22)."""
+    def __init__(self, clock, bars, stub_seconds):
+        super().__init__(clock, bars)
+        self.stub_seconds, self.sent_at = stub_seconds, None
+
+    async def option_quotes(self, occs, expiry, max_age=30.0):
+        if self.sent_at is None:
+            book = GOOD
+        else:
+            gone = (self.clock.now() - self.sent_at).total_seconds()
+            book = STUB if self.stub_seconds is None or gone < self.stub_seconds else AFTER
+        return {k: dict(v) for k, v in book.items()}
+
+
+async def _mid_entry_stub_day(stub_seconds, until):
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _MidEntryStubFeed(clock, day_bars(), stub_seconds)
+    broker = FakeBroker(feed, fill_open=False)
+
+    def first_sent(n):
+        if feed.sent_at is None:
+            feed.sent_at = clock.now()
+    broker.on_submit = first_sent
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, until, max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    return r, broker, sess, [o["price"] for o in broker.submits if o["opening"]]
+
+
+@pytest.mark.asyncio
+async def test_a_stub_mid_entry_keeps_the_resting_order_then_follows_the_real_natural():
+    """After the 0.22 order the book flashes a stub (natural 0.08 vs mid 0.25) for 20 s:
+    the order is never replaced at the stub, it keeps resting, and once the book is real
+    again (natural 0.20) it is replaced at 0.20 - below the signal's natural, no floor."""
+    r, broker, sess, entries = await _mid_entry_stub_day(20, PLAN.entry + timedelta(minutes=2))
+    assert entries == [0.22, 0.20]                           # never 0.08
+    holds = sess["data"]["entry_stub_holds"]
+    assert holds["count"] >= 15 and holds["first_at"] < holds["last_at"]
+    stub_logs = [m for m in r.journal if "the book looks stubbed" in m]
+    assert len(stub_logs) == 1 and "natural 0.08 vs mid 0.250" in stub_logs[0]
+    assert "entry_stub_active" not in sess["data"]          # cleared once the book is real
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_lasts_all_day_never_skips_before_1500():
+    """The book stays stubbed after the first order: the 0.22 order rests until the 15:00
+    entry deadline (no replacement, no stub skip), then the day ends unfilled."""
+    from datetime import datetime, time
+    r, broker, sess, entries = await _mid_entry_stub_day(
+        None, datetime.combine(DAY, time(15, 2), PLAN.entry.tzinfo))
+    assert entries == [0.22]
+    assert sess["status"] == "skipped" and sess["reason"].startswith("entry_unfilled")
+    assert "stub" not in sess["reason"]
+    cancels = [m for m in r.journal if "stub" in m and "skip" in m]
+    assert cancels == []
