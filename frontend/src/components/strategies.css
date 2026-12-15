@@ -362,6 +362,9 @@
 .strat-panel-legs .strat-legs { margin: 0; }
 .strat-panel-legs .strat-legs :is(th, td) { padding: 7px 6px; }
 .strat-panel-legs .strat-live-empty:first-of-type { border-top: 0; padding-top: 0; }
+/* A provisionally booked P&L (max loss of a spread held to expiry). */
+.strat-prov-note { color: var(--amber) !important; }
+.strat-figures p.strat-prov-note { margin-top: 2px; font-size: 12px; }
 /* A spread held to expiry at max loss: expected, so amber and calm, not an error. */
 .strat-held {
   display: grid;

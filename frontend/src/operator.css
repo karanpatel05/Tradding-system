@@ -1398,3 +1398,8 @@ select:focus {
   .overview-metrics .stat-value { font-size: 20px; }
   .overview-metrics .stat-feature .stat-value { font-size: 24px; }
 }
+
+/* A day whose P&L includes a provisionally booked max loss (QQQ held to expiry). */
+.cal-cell.provisional { border-style: dashed; }
+.cal-prov { font-family: var(--sans); font-size: 10px; font-weight: 400; color: var(--amber); }
+.cal-prov-note { margin: 6px 0 12px; font-size: 12px; color: var(--amber); }

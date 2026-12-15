@@ -13,7 +13,7 @@ import {
   canToggle,
   ToggleButton,
 } from "./strategyUi.jsx";
-import { allocatedCapital, fundTotals, listedStrategies, pnlPercent, recordFigures, sumKnown } from "./strategyData.js";
+import { allocatedCapital, fundTotals, listedStrategies, pnlPercent, provisionalPart, recordFigures, sumKnown } from "./strategyData.js";
 import { StrategyPanel, todayOf } from "./StrategyCard.jsx";
 import "./strategies.css";
 
@@ -95,6 +95,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const todays = ready.map((s) => todayOf(s, liveRowOf(s), Boolean(live.error)));
   const todayTotal = sumKnown(todays.map((t) => t.value));
   const anyLive = todays.some((t) => t.live);
+  // The part of today's total that is a provisionally booked max loss (QQQ held to expiry).
+  const todayProvisional = provisionalPart(todays);
   const monthTotal = sumKnown(ready.map((s) => s.month_pnl));
   // Strategies without a figure are left out of a total; say so rather than hide it.
   const partial = (values, total) => {
@@ -166,11 +168,13 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
           <dt>Today</dt>
           <dd className={dash ? "" : tone(todayTotal)}>{dash ? "—" : signedUsd(todayTotal)}</dd>
           <p>{dash ? "" : [pctOf(todayTotal), anyLive ? "realized + open" : "realized", todayPartial].filter(Boolean).join(" · ")}</p>
+          {!dash && todayProvisional != null && <p className="strat-prov-note">Includes {signedUsd(todayProvisional)} provisional (held to expiry)</p>}
         </div>
-        <div>
+        <div title="Realized this month for the strategies listed here. The journal also counts the retired SPY strategy's past days, and its Dec 9 total is $17.16 higher (an accepted XSP fee split).">
           <dt>Month to date</dt>
           <dd className={dash ? "" : tone(monthTotal)}>{dash ? "—" : signedUsd(monthTotal)}</dd>
           <p>{dash ? "" : [pctOf(monthTotal) || "Realized this month", monthPartial].filter(Boolean).join(" · ")}</p>
+          {!dash && todayProvisional != null && <p className="strat-prov-note">Includes today's provisional figure</p>}
         </div>
         <div>
           <dt>{funds ? "Funds" : "Allocated capital"}</dt>

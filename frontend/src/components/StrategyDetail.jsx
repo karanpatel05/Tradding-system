@@ -280,7 +280,9 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                           <td className={"num " + tone(x.realized_pnl ?? heldToExpiry(x)?.expectedPnl)}>
                             {x.realized_pnl == null && heldToExpiry(x)
                               ? <span title="Expected at expiry; books when the broker settles it">{signedUsd(heldToExpiry(x).expectedPnl)} <small className="muted">expected</small></span>
-                              : signedUsd(x.realized_pnl)}
+                              : x.pnl_status === "provisional"
+                                ? <span title="Max loss booked provisionally; replaced by the confirmed figure once the broker settles it">{signedUsd(x.realized_pnl)} <small className="strat-prov-note">provisional</small></span>
+                                : signedUsd(x.realized_pnl)}
                           </td>
                         </tr>
                       ))}

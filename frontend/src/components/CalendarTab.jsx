@@ -151,16 +151,17 @@ export default function CalendarTab() {
               return (
                 <button
                   key={i}
-                  className={`cal-cell ${cls} ${row ? "has-data" : ""}`}
+                  className={`cal-cell ${cls} ${row ? "has-data" : ""} ${row?.pnl_status === "provisional" ? "provisional" : ""}`}
                   disabled={!row || loading}
-                  aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}`}
+                  aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${row?.pnl_status === "provisional" ? ", provisional" : ""}`}
+                  title={row?.pnl_status === "provisional" ? "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it" : undefined}
                   aria-pressed={selected === dateStr}
                   onClick={() => row && setSelected(dateStr)}
                 >
                   <div className="cal-day">{d}</div>
                   {row && (
                     <>
-                      <div className="cal-pnl">${fmt(pnl)}</div>
+                      <div className="cal-pnl">${fmt(pnl)}{row.pnl_status === "provisional" && <small className="cal-prov"> prov.</small>}</div>
                       <div className="cal-trades">
                         {row.trade_count} trades
                         {row.open_count > 0 && (
@@ -213,6 +214,13 @@ export default function CalendarTab() {
             >
               ${detail.realized_pnl.toLocaleString()}
             </div>
+            {detail.pnl_status === "provisional" && (
+              <p className="cal-prov-note">
+                Provisional: includes the max loss of a spread held to expiry
+                {detail.provisional_pnl?.reason ? ` (${detail.provisional_pnl.reason})` : ""}. Replaced by the
+                confirmed figure once the broker settles it.
+              </p>
+            )}
             <h4>Trades ({detail.trades.length})</h4>
             {detail.trades.length === 0 ? (
               <div className="muted">No trades.</div>
