@@ -170,7 +170,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
           <p>{dash ? "" : [pctOf(todayTotal), anyLive ? "realized + open" : "realized", todayPartial].filter(Boolean).join(" · ")}</p>
           {!dash && todayProvisional != null && <p className="strat-prov-note">Includes {signedUsd(todayProvisional)} provisional (held to expiry)</p>}
         </div>
-        <div title="Realized this month for the strategies listed here. The journal also counts the retired SPY strategy's past days, and its Dec 9 total is $17.16 higher (an accepted XSP fee split).">
+        <div title="Realized this month for the strategies listed here. The journal also counts the retired SPY strategy's past days and keeps a few small, accepted fee differences, so its totals can differ slightly.">
           <dt>Month to date</dt>
           <dd className={dash ? "" : tone(monthTotal)}>{dash ? "—" : signedUsd(monthTotal)}</dd>
           <p>{dash ? "" : [pctOf(monthTotal) || "Realized this month", monthPartial].filter(Boolean).join(" · ")}</p>
