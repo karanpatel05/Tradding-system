@@ -47,10 +47,17 @@ for both XSP and QQQ.
       not to late bars;
     - a clean mid credit under `min_credit` (0.02) at the signal **waits** until it is
       ≥ 0.02, up to 15:00; the stand-down is removed (ADR-0016 had kept it).
+    - As built on `feat/qqq-entry-no-floor`: bad quote data (a stale, missing, one-sided
+      or crossed leg, a non-positive mid credit, a missing natural) and a clean mid under
+      0.02 are re-checked every 1 s with no order, entering on the first clean read with
+      credit ≥ 0.02 (`entry_data_wait` in the session data). Bad first-hour bars
+      (incomplete, a missing first or last minute, invalid) are re-fetched every 1 s
+      until 09:30–10:29 is usable (`entry_bars_wait`). The late-start check is done once,
+      on the runner's own start; a bars wait never trips it.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
-    after 10:40, and a fund snapshot or sizing that is unavailable. XSP's half-day skip is to
+    after 10:40, and a fund snapshot or sizing that is unavailable or gives zero units. XSP's half-day skip is to
     be **removed** (the user decided XSP trades half days); early-close timing affects
     entry, stops and settlement, so it comes as XSP's own plan and PR with its own
     docs, not in this ADR. Until that lands, XSP still skips half days.
