@@ -1,6 +1,6 @@
 # ADR-0018: XSP trades half days
 
-Status: **Accepted, pending PR #137** (checked at 12beee2; stacked on #136, merge order
+Status: **Accepted, pending PR #137** (checked at b35a4c1; stacked on #136, merge order
 #136 → #137 → #138). · Date: 2026-12-15 · Source: the user's decisions, relayed by the PM · Amends:
 ADR-0017's list of kept skips (XSP's half-day skip is removed).
 
@@ -52,4 +52,6 @@ cutoff.
 `runner.py` (`_plan`'s guard, `_entry_cutoff`), `calendar.py` (unchanged). Tests in
 `test_iron_fly_sim.py`. Settings as built in #137: `xsp_fly_min_minutes_to_close` = 60,
 `xsp_fly_entry_fill_cutoff_before_close` = 30 (both validated ≥ 0), with
-`entry_fill_cutoff` (15:00) kept as the ceiling.
+`entry_fill_cutoff` (15:00) kept as the ceiling. `validate()` refuses a cutoff that falls
+at or before `entry_time` on a 13:00 half day. A test pins that an unfilled half-day
+entry is cancelled and ends unfilled at 12:30.

@@ -405,7 +405,7 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   (30 s cooldown; same quantity; ADR-0019). Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
-  keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no
+  keeps going until every sized fly fills or **15:00 ET** (12:30 on a half day), with no
   price concession, no 2-minute window and no re-cut: the quantity stays as sized when
   the first order is sent (during a 09:45 data or stub wait, strikes and size are
   re-picked from live data each second), and never more flies than sized fill (an over-fill halts). Every order is a

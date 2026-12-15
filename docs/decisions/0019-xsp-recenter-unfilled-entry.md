@@ -1,6 +1,6 @@
 # ADR-0019: Re-center an unfilled XSP fly on the live spot
 
-Status: **Accepted, pending PR #138** (checked at 1337895; stacked on #137). · Date: 2026-12-15 · Source: the user's decision,
+Status: **Accepted, pending PR #138** (checked at 32e9224; stacked on #137). · Date: 2026-12-15 · Source: the user's decision,
 relayed by the PM · Supersedes: "strikes are fixed at the signal" (ADR-0010's final rule,
 ADR-0016, ADR-0017) **for XSP entries with nothing filled**.
 
@@ -22,7 +22,8 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
 - **Trigger:** |fresh XSP spot − body| ≥ **1.0 pt** (one strike), held on **3** consecutive
   1 s reads, with a **30 s** cooldown between re-centers. Settings:
   `XSP_FLY_RECENTER_DISTANCE` (1.0; 0 turns it off), `XSP_FLY_RECENTER_CONFIRM_SECONDS` (3),
-  `XSP_FLY_RECENTER_COOLDOWN_SECONDS` (30). Re-centering to the nearest strike at a 1.0 pt
+  `XSP_FLY_RECENTER_COOLDOWN_SECONDS` (30). Only a fresh spot counts: a stale spot never
+  triggers a re-center (pinned by a test). Re-centering to the nearest strike at a 1.0 pt
   distance leaves spot within 0.5 of the new body, so it can't flip back on the next tick.
 - **What changes:** the body moves to the strike nearest the live spot, with the same
   `wing_width` and wing selection. The **quantity stays as sized** when the entry's first
@@ -35,13 +36,16 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
   2. **Frozen at the first fill:** cancel-confirm the resting combo and book any race fill;
      if anything filled, the re-center is abandoned and the entry keeps the filled strikes
      for the rest of the day. One day never has two fly shapes.
-  3. **Same checks on the new legs:** freshness, `max_leg_spread` and the stub check pass
-     before any order; a hold never prices the old legs.
+  3. **Same checks on the new legs:** freshness, `max_leg_spread`, the stub check and the
+     signal's plausibility check (0 < mid credit < the wing width) pass before any order,
+     on every try, re-centered legs included; a hold never prices the old legs.
   4. **No pricing off unstreamed strikes:** ±2 strikes around the live spot are
      re-subscribed every 15 s while unfilled; a strike outside that band is subscribed on
      demand and waits for a fresh quote.
 - **Audit:** each re-center is kept in the session's `reconciliation["recenters"]` (time,
-  old and new body, spot, natural before and after) with one journal line. An alert fires
+  old and new body, spot, the 09:45 spot, the seconds actually held, natural before and
+  after) with one journal line. After a re-center, slippage and drift are measured
+  against the new fly's mid. An alert fires
   after the 6th re-center in a day (chop).
 - **Unchanged:** the natural price and holds of ADR-0017, the cutoffs (ADR-0018), stops,
   settlement and sizing.
@@ -54,9 +58,8 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
   accepted. Each re-center's credit is logged.
 - More requests on choppy mornings: each re-center is a cancel-confirm, a subscription and a
   new order, bounded by the 30 s cooldown.
-- **Backtest:** the replay does not turn re-centering off today (`recenter_distance`
-  defaults to 1.0); whether it should is with XSP (CODE REVIEWER). This line is updated
-  with the answer.
+- **Backtest:** the replay never re-centers (`replay()` forces `recenter_distance` = 0,
+  pinned by a test), so live and backtest diverge on re-centered days.
 - **Restart after a re-center:** the saved new legs let the restart find the order resting
   on the new strikes, cancel it by its `tsys-` id and end the day as failed before any
   fill, like any mid-entry restart once an order has been sent (XSP's test: a crash 8 s
