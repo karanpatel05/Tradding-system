@@ -1,9 +1,9 @@
 # Architecture overview
 
-Status: current as of `origin/main` 6386275, 2026-12-10.
+Status: current as of `origin/main` b6596d4, 2026-12-15.
 Owner: ARCHITECT. Update this file in the same PR as any change to a component or data flow listed here.
 
-Recent changes, up to 2026-12-10:
+Recent changes, up to 2026-12-15:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
   price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, until filled or
@@ -11,6 +11,19 @@ Recent changes, up to 2026-12-10:
   a hold, for XSP (#136, #139) and QQQ (#141). XSP also trades half days
   (ADR-0018, #137) and re-centers an unfilled fly (ADR-0019, #138). All live on b6596d4
   since 2026-12-15 16:59 ET.
+- **QQQ held to expiry shows its max loss the same evening (#131, #132):** at 16:04 ET (13:04 on a half day; on the first pass after a restart if the
+  runner was down) a spread recorded at 15:55 as held to expiry that still has both legs in
+  the money books its max loss as a
+  **provisional** realized P&L (`pnl_status: "provisional"`), shown in Today, the
+  combined day total, the calendar and the journal. The next morning's expiry booking
+  replaces it with the actual figure, with no double count.
+- **QQQ legs already flat at Alpaca before the expiry activities post (#133)** are
+  "awaiting broker expiry booking" until 09:30 ET the next session day: no false
+  `reconciliation_failed`, no drift warning, and the kill switch sends nothing for them.
+- **Open P&L with an unquoted short (#143):** a leg with no quote uses its last valid mark
+  this session; failing that, a long is valued at $0, and a short at $0 only when far out
+  of the money (1% of spot beyond its strike). Such totals are marked approximate. Display
+  only.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104). XSP's leg
   rows take their fees from the booked fills (#122).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
@@ -173,7 +186,11 @@ Key rules:
   3. close the app's own net quantities with tagged orders, capped at the account's position.
 
   It is idempotent and reports partial failure (`fully_flat`). It never uses Alpaca's bulk
-  DELETE.
+  DELETE. When `kill_all` returns (workers cancelled and the flatten run), and before the
+  ledger reads, it ends any saved entry wait (`dashboard._end_entry_waits`, ADR-0017), so
+  a later Start can't resume it. QQQ legs
+  awaiting broker expiry booking (§5) are reported, never ordered, and don't count as a
+  failure.
 
 ## 4. Strategy runners
 
@@ -191,10 +208,22 @@ open legs.
   skips the facade's mid guard, because a 1.5× stop is a 50% move.
 - **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then work
   the 4-leg net-credit combo at the money with 10-point wings.
+  - **Bad data or a stub at the signal waits instead of skipping (ADR-0017):** the day is
+    saved as `waiting` before any order, and strikes and size are re-picked from live data
+    each second until clean or the entry cutoff (15:00, or 12:30 on a half day), which
+    ends the day skipped with no order. An unreadable fund snapshot still skips after its
+    grace, and permanent reasons (a halt, no 0DTE expiry or strikes) skip at once. A
+    crash or restart resumes the wait (#139); a pause, stop or kill switch ends it with no
+    order.
   - **Entry price (ADR-0016, ADR-0017):** the combo is sent at the live natural credit
     (short bids − long asks), with no signal floor and a stub hold on every try, re-read
-    every second and resent only on a 1¢
-    move, until filled or 15:00 ET. The quantity is the one sized at 09:45.
+    every second and resent only on a 1¢ move, until filled or the entry cutoff:
+    15:00 ET, or 12:30 on a 13:00 half day (ADR-0018). The quantity is fixed when the
+    signal's wait clears and the day is saved as "entering", just before the first order,
+    and kept through re-centers.
+  - **Re-centering (ADR-0019):** while nothing has filled, the fly moves to the strike
+    nearest spot when spot stays 1.0 pt or more from the body for 3 s (30 s cooldown),
+    with the same quantity. The new legs are saved before the first order on them.
   - Every order is a complete 4-leg fly, and the quantity may fill across several orders.
     Flies that fill get their stops and loss checks at once while the rest keeps working.
   - Entry combos pass `position_intent="open"`, so they skip the per-try ledger scan,
@@ -222,10 +251,17 @@ open legs.
     − long ask), never below `min_credit` (0.02), with no signal floor and a stub hold on
     every try; bad quotes or bars at the signal wait instead of skipping. It's read
     every second and replaced only on a
-    1¢ move, at most every 3 s, cancel-confirmed, until filled or 15:00 ET, at the
-    morning's quantity.
+    1¢ move, at most every 3 s, cancel-confirmed, until filled or the entry deadline:
+    15:00 ET, or 12:50 on a 13:00 half day (min(15:00, the close − 10 min)), at the
+    morning's quantity. No first order goes out in the last 15 s before that deadline.
+  - Bad quotes, a stub, late first-hour bars or a mid credit under 0.02 at the signal
+    wait (no order) until clean or 15 s before the entry deadline, then end the day as
+    `entry_unfilled` with no order (ADR-0017). Kept skips: the flat first hour, the fund
+    snapshot, the entry guards. A crash or restart resumes the wait; a pause, stop or
+    kill switch ends it.
   - Quotes are primed at 10:29 (#109).
-  - A runner that first starts after 10:40 marks the day missed.
+  - A runner that first starts after 10:40 marks the day missed (a resumed wait is
+    exempt).
 - **15:50 close:** the fresh mid every second, never above the $1.00 width. From 15:55
   it switches to the takeable debit, still capped at $1.00 (the user's last resort). On
   half days these times are 12:50 and 12:55.
@@ -235,6 +271,12 @@ open legs.
   closed decision reads the fills of the app's own tagged orders.
 - If Alpaca liquidates the spread at 15:45 ET, the runner books it at Alpaca's fill
   prices (§5.1).
+- **Held to expiry (#131):** at 16:04 ET (13:04 on a half day), a spread recorded at 15:55
+  as held to expiry that still has both legs in the money books its max loss as a
+  provisional realized P&L: (credit − width) × open qty × 100, less the estimated
+  per-contract settlement fees, plus any P&L already booked from partial closes
+  (`store.provisional_max_loss`). Its legs stay open until the broker evidence books them
+  (§5).
 - `logic.py` is a port of the external runner's rules. Parity with it is checked by
   `tests/test_qqq_spread_logic.py`. There is no ML exit.
 
@@ -253,6 +295,16 @@ Alpaca broker evidence**, never from intrinsic value:
     automatically;
   - pending: paper activities can post the next morning;
   - ambiguous: one alert per issue.
+- **Provisional to actual (#131):** the morning booking adds the broker outcome to the
+  P&L booked before the provisional figure (`data.provisional_pnl.base`) and records
+  `confirmed` or `adjusted`, so nothing is counted twice. A share delivery marks the
+  provisional figure `superseded`.
+- **Awaiting booking (#133, `expiry.awaiting_booking()`):** from the expiry close until
+  09:30 ET the next session day, a leg of a QQQ session awaiting expiry evidence that is
+  flat at Alpaca in exactly the app's quantity is "awaiting broker expiry booking". Recovery
+  lists it under `awaiting` (no `reconciliation_failed`), the positions view omits it
+  without a drift warning, and the kill switch reports it without ordering. Any other case
+  fails closed, as before.
 - XSP needs none of this: it is cash-settled and handled by the runner.
 
 ### 5.1 Alpaca's expiration-day liquidation (#52, #51, #56, #65)
@@ -290,8 +342,7 @@ runner's 15:50 flat exit.
   (`broker_liquidation.qty`) is subtracted first. The remaining long goes through the
   normal expiry evidence. A partial one-leg close, or a close without a usable price,
   stays Ambiguous, with one alert that persists across restarts (`data.expiry_alerts`).
-- **Not yet on main:** blended exit prices and full quantity on partly closed leg rows
-  (PR #67, open).
+- Partly closed leg rows keep the full quantity and a blended exit price (#67).
 - Deploy rule: the ledger and the booking change must always ship together. The ledger
   alone would make the runner book a liquidation at its own last limit, or unpriced.
 
@@ -322,7 +373,8 @@ runner's 15:50 flat exit.
 2. **Startup recovery** (`engine/recovery.run_recovery`). It first books any confirmed
    QQQ expiry evidence that arrived while the service was down. It then compares
    the app's broker ledger with local open `TradeRecord`s and fly sessions, retrying
-   when an expiry booking lands during the comparison. Any discrepancy is recorded
+   when an expiry booking lands during the comparison. QQQ legs awaiting broker expiry
+   booking (§5, #133) are listed as awaiting, not as a discrepancy. Any discrepancy is recorded
    with `send_alert`, in the journal and the log. Since SAFE_MODE was removed
    (ADR-0002), a mismatch **alerts but does not block trading**. A clean comparison
    schedules a backfill.
