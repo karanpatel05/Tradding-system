@@ -515,16 +515,10 @@ class IronFlyRunner:
                                     f"by {self.clock.now():%H:%M:%S}); entry subscribes on demand")
                     return []
                 await self.clock.sleep(1.0)
-            calls = sorted(c.strike for c in contracts if c.right == "C")
-            puts = sorted(c.strike for c in contracts if c.right == "P")
-            body = L.select_body_strike(spot.price, sorted(set(calls) & set(puts)))
+            body, _wings, _legs = self._fly_at(contracts, spot.price)
             if body is None:
                 return []
-            band, w = p.prime_strike_band, p.wing_width
-            syms = [c.symbol for c in contracts
-                    if abs(c.strike - body) <= band + L.EPS
-                    or (c.right == "C" and abs(c.strike - (body + w)) <= band + L.EPS)
-                    or (c.right == "P" and abs(c.strike - (body - w)) <= band + L.EPS)]
+            syms = self._band_symbols(contracts, body)
             await self.feed.subscribe(syms)
             await self._log(f"{d}: primed {len(syms)} {p.ticker} option quotes around body "
                             f"{body:g} (spot {spot.price:.2f}) ahead of the "
@@ -537,6 +531,31 @@ class IronFlyRunner:
             await self._log(f"{d}: quote priming failed ({exc!r}); entry subscribes on demand",
                             level="warning")
             return []
+
+    def _fly_at(self, contracts: list, spot: float) -> tuple:
+        """(body, wings, legs) for a fly centred on the listed strike nearest ``spot``
+        (wing_width wings); legs carry the streamer and OCC symbols. (None, None, None)
+        when the strikes aren't listed."""
+        by_key = {(c.right, c.strike): c for c in contracts}
+        calls = sorted(k for (r, k) in by_key if r == "C")
+        puts = sorted(k for (r, k) in by_key if r == "P")
+        body = L.select_body_strike(spot, sorted(set(calls) & set(puts)))
+        wings = L.select_wings(body, self.p.wing_width, calls, puts) if body else None
+        if body is None or wings is None:
+            return None, None, None
+        legs = L.build_fly(body, *wings)
+        for leg in legs:
+            c = by_key[(leg["right"], leg["strike"])]
+            leg.update(symbol=c.symbol, occ=c.occ)
+        return body, wings, legs
+
+    def _band_symbols(self, contracts: list, body: float) -> list[str]:
+        """The body +-prime_strike_band strikes (both rights) and the wings +-band."""
+        band, w = self.p.prime_strike_band, self.p.wing_width
+        return [c.symbol for c in contracts
+                if abs(c.strike - body) <= band + L.EPS
+                or (c.right == "C" and abs(c.strike - (body + w)) <= band + L.EPS)
+                or (c.right == "P" and abs(c.strike - (body - w)) <= band + L.EPS)]
 
     async def _plan(self, d: date, close_dt: datetime) -> tuple[dict | None, str, bool]:
         """(plan, why_not, permanent). Permanent reasons skip the day immediately;
@@ -576,18 +595,9 @@ class IronFlyRunner:
         age = spot.age(now)
         if age is None or age > p.max_quote_age:
             return None, f"{p.ticker} spot stale (age {age}s > {p.max_quote_age}s)", False
-        by_key = {(c.right, c.strike): c for c in contracts}
-        calls = sorted(k for (r, k) in by_key if r == "C")
-        puts = sorted(k for (r, k) in by_key if r == "P")
-        both = sorted(set(calls) & set(puts))
-        body = L.select_body_strike(spot.price, both)
-        wings = L.select_wings(body, p.wing_width, calls, puts) if body else None
-        if body is None or wings is None:
+        body, wings, legs = self._fly_at(contracts, spot.price)
+        if legs is None:
             return None, "no listed strikes for the body/wings", True
-        legs = L.build_fly(body, *wings)
-        for leg in legs:
-            c = by_key[(leg["right"], leg["strike"])]
-            leg.update(symbol=c.symbol, occ=c.occ)
         await self.feed.subscribe([l["symbol"] for l in legs])
         quotes = {}
         for leg in legs:
@@ -1526,15 +1536,64 @@ class IronFlyRunner:
         sizes = ", ".join(f"{x['role']} {x['bid']}x{x['bid_size']}/{x['ask']}x{x['ask_size']}"
                           for x in legs)
         mc = "" if min_credit is None else f", min credit {min_credit:.2f}"
-        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f} (natural "
+        await self._log(f"entry try x{w['qty']} body {float(s['body_strike']):g} at "
+                        f"{w['limit']:.2f} (natural "
                         f"{nat_c:.2f}, mid {mid_c:.2f}{mc}; order {w['oid']}): {sizes}",
                         category="trade",
                         data={"limit": w["limit"], "natural": round(nat_c, 4),
                               "mid": round(mid_c, 4), "stub_held": False,
+                              "body": float(s["body_strike"]),
                               "min_credit": (None if min_credit is None
                                              else round(min_credit, 4)),
                               "basis": self.p.entry_price_basis, "order_id": w["oid"],
                               "legs": legs})
+
+    async def _subscribe_band(self, s: dict) -> None:
+        """While the entry is unfilled: keep the strikes around the LIVE spot streaming
+        (body +-prime_strike_band and the wings +-band), so a re-center usually lands on
+        strikes that already have quotes."""
+        spot = self.feed.spot(self.p.ticker)
+        contracts = self._contracts.get(s["session_date"]) or []
+        if spot is None or not contracts:
+            return
+        body, _w, _l = self._fly_at(contracts, spot.price)
+        if body is not None:
+            await self.feed.subscribe(self._band_symbols(contracts, body))
+
+    async def _recenter(self, s: dict, body: float, wings: tuple, legs: list[dict],
+                        spot: float, natural_before: float | None) -> dict:
+        """Move the unfilled entry to the strike nearest the live spot (ADR-0019). Nothing
+        has filled and no order rests: the new legs replace the old ones and are saved
+        BEFORE any order is sent on them (ADR-0010 condition 6), so a restart cancels and
+        reconciles the order actually resting. The next pass prices them only once they
+        pass the same freshness, max_leg_spread and stub checks."""
+        old = float(s["body_strike"])
+        old_legs = {l["role"]: l["strike"] for l in s["legs"]}
+        s["legs"] = [dict(l, qty=0, exit_qty=0, status="pending") for l in legs]
+        s["body_strike"], s["spot_at_entry"] = body, spot
+        entry = {"time": _iso(self.clock.now()), "old_body": old, "new_body": body,
+                 "spot": round(spot, 4), "old_wings": [old_legs.get("long_call"),
+                                                       old_legs.get("long_put")],
+                 "new_wings": list(wings),
+                 "natural_before": None if natural_before is None else round(natural_before, 4),
+                 "natural_after": None}
+        rec = dict(s.get("reconciliation") or {})
+        rec["recenters"] = list(rec.get("recenters") or []) + [entry]
+        s["reconciliation"] = rec
+        await store.save(s)
+        await self.feed.subscribe([l["symbol"] for l in legs])
+        n = len(rec["recenters"])
+        await self._log(
+            f"entry re-centered: body {old:g} -> {body:g} (spot {spot:.2f}, "
+            f"{abs(spot - old):.2f} from the body for {self.p.recenter_confirm_seconds:g}s); "
+            f"wings {wings[0]:g}C/{wings[1]:g}P; natural before "
+            + ("n/a" if natural_before is None else f"{natural_before:.2f}")
+            + f"; re-center {n} today", category="decision", data=entry)
+        if n == 6:
+            await self._alert(f"{self._alert_prefix}_recenter_chop",
+                              f"{self.p.ticker} fly: entry re-centered {n} times today "
+                              "(a choppy market); still unfilled")
+        return rec["recenters"][-1]
 
     def _cutoff_for(self, d: date, close: datetime) -> datetime:
         """The entry cutoff (ADR-0018): min(entry_fill_cutoff 15:00, close -
@@ -1572,10 +1631,16 @@ class IronFlyRunner:
         # entry_min_credit, unset by default, is an optional raise-only minimum.
         min_credit = None if p.entry_min_credit is None else float(p.entry_min_credit)
         stub_held = False                     # live book held for a stub (logged once)
+        # Re-centering (user 2026-12-15, ADR-0019): while nothing has filled.
+        rc_since: datetime | None = None      # spot first seen far from the body
+        last_rc: datetime | None = None       # the last re-center (cooldown)
+        rc_pending: dict | None = None        # its audit entry, awaiting natural_after
+        last_band_sub: datetime | None = None
+        last_nat: float | None = None
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
         self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
-                             "seconds": None, "limits": []}
+                             "seconds": None, "limits": [], "recenters": 0}
         stats = self._entry_stats
         drifted, stopping = False, False
         guard_stale: datetime | None = None   # the filled legs' quotes went stale at
@@ -1675,6 +1740,39 @@ class IronFlyRunner:
                 await self._log(f"entry chase ended at {filled}/{target}: {protected}; the "
                                 "filled flies are managed now", level="warning")
                 break
+            if filled == 0 and p.recenter_distance > 0:
+                if last_band_sub is None or (now - last_band_sub).total_seconds() >= 15.0:
+                    last_band_sub = now
+                    await self._subscribe_band(s)
+                spot = self.feed.spot(p.ticker)
+                sage = spot.age(now) if spot is not None else None
+                far = (sage is not None and 0 <= sage <= p.max_quote_age
+                       and abs(spot.price - float(s["body_strike"]))
+                       >= p.recenter_distance - L.EPS)
+                rc_since = (rc_since or now) if far else None
+                if (far and (now - rc_since).total_seconds() >= p.recenter_confirm_seconds - L.EPS
+                        and (last_rc is None or (now - last_rc).total_seconds()
+                             >= p.recenter_cooldown_seconds - L.EPS)):
+                    contracts = self._contracts.get(s["session_date"]) or []
+                    body, wings, legs = self._fly_at(contracts, spot.price)
+                    if legs is not None and abs(body - float(s["body_strike"])) > L.EPS:
+                        if working:           # cancel-confirm, booking any racing fill
+                            w, working = working, None
+                            if not await book(await self.ex.finish(w["oid"]), w, final=True):
+                                return
+                        rc_since = None
+                        if filled:
+                            await self._log(
+                                f"re-center to {body:g} abandoned: {filled} filled while the "
+                                f"order was cancelled; the rest stays on {s['body_strike']:g}",
+                                category="decision")
+                            continue
+                        last_rc = now
+                        rc_pending = await self._recenter(s, body, wings, legs, spot.price,
+                                                          last_nat)
+                        stats["recenters"] += 1
+                        stub_held = False
+                        continue
             quotes, why = self._fresh_quotes(s["legs"], max_age=p.max_quote_age,
                                              max_spread=p.max_leg_spread)
             if quotes is None:
@@ -1690,6 +1788,12 @@ class IronFlyRunner:
                     await self.clock.sleep(p.entry_quote_wait_seconds)
                 continue
             mid_c, nat_c = L.combo_credits(quotes)
+            last_nat = nat_c
+            if rc_pending is not None:        # the first clean book after a re-center
+                rc_pending["natural_after"] = round(nat_c, 4)
+                rc_pending["mid_after"] = round(mid_c, 4)
+                rc_pending = None
+                await store.save(s)
             if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
                 self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "
                                    f"at the signal (> {p.entry_max_drift:.2f})")
@@ -2644,8 +2748,9 @@ class IronFlyRunner:
         s["status"] = "settled" if px is not None else "closed"
         s["closed_time"] = self.clock.now()
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
-        fund = (s.get("reconciliation") or {}).get("fund")
-        s["reconciliation"] = reconcile_session(s, states) | ({"fund": fund} if fund else {})
+        prior = s.get("reconciliation") or {}
+        s["reconciliation"] = reconcile_session(s, states) | {
+            k: prior[k] for k in ("fund", "recenters") if prior.get(k)}
         if hasattr(self.ex, "check_positions") and s.get("mode") == "alpaca_paper":
             # Cash settlement is not an order: Alpaca still shows the settled legs until
             # it posts the settlement (~21:00 ET; visible the next day on paper), so the

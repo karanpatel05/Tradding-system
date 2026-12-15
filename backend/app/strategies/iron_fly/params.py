@@ -73,6 +73,14 @@ class IronFlyParams:
     # ADR-0018: and never later than this many minutes before the session's close, so
     # the cutoff is min(15:00, close - 30) = 15:00 on a normal day, 12:30 on a half day.
     entry_fill_cutoff_before_close: float = 30.0
+    # Re-centering (user 2026-12-15, ADR-0019): while the entry is unfilled and nothing has
+    # filled, move the fly to the strike nearest the live spot once spot has been at least
+    # recenter_distance from the body for recenter_confirm_seconds, at most once every
+    # recenter_cooldown_seconds. Same qty, same wing width; frozen at the first fill.
+    # recenter_distance 0 = off.
+    recenter_distance: float = 1.0
+    recenter_confirm_seconds: float = 3.0
+    recenter_cooldown_seconds: float = 30.0
     rate_limit_backoff_seconds: float = 2.0 # after a 429 on a resend
     entry_legged_attempts: int = 7          # marketable tries per leg (no-combo executors)
     # Completing an unpaired entry leg in-process (user 2026-12-08): completion_mid_tries
@@ -191,6 +199,10 @@ class IronFlyParams:
             errs.append("entry_min_credit must be >= 0")
         if self.entry_max_natural_gap <= 0 or self.entry_stub_wait_seconds < 0:
             errs.append("entry_max_natural_gap must be > 0 and entry_stub_wait_seconds >= 0")
+        if (self.recenter_distance < 0 or self.recenter_confirm_seconds < 0
+                or self.recenter_cooldown_seconds < 0):
+            errs.append("recenter_distance, recenter_confirm_seconds and "
+                        "recenter_cooldown_seconds must be >= 0")
         if self.entry_fill_cutoff_before_close < 0 or self.min_minutes_to_close < 0:
             errs.append("entry_fill_cutoff_before_close and min_minutes_to_close must be >= 0")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
@@ -230,6 +242,9 @@ class IronFlyParams:
             max_quote_age=s.xsp_fly_max_quote_age,
             min_minutes_to_close=s.xsp_fly_min_minutes_to_close,
             entry_fill_cutoff_before_close=s.xsp_fly_entry_fill_cutoff_before_close,
+            recenter_distance=s.xsp_fly_recenter_distance,
+            recenter_confirm_seconds=s.xsp_fly_recenter_confirm_seconds,
+            recenter_cooldown_seconds=s.xsp_fly_recenter_cooldown_seconds,
             entry_grace_seconds=s.xsp_fly_entry_grace_seconds,
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,
