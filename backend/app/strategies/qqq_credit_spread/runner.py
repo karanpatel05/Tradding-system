@@ -73,6 +73,9 @@ def _pricing(v) -> tuple[float | None, dict]:
 
 
 HOLDING = ("entering", "open", "closing")
+# First-hour bar problems that a later read can fix (wait until 15:00); any other
+# signal outcome (a flat hour, a strike that can't be placed) still skips the day.
+BAD_BARS = ("incomplete_first_hour", "missing_first_or_last_hour_minute", "invalid_first_hour")
 # After 15:55 the watcher reads Alpaca every few seconds. A dropped connection or a
 # timeout there is retried quietly with backoff; only a failure lasting longer than
 # WATCH_ALERT_AFTER (or still failing at the bell) alerts. HTTP errors with a response
@@ -357,6 +360,37 @@ class QqqSpreadRunner:
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)
         signal, reason = L.first_hour_signal(bars, plan)
+        # Bad first-hour bars (the user, 2026-12-15, "Wait until 15:00"): re-fetch every
+        # second until the 9:30-10:29 hour is complete and valid, then run the normal
+        # signal on it; still bad at the 15:00 entry deadline -> unfilled. The late-start
+        # rule above (the runner itself starting after the grace window) is checked once
+        # at the start and is not tripped by this wait. A flat hour still skips.
+        entry_deadline = self._entry_deadline(plan)
+        bars_since = None
+        while signal is None and reason in BAD_BARS:
+            now = self.clock.now()
+            if bars_since is None:
+                bars_since = now
+                await self._log(f"QQQ entry: first-hour bars not usable yet ({reason}); "
+                                f"re-checking every second, no order sent", level="warning")
+            if now + timedelta(seconds=STUB_STEP) >= entry_deadline:
+                data["entry_bars_wait"] = {"seconds": (now - bars_since).total_seconds(),
+                                           "reason": reason, "cleared": False}
+                await self._finish(sess, "skipped",
+                                   f"entry_unfilled (first-hour bars still not usable at "
+                                   f"{entry_deadline:%H:%M}: {reason}; no order was sent)")
+                await self._alert(f"QQQ entry unfilled: the first-hour bars were not usable "
+                                  f"({reason}) from the signal to {entry_deadline:%H:%M} - "
+                                  f"no order was sent")
+                return
+            await self.clock.sleep(STUB_STEP)
+            bars = await self._first_hour_bars(plan, self.clock.now())
+            signal, reason = L.first_hour_signal(bars, plan)
+        if bars_since is not None:
+            data["entry_bars_wait"] = {
+                "seconds": (self.clock.now() - bars_since).total_seconds(),
+                "reason": "cleared" if signal is not None else reason,
+                "cleared": signal is not None}
         if signal is None:
             await self._finish(sess, "skipped", f"no_trade:{reason}")
             return
@@ -367,16 +401,19 @@ class QqqSpreadRunner:
         # a non-positive mid credit, or no natural is never traded on and no longer skips
         # the day: re-check every second, no order, until the data is clean, then price
         # the first order off that clean read; still bad at the 15:00 entry deadline ->
-        # the day ends unfilled. A clean credit below min_credit still stands down.
-        entry_deadline = self._entry_deadline(plan)
+        # the day ends unfilled. A clean mid credit below min_credit waits the same way
+        # ("Keep waiting until 15:00") until it is >= min_credit.
         bad_since, bad_why = None, None
         while True:
             quotes = await self.feed.option_quotes([s, l], plan.day)
             credit, reason = L.spread_limit_credit(quotes, s, l)
             first = self._entry_price(quotes, s, l, 0) if credit is not None else None
-            if credit is not None and first is not None:
+            if credit is not None and first is not None and credit >= self.p.min_credit:
                 break
-            bad_why = reason or "missing_option_quote"     # no natural: a bid or ask missing
+            if credit is not None and first is not None:
+                bad_why = f"credit_below_min ({credit:.4f} < {self.p.min_credit:.2f})"
+            else:
+                bad_why = reason or "missing_option_quote"   # no natural: a bid/ask missing
             now = self.clock.now()
             if bad_since is None:
                 bad_since = now
@@ -398,11 +435,6 @@ class QqqSpreadRunner:
                 "seconds": (self.clock.now() - bad_since).total_seconds(),
                 "reason": bad_why, "cleared": True}
         data["entry_quotes"] = quotes
-        if credit < self.p.min_credit:
-            data["observed_credit"] = credit
-            await self._finish(sess, "skipped", f"no_trade:credit {credit:.4f} below the "
-                                                f"{self.p.min_credit:.2f} minimum")
-            return
         if self.p.entry_price == "natural":
             # Stub guard (the user, 2026-12-10; no skip since 2026-12-15, "Keep waiting,
             # never skip"): the signal's natural prices the first order, so it must not be

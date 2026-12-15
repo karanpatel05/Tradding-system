@@ -218,19 +218,114 @@ async def test_bad_quote_data_at_the_signal_waits_then_enters_off_the_clean_read
     assert r.alerts == []
 
 
+LOW = {SHORT: {"bid": .20, "ask": .24, "mid": .22},       # clean, mid credit 0.01 < 0.02
+       LONG: {"bid": .20, "ask": .22, "mid": .21}}
+
+
 @pytest.mark.asyncio
-async def test_a_clean_credit_below_min_credit_still_stands_down_at_once():
-    """Clean data, mid credit 0.01 < 0.02: the strategy's stand-down, not bad data."""
+async def test_a_clean_credit_below_min_credit_waits_then_enters_at_002_or_more():
+    """"Keep waiting until 15:00" (2026-12-15): a clean mid credit 0.01 < 0.02 no longer
+    stands down; it is re-checked every second and the first read with a credit >= 0.02
+    (60 s later) prices the first order."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _BadThenGoodFeed(clock, day_bars(), LOW, bad_reads=60)
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=15))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and [o["price"] for o in broker.submits][0] == 0.22
+    wait = sess["data"]["entry_data_wait"]
+    assert wait["cleared"] is True and wait["reason"].startswith("credit_below_min (0.0100")
+    assert sess["data"]["decided_at"] == feed.reads[60].isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_credit_below_min_credit_all_day_ends_unfilled_at_1500():
+    from datetime import datetime, time
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
-    feed.quotes = {SHORT: {"bid": .20, "ask": .24, "mid": .22},
-                   LONG: {"bid": .20, "ask": .22, "mid": .21}}
+    feed.quotes = {k: dict(v) for k, v in LOW.items()}
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, datetime.combine(DAY, time(15, 2), PLAN.entry.tzinfo),
+                    max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and sess["reason"].startswith(
+        "entry_unfilled (no clean quote data from the signal to 15:00: credit_below_min")
+    assert broker.submits == [] and "no_trade:credit" not in sess["reason"]
+
+
+# --- first-hour bars that arrive late or bad (user decision 2026-12-15) ------------------
+class _LateBarsFeed(FakeFeed):
+    """Until ``release`` the 10:29 bar is missing (or, with ``invalid``, has volume -1)."""
+    def __init__(self, clock, bars, release, invalid=False):
+        super().__init__(clock, bars)
+        self.release, self.invalid = release, invalid
+        self.last_ms = int((PLAN.entry - timedelta(minutes=1)).timestamp() * 1000)
+
+    async def minute_bars(self, start, end):
+        bars = await super().minute_bars(start, end)
+        if self.release is not None and self.clock.now() >= self.release:
+            return bars
+        if self.invalid:
+            return [{**b, "volume": -1} if b["time"] == self.last_ms else b for b in bars]
+        return [b for b in bars if b["time"] != self.last_ms]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid,why", [(False, "missing_first_or_last_hour_minute"),
+                                         (True, "invalid_first_hour")])
+async def test_bad_first_hour_bars_wait_past_1040_then_enter_on_the_normal_signal(invalid, why):
+    """The 10:29 bar is missing (or invalid) until 10:55, past the 10:40 grace: the
+    entry re-checks every second (no order), never trips the late-start rule, then runs
+    the normal signal on the 9:30-10:29 hour (green -> 650/649 put spread) and enters."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    release = PLAN.entry + timedelta(minutes=25)
+    feed = _LateBarsFeed(clock, day_bars(), release, invalid=invalid)
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=30))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and "missed" not in sess["reason"]
+    assert (sess["data"]["signal"]["right"], sess["data"]["signal"]["short_strike"]) == ("P", 650.0)
+    assert sess["data"]["entry_bars_wait"]["cleared"] is True
+    assert sess["data"]["decided_at"] >= release.isoformat()
+    assert len([m for m in r.journal if f"first-hour bars not usable yet ({why})" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_first_hour_bars_never_usable_end_the_day_unfilled_at_1500():
+    from datetime import datetime, time
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _LateBarsFeed(clock, day_bars(), release=None)
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, datetime.combine(DAY, time(15, 2), PLAN.entry.tzinfo),
+                    max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and sess["reason"] == (
+        "entry_unfilled (first-hour bars still not usable at 15:00: "
+        "missing_first_or_last_hour_minute; no order was sent)")
+    assert broker.submits == [] and sess["data"]["entry_bars_wait"]["cleared"] is False
+    assert any("first-hour bars were not usable" in m for m in r.alerts)
+
+
+@pytest.mark.asyncio
+async def test_a_flat_first_hour_still_skips_at_once():
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    bars = day_bars()
+    first = next(b for b in bars if b["time"] == int(PLAN.open.timestamp() * 1000))
+    last_ms = int((PLAN.entry - timedelta(minutes=1)).timestamp() * 1000)
+    for b in bars:
+        if b["time"] == last_ms:
+            b["close"] = first["open"]                    # close == open: flat
+    feed = FakeFeed(clock, bars)
     broker = FakeBroker(feed)
     r = make(clock, feed, broker, entry_price="natural")
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "skipped" and sess["reason"].startswith("no_trade:credit 0.0100 below")
-    assert broker.submits == [] and "entry_data_wait" not in sess["data"]
+    assert sess["status"] == "skipped" and sess["reason"] == "no_trade:flat_first_hour"
+    assert "entry_bars_wait" not in sess["data"] and broker.submits == []
 
 
 @pytest.mark.asyncio
