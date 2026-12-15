@@ -1,8 +1,7 @@
 # ADR-0018: XSP trades half days
 
-Status: **Approved, not built.** XSP has a branch (stacked on the no-floor work, ADR-0017),
-not yet pushed. This ADR becomes "Accepted, pending PR #N" once the PR is open and checked
-against it. · Date: 2026-12-15 · Source: the user's decisions, relayed by the PM · Amends:
+Status: **Accepted, pending PR #137** (checked at 12beee2; stacked on #136, merge order
+#136 → #137 → #138). · Date: 2026-12-15 · Source: the user's decisions, relayed by the PM · Amends:
 ADR-0017's list of kept skips (XSP's half-day skip is removed).
 
 ## Context
@@ -51,4 +50,6 @@ cutoff.
 
 `backend/app/strategies/iron_fly/params.py` and `backend/app/config.py` (the two settings),
 `runner.py` (`_plan`'s guard, `_entry_cutoff`), `calendar.py` (unchanged). Tests in
-`test_iron_fly_sim.py`. Final names are confirmed from XSP's PR before acceptance.
+`test_iron_fly_sim.py`. Settings as built in #137: `xsp_fly_min_minutes_to_close` = 60,
+`xsp_fly_entry_fill_cutoff_before_close` = 30 (both validated ≥ 0), with
+`entry_fill_cutoff` (15:00) kept as the ceiling.

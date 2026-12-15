@@ -1,8 +1,6 @@
 # ADR-0019: Re-center an unfilled XSP fly on the live spot
 
-Status: **Approved, not built.** Built on XSP's branch `feat/xsp-recenter` (stacked on the
-half-day work, ADR-0018), not yet pushed. This ADR becomes "Accepted, pending PR #N" once
-the PR is open and checked against it. · Date: 2026-12-15 · Source: the user's decision,
+Status: **Accepted, pending PR #138** (checked at 1337895; stacked on #137). · Date: 2026-12-15 · Source: the user's decision,
 relayed by the PM · Supersedes: "strikes are fixed at the signal" (ADR-0010's final rule,
 ADR-0016, ADR-0017) **for XSP entries with nothing filled**.
 
@@ -61,5 +59,9 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
 ## Where in the code
 
 `backend/app/strategies/iron_fly/runner.py` (`_enter_combo`), `params.py` and
-`backend/app/config.py` (the three settings), the feed subscription; 11 tests on
-`feat/xsp-recenter`. Confirmed from XSP's PR before acceptance.
+`backend/app/config.py` (`xsp_fly_recenter_distance`, `_confirm_seconds`,
+`_cooldown_seconds`, validated ≥ 0), the feed subscription. Tests in #138 include: a
+sustained 1-pt drift re-centers once; a sub-1-pt move or a 1 s spike never does; the
+cooldown; distance 0 is off; a fill racing the cancel abandons the re-center; never after
+a partial fill; new strikes without quotes wait and the old legs are never priced again; a
+stubbed new book is held; a restart right after a re-center cancels the new-strike order.
