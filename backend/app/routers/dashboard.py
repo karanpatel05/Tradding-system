@@ -145,10 +145,13 @@ async def _end_entry_waits() -> None:
             await strat.end_entry_wait("kill switch during the entry wait (no order was sent)")
         except Exception:  # noqa: BLE001 - one strategy must not block the others
             logger.exception("Ending the entry wait failed for %s", strat.key)
-            from app.services.journal import log_event
-            await log_event("Could not end the saved entry wait; check the session before "
-                            "starting again", level="error", category="system",
-                            strategy_key=strat.key)
+            try:            # the DB that failed the hook may fail this write too: never raise
+                from app.services.journal import log_event
+                await log_event("Could not end the saved entry wait; check the session "
+                                "before starting again", level="error", category="system",
+                                strategy_key=strat.key)
+            except Exception:  # noqa: BLE001
+                logger.exception("journal write failed for %s", strat.key)
 
 
 async def _index_legs_still_held(*, check_orders: bool = False) -> set[str] | None:

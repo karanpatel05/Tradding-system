@@ -1007,3 +1007,47 @@ async def test_pause_ends_the_entry_wait_on_every_path_incl_managed_exit(monkeyp
     out = await strategy_controls.pause(strat)
     assert out["status"] == "exiting"
     assert strat.calls == ["strategy paused or stopped during the entry wait (no order was sent)"]
+
+
+async def _db_down(*a, **k):
+    raise RuntimeError("database is locked")
+
+
+@pytest.mark.asyncio
+async def test_the_kill_switch_completes_when_the_hook_and_the_journal_both_fail(monkeypatch):
+    """BACKEND blocker: when the DB fails the hook it fails the journal write too. The
+    kill switch must still close the ledger, mark strategies stopped and return its
+    report - the entry-wait cleanup never raises."""
+    from app.engine.manager import KillReport
+    from app.routers import dashboard
+    strat = _strat(monkeypatch)
+    strat.end_entry_wait = _db_down
+    monkeypatch.setattr("app.strategies.registry.list_strategies", lambda: [strat])
+    monkeypatch.setattr("app.services.journal.log_event", _db_down)
+
+    async def kill_all(flatten=None):
+        from datetime import datetime, timezone
+        return KillReport(killed=True, started_at=datetime.now(timezone.utc))
+    closed = []
+
+    async def close_open_trades(**kw):
+        closed.append(kw)
+        return 0
+
+    async def held(**kw):
+        return None
+    monkeypatch.setattr(dashboard.engine_manager, "kill_all", kill_all)
+    monkeypatch.setattr(dashboard, "close_open_trades", close_open_trades)
+    monkeypatch.setattr(dashboard, "_index_legs_still_held", held)
+    out = await dashboard.kill_switch()
+    assert closed and "strategies_stopped" in out and "trades_closed" in out
+
+
+@pytest.mark.asyncio
+async def test_stop_succeeds_when_the_hook_and_the_journal_both_fail(monkeypatch):
+    from app.services import strategy_controls
+    strat = _strat(monkeypatch)
+    strat.end_entry_wait = _db_down
+    monkeypatch.setattr(strategy_controls, "log_event", _db_down)
+    out = await strategy_controls._end_entry_wait(strat)      # the pause() cleanup step
+    assert out is None
