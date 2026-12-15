@@ -9,9 +9,11 @@ import {
   fundSizing,
   fundTotals,
   heldToExpiry,
+  isProvisional,
   netCreditParts,
   netCreditText,
   pnlPercent,
+  provisionalPart,
   recordFigures,
   riskFigures,
   sumKnown,
@@ -132,7 +134,7 @@ test("fund totals add today's funds and list each share", () => {
 test("today is realized plus open P&L from the live row", () => {
   // XSP: a stopped call booked -1040; the open put side is up 320 at mid.
   const xsp = todayPnl({ realized_pnl: -1040, unrealized_pnl: 320, positions: [{}] });
-  assert.deepEqual(xsp, { value: -720, realized: -1040, open: 320, live: true, approximate: false, reason: null, pending: false });
+  assert.deepEqual(xsp, { value: -720, realized: -1040, open: 320, live: true, approximate: false, reason: null, pending: false, provisional: false });
   // QQQ: 50 spreads open, nothing closed yet: today is all open P&L.
   assert.equal(todayPnl({ realized_pnl: 0, unrealized_pnl: -275.5 }).value, -275.5);
   // A leg with no usable quote: open P&L unknown, so today is unknown, realized still shown.
@@ -147,7 +149,7 @@ test("today is realized plus open P&L from the live row", () => {
   // Contracts awaiting their expiration outcome.
   assert.equal(todayPnl({ realized_pnl: -59, unrealized_pnl: 0, expiry_unconfirmed: true }).pending, true);
   // No live row: realized only, marked as not live.
-  assert.deepEqual(todayPnl(undefined, 75), { value: 75, realized: 75, open: null, live: false, approximate: false, reason: null, pending: false });
+  assert.deepEqual(todayPnl(undefined, 75), { value: 75, realized: 75, open: null, live: false, approximate: false, reason: null, pending: false, provisional: false });
 });
 
 test("today tooltip separates a failing live poll from one not answered yet", () => {
@@ -277,4 +279,27 @@ test("a QQQ spread held to expiry reads as held, not as an error or generic expi
   assert.equal(sessionDayLabel("2026-12-15"), "Tue, Dec 15");
   assert.equal(sessionDayLabel(null), null);
   assert.equal(sessionDayLabel("Dec 15"), null);
+});
+
+test("a provisionally booked max loss is today's P&L, marked, never added to the estimate", () => {
+  // QQQ held to expiry, after 16:05: the live row books the max loss provisionally.
+  const qqq = todayPnl({ realized_pnl: -4226.31, unrealized_pnl: 0, expiry_unconfirmed: true, pnl_status: "provisional" });
+  assert.equal(qqq.value, -4226.31);
+  assert.equal(qqq.provisional, true);
+  assert.equal(qqq.pending, false);
+  // Next morning: confirmed, pnl_status gone, the figure replaces the provisional one.
+  const booked = todayPnl({ realized_pnl: -4231.0, unrealized_pnl: 0 });
+  assert.equal(booked.provisional, false);
+  assert.equal(booked.value, -4231.0);
+  // Without a live row, the session block's provisional realized is used and marked.
+  assert.equal(todayPnl(undefined, -4226.31, true).provisional, true);
+  assert.equal(todayPnl(undefined, null, true).provisional, false);
+  // The provisional part of a combined total.
+  const xsp = todayPnl({ realized_pnl: 4535.4, unrealized_pnl: 0 });
+  assert.equal(provisionalPart([qqq, xsp]), -4226.31);
+  assert.equal(provisionalPart([xsp]), null);
+  assert.equal(isProvisional({ pnl_status: "provisional" }), true);
+  assert.equal(isProvisional({ status: "expiry_pending" }), false);
+  // A provisional flag without a figure (shares delivered: realized null) isn't counted.
+  assert.equal(todayPnl({ realized_pnl: null, unrealized_pnl: 0, pnl_status: "provisional", expiry_unconfirmed: true }).provisional, false);
 });

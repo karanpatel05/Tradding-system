@@ -215,6 +215,7 @@ export function recordFigures(record) {
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.
 export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {
+  if (today.provisional) return "Provisional: the max loss of a spread held to expiry, booked after the close; replaced by the confirmed figure once the broker settles it";
   if (!today.live) {
     if (externalRunner) return "Tracked by the external runner, not this app";
     return liveFailed ? "Realized P&L today. Live P&L unavailable" : "Realized P&L today; live open P&L not loaded yet";
@@ -226,11 +227,17 @@ export function todayTitle(today, { externalRunner = false, liveFailed = false }
   return parts.join(". ");
 }
 
-export function todayPnl(liveRow, realizedFallback = null) {
+// A P&L figure the server books provisionally (a QQQ spread held to expiry: the max loss,
+// booked after the close and replaced by the confirmed figure the next morning).
+export const isProvisional = (row) => row?.pnl_status === "provisional";
+
+export function todayPnl(liveRow, realizedFallback = null, fallbackProvisional = false) {
   if (!liveRow) {
     const realized = Number.isFinite(realizedFallback) ? realizedFallback : null;
-    return { value: realized, realized, open: null, live: false, approximate: false, reason: null, pending: false };
+    return { value: realized, realized, open: null, live: false, approximate: false, reason: null, pending: false,
+      provisional: realized != null && fallbackProvisional };
   }
+  const provisional = isProvisional(liveRow) && Number.isFinite(liveRow.realized_pnl);
   const realized = Number.isFinite(liveRow.realized_pnl) ? liveRow.realized_pnl : null;
   const open = Number.isFinite(liveRow.unrealized_pnl) ? liveRow.unrealized_pnl : null;
   const approximate = Boolean(liveRow.approximate && open != null);
@@ -241,8 +248,15 @@ export function todayPnl(liveRow, realizedFallback = null) {
     live: true,
     approximate,
     reason: approximate ? liveRow.approximate_reason || null : null,
-    pending: Boolean(liveRow.expiry_unconfirmed || liveRow.expiry?.status === "expiry_pending"),
+    // A provisionally booked expiry is counted, not pending.
+    pending: !provisional && Boolean(liveRow.expiry_unconfirmed || liveRow.expiry?.status === "expiry_pending"),
+    provisional,
   };
+}
+
+// The provisional part of a set of today figures, or null when none is provisional.
+export function provisionalPart(todays) {
+  return sumKnown((todays || []).filter((t) => t?.provisional).map((t) => t.value));
 }
 
 // The strategy's own risk rules from /api/strategies/{key}/risk, or null. Only the

@@ -27,7 +27,7 @@ export function cardSizing(s) {
 // caller has that row, else the directory's realized figure. `liveFailed` marks a
 // failing live-positions poll, so the tooltip says so instead of "not loaded yet".
 export const todayOf = (s, liveRow, liveFailed = false) => ({
-  ...todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl),
+  ...todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl, s.session?.pnl_status === "provisional"),
   liveFailed: Boolean(liveFailed),
 });
 
@@ -66,13 +66,15 @@ export function HeldNotice({ row, compact = false }) {
   const h = heldToExpiry(row);
   if (!h) return null;
   const day = sessionDayLabel(h.settlesOn);
+  // Once the max loss is booked provisionally it is today's P&L; don't show a second figure.
+  const booked = row?.pnl_status === "provisional";
   return (
     <div className={"strat-held" + (h.settled ? " settled" : "")} role="status">
       <div className="strat-held-head">
         <b>{h.settled ? "Settled at expiry — max loss" : "Held to expiry — max loss"}</b>
-        <span className={"strat-held-pnl " + tone(h.expectedPnl)}>
-          {h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}
-        </span>
+        {booked
+          ? <span className="strat-held-pnl booked">Booked as today's P&amp;L (provisional)</span>
+          : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
       </div>
       {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
       {!h.settled && <p className="strat-held-when">Settles {day ? `next morning (${day})` : "next morning"} · {h.settles}</p>}
@@ -85,13 +87,14 @@ function TodayBlock({ s, today, compact = false }) {
   const fund = fundOf(s);
   return (
     <div className="strat-card-today" title={todayTitle(today, { externalRunner: s.external_runner, liveFailed: today.liveFailed })}>
-      <dt>{today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
+      <dt>{today.provisional ? "Today · provisional" : today.live ? (today.pending ? "Today so far" : "Today · live") : "Today · realized"}</dt>
       <dd className={tone(today.value)}>
         {signedUsd(today.value)}
         {today.approximate && <small className="strat-approx"> approx.</small>}
         <PctOfFund value={today.value} fund={fund} />
       </dd>
-      {today.live && (
+      {today.provisional && <p className="strat-card-breakdown strat-prov-note">Max loss, awaiting broker exercise/assignment</p>}
+      {today.live && !today.provisional && (
         <p className="strat-card-breakdown">
           Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>
           {" · "}Open <span className={tone(today.open)}>{signedUsd(today.open)}</span>
