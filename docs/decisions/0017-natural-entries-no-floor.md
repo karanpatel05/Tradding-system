@@ -118,10 +118,12 @@ for both XSP and QQQ.
   signal is still read from the first hour's bars, and the entry goes out when they
   arrive, at that moment's natural, with the 10:30 sizing.
 - **A late signal-time entry is possible.** If the book or data at the signal stays bad
-  for a long time, the entry starts later, at that moment's natural. **Open (CODE
-  REVIEWER, S2):** XSP's #136 re-plans the strikes and quantity from live data every second
-  during the wait, while QQQ keeps its 10:30 strikes and sizing. The user is deciding which
-  rule XSP follows; this line is updated with the answer.
+  for a long time, the entry starts later, at that moment's natural.
+  - **XSP (the user: "Live strikes + live size"):** during the 09:45 wait, before any
+    order, the strikes **and** the quantity are re-picked from live data every second.
+    Once the first order is sent, the quantity is fixed for the rest of the entry
+    (re-centering under ADR-0019 keeps it).
+  - **QQQ:** keeps the strikes and quantity from the 10:30 signal.
 - **XSP's natural is not always marketable on Alpaca paper** (correcting ADR-0016's
   "fills become immediate"). On 2026-12-15 the XSP combo at the natural rested from
   09:45:00 to 09:56:45 (479 refreshes, many resends between 4.28 and 4.45) before it
