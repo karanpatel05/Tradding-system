@@ -2,7 +2,7 @@
 // the fund, the booked net credit, month and year P&L, and the track record.
 // StrategyCard is the compact Overview card; StrategyPanel is the full-width
 // Strategies-page row that adds the rules, controls and today's legs.
-import { allocationBudget, fundSizing, netCreditParts, pnlPercent, recordFigures, riskFigures, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { allocationBudget, fundSizing, heldToExpiry, netCreditParts, pnlPercent, recordFigures, riskFigures, sessionDayLabel, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, pct, signedPercent, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -53,8 +53,35 @@ export function NetCredit({ s }) {
   );
 }
 
+// The reason without the parts the notice already says (its title, and the settle line).
+const heldReasonText = (h) => {
+  let t = h.reason.replace(/^held to expiry at max loss:\s*/i, "");
+  if (!h.settled && h.settles) t = t.replace(new RegExp(`[;,.]?\\s*${h.settles.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\s*$`, "i"), "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+// A spread knowingly held to expiry at max loss: a calm, expected state, not an error.
+// Shows the reason, the expected P&L at expiry and when it settles.
+export function HeldNotice({ row, compact = false }) {
+  const h = heldToExpiry(row);
+  if (!h) return null;
+  const day = sessionDayLabel(h.settlesOn);
+  return (
+    <div className={"strat-held" + (h.settled ? " settled" : "")} role="status">
+      <div className="strat-held-head">
+        <b>{h.settled ? "Settled at expiry — max loss" : "Held to expiry — max loss"}</b>
+        <span className={"strat-held-pnl " + tone(h.expectedPnl)}>
+          {h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}
+        </span>
+      </div>
+      {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
+      {!h.settled && <p className="strat-held-when">Settles {day ? `next morning (${day})` : "next morning"} · {h.settles}</p>}
+    </div>
+  );
+}
+
 // Today's figure with its % of fund, the live breakdown and the net credit.
-function TodayBlock({ s, today }) {
+function TodayBlock({ s, today, compact = false }) {
   const fund = fundOf(s);
   return (
     <div className="strat-card-today" title={todayTitle(today, { externalRunner: s.external_runner, liveFailed: today.liveFailed })}>
@@ -71,6 +98,7 @@ function TodayBlock({ s, today }) {
         </p>
       )}
       <NetCredit s={s} />
+      <HeldNotice row={s.session} compact={compact} />
     </div>
   );
 }
@@ -116,7 +144,7 @@ export default function StrategyCard({ s, today, record, children }) {
         <StatusMark s={s} />
       </div>
       <dl className="strat-card-pnl">
-        <TodayBlock s={s} today={today} />
+        <TodayBlock s={s} today={today} compact />
       </dl>
       <PeriodFigures s={s} record={record} />
       <div className="strat-card-strip">

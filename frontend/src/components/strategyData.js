@@ -275,3 +275,25 @@ export function riskFigures(risk) {
     sessionStatus: risk.session_status || null,
   };
 }
+
+// A QQQ spread knowingly held to expiry at max loss (it couldn't close below the $1.00
+// cap), from a session row, session.today or the summary's session block. Null unless
+// the held_* fields are present: status "expiry_pending" alone is the generic
+// awaiting-expiry state (XSP) and keeps its own wording. `settled` once the next
+// morning's reconciler has booked it.
+export function heldToExpiry(row) {
+  if (!row || !Number.isFinite(row.held_expected_pnl)) return null;
+  return {
+    expectedPnl: row.held_expected_pnl,
+    settles: row.held_settles || "awaiting broker exercise/assignment",
+    settlesOn: row.held_settles_on || null,
+    reason: row.held_reason || row.reason || null,
+    settled: row.status === "settled",
+  };
+}
+
+// "Tue, Dec 15" for an ISO session date, or null.
+export function sessionDayLabel(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+  return new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}

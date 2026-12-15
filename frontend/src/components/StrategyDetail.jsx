@@ -18,13 +18,21 @@ import {
   scheduleOf,
   ChevronLeft,
 } from "./strategyUi.jsx";
-import { fundSizing, positionText, settlementPending, unitsText } from "./strategyData.js";
+import { fundSizing, heldToExpiry, positionText, settlementPending, unitsText } from "./strategyData.js";
+import { HeldNotice } from "./StrategyCard.jsx";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
 const dayLabel = (iso) => (iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "—");
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-const SESSION_TONE = { closed: "", open: "live", entering: "live", missed: "warn", skipped: "", failed: "bad", rejected: "bad", abandoned: "bad", interrupted: "bad" };
+const SESSION_TONE = { closed: "", open: "live", entering: "live", missed: "warn", skipped: "", failed: "bad", rejected: "bad", abandoned: "bad", interrupted: "bad",
+  error: "bad", expiry_pending: "warn", settled: "" };
+// A session's outcome word: a QQQ day held to expiry reads as such, not as "Expiry pending".
+const outcomeLabel = (row) => {
+  const h = heldToExpiry(row);
+  if (h) return h.settled ? "Settled at expiry" : "Held to expiry";
+  return humanize(row.status);
+};
 
 function fmt(v) {
   return v === null || v === undefined || v === "" ? "—" : String(v);
@@ -208,13 +216,15 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 </div>
                 <div><dt>Last signal</dt><dd>{timeOf(detail.last_signal_time)}</dd></div>
               </dl>
-              {todaySession && (
+              {todaySession && (heldToExpiry(todaySession) ? (
+                <HeldNotice row={todaySession} />
+              ) : (
                 <p className={"sd-outcome " + (SESSION_TONE[todaySession.status] || "")}>
                   <b>{humanize(todaySession.status)}</b>
                   {todaySession.reason ? ` · ${todaySession.reason}` : ""}
                   {todaySession.realized_pnl != null ? ` · ${signedUsd(todaySession.realized_pnl)}` : ""}
                 </p>
-              )}
+              ))}
             </section>
 
             {performanceOverview ? (
@@ -265,9 +275,13 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                       {sessions.slice(0, 20).map((x, i) => (
                         <tr key={x.id ?? `${x.session_date}-${i}`}>
                           <td className="sd-date">{dayLabel(x.session_date)}</td>
-                          <td><span className={"sd-dot " + (SESSION_TONE[x.status] || "")}><i aria-hidden="true" />{humanize(x.status)}</span></td>
+                          <td><span className={"sd-dot " + (SESSION_TONE[x.status] || "")}><i aria-hidden="true" />{outcomeLabel(x)}</span></td>
                           <td className="sd-note">{x.reason || "—"}</td>
-                          <td className={"num " + tone(x.realized_pnl)}>{signedUsd(x.realized_pnl)}</td>
+                          <td className={"num " + tone(x.realized_pnl ?? heldToExpiry(x)?.expectedPnl)}>
+                            {x.realized_pnl == null && heldToExpiry(x)
+                              ? <span title="Expected at expiry; books when the broker settles it">{signedUsd(heldToExpiry(x).expectedPnl)} <small className="muted">expected</small></span>
+                              : signedUsd(x.realized_pnl)}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

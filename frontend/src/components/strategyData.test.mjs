@@ -8,6 +8,7 @@ import {
   fundLine,
   fundSizing,
   fundTotals,
+  heldToExpiry,
   netCreditParts,
   netCreditText,
   pnlPercent,
@@ -16,6 +17,7 @@ import {
   sumKnown,
   positionText,
   scheduledMinutes,
+  sessionDayLabel,
   settlementPending,
   strategyStatus,
   todayPnl,
@@ -254,4 +256,25 @@ test("risk card reads only the strategy's own risk shape, never the old zeroed o
   assert.equal(riskFigures({ source: "strategy", daily_loss_limit: 0 }).dailyLossLimit, null);
   // A gain uses none of the limit.
   assert.equal(riskFigures({ source: "strategy", daily_loss_limit: -30, realized_today: 12 }).limitUsedPct, null);
+});
+
+test("a QQQ spread held to expiry reads as held, not as an error or generic expiry wait", () => {
+  const held = heldToExpiry({ status: "expiry_pending", reason: "held to expiry at max loss: the spread is worth its full $1.00 width, so the capped close can't fill; awaiting broker exercise/assignment",
+    held_expected_pnl: -4226, held_settles: "awaiting broker exercise/assignment", held_settles_on: "2026-12-15" });
+  assert.equal(held.expectedPnl, -4226);
+  assert.equal(held.settlesOn, "2026-12-15");
+  assert.equal(held.settles, "awaiting broker exercise/assignment");
+  assert.equal(held.settled, false);
+  assert.match(held.reason, /capped close can't fill/);
+  // The summary block carries the reason as held_reason.
+  assert.equal(heldToExpiry({ held_expected_pnl: -75, held_reason: "held to expiry at max loss" }).reason, "held to expiry at max loss");
+  // Next morning: booked as settled, the held fields stay.
+  assert.equal(heldToExpiry({ status: "settled", held_expected_pnl: -4226 }).settled, true);
+  // XSP's generic "expiry_pending" (no held fields) and a real error are not held.
+  assert.equal(heldToExpiry({ status: "expiry_pending" }), null);
+  assert.equal(heldToExpiry({ status: "error", reason: "position still open after the close" }), null);
+  assert.equal(heldToExpiry(null), null);
+  assert.equal(sessionDayLabel("2026-12-15"), "Tue, Dec 15");
+  assert.equal(sessionDayLabel(null), null);
+  assert.equal(sessionDayLabel("Dec 15"), null);
 });
