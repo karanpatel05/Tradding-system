@@ -43,7 +43,7 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
      re-subscribed every 15 s while unfilled; a strike outside that band is subscribed on
      demand and waits for a fresh quote.
 - **Audit:** each re-center is kept in the session's `reconciliation["recenters"]` (time,
-  old and new body, spot, the 09:45 spot, the seconds actually held, natural before and
+  old and new body, spot, the spot before this re-center, the seconds actually held, natural before and
   after) with one journal line. After a re-center, slippage and drift are measured
   against the new fly's mid. An alert fires
   after the 6th re-center in a day (chop).
