@@ -158,6 +158,10 @@ class Settings(BaseSettings):
     xsp_fly_min_minutes_to_close: float = 60.0
     # Entry cutoff = min(15:00, close - this): 15:00 on a normal day, 12:30 on a half day.
     xsp_fly_entry_fill_cutoff_before_close: float = 30.0   # minutes
+    # ADR-0019 re-centering of an unfilled entry (0 distance = off).
+    xsp_fly_recenter_distance: float = 1.0          # index points from the body
+    xsp_fly_recenter_confirm_seconds: float = 3.0
+    xsp_fly_recenter_cooldown_seconds: float = 30.0
     xsp_fly_entry_grace_seconds: float = 120.0
     # ADR-0012: the measured actual (alpaca-fees-2026-12-08.md, 12-07 paper FEE rows), the
     # same-day estimate; the next-day reconciler books Alpaca's real fees beside it.
