@@ -34,7 +34,10 @@ for both XSP and QQQ.
   - **On later tries:** no new order is sent at a stubbed price; the app keeps
     re-reading, and a resting order is left as it is. The entry continues once the book
     is back within the threshold. So a bad print mid-entry can't sell for cents.
-  - **No skip rules remain.** The only way a day goes unentered is no fill by 15:00.
+  - **No price- or quote-based skip remains.** Once a day has a signal and a size, the
+    only way it goes unentered is no fill by 15:00. The skips that come before pricing
+    are unchanged: QQQ's flat first hour and late start after 10:40, XSP's half-day
+    skip, and a fund snapshot or sizing that is unavailable.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
@@ -53,9 +56,9 @@ for both XSP and QQQ.
   × 100, so each cent of credit lost after the signal is a cent more of risk per unit, on
   the quantity sized at the signal. ADR-0016 had removed this risk; ADR-0010 had accepted
   it.
-- **No skipped days.** An entry no longer rests at a floor the market has left, and a
-  stubbed book only delays it. A day goes unentered only if nothing fills by 15:00 (for
-  example, a book that stays stubbed all day).
+- **No skipped days for price or quotes.** An entry no longer rests at a floor the market
+  has left, and a stubbed book only delays it. A signalled, sized day goes unentered only
+  if nothing fills by 15:00 (for example, a book that stays stubbed all day).
 - **A late signal-time entry is possible.** If the book at the signal stays stubbed for a
   long time, the entry starts later, at that moment's natural, with strikes and quantity
   still from the signal.
