@@ -177,3 +177,21 @@ async def test_a_ledger_quantity_other_than_the_sessions_legs_is_still_a_mismatc
     with pytest.raises(RuntimeError, match="account position differs: 0"):
         await orders.flatten_all()
     assert broker["writes"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_routing_off_kill_switch_reports_awaiting_too(broker, monkeypatch):  # noqa: F811
+    """BACKEND's nit: with ENABLE_LIVE_ORDERS off the kill switch only reports. Awaiting
+    legs are not "not flat" there either; past 09:30 they are again."""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+    _at(monkeypatch, NIGHT)
+    await dec2(broker)
+    broker["positions"] = []
+    assert await orders.flatten_all() == (
+        f"awaiting broker expiry booking: {C663} x1, {C664} x1 (flat at Alpaca, nothing "
+        "sent); No open positions.")
+    _at(monkeypatch, PAST_0930)
+    with pytest.raises(RuntimeError, match="not flat"):
+        await orders.flatten_all()
+    assert broker["writes"] == []

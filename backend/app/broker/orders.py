@@ -846,13 +846,20 @@ async def flatten_all() -> str:
     if not s.enable_live_orders:
         try:
             app_net = await app_net_positions()
+            acct = await account_positions() if app_net else {}
         except _LOOKUP_ERRORS as exc:
             raise RuntimeError(f"Flatten incomplete: {_UNREADABLE} ({exc})") from exc
+        # As below: QQQ legs flat at Alpaca before their expiry posts aren't "not flat".
+        from app.engine.reconciliation import AWAITING, _awaiting_expiry
+        awaiting = await _awaiting_expiry(app_net, acct)
+        app_net = {k: v for k, v in app_net.items() if k not in awaiting}
+        waiting = f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); " \
+            if awaiting else ""
         if not app_net:
-            return "No open positions."
+            return f"{waiting}No open positions."
         logger.warning("[FLATTEN-PAPER] would close %s — ENABLE_LIVE_ORDERS off",
                        _fmt(app_net))
-        raise RuntimeError(f"Flatten incomplete: not flat: {_fmt(app_net)} "
+        raise RuntimeError(f"Flatten incomplete: {waiting}not flat: {_fmt(app_net)} "
                            f"(paper: not transmitted)")
     if (blocked := _paper_lock_blocked()) is not None:
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
