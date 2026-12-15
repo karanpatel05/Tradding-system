@@ -154,6 +154,27 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return round(sess["realized_pnl"], 2)
         return None
 
+    async def end_entry_wait(self, reason: str) -> list:
+        """Called by a deliberate pause/stop (strategy_controls.pause) and the kill switch
+        (dashboard._end_entry_waits), after the worker is cancelled: today's session still
+        waiting at the signal for clean data (``data.entry_waiting``, no entry order) ends
+        as skipped with ``reason``, so a later Start does not resume the wait and enter
+        late. A crash or service restart does not call this, so it resumes. Returns the
+        session dates ended."""
+        from app.services.journal import log_event
+        from app.services.strategy_summary import today_et
+        from app.strategies.qqq_credit_spread import store
+        day = today_et()
+        sess = await store.get_session(self.key, day)
+        if (not sess or sess["status"] != "pending"
+                or not sess["data"].get("entry_waiting") or sess["data"].get("entry_order")):
+            return []
+        sess["status"], sess["reason"] = "skipped", reason
+        await store.save(sess)
+        await log_event(f"QQQ spread {day}: skipped - {reason}", category="decision",
+                        strategy_key=self.key)
+        return [day.isoformat()]
+
     async def held_state(self, day) -> dict:
         """The day's held-to-expiry fields for the /api/strategies session block
         (strategy_directory.held_of), only while the day is still awaiting expiry:
