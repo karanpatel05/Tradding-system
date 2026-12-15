@@ -961,3 +961,49 @@ async def test_a_failing_end_entry_wait_in_the_kill_path_is_journaled(monkeypatc
     assert ran == ["kill switch during the entry wait (no order was sent)"]
     assert ("Could not end the saved entry wait; check the session before starting again",
             "error", KEY) in logged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [True, False])
+async def test_pause_ends_the_entry_wait_on_every_path_incl_managed_exit(monkeypatch, running):
+    """The Strategy section's catch: a managed_exit strategy whose worker runs with an
+    unfinished session takes pause()'s early return. The hook is called on that path too
+    (running=True), and after stop_worker on the other (running=False)."""
+    from app.db.base import session_scope
+    from app.db.models import StrategyState
+    from app.engine.manager import engine_manager
+    from app.services import strategy_controls
+
+    class ManagedExit:
+        key, name, universe, managed_exit = "fly_test", "Fly", ["XSP"], True
+
+        def __init__(self):
+            self.calls = []
+
+        async def has_unfinished_session(self):
+            return True
+
+        async def end_entry_wait(self, reason):
+            self.calls.append(reason)
+            return ["2026-11-23"]
+
+        def manage_existing(self):
+            async def idle():
+                return None
+            return idle()
+    strat = ManagedExit()
+    strat.key = f"fly_test_{running}"                    # strategy_state isn't reset per test
+    async with session_scope() as s:
+        s.add(StrategyState(key=strat.key, name=strat.name, status="active"))
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: running)
+
+    async def stop_worker(key):
+        return False
+
+    async def start_worker(key, coro):
+        coro.close()
+    monkeypatch.setattr(engine_manager, "stop_worker", stop_worker)
+    monkeypatch.setattr(engine_manager, "start_worker", start_worker)
+    out = await strategy_controls.pause(strat)
+    assert out["status"] == "exiting"
+    assert strat.calls == ["strategy paused or stopped during the entry wait (no order was sent)"]
