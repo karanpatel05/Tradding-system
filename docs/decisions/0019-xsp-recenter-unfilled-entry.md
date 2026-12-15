@@ -25,7 +25,9 @@ The user chose the rule directly, knowing strikes would no longer stay fixed at 
   `XSP_FLY_RECENTER_COOLDOWN_SECONDS` (30). Re-centering to the nearest strike at a 1.0 pt
   distance leaves spot within 0.5 of the new body, so it can't flip back on the next tick.
 - **What changes:** the body moves to the strike nearest the live spot, with the same
-  `wing_width` and wing selection. The **quantity stays as sized at 09:45**.
+  `wing_width` and wing selection. The **quantity stays as sized** when the entry's first
+  order was sent (the user's "Keep 09:45 quantity"; under ADR-0017 that is the 09:45
+  sizing, re-picked live only while no order has been sent).
 - **How (the ARCHITECT's four conditions, each tested in XSP's branch):**
   1. **Durable before POST:** the new legs and body are saved to the session before the
      first order on them, so a restart resolves and cancels the order actually resting, by
