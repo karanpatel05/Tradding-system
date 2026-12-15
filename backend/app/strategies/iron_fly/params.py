@@ -32,7 +32,11 @@ class IronFlyParams:
     max_leg_spread: float = 0.15            # index points, any leg at entry
     max_quote_age: float = 5.0              # seconds, underlying spot at entry
     min_minutes_to_close: float = 240.0     # skips half days (195 min left at 09:45)
-    entry_grace_seconds: float = 120.0      # guards re-checked this long, then skip/missed
+    # A worker first started later than this after entry_time records the day as missed.
+    # At the signal, bad data (a missing/stale quote or spot, a wide leg, a stub) is
+    # re-checked every second until entry_fill_cutoff, never skipped (user 2026-12-15);
+    # past this it alerts once. Only an unreadable fund snapshot skips at this point.
+    entry_grace_seconds: float = 120.0
 
     # --- execution ---
     mode: str = "alpaca_paper"              # the only trading mode; "live" is refused
@@ -40,20 +44,21 @@ class IronFlyParams:
     tick: float = 0.01
     fees_per_contract: float = 1.00         # $ per contract per fill (open or close)
     limit_through: float = 0.05             # marketable-limit offset through the touch
-    # Entry (user 2026-12-10, replacing the 12-08 exact-mid rule): each try is priced at
-    # the FRESH natural credit of the 4-leg fly (short bids - long asks; "natural"),
-    # never below the floor: the natural credit at the signal (which the sizing's max loss
-    # per fly assumed), or entry_min_credit when that is higher (it can only raise it). Re-read every entry_window_seconds and resent
+    # Entry (user 2026-12-10, floor removed 2026-12-15: "No floor at all"): each try is
+    # priced at the FRESH natural credit of the 4-leg fly (short bids - long asks;
+    # "natural"), with no floor; entry_min_credit (unset by default) is an optional
+    # minimum that can only raise it. Re-read every entry_window_seconds and resent
     # only when that moves the limit by >= 1 cent, until every sized fly fills or
     # entry_fill_cutoff (15:00 ET); same quantity as sized at the signal; every order is
     # a complete 4-leg fly. entry_price_basis "mid" restores the 12-08 rule (exact fresh
     # mid, rounded up; with the optional concession ladder below, all off by default).
     entry_price_basis: str = "natural"
     entry_min_credit: float | None = None
-    # Stub-at-signal guard (user 2026-12-10): at the signal the fly's natural credit must
-    # be within entry_max_natural_gap of its mid (else a stub quote would make the floor,
-    # the signal's natural, tiny). Re-read every second for up to entry_stub_wait_seconds,
-    # then skip the day (logged and alerted). 0.20: above every gap on record (<= 0.13 on
+    # Stub guard (user 2026-12-10; never skips since 2026-12-15): a natural credit more
+    # than entry_max_natural_gap below the mid is never sold at. At the signal: no order,
+    # re-read every second until clean (alerted once after entry_stub_wait_seconds), else
+    # the day ends unfilled at entry_fill_cutoff. On every later try: the resting order
+    # keeps resting and the book is re-read next second. 0.20: above every gap on record (<= 0.13 on
     # the 10-fly days, 0.18 on the 1-lot 11-25), under the 0.30 that four legs each just
     # inside max_leg_spread (0.15) could reach.
     entry_max_natural_gap: float = 0.20

@@ -428,6 +428,9 @@ async def test_half_day_skips_for_too_little_time():
     clock = SimClock(at(d, 9, 0))
     s = await make(clock, FakeFeed(clock, flat())).run_session(d)
     assert s["status"] == "skipped" and "early close" in s["reason"]
+    # Still skipped at the signal (195 min left < 240), not after a wait: the half-day
+    # skip stays in force until ADR-0018.
+    assert clock.now() <= at(d, 9, 46) and "only 195 min" in s["reason"], s["reason"]
 
 
 @pytest.mark.asyncio
@@ -443,12 +446,55 @@ async def test_half_day_allowed_when_configured_uses_1300_close(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stale_spot_through_grace_skips():
+async def test_stale_spot_past_grace_waits_and_enters_once_clean():
+    """User 2026-12-15 ("Wait until cutoff"): bad data at the signal never skips after
+    the grace window; it is re-checked every second and the fly enters once clean."""
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 12, 0))
+    alerts = []
+    s = await make(clock, feed, alerts=alerts).run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 12, 0) <= s["entry_time"] <= at(D, 12, 1)
+    waits = [m for k, m in alerts if k.endswith("_entry_wait")]
+    assert len(waits) == 1 and "still waiting for clean data" in waits[0]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_fund_snapshot_still_skips_at_the_end_of_grace():
+    """The one signal-time miss the user kept as a skip: no fund snapshot (equity
+    unavailable) ends the day at the grace window, with the fund alert."""
+    clock = SimClock(at(D, 9, 0))
+    alerts = []
+    r = make(clock, FakeFeed(clock, flat()), alerts=alerts)
+
+    async def no_fund(d):
+        return None
+    r.fund_fn = no_fund
+    s = await r.run_session(D)
+    assert s["status"] == "skipped" and "entry window closed" in s["reason"], s["reason"]
+    assert clock.now() <= at(D, 9, 48)
+    assert [k for k, _ in alerts if k.endswith("_fund")]
+
+
+@pytest.mark.asyncio
+async def test_a_data_wait_clearing_at_1400_enters_and_does_not_trip_the_240_guard():
+    """min_minutes_to_close is measured at the signal: a wait that clears at 14:00 (120
+    min before the close, under the 240-min guard) still enters on a normal day."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 14, 0))
+    s = await make(clock, feed).run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 14, 0) <= s["entry_time"] <= at(D, 14, 1)
+
+
+@pytest.mark.asyncio
+async def test_stale_spot_all_day_ends_unfilled_at_the_entry_cutoff():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 16, 0))
     s = await make(clock, feed).run_session(D)
     assert s["status"] == "skipped"
-    assert "entry window closed" in s["reason"] and "stale" in s["reason"]
+    assert "15:00 ET entry cutoff" in s["reason"] and "stale" in s["reason"], s["reason"]
+    assert "early close" not in s["reason"]
 
 
 @pytest.mark.asyncio
@@ -461,12 +507,13 @@ async def test_briefly_stale_spot_enters_within_grace():
 
 
 @pytest.mark.asyncio
-async def test_wide_leg_spread_skips():
+async def test_wide_leg_spread_all_day_ends_unfilled_at_the_cutoff():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     feed.overrides[feed.sym(D, "P", 590)] = lambda t: (0.05, 0.40)
     s = await make(clock, feed).run_session(D)
     assert s["status"] == "skipped" and "max_leg_spread" in s["reason"]
+    assert "15:00 ET entry cutoff" in s["reason"]           # waited, never skipped early
 
 
 @pytest.mark.asyncio
@@ -1032,3 +1079,43 @@ async def test_excess_unwound_on_restart_keeps_its_fees_out_of_the_legs(restart_
     other = float(s["fees"]) - legs_fees
     assert s["realized_pnl"] == pytest.approx(
         sum(t.pnl for t in trs) + float(s["extra_pnl"]) - other, abs=0.02)
+
+
+@pytest.mark.asyncio
+async def test_a_transient_error_during_the_wait_is_retried_not_missed():
+    """CODE REVIEWER #136 S1: an exception in a wait read (here the subscribe) is one more
+    bad read, retried next second; the day still enters once clean."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    real = feed.subscribe
+
+    async def flaky(symbols):
+        if at(D, 10, 0) <= clock.now() < at(D, 10, 0, 5):
+            raise ConnectionError("streamer reset")
+        return await real(symbols)
+    feed.subscribe = flaky
+    s = await make(clock, feed).run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 11, 0) <= s["entry_time"] <= at(D, 11, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_fund_read_after_a_long_data_wait_gets_its_own_grace():
+    """The fund snapshot is read only once the quotes are clean. After a data wait that
+    clears at 11:00, one failed fund read is retried for the grace, not skipped at once."""
+    clock = SimClock(at(D, 9, 0))
+    r = make(clock, FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0)))
+
+    async def fund(d):
+        if clock.now() < at(D, 11, 0, 30):
+            return None                                        # unreadable for 30 s
+        return await real(d)
+
+    async def real(d):
+        from types import SimpleNamespace
+        return SimpleNamespace(fund=5000.0, position=1, equity=100000.0, percent=5.0,
+                               snapshot_date=D)
+    r.fund_fn = fund
+    s = await r.run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 11, 0, 30) <= s["entry_time"] <= at(D, 11, 2)

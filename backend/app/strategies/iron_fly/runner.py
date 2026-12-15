@@ -540,7 +540,8 @@ class IronFlyRunner:
 
     async def _plan(self, d: date, close_dt: datetime) -> tuple[dict | None, str, bool]:
         """(plan, why_not, permanent). Permanent reasons skip the day immediately;
-        the rest are re-checked until the entry grace window ends."""
+        the rest are re-checked every second until the entry cutoff (an unreadable fund
+        snapshot: until the entry grace window ends)."""
         p = self.p
         now = self.clock.now()
         halt = await store.halt_reason(key=self.key)
@@ -558,7 +559,12 @@ class IronFlyRunner:
             return None, f"no 0DTE {p.ticker} expiry listed for {d}", True
         stops = [c.stops_trading_at for c in contracts if c.stops_trading_at]
         close_eff = min([close_dt] + [st.astimezone(ET) for st in stops])
-        mins_left = (close_eff - now).total_seconds() / 60
+        # Time left is measured at the signal (by the end of the grace window at the
+        # latest): a worker started late is still held to it, but waiting out bad data
+        # until the entry cutoff (user 2026-12-15) never turns into an "early close" skip.
+        ref = min(now, datetime.combine(d, p.entry_time, tzinfo=ET)
+                  + timedelta(seconds=p.entry_grace_seconds))
+        mins_left = (close_eff - ref).total_seconds() / 60
         if mins_left < p.min_minutes_to_close:
             return None, (f"only {mins_left:.0f} min to the {close_eff:%H:%M} ET close "
                           f"(< min_minutes_to_close {p.min_minutes_to_close:.0f}; early "
@@ -624,15 +630,33 @@ class IronFlyRunner:
         deadline = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
         last = None
         stub_since = None
+        stub_alerted = wait_alerted = False
+        fund_since: datetime | None = None    # the first failed fund read
+        # Bad data at the signal (a stub, a missing quote, a wide leg, a stale spot) is
+        # waited out, never skipped (user 2026-12-15): re-checked every second up to the
+        # entry cutoff (15:00 ET, or an earlier close). Only an unreadable fund snapshot
+        # still skips at the end of the entry_grace_seconds window (user's choice).
+        entry_cutoff = min(close_dt, datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
         while True:
-            plan, why, permanent = await self._plan(d, close_dt)
+            try:
+                plan, why, permanent = await self._plan(d, close_dt)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one bad read must not end the wait
+                # A transient failure (a DB read, the chain or fund lookup, a subscribe)
+                # is one more bad read: logged and retried next second, never a skip.
+                logger.warning("%s entry plan failed", self.p.ticker, exc_info=True)
+                plan, why, permanent = None, f"plan error: {exc!r}", False
             if plan:
-                # Stub-at-signal guard (user 2026-12-10): the fly's natural must be within
-                # entry_max_natural_gap of its mid, or the floor (the signal's natural)
-                # could be tiny. Re-read each second for up to entry_stub_wait_seconds.
+                # Stub-at-signal guard (user 2026-12-10; never skips since 12-15): the fly's
+                # natural must be within entry_max_natural_gap of its mid, or the first order
+                # would sell at a stub price. Re-read and re-plan every second, with no order
+                # sent, until the book is clean (then the first order goes at the fresh
+                # natural) or the entry cutoff ends the day unfilled. A lasting stub alerts
+                # once after entry_stub_wait_seconds.
                 mid_c, nat_c = float(plan["mid_credit"]), float(plan["natural_credit"])
                 gap = mid_c - nat_c
-                if (self.p.entry_price_basis != "natural"     # it guards the natural floor
+                if (self.p.entry_price_basis != "natural"     # it guards the natural price
                         or gap <= self.p.entry_max_natural_gap + L.EPS):
                     break
                 now = self.clock.now()
@@ -640,31 +664,65 @@ class IronFlyRunner:
                 waited = (now - stub_since).total_seconds()
                 gap_note = (f"natural {nat_c:.2f} is {gap:.2f} below the mid {mid_c:.2f} "
                             f"(more than {self.p.entry_max_natural_gap:.2f}: a stub quote?)")
-                if waited >= self.p.entry_stub_wait_seconds - L.EPS:
-                    why = f"stub quote at the signal: {gap_note} for {waited:.0f}s"
+                if now >= entry_cutoff:
+                    why = (f"not filled by the {self.p.entry_fill_cutoff:%H:%M} ET entry "
+                           f"cutoff: the book stayed stubbed from the signal ({gap_note}; "
+                           f"{waited:.0f}s, no order sent)")
                     s = await store.create_session(self.key, d, status="skipped", reason=why,
                                                    mode=self.p.mode, ticker=self.p.ticker)
-                    await self._log(f"{d}: entry skipped ({why})", level="warning",
+                    await self._log(f"{d}: entry ended unfilled ({why})", level="warning",
                                     data={"mid": mid_c, "natural": nat_c, "gap": round(gap, 4),
                                           "quotes": plan.get("quotes")})
                     await self._alert(f"{self._alert_prefix}_entry_stub",
                                       f"{self.p.ticker} fly: no entry today: {why}")
                     return s
+                if not stub_alerted and waited >= self.p.entry_stub_wait_seconds - L.EPS:
+                    stub_alerted = True
+                    msg = (f"stub quote at the signal for {waited:.0f}s: {gap_note}; no order "
+                           "sent, still re-reading every second until it clears")
+                    await self._log(f"{d}: {msg}", level="warning",
+                                    data={"mid": mid_c, "natural": nat_c, "gap": round(gap, 4),
+                                          "quotes": plan.get("quotes")})
+                    await self._alert(f"{self._alert_prefix}_entry_stub",
+                                      f"{self.p.ticker} fly: {msg}")
                 why = f"waiting for the stub to clear: {gap_note}"
                 if why != last:
                     await self._log(f"{d}: entry waiting ({why})")
                     last = why
                 await self.clock.sleep(1.0)
                 continue
-            if permanent or self.clock.now() >= deadline:
-                if not permanent:
+            now = self.clock.now()
+            fund_miss = why.endswith(FUND_UNAVAILABLE)
+            if fund_miss:
+                # The fund is read only once the quotes are clean, which can be after the
+                # grace: it still gets its own grace window from its first failed read.
+                fund_since = fund_since or now
+            fund_deadline = max(deadline, (fund_since or now)
+                                + timedelta(seconds=self.p.entry_grace_seconds))
+            if permanent or now >= (fund_deadline if fund_miss else entry_cutoff):
+                if fund_miss:
                     why = f"entry window closed: {why}"
+                elif not permanent:
+                    why = (f"not filled by the {self.p.entry_fill_cutoff:%H:%M} ET entry "
+                           f"cutoff: the signal's data never came clean (last: {why}; no "
+                           "order sent)")
                 s = await store.create_session(self.key, d, status="skipped", reason=why,
                                                mode=self.p.mode, ticker=self.p.ticker)
                 if not permanent and why.endswith(FUND_UNAVAILABLE):
                     await self._alert(f"{self._alert_prefix}_fund", why)
                 await self._log(f"{d}: entry skipped ({why})")
+                if not permanent and not fund_miss:
+                    await self._alert(f"{self._alert_prefix}_entry_wait",
+                                      f"{self.p.ticker} fly: no entry today: {why}")
                 return s
+            if not (permanent or fund_miss or wait_alerted) and now >= deadline:
+                wait_alerted = True
+                msg = (f"entry still waiting for clean data after "
+                       f"{self.p.entry_grace_seconds:.0f}s ({why}); no order sent, re-checking "
+                       "every second until the entry cutoff")
+                await self._log(f"{d}: {msg}", level="warning")
+                await self._alert(f"{self._alert_prefix}_entry_wait",
+                                  f"{self.p.ticker} fly: {msg}")
             if why != last:
                 await self._log(f"{d}: entry waiting ({why})")
                 last = why
@@ -1468,10 +1526,11 @@ class IronFlyRunner:
         return await self._protect_filled(s)
 
     async def _log_entry_try(self, s: dict, w: dict, mid_c: float, nat_c: float,
-                             floor: float) -> None:
+                             min_credit: float | None) -> None:
         """One journal line per entry order sent (not per 1 s refresh): the limit, the
-        live mid and natural credit, the floor, and each leg's top of book with its
-        sizes (log only; ADR-0010 depth measurement)."""
+        live mid and natural credit (entry_min_credit when set), and each leg's top of
+        book with its sizes (log only; ADR-0010 depth measurement). A try is never sent
+        while the book is held for a stub (``_enter_combo`` logs the hold itself)."""
         legs = []
         for l in s["legs"]:
             q = self.feed.quote(l["symbol"])
@@ -1481,13 +1540,14 @@ class IronFlyRunner:
                          "ask_size": getattr(q, "ask_size", None)})
         sizes = ", ".join(f"{x['role']} {x['bid']}x{x['bid_size']}/{x['ask']}x{x['ask_size']}"
                           for x in legs)
-        held = " [held at the floor]" if nat_c < floor - L.EPS else ""
-        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f}{held} (natural "
-                        f"{nat_c:.2f}, mid {mid_c:.2f}, floor {floor:.2f}; order {w['oid']}): "
-                        f"{sizes}",
+        mc = "" if min_credit is None else f", min credit {min_credit:.2f}"
+        await self._log(f"entry try x{w['qty']} at {w['limit']:.2f} (natural "
+                        f"{nat_c:.2f}, mid {mid_c:.2f}{mc}; order {w['oid']}): {sizes}",
                         category="trade",
                         data={"limit": w["limit"], "natural": round(nat_c, 4),
-                              "mid": round(mid_c, 4), "floor": round(floor, 4),
+                              "mid": round(mid_c, 4), "stub_held": False,
+                              "min_credit": (None if min_credit is None
+                                             else round(min_credit, 4)),
                               "basis": self.p.entry_price_basis, "order_id": w["oid"],
                               "legs": legs})
 
@@ -1496,9 +1556,12 @@ class IronFlyRunner:
         return min(s["close_time"], datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET))
 
     async def _enter_combo(self, s: dict, plan: dict) -> None:
-        """Entry (user 2026-12-10): the 4-leg combo is priced at the FRESH natural credit
-        (short bids - long asks), never below the floor (entry_min_credit, else the
-        signal's natural credit). entry_price_basis "mid" keeps the 12-08 rule (exact fresh
+        """Entry (user 2026-12-15, "No floor at all"): every try of the 4-leg combo is
+        priced at the FRESH natural credit (short bids - long asks), with no floor
+        (entry_min_credit, unset by default, can only raise it). A book whose natural is
+        more than entry_max_natural_gap below its mid (a stub or gap) is never priced:
+        the resting order keeps resting and the book is read again next second; it never
+        skips the day. entry_price_basis "mid" keeps the 12-08 rule (exact fresh
         mid rounded up; optional concession ladder, off by default). Every
         entry_window_seconds the quotes (with the signal's per-leg guards) and the
         order are read again; the order is cancelled, confirmed terminal and resent for the
@@ -1512,12 +1575,11 @@ class IronFlyRunner:
         p = self.p
         target, filled, refreshes = plan["qty"], 0, 0
         signal_mid = float(plan["mid_credit"])
-        # Floor of a natural-priced entry: the signal's natural credit (user's option 1; the
-        # credit the sizing's max loss per fly assumed). entry_min_credit can only RAISE it,
-        # never lower it below the signal's natural.
-        min_credit = max(float(p.entry_min_credit or 0.0),
-                         float(plan.get("natural_credit") or 0.0))
-        at_floor = False                      # live natural below the floor (logged once)
+        # No floor (user 2026-12-15): the fill credit may be below the signal's natural, so
+        # the max loss per fly can exceed what the sizing assumed (accepted by the user).
+        # entry_min_credit, unset by default, is an optional raise-only minimum.
+        min_credit = None if p.entry_min_credit is None else float(p.entry_min_credit)
+        stub_held = False                     # live book held for a stub (logged once)
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
         self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
@@ -1642,22 +1704,41 @@ class IronFlyRunner:
                 drifted = True
                 break
             if p.entry_price_basis == "natural":
-                # User 2026-12-10: the fresh natural credit, never below the floor (the
-                # signal's natural credit). Below it, the order rests at the floor.
-                limit = max(L.round_to_tick(nat_c, p.tick, "down"),
-                            L.round_to_tick(min_credit, p.tick, "up"))
-                below = nat_c < min_credit - L.EPS
-                if below != at_floor:
-                    at_floor = below
+                # User 2026-12-15: the fresh natural credit, no floor. The signal's stub
+                # guard, extended to every try: a natural more than entry_max_natural_gap
+                # below the mid is a stub or a gap, never a price to sell at.
+                gap = mid_c - nat_c
+                stub = gap > p.entry_max_natural_gap + L.EPS
+                if stub != stub_held:
+                    stub_held = stub
+                    if not stub:
+                        self._last_miss = ""  # an earlier hold isn't the day's last miss
                     await self._log(
-                        (f"entry resting at the floor {min_credit:.2f}: live natural "
-                         f"{nat_c:.2f} is below the signal's natural credit")
-                        if below else
-                        (f"entry no longer held at the floor: live natural {nat_c:.2f} is "
-                         f"back at or above {min_credit:.2f}"),
+                        (f"entry held for a stub: live natural {nat_c:.2f} is {gap:.2f} "
+                         f"below the mid {mid_c:.2f} (more than "
+                         f"{p.entry_max_natural_gap:.2f}); not priced there, re-reading "
+                         "every second")
+                        if stub else
+                        (f"entry stub cleared: live natural {nat_c:.2f} is {gap:.2f} below "
+                         f"the mid {mid_c:.2f}; pricing at the natural again"),
                         category="decision",
-                        data={"floor": round(min_credit, 4), "natural": round(nat_c, 4),
-                              "at_floor": below})
+                        data={"natural": round(nat_c, 4), "mid": round(mid_c, 4),
+                              "gap": round(gap, 4), "stub_held": stub})
+                if stub:
+                    self._last_miss = (f"entry held for a stub: natural {nat_c:.2f} is "
+                                       f"{gap:.2f} below the mid {mid_c:.2f}")
+                    if working:               # the resting order keeps resting
+                        o = await rest_read(working["oid"])
+                        if not await book(o, working, final=False):
+                            return
+                        if o is not None and status_of(o) in TERMINAL:
+                            working = None
+                    else:
+                        await self.clock.sleep(p.entry_window_seconds)
+                    continue
+                limit = L.round_to_tick(nat_c, p.tick, "down")
+                if min_credit is not None:
+                    limit = max(limit, L.round_to_tick(min_credit, p.tick, "up"))
             else:
                 concession = L.entry_concession(refreshes, mid_tries=p.entry_mid_tries,
                                                 step=p.entry_reprice_step,
