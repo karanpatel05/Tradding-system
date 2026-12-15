@@ -1,0 +1,59 @@
+# ADR-0017: Natural-price entries without a signal floor; stub hold on every try
+
+Status: **Approved, not built.** QQQ LIVE and XSP are building it. This ADR becomes
+"Accepted, pending PR #N" once their PRs are open and checked against it, and "Accepted"
+once they are live. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+· Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
+raise-only `entry_min_credit`). The rest of ADR-0016 is unchanged.
+
+## Context
+
+ADR-0016 (live since 2026-12-10) sends both entries at the fresh natural credit, floored
+at the natural credit at the signal. When the natural fell below the signal's value, the
+order rested at the floor until filled or 15:00, so a day could end with no position.
+The user, relayed by the PM: "i don't want to skip any day", and chose "No floor at all"
+for both XSP and QQQ.
+
+## Decision
+
+- **No signal floor.** Every try is priced at the **live natural credit** (QQQ: short
+  bid − long ask; XSP: the two short bids − the two long asks, one complete 4-leg order),
+  rounded down to the cent, until filled or 15:00 ET. It follows the natural down as well
+  as up. XSP's `entry_min_credit` floor is removed.
+  - A credit of zero or less is never sent (the executors already refuse it). Whether QQQ
+    keeps `qqq_spread_min_credit` (0.02) as an absolute minimum is stated by QQQ LIVE's PR
+    and recorded here before acceptance.
+- **The stub guard at the signal stays as approved in ADR-0016:** the natural must be
+  within QQQ 0.05 / XSP 0.20 of the mid; otherwise re-read every second for about 10 s,
+  then skip the day with an alert and no order. This is the only skip left.
+- **New: the same stub check on every later try, as a hold, never a skip** (requested of
+  both strategies by the PM). If a later try's natural is more than the threshold below
+  its mid, no new order is sent at that price: the app keeps re-reading, and a resting
+  order is left as it is. The entry continues once the book is back within the threshold.
+  So a bad print mid-entry can't sell the position for cents. The exact handling of a
+  resting order during a hold is stated by each PR and recorded here before acceptance.
+- **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
+  3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
+  closes, stops, emergency exits and XSP's legged completion path; the size logging and
+  the paper caveat.
+
+## Consequences
+
+- **Fills can carry more maximum loss than the sizing assumed** (accepted by the user).
+  Without a floor, a natural that shrinks after the signal is filled at the lower credit.
+  XSP's max loss per fly is (wing − credit) × 100 and QQQ's per spread is (width − credit)
+  × 100, so each cent of credit lost after the signal is a cent more of risk per unit, on
+  the quantity sized at the signal. ADR-0016 had removed this risk; ADR-0010 had accepted
+  it.
+- **Fewer days without a position.** An entry no longer rests at a floor the market has
+  left; outside a stub at the signal, the entry fills at whatever the natural is.
+- **Directional drift is filled, not avoided.** Strikes stay fixed at the signal, so a late
+  fill after a big move enters a fly or spread far from where it was planned, at that
+  moment's natural.
+- **The per-try stub hold is the remaining guard against a bad book.** QQQ has no per-leg
+  width check (ADR-0016), so for QQQ this hold is the only check after the signal.
+
+## Where in the code
+
+To be filled from the code PRs: `qqq_credit_spread/runner.py` and `params.py` (QQQ LIVE);
+`iron_fly/runner.py` and `params.py` (XSP).

@@ -322,11 +322,12 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
-  - **Pricing (ADR-0016, the user's decision of 2026-12-10):** the limit is the **fresh
-    natural credit** (short bid − long ask), never below the natural at the 10:30 signal
-    nor `QQQ_SPREAD_MIN_CREDIT` (0.02); below that floor the order rests at it. At the
-    signal the natural must be within $0.05 of the mid (a stub-quote guard): otherwise
-    it re-reads every second for about 10 s, then skips the day.
+  - **Pricing (ADR-0016, ADR-0017):** the limit is the **live natural credit** (short bid
+    − long ask), with no floor at the signal's natural (the user, 2026-12-15: "i don't
+    want to skip any day"). At the signal the natural must be within $0.05 of the mid (a
+    stub-quote guard): otherwise it re-reads every second for about 10 s, then skips the
+    day. On later tries the same check only holds: a stubby book sends nothing new until
+    it clears.
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.
@@ -384,12 +385,13 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   a 1.5× ask stop per short with the stub-quote guard, a half-day skip, and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
-- **Entry pricing (ADR-0016, the user's decision of 2026-12-10).** The combo is sent at the
-  **fresh natural credit** (the two short bids − the two long asks), never below the
-  natural credit at the 09:45 signal (so a fill can't exceed the sized max loss; below
-  it, the order rests at that floor). At the signal the natural must be within a
-  $0.20 of the mid (a stub-quote guard, `entry_max_natural_gap`): otherwise it
-  re-reads every second for about 10 s, then skips the day with an alert. Every second the app re-reads the four
+- **Entry pricing (ADR-0016, ADR-0017).** The combo is sent at the **live natural credit**
+  (the two short bids − the two long asks), with no floor at the signal's natural (the
+  user, 2026-12-15), so a late fill can carry more max loss than the sizing assumed. At
+  the signal the natural must be within $0.20 of the mid (a stub-quote guard,
+  `entry_max_natural_gap`): otherwise it re-reads every second for about 10 s, then
+  skips the day with an alert. On later tries the same check only holds: a stubby book
+  sends nothing new until it clears. Every second the app re-reads the four
   quotes and the order; it cancels, confirms terminal and re-sends for the remainder
   only when the limit moves by at least $0.01, so only one combo is ever working. It
   keeps going until every sized fly fills or **15:00 ET** (`entry_fill_cutoff`), with no

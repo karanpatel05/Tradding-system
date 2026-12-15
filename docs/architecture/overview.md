@@ -6,8 +6,9 @@ Owner: ARCHITECT. Update this file in the same PR as any change to a component o
 Recent changes, up to 2026-12-10:
 - **The final execution rule (ADR-0010, ADR-0011)** is live for both strategies (#95,
   #103), and XSP's stop close works at the mid. **Entries moved to the fresh natural
-  price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, floored at the natural
-  credit at the signal, with a stub guard at the signal, until filled or 15:00 ET.
+  price (ADR-0016; #124, #126, live since 2026-12-10 12:46 ET)**, with a stub guard at
+  the signal, until filled or 15:00 ET. ADR-0017 (2026-12-15)
+  removes the signal floor and adds a stub hold on every later try.
 - **Real Alpaca fees (ADR-0012)** are booked next day (#98, #99, #100, #104). XSP's leg
   rows take their fees from the booked fills (#122).
 - **ADR-0014:** step 1, one keep-alive HTTP client (#112), and step 2, the
@@ -188,9 +189,9 @@ open legs.
   skips the facade's mid guard, because a 1.5× stop is a 50% move.
 - **09:45 ET:** run the guards, size from the fund snapshot, save "entering", then work
   the 4-leg net-credit combo at the money with 10-point wings.
-  - **Entry price (ADR-0016):** the combo is sent at the fresh natural credit (short bids
-    − long asks), never below the 09:45 signal's natural (so a fill never exceeds the
-    sized max loss), re-read every second and resent only on a 1¢
+  - **Entry price (ADR-0016, ADR-0017):** the combo is sent at the live natural credit
+    (short bids − long asks), with no signal floor and a stub hold on every try, re-read
+    every second and resent only on a 1¢
     move, until filled or 15:00 ET. The quantity is the one sized at 09:45.
   - Every order is a complete 4-leg fly, and the quantity may fill across several orders.
     Flies that fill get their stops and loss checks at once while the rest keeps working.
@@ -215,8 +216,8 @@ open legs.
 
 - **10:30 ET entry:** read the completed first hour from Tastytrade 1-minute candles.
   Green sells a $1 put spread, red sells a call spread, flat skips.
-  - **Entry price (ADR-0016):** the limit is the fresh natural credit (short bid − long
-    ask), never below the 10:30 signal's natural nor `min_credit` (0.02). It's read
+  - **Entry price (ADR-0016, ADR-0017):** the limit is the live natural credit (short bid − long
+    ask), with no signal floor and a stub hold on every try (ADR-0017). It's read
     every second and replaced only on a
     1¢ move, at most every 3 s, cancel-confirmed, until filled or 15:00 ET, at the
     morning's quantity.
