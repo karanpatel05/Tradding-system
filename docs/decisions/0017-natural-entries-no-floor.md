@@ -40,6 +40,14 @@ for both XSP and QQQ.
   cutoff and enter once the data is clean; nothing is ever sent on bad data. This
   supersedes XSP's 120 s `entry_grace_seconds` skip and QQQ's missing-quote skip at the
   signal (ADR-0016). If the data never clears, the day ends unfilled at the cutoff.
+  - **XSP as built** (the user: "Wait until cutoff"): at the signal, a missing or stale
+    quote or spot, a wide leg, a failed chain lookup or an implausible credit is
+    re-checked every 1 s until the entry cutoff, replacing the 120 s grace skip. Only an
+    unreadable fund snapshot still skips at the grace. Because the wait can run for
+    hours, `min_minutes_to_close` is measured at min(now, entry time + grace), not at
+    "now", so a long wait isn't mistaken for an early close. A worker first started late
+    is still measured at its real start, and one started after the grace is recorded as
+    missed, as before.
   - **QQQ, two more holds** (the user, relayed by the PM):
     - missing or invalid first-hour bars at 10:30 **wait**, re-checked until 15:00, then
       the normal signal and entry run; no skip. The late-start rule (a runner first
