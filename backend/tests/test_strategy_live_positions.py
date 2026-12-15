@@ -138,10 +138,13 @@ def test_live_legs_and_pnl_follow_partial_fills_and_new_quotes(client, monkeypat
     received[f".XSP{today:%y%m%d}C660"] -= 3600
     updated = client.get(URL).json()["strategies"]
     assert updated[QQQ] == spread
-    assert updated[FLY]["unrealized_pnl"] is None
+    # The short call's last valid mark this session values it (approximate), so one
+    # stale leg doesn't blank the fly's open P&L.
+    assert updated[FLY]["unrealized_pnl"] == 30 and updated[FLY]["approximate"] is True
     assert updated[FLY]["realized_pnl"] == -59
     missing = next(p for p in updated[FLY]["positions"] if p["symbol"] == call)
-    assert missing["mark"] is None and missing["unrealized_pnl"] is None
+    assert missing["mark"] is None and missing["unrealized_pnl"] == -80
+    assert missing["approximate"] and missing["estimated_mark"] == by_symbol[call]["mark"]
     assert len(updated[FLY]["positions"]) == 4
 
     # All four fly legs remain visible after the final fills, each counted once.
