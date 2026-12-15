@@ -2,7 +2,7 @@
 
 Status: **Accepted for XSP** (#136, merged 2026-12-15, checked at fbd0fdd); XSP's
 wait-resume is pending in #139 (checked at 95f7413). **QQQ: Accepted, pending PR #141**
-(checked at d4628a5). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+(checked at a66bd14). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
 raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
 is unchanged.
@@ -56,7 +56,7 @@ for both XSP and QQQ.
       not to late bars;
     - a clean mid credit under `min_credit` (0.02) at the signal **waits** until it is
       ≥ 0.02, up to 15:00; the stand-down is removed (ADR-0016 had kept it).
-    - As built on `feat/qqq-entry-no-floor` (checked at d4628a5): the stub, bad-quote
+    - As built in #141 (checked at a66bd14): the stub, bad-quote
       and low-credit waits are **one gate**. The first order is priced only off a read
       that is fresh and valid (no missing, one-sided or crossed leg), with a mid credit
       > 0 and ≥ 0.02, a natural, and no stub; quotes are re-read every 1 s with no
@@ -66,9 +66,15 @@ for both XSP and QQQ.
       re-fetched every 5 s until 09:30–10:29 is usable (`entry_bars_wait`).
     - **Deadline edge guard:** no first order within `reprice_seconds` (15 s) of the
       entry deadline (15:00, or a half day's close).
-    - **A restart resumes the wait:** `entry_waiting` is saved when a wait starts, and
-      a restart picks it up; the late-start rule doesn't apply to a resumed wait. The
+    - **A crash or service restart resumes the wait:** `entry_waiting` is saved when a
+      wait starts, and a restart picks it up; the late-start rule doesn't apply to a
+      resumed wait, and a resumed wait retries the fund read for its own grace. The
       late-start check is otherwise done once, on the runner's own start.
+    - **A deliberate pause, stop or kill switch ends the wait:** the day is skipped with
+      no order, and a later Start the same day can't resume it and enter late. The
+      mechanism is a per-strategy hook, `end_entry_wait(reason)`, called from
+      `strategy_controls.pause` (UI or `POST /{key}/stop`) and from the kill switch
+      (`dashboard._end_entry_waits`). XSP's wait-resume (#139) is to use the same hook.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
