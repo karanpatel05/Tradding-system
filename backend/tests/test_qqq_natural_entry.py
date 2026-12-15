@@ -785,3 +785,129 @@ async def test_the_entry_guards_are_re_checked_after_a_long_wait():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and sess["reason"] == "spreadlive's Alpaca paper copy is on"
     assert broker.submits == []
+
+
+# --- CODE REVIEWER B1: a deliberate pause/stop/kill ends a saved wait ----------------------
+async def _waiting_then_crash(clock, feed, crash_at):
+    """Run a runner into a data wait (LOW credit) and stop it at ``crash_at`` - the same
+    cancellation a pause, stop or kill does to the worker."""
+    real = feed.option_quotes
+
+    async def stopping(occs, expiry, max_age=30.0):
+        if clock.now() >= crash_at and not getattr(feed, "stopped", False):
+            feed.stopped = True
+            raise RuntimeError("worker cancelled")
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = stopping
+    broker = FakeBroker(feed)
+    r1 = make(clock, feed, broker, entry_price="natural")
+    with pytest.raises(RuntimeError):
+        await run_until(r1, clock, crash_at + timedelta(minutes=5))
+    assert (await store.get_session(KEY, DAY))["data"]["entry_waiting"]
+    return broker
+
+
+def _strat(monkeypatch):
+    from app.services import strategy_summary
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    monkeypatch.setattr(strategy_summary, "today_et", lambda: DAY)
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    return strat
+
+
+async def _start_later(clock, feed, broker, at):
+    """Start pressed later the same day, with clean quotes: must not enter."""
+    clock.t = at
+    feed.seq = [(1, GOOD)]
+    r2 = make(clock, feed, broker, entry_price="natural")
+    await run_until(r2, clock, at + timedelta(minutes=5))
+    return await store.get_session(KEY, DAY)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_during_the_entry_wait_ends_it_and_a_later_start_never_enters(monkeypatch):
+    from datetime import datetime, time
+    from app.services import strategy_controls
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _SeqFeed(clock, day_bars(), [(10**9, LOW)])
+    broker = await _waiting_then_crash(clock, feed, PLAN.entry + timedelta(minutes=5))
+    strat = _strat(monkeypatch)
+    out = await strategy_controls.pause(strat)              # the real UI Pause/Stop path
+    assert out["status"] == "stopped"
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and sess["reason"] == (
+        "strategy paused or stopped during the entry wait (no order was sent)")
+    sess = await _start_later(clock, feed, broker,
+                              datetime.combine(DAY, time(14, 0), PLAN.entry.tzinfo))
+    assert sess["status"] == "skipped" and broker.submits == []   # no late entry
+
+
+@pytest.mark.asyncio
+async def test_the_kill_switch_ends_the_entry_wait(monkeypatch):
+    import inspect
+    from datetime import datetime, time
+    from app.routers import dashboard
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _SeqFeed(clock, day_bars(), [(10**9, LOW)])
+    broker = await _waiting_then_crash(clock, feed, PLAN.entry + timedelta(minutes=5))
+    strat = _strat(monkeypatch)
+    monkeypatch.setattr("app.strategies.registry.list_strategies", lambda: [strat])
+    await dashboard._end_entry_waits()
+    assert "await _end_entry_waits()" in inspect.getsource(dashboard.kill_switch)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["reason"] == "kill switch during the entry wait (no order was sent)"
+    sess = await _start_later(clock, feed, broker,
+                              datetime.combine(DAY, time(14, 0), PLAN.entry.tzinfo))
+    assert sess["status"] == "skipped" and broker.submits == []
+
+
+@pytest.mark.asyncio
+async def test_end_entry_wait_leaves_other_days_alone(monkeypatch):
+    """No saved wait (or an order already sent): the hook changes nothing."""
+    strat = _strat(monkeypatch)
+    sess = await store.create_session(KEY, DAY)
+    assert await strat.end_entry_wait("paused") == []
+    sess["data"].update(entry_waiting={"kind": "data"}, entry_order={"status": "working"})
+    await store.save(sess)
+    assert await strat.end_entry_wait("paused") == []
+    assert (await store.get_session(KEY, DAY))["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_crash_still_resumes_and_a_resume_retries_the_fund_read():
+    """Only a deliberate stop ends a wait; a crash resumes it. On resume after 10:40 the
+    fund read gets its own grace window (CODE REVIEWER nit 1): one failed read retries."""
+    from types import SimpleNamespace
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _SeqFeed(clock, day_bars(), [(10**9, LOW)])
+    crash_at = PLAN.entry + timedelta(minutes=30)
+    broker = await _waiting_then_crash(clock, feed, crash_at)
+    calls = []
+
+    async def fund(day):
+        calls.append(clock.now())
+        if len(calls) == 1:
+            return None                                       # one failed read
+        return SimpleNamespace(snapshot_date=day, equity=100_000.0, percent=50.0,
+                               fund=50_000.0, position=1, per_unit=1_000.0)
+    feed.seq = [(1, GOOD)]
+    r2 = make(clock, feed, broker, entry_price="natural")
+    r2.fund_fn = fund
+    await run_until(r2, clock, clock.now() + timedelta(minutes=5))
+    sess = await store.get_session(KEY, DAY)
+    assert len(calls) == 2 and sess["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_resume_after_the_deadline_says_so():
+    """CODE REVIEWER nit 2: a resumed wait that is already past the edge reports it."""
+    from datetime import datetime, time
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = _SeqFeed(clock, day_bars(), [(10**9, LOW)])
+    broker = await _waiting_then_crash(clock, feed, PLAN.entry + timedelta(minutes=5))
+    sess = await _start_later(clock, feed, broker,
+                              datetime.combine(DAY, time(15, 10), PLAN.entry.tzinfo))
+    assert sess["reason"] == ("entry_unfilled (no clean quote from the signal to 15:00: "
+                              "resumed after the entry deadline; no order was sent)")
+    assert broker.submits == []

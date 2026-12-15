@@ -325,6 +325,8 @@ class QqqSpreadRunner:
         if self.fund_fn is not None:
             # Live: the snapshot position, no max_contracts cap.
             deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
+            if waiting:       # a resumed wait: retry the fund read for a grace from now
+                deadline = max(deadline, now + timedelta(minutes=self.p.grace_minutes))
             f = await self.fund_fn(plan.day)
             retried = False
             while f is None and self.clock.now() + timedelta(seconds=FUND_RETRY_STEP) < deadline:
@@ -444,7 +446,7 @@ class QqqSpreadRunner:
                     "reasons": reasons, "last": last_why or "deadline", "cleared": False})
                 await self._unfilled(sess, f"no clean quote from the signal to "
                                            f"{entry_deadline:%H:%M}: "
-                                           f"{last_why or 'the entry window closed'}")
+                                           f"{last_why or ('resumed after the entry deadline' if waiting else 'the entry window closed')}")
                 return
             await self.clock.sleep(STUB_STEP)
         if bad_since is not None:
