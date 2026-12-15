@@ -62,24 +62,68 @@ decides (open decision D1).
 
 ### 3. Pre-work, each its own PR, reviewed before any cutover
 
-- **G1. Postgres test run** (BACKEND, QA): the full backend suite passes against
-  Postgres 16 in a throwaway container, outside market hours; a CI job for it.
-- **G2. SQLite → Postgres migration tool** (BACKEND): a script that copies every table
-  from a **copy** of `trading.db` into Postgres, in dependency order, preserving ids and
-  resetting sequences. It verifies, table by table: row counts; per-strategy realized P&L
-  totals, fee totals and open `TradeRecord`s; the app ledger's net positions per symbol
-  (`app_net_positions()`); the latest session row per strategy; settings and halt flags.
-  It refuses to run against the real `trading.db` path or a non-empty target, and writes
-  a report. Rehearsed on copies until the report is clean.
-- **G3. Postgres single-trader lock** (BACKEND, ADR-0005 amendment): today
-  `trader_lock.py` skips the lock for any non-SQLite database. Add a session-level
-  `pg_try_advisory_lock` on a fixed key, held on one dedicated connection for the process
-  lifetime, with the same observer behaviour as the flock (no workers, no orders, no
-  mutating requests, `/health` `trader: false`). The connection dropping must turn the
-  process into an observer, never leave two traders. This makes two backends on one
-  database impossible. It does **not** span two databases: the Mac and a cloud server
-  each with their own Postgres would both trade. That case is covered only by the strict
-  "one stack running" rule (section 5) and its checks.
+- **G1. Postgres readiness** (BACKEND, QA). Read from main and a read-only copy of the live
+  `trading.db`:
+  - **A real blocker:** `xsp_fly_sessions.mode` is `String(8)`, but every XSP row stores
+    `"alpaca_paper"` (12 characters). SQLite ignores VARCHAR lengths; Postgres enforces
+    them, so both the migration of the 12 existing rows and **every new XSP session
+    insert** would fail: XSP couldn't trade on Postgres. Fix: `String(16)`, plus a test
+    that pins model lengths against the values the code writes.
+  - **Measured clean:** every other String column fits its limit; Booleans are all 0/1;
+    every `DateTime` column is `timezone=True`; there are no foreign keys; no LIKE,
+    `group_by`, `distinct` or JSON-in-WHERE queries.
+  - **Datetimes:** rows are stored as naive UTC text, and both stores' `_aware()` attach UTC
+    on read (a no-op on Postgres, where asyncpg returns aware UTC). Still to verify: any
+    write of a naive datetime into a timestamptz column through asyncpg, and every
+    `datetime.combine(...)` without a tz.
+  - **NULL ordering** differs (Postgres puts NULLs last on ASC and first on DESC). Check
+    `routers/strategies.py`'s `entry_time desc` on a nullable column.
+  - **Concurrency:** SQLite serializes writers and Postgres doesn't. Idempotency relies on
+    unique-constraint `IntegrityError`s (sessions, fund snapshot), which behave the same,
+    but races SQLite masked can surface. Add concurrent-insert tests for both paths.
+  - **The suite doesn't exercise Postgres as it stands:** 55 of 176 test files create their
+    own `sqlite+aiosqlite` engines. They need a shared engine fixture keyed off
+    `DATABASE_URL`, plus a Postgres 16 service in CI.
+  - **Rough size:** about 1 day for the code fixes and audit, 1–2 days for the fixtures and
+    a full CI run on Postgres, plus whatever that run turns up.
+- **G2. SQLite → Postgres migration tool** (BACKEND):
+  - **Source:** a `sqlite3 .backup` of `trading.db` taken with the service stopped; the
+    script refuses the real `trading.db` path and a non-empty target.
+  - **Schema** from the current models (after the `mode` fix), not by replaying
+    `_ensure_added_columns`. Table order is free (no foreign keys).
+  - **Copy rules:**
+    - keep ids, then `setval(pg_get_serial_sequence(t, 'id'), max(id))` for every
+      integer-id table;
+    - `market_bars_1m` (~91k rows, composite key) in batches;
+    - JSON columns (`legs`, `fills`, `data`, `reconciliation`, `allocations`, `fee_ids`,
+      `tc_tickers`) parsed and inserted as JSON, failing on any parse error;
+    - datetimes parsed and given UTC; 0/1 to bool;
+    - **fail loudly on any over-length string; never truncate.**
+  - **Verification report, per table:** the row count, a checksum of canonicalized rows
+    (datetimes as UTC ISO, floats as repr, JSON with sorted keys), and `max(id)` against
+    the sequence.
+  - **App-level equality** before and after, all from the database only: each strategy's
+    `/api/strategies/{key}/pnl`, the journal calendar, `strategy_fee_actuals`, fund
+    snapshots, open sessions and statuses, and the ledger's net positions.
+- **G3. Postgres single-trader lock** (BACKEND, ADR-0005 amendment). Today
+  `trader_lock.py` skips the lock for any non-SQLite database. The proposal:
+  - `pg_try_advisory_lock(<fixed key>)` on **one dedicated asyncpg connection** held for
+    the process lifetime, **never from the pool** (a pooled connection is reused, and the
+    lock goes with it);
+  - liveness: a 5 s `SELECT 1` heartbeat, TCP keepalives, and `idle_session_timeout = 0` /
+    `idle_in_transaction_session_timeout = 0` for that role;
+  - if the connection drops, Postgres has already released the lock, so the process must
+    at once become an observer (`trader_lock.is_observer()`, which already makes
+    `trading_base()` refuse every write), stop its workers and alert. It **never
+    re-acquires silently**; only a restart does;
+  - the same observer behaviour as the flock: no workers, no orders, no mutating requests,
+    `/health` `trader: false`.
+
+  Like the flock, the lock is **per database**. It can't stop the old LaunchAgent (on
+  SQLite) and the container (on Postgres) from both trading the account, nor a Mac and a
+  cloud server each with their own Postgres. Only the runbook's disable-and-retire step,
+  its post-restart checks and the strict "one stack running" rule (section 5) cover those
+  cases.
 - **G4. Mac-only assumptions** (BACKEND, SM, QQQ LIVE), each resolved or accepted:
   - `run_live.sh`'s fetch of `origin/main` on every start: replaced by an explicit
     `git pull` + `docker compose up -d --build` after hours (section 4).
@@ -89,8 +133,9 @@ decides (open decision D1).
     daemon's lock file under `~/live_system_maintenance/live/state` and probes its pid. In
     a container the folder isn't there and host pids aren't visible, so the guard always
     reads "not running". The daemon has been stopped by the user since 2026-12-03 and must
-    never run again, so the proposal is to accept this and record it (D4), with SM's
-    after-hours check that the daemon stays unloaded.
+    never run again, so the proposal is to accept this and record it (D4; BACKEND
+    agrees). Before the cutover, SM checks on the host that the daemon is unloaded and
+    disabled, and that nothing else holds the Tastytrade login.
   - **Access:** `ALLOWED_HOSTS` and `SITE_ADDRESS` must carry the Mac's Tailscale name
     (and `backend` for the refresher). Caddy's `tls internal` issues a self-signed cert;
     the browser must trust Caddy's root once, or Tailscale's own HTTPS cert is used (D3).
@@ -220,7 +265,8 @@ Same compose file; only the override and `.env` change.
 
 ## Estimated sequence of PRs
 
-1. BACKEND: Postgres CI job and fixes found by the full suite on Postgres (G1).
+1. BACKEND: the `mode` column fix, the Postgres audit items, a shared engine fixture and a
+   Postgres CI job, then the fixes the full suite on Postgres turns up (G1).
 2. BACKEND: Postgres advisory trader lock + tests (G3), with an ADR-0005 amendment.
 3. BACKEND: the SQLite → Postgres migration script, verification report and a read-only
    DB role (G2).

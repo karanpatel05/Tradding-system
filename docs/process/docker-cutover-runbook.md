@@ -13,8 +13,23 @@ waits for the user's explicit OK, relayed by the PM.
   - the Mac assumptions, resolved or accepted (G4);
   - the commit in `/health` and images tagged by commit (G5).
 - [ ] Open decisions D1–D7 are answered.
-- [ ] A **rehearsal** has been run on copies with routing off. It must show:
-  - the stack started from a migrated copy, and `/health` showed `trader: true`;
+- [ ] A **rehearsal** has been run in two stages, after hours (BACKEND's design):
+  - **(a) Offline**, to prove boot, schema and endpoints:
+    - a migrated copy, on a separate port and volume;
+    - blank Alpaca keys **and** blank Tastytrade credentials;
+    - `ENABLE_LIVE_ORDERS=false` and `TRADE_STREAM_SHADOW=false`;
+    - every strategy set idle in the copy.
+
+    `ENABLE_LIVE_ORDERS=false` alone isn't enough, because it simulates fills into the
+    database. Blank Alpaca keys alone aren't either: Tastytrade would open a second
+    DXLink session, and its limit is unverified.
+  - **(b) Read-only against real Alpaca:** the same copy started **as an observer**, with
+    the G3 advisory lock held from a separate psql session. The workers are off, and
+    every write and order is refused (the flock observer's code path). Real Alpaca reads
+    (the ledger, recovery, `/health`) can then be checked with no order path open.
+    Tastytrade stays blank and `TRADE_STREAM_SHADOW=false`.
+- [ ] The rehearsal also showed:
+  - the stack started from a migrated copy, and `/health` showed `trader: true` in (a);
   - the UI loaded through every chosen entry point (Tailscale, the LAN name, D7);
   - a harmless setting saved from the API tab persisted, and `backend/.env` stayed 0600;
   - `docker stats` recorded during an image build and an XSP rebuild;
