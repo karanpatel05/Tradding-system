@@ -1576,18 +1576,22 @@ class IronFlyRunner:
             await self.feed.subscribe(self._band_symbols(contracts, body))
 
     async def _recenter(self, s: dict, body: float, wings: tuple, legs: list[dict],
-                        spot: float, natural_before: float | None) -> dict:
+                        spot: float, natural_before: float | None,
+                        held_for: float = 0.0) -> dict:
         """Move the unfilled entry to the strike nearest the live spot (ADR-0019). Nothing
         has filled and no order rests: the new legs replace the old ones and are saved
         BEFORE any order is sent on them (ADR-0010 condition 6), so a restart cancels and
         reconciles the order actually resting. The next pass prices them only once they
         pass the same freshness, max_leg_spread and stub checks."""
         old = float(s["body_strike"])
+        old_spot = s.get("spot_at_entry")
         old_legs = {l["role"]: l["strike"] for l in s["legs"]}
         s["legs"] = [dict(l, qty=0, exit_qty=0, status="pending") for l in legs]
         s["body_strike"], s["spot_at_entry"] = body, spot
         entry = {"time": _iso(self.clock.now()), "old_body": old, "new_body": body,
-                 "spot": round(spot, 4), "old_wings": [old_legs.get("long_call"),
+                 "spot": round(spot, 4), "old_spot": old_spot,
+                 "held_seconds": round(held_for, 1),
+                 "old_wings": [old_legs.get("long_call"),
                                                        old_legs.get("long_put")],
                  "new_wings": list(wings),
                  "natural_before": None if natural_before is None else round(natural_before, 4),
@@ -1600,7 +1604,7 @@ class IronFlyRunner:
         n = len(rec["recenters"])
         await self._log(
             f"entry re-centered: body {old:g} -> {body:g} (spot {spot:.2f}, "
-            f"{abs(spot - old):.2f} from the body for {self.p.recenter_confirm_seconds:g}s); "
+            f"{abs(spot - old):.2f} from the body for {held_for:.0f}s); "
             f"wings {wings[0]:g}C/{wings[1]:g}P; natural before "
             + ("n/a" if natural_before is None else f"{natural_before:.2f}")
             + f"; re-center {n} today", category="decision", data=entry)
@@ -1775,6 +1779,7 @@ class IronFlyRunner:
                             w, working = working, None
                             if not await book(await self.ex.finish(w["oid"]), w, final=True):
                                 return
+                        held_for = (now - rc_since).total_seconds() if rc_since else 0.0
                         rc_since = None
                         if filled:
                             await self._log(
@@ -1784,7 +1789,7 @@ class IronFlyRunner:
                             continue
                         last_rc = now
                         rc_pending = await self._recenter(s, body, wings, legs, spot.price,
-                                                          last_nat)
+                                                          last_nat, held_for)
                         stats["recenters"] += 1
                         stub_held = False
                         continue
@@ -1803,11 +1808,32 @@ class IronFlyRunner:
                     await self.clock.sleep(p.entry_quote_wait_seconds)
                 continue
             mid_c, nat_c = L.combo_credits(quotes)
+            cw, pw = L.wing_widths(float(s["body_strike"]),
+                                   self._leg(s, "long_call")["strike"],
+                                   self._leg(s, "long_put")["strike"])
+            if mid_c <= 0 or mid_c >= max(cw, pw):
+                # The signal's plausibility check, on every try (re-centered legs
+                # included): a garbage book is never priced; a resting order keeps resting.
+                self._last_miss = (f"implausible mid credit {mid_c:.2f} for {cw:g}/{pw:g} "
+                                   "wings")
+                if working:
+                    o = await rest_read(working["oid"])
+                    if not await book(o, working, final=False):
+                        return
+                    if o is not None and status_of(o) in TERMINAL:
+                        working = None
+                else:
+                    await self.clock.sleep(p.entry_window_seconds)
+                continue
             last_nat = nat_c
             if rc_pending is not None:        # the first clean book after a re-center
                 rc_pending["natural_after"] = round(nat_c, 4)
                 rc_pending["mid_after"] = round(mid_c, 4)
                 rc_pending = None
+                # Slippage and any drift check measure against the new fly, not the old.
+                signal_mid = mid_c
+                plan["mid_credit"], plan["natural_credit"] = mid_c, nat_c
+                s["mid_credit"] = mid_c
                 await store.save(s)
             if p.entry_max_drift is not None and mid_c < signal_mid - p.entry_max_drift - L.EPS:
                 self._last_miss = (f"credit moved away: mid {mid_c:.2f} vs {signal_mid:.2f} "

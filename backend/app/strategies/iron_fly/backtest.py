@@ -332,7 +332,8 @@ async def replay(days: list[dict], spot: BarSeries, params, *, minutes: int,
 
     # No broker holds a resting stop in a replay: broker stops are off whatever params
     # arrive.
-    params = _replace(params, mode="alpaca_paper", broker_stops=False)
+    # Nor does a replay re-center an unfilled entry (ADR-0019: the backtest never does).
+    params = _replace(params, mode="alpaca_paper", broker_stops=False, recenter_distance=0.0)
 
     async def eq():
         return capital

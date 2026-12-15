@@ -255,3 +255,61 @@ async def test_a_restart_right_after_a_recenter_cancels_the_new_strike_order():
     s = await _runner(clock, feed, alp, NAT).run_session(D)
     assert s["status"] == "failed" and "before any fill" in s["reason"], s["reason"]
     assert all(o["status"] == "canceled" for o in resting)                # by the restart
+
+
+# --- CODE REVIEWER #138 ----------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_stale_spot_never_triggers_a_recenter():
+    """S2: the trigger reads a FRESH spot only. Here the spot freezes (60 s old) from
+    09:46 at a level 1.3 pt from the body: no re-center, all orders stay on 600."""
+    def prep(clock, feed, alp):
+        _rest(clock, feed, alp)
+        real = feed.spot
+
+        def spot(ticker):
+            sp = real(ticker)
+            if clock.now() >= at(D, 9, 46):
+                from datetime import timedelta
+                from app.strategies.iron_fly.feed import Spot
+                return Spot(598.9, clock.now() - timedelta(seconds=60))
+            return sp
+        feed.spot = spot
+    s, seen, alp, _ = await _run(NAT, prep=prep)
+    assert set(_bodies(alp)) == {600.0}
+    assert not (s.get("reconciliation") or {}).get("recenters")
+
+
+@pytest.mark.asyncio
+async def test_an_implausible_book_on_the_new_strikes_is_never_priced():
+    """S1 (ARCHITECT condition 3): after a re-center, a garbage book on the new strikes
+    (mid credit at or over the 10-pt wing: shorts 5.95/6.05, wings 0.05/0.10 -> mid
+    11.83) is held like bad data until it is plausible."""
+    def prep(clock, feed, alp):
+        _rest(clock, feed, alp)
+        for r in ("C", "P"):
+            feed.overrides[feed.sym(D, r, 599)] = (
+                lambda t, r=r: (5.95, 6.05) if t < at(D, 9, 46, 40) else _bs(feed, r, 599, t))
+        for r, k in (("C", 609), ("P", 589)):
+            feed.overrides[feed.sym(D, r, k)] = (
+                lambda t, r=r, k=k: (0.05, 0.10) if t < at(D, 9, 46, 40) else _bs(feed, r, k, t))
+    s, seen, alp, _ = await _run(NAT, path=steps((at(D, 9, 46), 598.9)), prep=prep)
+    assert s["reconciliation"]["recenters"][0]["new_body"] == 599.0
+    t599 = [x["t"] for x, body in zip(seen, _bodies(alp)) if body == 599.0]
+    assert t599 and min(t599) >= at(D, 9, 46, 40)
+    assert all(x["limit"] < 10.0 for x in seen)
+
+
+@pytest.mark.asyncio
+async def test_after_a_recenter_slippage_is_measured_against_the_new_fly(monkeypatch):
+    logs = _logs(monkeypatch)
+    s, seen, alp, _ = await _run(NAT, path=steps((at(D, 9, 46), 598.9)),
+                                 prep=_fill_only_on(599.0))
+    rc = s["reconciliation"]["recenters"][0]
+    assert s["mid_credit"] == pytest.approx(rc["mid_after"])
+    assert rc["old_spot"] == pytest.approx(600.2) and rc["held_seconds"] >= 3
+
+
+def test_the_backtest_replay_never_recenters():
+    import inspect
+    from app.strategies.iron_fly import backtest
+    assert "recenter_distance=0.0" in inspect.getsource(backtest.replay)
