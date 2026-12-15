@@ -377,31 +377,44 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", "no_trade:missing_option_quote")
             return
         if self.p.entry_price == "natural":
-            # Stub guard (the user, 2026-12-10): the signal's natural prices the first
-            # order, so it must not be a stub (later tries: reprice's stub hold). Re-read
-            # while natural < mid - stub_gap, up to stub_wait_seconds (on the runner's
-            # clock); a gap that persists skips the day. A read with no natural never
-            # passes.
+            # Stub guard (the user, 2026-12-10; no skip since 2026-12-15, "Keep waiting,
+            # never skip"): the signal's natural prices the first order, so it must not be
+            # a stub. While natural < mid - stub_gap, re-read every second with NO order;
+            # the first clean read prices the first order at its fresh natural. One
+            # warning after stub_wait_seconds; a book that never clears ends the day
+            # unfilled at the entry deadline (15:00). A read with no natural never passes.
             gap, wait = self.p.stub_gap, self.p.stub_wait_seconds
-            waited = 0.0
-            while _stub_gap(first, gap) and waited < wait:
+            entry_deadline = self._entry_deadline(plan)
+            waited, warned = 0.0, False
+            while _stub_gap(first, gap):
+                if self.clock.now() + timedelta(seconds=STUB_STEP) >= entry_deadline:
+                    data.update(entry_quotes=quotes, observed_credit=first["mid"],
+                                natural_credit=first["natural"],
+                                entry_stub_wait={"seconds": waited, "cleared": False})
+                    await self._finish(sess, "skipped",
+                                       f"entry_unfilled (the book stayed stubbed from the "
+                                       f"signal to {entry_deadline:%H:%M}: natural "
+                                       f"{first['natural']:.2f} vs mid {first['mid']:.3f}; "
+                                       f"no order was sent)")
+                    await self._alert(f"QQQ entry unfilled: the book looked stubbed from the "
+                                      f"10:30 signal to {entry_deadline:%H:%M} (natural "
+                                      f"{first['natural']:.2f} vs mid {first['mid']:.3f}) - "
+                                      f"no order was sent")
+                    return
                 await self.clock.sleep(STUB_STEP)
                 waited += STUB_STEP
                 q = await self.feed.option_quotes([s, l], plan.day)
                 fresh = self._entry_price(q, s, l, 0)
                 if fresh is not None:
                     quotes, first = q, fresh
-            if _stub_gap(first, gap):
-                why = (f"no_trade:stub_quote_at_signal (natural {first['natural']:.2f} vs mid "
-                       f"{first['mid']:.3f} after {wait:.0f} s)")
-                data.update(entry_quotes=quotes, observed_credit=first["mid"],
-                            natural_credit=first["natural"])
-                await self._finish(sess, "skipped", why)
-                await self._alert(f"QQQ entry skipped: the natural credit {first['natural']:.2f} "
-                                  f"stayed more than {gap:.2f} below the mid "
-                                  f"{first['mid']:.3f} for {wait:.0f} s at the signal "
-                                  f"(a stub quote?) - no order was sent")
-                return
+                if not warned and waited >= wait and _stub_gap(first, gap):
+                    warned = True
+                    await self._log(f"QQQ entry: the book has looked stubbed for {wait:.0f} s "
+                                    f"at the signal (natural {first['natural']:.2f} vs mid "
+                                    f"{first['mid']:.3f}); still waiting, no order sent",
+                                    level="warning")
+            if waited:
+                data["entry_stub_wait"] = {"seconds": waited, "cleared": True}
             data["entry_quotes"] = quotes
         credit = first["limit"]
         data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,

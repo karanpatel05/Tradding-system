@@ -242,7 +242,7 @@ class _StubFeed(FakeFeed):
         return {k: dict(v) for k, v in book.items()}
 
 
-async def _stub_day(stub_reads, entry_price="natural"):
+async def _stub_day(stub_reads, entry_price="natural", until=None):
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = _StubFeed(clock, day_bars(), stub_reads)
     broker = FakeBroker(feed)
@@ -254,7 +254,8 @@ async def _stub_day(stub_reads, entry_price="natural"):
         alerts.append(msg)
         return await real(msg, *a, **k)
     r._alert = alert
-    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    feed.runner = r
+    await run_until(r, clock, until or PLAN.entry + timedelta(minutes=11), max_steps=400)
     return clock, feed, broker, alerts, await store.get_session(KEY, DAY)
 
 
@@ -268,12 +269,37 @@ async def test_a_stub_that_clears_within_10s_enters_at_the_real_natural():
 
 
 @pytest.mark.asyncio
-async def test_a_stub_that_persists_skips_the_day_with_an_alert_and_no_order():
-    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=10_000)
+async def test_a_stub_that_never_clears_waits_to_1500_with_no_order_and_no_skip():
+    """User decision 2026-12-15 ("Keep waiting, never skip"): no stub skip at 10:30. The
+    book stays stubbed: no order is ever sent, the reads go on every second until the
+    15:00 entry deadline, and the day ends unfilled (one warning, one alert)."""
+    from datetime import datetime, time
+    clock, feed, broker, alerts, sess = await _stub_day(
+        stub_reads=10**9, until=datetime.combine(DAY, time(15, 2), PLAN.entry.tzinfo))
     assert sess["status"] == "skipped"
-    assert sess["reason"].startswith("no_trade:stub_quote_at_signal (natural 0.08 vs mid 0.250")
-    assert broker.submits == [] and len(alerts) == 1 and "stub quote" in alerts[0]
-    assert (feed.reads[-1] - feed.reads[0]).total_seconds() == pytest.approx(10.0)
+    assert sess["reason"].startswith("entry_unfilled (the book stayed stubbed from the signal "
+                                     "to 15:00: natural 0.08 vs mid 0.250")
+    assert broker.submits == [] and len(alerts) == 1 and "looked stubbed" in alerts[0]
+    assert feed.reads[-1].strftime("%H:%M") == "14:59"         # read to the deadline
+    assert len(feed.reads) > 4 * 3600                          # every second, ~4.5 h
+    assert sess["data"]["entry_stub_wait"]["cleared"] is False
+    warns = [m for m in feed.runner.journal if "still waiting, no order sent" in m]
+    assert len(warns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stub_that_clears_after_a_minute_enters_at_the_fresh_natural():
+    """Past the old 10 s limit: one warning at 10 s, no order while stubbed, then the
+    first clean read (61 s) prices the first order at its natural 0.22."""
+    clock, feed, broker, alerts, sess = await _stub_day(stub_reads=61)
+    entries = [o["price"] for o in broker.submits if o["opening"]]
+    assert sess["status"] == "open" and entries[0] == 0.22 and min(entries) == 0.22
+    first_sent = sess["data"]["decided_at"]
+    assert first_sent == feed.reads[61].isoformat()           # priced off the clean read
+    assert alerts == [] and sess["data"]["entry_stub_wait"] == {"seconds": 61.0,
+                                                                 "cleared": True}
+    warns = [m for m in feed.runner.journal if "still waiting, no order sent" in m]
+    assert len(warns) == 1 and "for 10 s" in warns[0]
 
 
 @pytest.mark.asyncio
