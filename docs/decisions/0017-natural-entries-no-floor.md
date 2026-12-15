@@ -20,9 +20,10 @@ for both XSP and QQQ.
   bid − long ask; XSP: the two short bids − the two long asks, one complete 4-leg order),
   rounded down to the cent, until filled or 15:00 ET. It follows the natural down as well
   as up. XSP's `entry_min_credit` floor is removed.
-  - A credit of zero or less is never sent (the executors already refuse it). Whether QQQ
-    keeps `qqq_spread_min_credit` (0.02) as an absolute minimum is stated by QQQ LIVE's PR
-    and recorded here before acceptance.
+  - A credit of zero or less is never sent (the executors already refuse it).
+  - **QQQ** keeps `qqq_spread_min_credit` (0.02) as the absolute minimum: every try is
+    max(fresh natural, 0.02). `entry_floor` is gone from the session data; each try
+    records `min_credit` instead of `floor` (QQQ LIVE, branch `feat/qqq-entry-no-floor`).
 - **The stub guard at the signal stays as approved in ADR-0016:** the natural must be
   within QQQ 0.05 / XSP 0.20 of the mid; otherwise re-read every second for about 10 s,
   then skip the day with an alert and no order. This is the only skip left.
@@ -30,8 +31,13 @@ for both XSP and QQQ.
   both strategies by the PM). If a later try's natural is more than the threshold below
   its mid, no new order is sent at that price: the app keeps re-reading, and a resting
   order is left as it is. The entry continues once the book is back within the threshold.
-  So a bad print mid-entry can't sell the position for cents. The exact handling of a
-  resting order during a hold is stated by each PR and recorded here before acceptance.
+  So a bad print mid-entry can't sell the position for cents.
+  - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
+    it never sells at the stub and never skips. Holds are recorded in
+    `entry_stub_holds`, with one warning per stubbed stretch.
+  - **XSP:** recorded from XSP's PR before acceptance.
+  - **Open:** QQQ LIVE asked the PM whether the 10:30 signal guard's skip should also
+    become a hold. Until the user answers, the signal skip stands.
 - **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
   3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
   closes, stops, emergency exits and XSP's legged completion path; the size logging and
