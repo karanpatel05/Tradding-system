@@ -74,8 +74,8 @@ for both XSP and QQQ.
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
     after 10:40, and a fund snapshot or sizing that is unavailable or gives zero units. XSP's half-day skip is
-    removed by [ADR-0018](0018-xsp-trades-half-days.md); until that lands, XSP still
-    skips half days.
+    removed by [ADR-0018](0018-xsp-trades-half-days.md) (#137, merged; live after the
+    next restart).
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
