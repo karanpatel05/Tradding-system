@@ -1051,3 +1051,20 @@ async def test_stop_succeeds_when_the_hook_and_the_journal_both_fail(monkeypatch
     monkeypatch.setattr(strategy_controls, "log_event", _db_down)
     out = await strategy_controls._end_entry_wait(strat)      # the pause() cleanup step
     assert out is None
+
+
+@pytest.mark.asyncio
+async def test_pause_returns_stopped_when_the_hook_and_the_journal_both_fail(monkeypatch):
+    """Through the real pause(): the user's Stop still reports "stopped"."""
+    from app.services import strategy_controls
+    strat = _strat(monkeypatch)
+    strat.end_entry_wait = _db_down
+    real = strategy_controls.log_event
+
+    async def log_event(msg, **kw):
+        if "Could not end the saved entry wait" in msg:
+            raise RuntimeError("database is locked")
+        return await real(msg, **kw)
+    monkeypatch.setattr(strategy_controls, "log_event", log_event)
+    out = await strategy_controls.pause(strat)
+    assert out["status"] == "stopped"
