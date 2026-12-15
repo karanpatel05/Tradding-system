@@ -55,13 +55,19 @@ for both XSP and QQQ.
       not to late bars;
     - a clean mid credit under `min_credit` (0.02) at the signal **waits** until it is
       ≥ 0.02, up to 15:00; the stand-down is removed (ADR-0016 had kept it).
-    - As built on `feat/qqq-entry-no-floor`: bad quote data (a stale, missing, one-sided
-      or crossed leg, a non-positive mid credit, a missing natural) and a clean mid under
-      0.02 are re-checked every 1 s with no order, entering on the first clean read with
-      credit ≥ 0.02 (`entry_data_wait` in the session data). Bad first-hour bars
-      (incomplete, a missing first or last minute, invalid) are re-fetched every 1 s
-      until 09:30–10:29 is usable (`entry_bars_wait`). The late-start check is done once,
-      on the runner's own start; a bars wait never trips it.
+    - As built on `feat/qqq-entry-no-floor` (checked at d4628a5): the stub, bad-quote
+      and low-credit waits are **one gate**. The first order is priced only off a read
+      that is fresh and valid (no missing, one-sided or crossed leg), with a mid credit
+      > 0 and ≥ 0.02, a natural, and no stub; quotes are re-read every 1 s with no
+      order. The entry guards are re-checked before that first order. The session
+      records `entry_quote_wait` = {seconds, reasons, last, cleared}.
+    - Bad first-hour bars (incomplete, a missing first or last minute, invalid) are
+      re-fetched every 5 s until 09:30–10:29 is usable (`entry_bars_wait`).
+    - **Deadline edge guard:** no first order within `reprice_seconds` (15 s) of the
+      entry deadline (15:00, or a half day's close).
+    - **A restart resumes the wait:** `entry_waiting` is saved when a wait starts, and
+      a restart picks it up; the late-start rule doesn't apply to a resumed wait. The
+      late-start check is otherwise done once, on the runner's own start.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
@@ -80,7 +86,7 @@ for both XSP and QQQ.
     `stub_wait_seconds` (10) is now only the delay before one warning. If the book never
     clears, the day ends unfilled at the 15:00 deadline ("entry_unfilled (the book stayed
     stubbed …)", one alert, no order sent). `no_trade:stub_quote_at_signal` is removed;
-    the session records `entry_stub_wait` = {seconds, cleared}.
+    the wait is recorded in `entry_quote_wait` (above).
 - **Unchanged from ADR-0016:** the 1 s re-read; resend only on a 1¢ move (QQQ at most every
   3 s); the same quantity sized at the signal, no re-cut; no PATCH (ADR-0015 parked);
   closes, stops, emergency exits and XSP's legged completion path; the size logging and
@@ -98,9 +104,10 @@ for both XSP and QQQ.
   market has left, and a stubbed book or bad data only delays it. A signalled, sized day
   goes unentered only if nothing fills by the entry cutoff (for example, a book that
   stays stubbed all day).
-- **A restart during a signal-time wait ends the day**, as any mid-entry restart does
-  today: the runner never re-enters, and the day is marked missed once past QQQ's 10-minute
-  grace window. Restarts are outside market hours by rule, so this should not occur.
+- **A restart during a signal-time wait:** QQQ resumes the wait (no order had been
+  sent). For XSP, and for either strategy once an order has been sent, a mid-entry
+  restart still cancels and never re-enters. Restarts are outside market hours by rule,
+  so this should rarely matter.
 - **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
   signal is still read from the first hour's bars, and the entry goes out when they
   arrive, at that moment's natural, with the 10:30 sizing.
