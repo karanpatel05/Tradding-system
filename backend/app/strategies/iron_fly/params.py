@@ -6,7 +6,7 @@ fixed by the spec; everything else here is execution hygiene or a risk limit.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import time
+from datetime import date, datetime, time, timedelta
 
 
 def _hhmm(s: str) -> time:
@@ -31,7 +31,7 @@ class IronFlyParams:
     flatten_on_daily_loss: bool = False
     max_leg_spread: float = 0.15            # index points, any leg at entry
     max_quote_age: float = 5.0              # seconds, underlying spot at entry
-    min_minutes_to_close: float = 240.0     # skips half days (195 min left at 09:45)
+    min_minutes_to_close: float = 60.0      # ADR-0018: half days (195 min at 09:45) trade
     # A worker first started later than this after entry_time records the day as missed.
     # At the signal, bad data (a missing/stale quote or spot, a wide leg, a stub) is
     # re-checked every second until entry_fill_cutoff, never skipped (user 2026-12-15);
@@ -69,7 +69,10 @@ class IronFlyParams:
     max_entry_concession: float = 0.0
     entry_window_seconds: float = 1.0       # refresh cadence: read quotes + the order
     entry_max_tries: int | None = None      # None: no cap; entry_fill_cutoff bounds it
-    entry_fill_cutoff: time = time(15, 0)   # ET: stop trying to fill the entry
+    entry_fill_cutoff: time = time(15, 0)   # ET: stop trying to fill the entry (ceiling)
+    # ADR-0018: and never later than this many minutes before the session's close, so
+    # the cutoff is min(15:00, close - 30) = 15:00 on a normal day, 12:30 on a half day.
+    entry_fill_cutoff_before_close: float = 30.0
     rate_limit_backoff_seconds: float = 2.0 # after a 429 on a resend
     entry_legged_attempts: int = 7          # marketable tries per leg (no-combo executors)
     # Completing an unpaired entry leg in-process (user 2026-12-08): completion_mid_tries
@@ -188,6 +191,14 @@ class IronFlyParams:
             errs.append("entry_min_credit must be >= 0")
         if self.entry_max_natural_gap <= 0 or self.entry_stub_wait_seconds < 0:
             errs.append("entry_max_natural_gap must be > 0 and entry_stub_wait_seconds >= 0")
+        if self.entry_fill_cutoff_before_close < 0 or self.min_minutes_to_close < 0:
+            errs.append("entry_fill_cutoff_before_close and min_minutes_to_close must be >= 0")
+        # On the shortest session (a 13:00 half day) the cutoff must still be after entry.
+        half = datetime.combine(date(2000, 1, 3), time(13, 0))
+        start = datetime.combine(date(2000, 1, 3), self.entry_time)
+        if (half - timedelta(minutes=self.entry_fill_cutoff_before_close)) <= start:
+            errs.append("entry_fill_cutoff_before_close puts a half day's entry cutoff at or "
+                        "before entry_time")
         if self.prime_seconds_before < 0 or self.prime_strike_band < 0:
             errs.append("prime_seconds_before and prime_strike_band must be >= 0")
         if self.mode not in ("alpaca_paper", "live"):
@@ -224,6 +235,7 @@ class IronFlyParams:
             max_leg_spread=s.xsp_fly_max_leg_spread,
             max_quote_age=s.xsp_fly_max_quote_age,
             min_minutes_to_close=s.xsp_fly_min_minutes_to_close,
+            entry_fill_cutoff_before_close=s.xsp_fly_entry_fill_cutoff_before_close,
             entry_grace_seconds=s.xsp_fly_entry_grace_seconds,
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,

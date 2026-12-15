@@ -946,3 +946,31 @@ async def test_alpaca_unreadable_at_the_close_alerts_only_and_the_next_entry_goe
     clock.t = at(d2, 9, 0)
     s2 = await _runner(clock, feed, alp).run_session(d2)    # same fake broker and feed
     assert s2["status"] == "settled" and s2["contracts"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_on_a_half_day_the_entry_chase_stops_at_1230():
+    """ADR-0018 (CODE REVIEWER #137): the resting entry order is cancelled and the day
+    ends unfilled at the 12:30 cutoff (close - 30 min), not at the 13:00 close."""
+    from datetime import date
+    d = date(2026, 11, 27)
+    clock = SimClock(at(d, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = FakeAlpaca(feed)
+    alp.open_polls = 10 ** 6                                   # never fills
+    s = await make(clock, feed, PA, executor=ex_for(clock, feed, alp)).run_session(d)
+    assert s["status"] == "skipped", s["reason"]
+    assert "12:30 ET entry cutoff" in (s["reason"] or ""), s["reason"]
+    assert clock.now() <= at(d, 12, 31)
+    combos = [o for o in alp.orders.values() if o["body"].get("order_class") == "mleg"]
+    assert combos and all(o["status"] == "canceled" for o in combos)
+
+
+def test_the_cutoff_setting_flows_from_settings_and_is_validated():
+    from app.config import Settings
+    from app.strategies.iron_fly.params import IronFlyParams
+    p = IronFlyParams.for_xsp(Settings(xsp_fly_entry_fill_cutoff_before_close=45.0,
+                                       xsp_fly_min_minutes_to_close=90.0))
+    assert (p.entry_fill_cutoff_before_close, p.min_minutes_to_close) == (45.0, 90.0)
+    assert IronFlyParams(entry_fill_cutoff_before_close=195.0).validate()    # 09:45 on 12-24
+    assert not IronFlyParams(entry_fill_cutoff_before_close=180.0).validate()

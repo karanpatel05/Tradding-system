@@ -288,20 +288,25 @@ class XspIronFlyStrategy(IronFlyStrategy):
     universe = ("XSP",)
     description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
                    "09:45 ET with a separate stop on each short option. Holds surviving "
-                   "contracts to the 4:00 pm cash settlement on Alpaca paper; no assignment "
+                   "contracts to the cash settlement at the close (4:00 pm; 1:00 pm on a half "
+                   "day) on Alpaca paper; no assignment "
                    "or share delivery.")
     rules = [
         "Once per trading day, select the PM-settled XSP options expiring that day "
         "(skip the day if none is listed).",
         "Sell the nearest listed at-the-money call and put, and buy wings nearest 10 points away.",
-        "Enter all four legs as one net-credit limit order at the exact fresh mid credit "
-        "(rounded up to the cent), re-read every second and re-sent only when the mid moves "
-        "a cent, until every sized fly fills or 15:00 ET. No price concession and no re-cut: "
-        "the quantity stays as sized at 09:45. Every order is a complete iron fly; flies "
-        "that fill early get their stop levels and Alpaca stop-limits at once (re-sized as "
-        "more fill), and a stop touch, the daily-loss limit or stale quotes on them ends "
-        "the chase. Skip the day if nothing fills by 15:00, or when prices, spread or risk "
-        "checks fail.",
+        "Enter all four legs as one net-credit limit order at the fresh natural credit "
+        "(short bids minus wing asks, rounded down to the cent; no floor), re-read every "
+        "second and re-sent only when it moves a cent, until every sized fly fills or the "
+        "entry cutoff: 15:00 ET, or 30 minutes before an earlier close (12:30 on a half "
+        "day). A natural more than $0.20 below the mid (a stub) is never sent: the resting "
+        "order is left as is until the book is clean. Bad data or a stub at 09:45 is "
+        "waited out (re-checked every second, no order) up to the cutoff, never skipped. "
+        "The quantity stays as sized. Every order is a complete iron fly; flies that fill "
+        "early get their stop levels and Alpaca stop-limits at once (re-sized as more "
+        "fill), and a stop touch, the daily-loss limit or stale quotes on them ends the "
+        "chase. Nothing filled by the cutoff ends the day unfilled; halts, an unreadable "
+        "fund snapshot, sizing or risk checks skip it.",
         "If the entry fills unpaired, the missing legs are bought or sold at the fresh mid "
         "(5 tries), then at the takeable price for up to 60 seconds; still unpaired, the "
         "excess is unwound and the strategy halts with an alert.",
@@ -313,14 +318,16 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "to the next nickel at or above $3.00), re-read every second until filled, no price "
         "cap, never a market order. On a stubby quote near the trigger the Alpaca stop is "
         "paused. Wings are never stopped. Kill switch and flattens stay immediate.",
-        "Hold remaining contracts to the 4:00 pm PM cash settlement, booked at intrinsic "
+        "Hold remaining contracts to the PM cash settlement at the close (4:00 pm; 1:00 pm "
+        "on a half day), booked at intrinsic "
         "against the XSP settlement value. XSP is cash-settled: no assignment or delivery risk.",
         "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, "
         "the per-fly loss limit and the daily-loss limit.",
     ]
     entry_logic = "09:45 ET: sell the at-the-money XSP iron fly with 10-point wings."
     exit_logic = ("Manage each short's 1.5× stop through the regular or shortened session close. "
-                  "Hold remaining legs to the 4:00 pm cash settlement at intrinsic.")
+                  "Hold remaining legs to the cash settlement at the close (4:00 pm, or "
+                  "1:00 pm on a half day) at intrinsic.")
     selection_criteria = "XSP index options expiring today, PM-settled (cash, European)."
     backtest_note = ("No in-app XSP backtest (no historical XSP option quotes here). Validate "
                      "with the Alpaca paper sessions (GET /api/strategies/xsp_iron_fly/sessions).")

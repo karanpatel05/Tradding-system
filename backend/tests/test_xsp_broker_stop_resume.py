@@ -5,7 +5,7 @@ and a stop still resting at the bell is read until Alpaca expires it (16:00:10 t
 so its record ends "expired" instead of staying "working"."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 import pytest_asyncio
@@ -69,6 +69,22 @@ async def test_a_stop_resting_at_the_close_is_read_until_alpaca_expires_it(monke
     assert not any("own stop takes over" in m for m in msgs)
     assert not any("broker_stop" in k for k, _ in alerts)     # the normal bell: no alert
     assert s["status"] not in ("open", "error"), s.get("reason")
+
+
+@pytest.mark.asyncio
+async def test_on_a_half_day_the_day_stops_expire_at_the_1300_close(monkeypatch):
+    """ADR-0018: DAY broker stops lapse at the early close; the legs are held to the
+    13:00 settlement, read at 13:01."""
+    d = date(2026, 11, 27)
+    clock = SimClock(at(d, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.0))
+    alp.day_expire_at = close_time(d) + timedelta(seconds=10)  # 13:00:10
+    s = await make(clock, feed, live_params(monkeypatch), executor=ex).run_session(d)
+    for role in ("short_call", "short_put"):
+        assert _leg(s, role)["broker_stop"]["status"] == "expired", role
+    assert sum("expired at the close (DAY order)" in m for m in await _logs()) == 2
+    assert s["status"] == "settled", s.get("reason")
+    assert s["closed_time"] <= at(d, 13, 5)
 
 
 @pytest.mark.asyncio

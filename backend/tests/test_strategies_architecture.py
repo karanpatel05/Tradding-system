@@ -241,7 +241,7 @@ def test_scheduled_events_follow_each_runner_and_half_days():
     assert times(spy) == {"entry": "09:45", "exit": "16:00"} and not spy[0]["skipped"]
     half_day = date(2026, 11, 27)
     assert times(get_strategy(QQQ).schedule(half_day))["exit"] == "12:50"
-    assert get_strategy(SPY).schedule(half_day)[0]["skipped"]        # 195 min < 240
+    assert not get_strategy(SPY).schedule(half_day)[0]["skipped"]    # ADR-0018: 195 >= 60
     assert get_strategy(QQQ).schedule(date(2026, 11, 26)) == []       # Thanksgiving
 
 
