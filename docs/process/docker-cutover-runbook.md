@@ -6,63 +6,112 @@ waits for the user's explicit OK, relayed by the PM.
 
 ## Preconditions (all must be true)
 
-- [ ] The ADR-0020 pre-work is merged and reviewed: Postgres suite (G1), migration tool
-      with a clean rehearsal report (G2), Postgres advisory lock (G3), Mac assumptions
-      resolved or accepted (G4). Open decisions D1–D6 answered.
-- [ ] A **rehearsal** has been run on copies with routing off: the stack started from a
-      migrated copy, `/health` showed `trader: true`, the UI loaded over Tailscale, and
-      `docker compose down` returned cleanly.
-- [ ] Docker Desktop is installed, starts at login, and is capped (D-settings: 4 GB, 2 CPU).
-- [ ] After 17:05 ET, on a day whose next session is not a half day eve; both strategies
-      flat (no open legs, no working orders, no `waiting` or `entering` session rows).
-- [ ] `com.karan.spreadlive` is unloaded and stays so (never start it).
+- [ ] The ADR-0020 pre-work is merged and reviewed:
+  - the Postgres suite (G1);
+  - the migration tool, with a clean rehearsal report (G2);
+  - the Postgres advisory lock (G3);
+  - the Mac assumptions, resolved or accepted (G4);
+  - the commit in `/health` and images tagged by commit (G5).
+- [ ] Open decisions D1–D7 are answered.
+- [ ] A **rehearsal** has been run on copies with routing off. It must show:
+  - the stack started from a migrated copy, and `/health` showed `trader: true`;
+  - the UI loaded through every chosen entry point (Tailscale, the LAN name, D7);
+  - a harmless setting saved from the API tab persisted, and `backend/.env` stayed 0600;
+  - `docker stats` recorded during an image build and an XSP rebuild;
+  - `docker compose down` returned cleanly;
+  - the rollback R1 was exercised once.
+- [ ] Docker Desktop is installed, set to **start at login** (checked), and capped at
+      4 GB / 2 CPU.
+- [ ] A market-day keep-awake is in place: `caffeinate -s` as a LaunchAgent, or
+      `pmset` `sleep 0` on AC. `autorestart` is already on.
+- [ ] **Timing:** start at **17:30 ET or later**, after the 17:15 XSP backtest publish has
+      logged "done", and not the evening before a half day (for example 12-23).
+- [ ] **Both strategies flat:** no open legs, no working orders, and no `waiting` or
+      `entering` session rows.
+- [ ] `com.karan.spreadlive` is unloaded, and it stays that way (never start it).
+- [ ] Until the LaunchAgents are deleted, `main` must still run on SQLite, so that R1
+      (run_live.sh serving `origin/main`) works.
 
 ## Cutover
 
-1. **Snapshot.** Record `/health`, the served commit, `launchctl list | grep tradingsystem`,
-   the positions view and Alpaca's positions (both flat), and each strategy's status.
-2. **Backup** **[OK]**: stop nothing yet. `sqlite3 backend/trading.db ".backup
-   backups/trading-<date>.db"`; copy `backend/.env` and `backend/data_cache/` to the
-   backup folder. Record checksums.
-3. **Stop and disable both LaunchAgents** **[OK]**:
-   `launchctl bootout gui/$(id -u)/com.tradingsystem.web` and
-   `.../com.tradingsystem.backtest-refresh`. Confirm nothing listens on :8765 and no
-   uvicorn process remains. Keep the plists (rollback needs them).
-4. **Migrate** **[OK]**: run the G2 script from the **backup copy** into the empty Postgres
-   volume (`docker compose up -d postgres` only). Read the report: counts, P&L and fee
-   totals, open records, ledger net positions, settings and halt flags all match. Stop
-   here on any mismatch (rollback = step R2).
-5. **Start the stack** **[OK]**: `docker compose up -d --build`. Wait for postgres healthy,
-   backend and caddy Up.
-6. **Checks** (all must pass; any failure → rollback):
-   - `/health` through Caddy: `status: ok`, `broker: alpaca-paper`, `trader: true`,
-     `settings_writable: true`, the expected commit;
-   - the trader lock: `pg_locks` shows the advisory lock held by the backend's
-     connection. Never start a second backend against the live database to test it; the
-     observer behaviour is proven by G3's tests and the rehearsal;
-   - startup recovery clean in the journal (no `reconciliation_failed`);
-   - positions flat at Alpaca and in the app ledger; no working tagged orders;
-   - the `trade_updates` stream connected (`/api/orders/latency`);
-   - the fund snapshot readable; both strategies' settings as before (XSP and QQQ params,
-     cutoffs, re-center, stub gaps), each strategy's status as before;
-   - the refresher log shows both jobs scheduled;
-   - the UI over Tailscale from the user's devices (Overview, Strategies, Journal history
-     intact, including the December calendar).
-7. **Hand-over**: SM reports to the PM; TRADING MONITOR watches the next session's 09:30
-   snapshot, the 09:45 XSP entry and the 10:30 QQQ entry from `docker compose logs`.
+1. **Snapshot.** Record:
+   - `/health` and the served commit (run_live's "serving origin/main @ <sha>" line);
+   - `launchctl list | grep tradingsystem`;
+   - the positions view and Alpaca's positions, both flat;
+   - each strategy's status.
+2. **Stop, disable and retire the agents** **[OK]**. For each of `com.tradingsystem.web`
+   and `com.tradingsystem.backtest-refresh`:
+   - `launchctl bootout gui/$(id -u)/<label>`;
+   - `launchctl disable gui/$(id -u)/<label>`, which persists across reboots: both plists
+     have RunAtLoad and the web agent has KeepAlive;
+   - move the plist to `~/Library/Application Support/TradingSystem/retired-launchagents/`.
 
-## Rollback (fast, rehearsed once before the cutover)
+   Then:
+   - handle `com.tradingsystem.wifi` (the LAN httpd proxy on :8080 → :8765) per D7:
+     retire it the same way, or repoint it at Caddy;
+   - confirm nothing listens on :8765 and no uvicorn or refresher process remains.
+3. **Backup** **[OK]**, after the stop, so no after-hours write is missed (the fee
+   reconciler, the 16:05 QQQ provisional booking, the refresher publishes):
+   - `sqlite3 backend/trading.db ".backup backups/trading-<date>.db"`;
+   - copy `backend/.env` and `backend/data_cache/` to the backup folder;
+   - record checksums.
+4. **Migrate** **[OK]**. Run the G2 script from the **backup copy** into the empty Postgres
+   volume, with only `docker compose up -d postgres` running. Read the report: counts,
+   P&L and fee totals, open records, the ledger's net positions, settings and halt flags
+   must all match. Stop here on any mismatch (rollback R2).
+5. **Start the stack** **[OK]**: `GIT_SHA=<main sha> docker compose up -d --build`. Wait for
+   postgres to show healthy and for backend, refresher and caddy to be Up.
+6. **Checks.** All must pass; any failure means rollback.
+   - `/health` through Caddy shows `status: ok`, `broker: alpaca-paper`, `trader: true`,
+     `settings_writable: true` and the expected `git_sha`.
+   - The trader lock: `pg_locks` shows the advisory lock held by the backend's
+     connection. Never start a second backend against the live database to test it; G3's
+     tests and the rehearsal prove the observer behaviour.
+   - Startup recovery is clean in the journal (no `reconciliation_failed`).
+   - Positions are flat at Alpaca and in the app ledger, with no working tagged orders.
+   - The `trade_updates` stream is connected (`/api/orders/latency`).
+   - The fund snapshot is readable. Both strategies' settings match the snapshot (XSP and
+     QQQ params, cutoffs, re-centering, stub gaps), and so does each strategy's status.
+   - The refresher log shows both jobs scheduled.
+   - The UI works through every chosen entry point from the user's devices: Overview,
+     Strategies, and the Journal history (December calendar intact).
+   - `launchctl list | grep tradingsystem` shows no web or backtest job.
+7. **Hand-over.** SM reports to the PM. TRADING MONITOR watches the next session's 09:30
+   snapshot, the 09:45 XSP entry and the 10:30 QQQ entry in `docker compose logs`.
 
-- **R1, before the first trade on Postgres:** `docker compose down` (keep the volume for
-  diagnosis), `launchctl bootstrap` both plists, confirm `/health` on :8765. SQLite was
-  never written by the stack, so nothing is lost.
-- **R2, migration mismatch at step 4:** stop Postgres, re-enable the LaunchAgents as R1.
-- **R3, after trading on Postgres:** stop the stack after hours, export that period's
-  sessions and journal from Postgres for the record, then R1. Those days' records exist
-  only in Postgres unless copied back (a decision for the user at that time).
+## After any Mac restart (standing check)
+
+- `launchctl list | grep tradingsystem` shows no web or backtest job.
+- `docker compose ps` shows exactly one backend, Up.
+- `/health` shows `trader: true` and the expected `git_sha`.
+
+## Rollback (fast; rehearsed once before the cutover)
+
+- **R1, before the first trade on Postgres:**
+  1. `docker compose down`, keeping the volume for diagnosis;
+  2. move the plists back to `~/Library/LaunchAgents/`;
+  3. `launchctl enable`, then `launchctl bootstrap` each agent (and the wifi proxy, if it
+     was retired);
+  4. confirm `/health` on :8765.
+
+  The stack never wrote SQLite, so nothing is lost.
+- **R2, a migration mismatch at step 4:** stop Postgres, then restore the agents as in R1.
+- **R3, after trading on Postgres:**
+  1. stop the stack after hours;
+  2. export that period's sessions and journal from Postgres for the record;
+  3. then R1.
+
+  Those days' records exist only in Postgres unless they are copied back; the user
+  decides that at the time.
+- **A bad release under Docker (not a full rollback):**
+  `GIT_SHA=<previous> docker compose up -d --no-build`. The last ~5 image tags are kept.
 
 ## After the cutover
 
-- Updates: `git pull` + `docker compose up -d --build`, after 17:05 ET only.
-- Backups: a nightly `pg_dump -Fc` to the backup folder, kept 14 days (SM).
-- The LaunchAgent plists stay installed but unloaded for 2 weeks, then are removed.
+- **Updates:** `git pull`, then `GIT_SHA=$(git rev-parse --short HEAD) docker compose up -d
+  --build`, after 17:05 ET only.
+- **Backups:** a nightly `pg_dump -Fc` to the backup folder, kept 14 days (SM).
+- **Logs:** a nightly `docker compose logs --since 24h backend` to
+  `~/Library/Logs/trading-system/YYYY-MM-DD.log`, gzipped after 7 days and kept 90 (D5).
+- **The retired plists** stay in `retired-launchagents/` for 2 weeks after a clean run,
+  then are deleted. From then on, `main` no longer has to run on SQLite.
