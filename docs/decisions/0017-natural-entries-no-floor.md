@@ -1,8 +1,8 @@
 # ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
-Status: **Approved, not built.** QQQ LIVE and XSP are building it. This ADR becomes
-"Accepted, pending PR #N" once their PRs are open and checked against it, and "Accepted"
-once they are live. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+Status: **Approved, not built.** XSP: PR #136 (checked at 620b5ae). QQQ: branch
+`feat/qqq-entry-no-floor` (checked at d4628a5), PR to come. This ADR becomes "Accepted,
+pending PRs" once both PRs are open and checked, and "Accepted" once they are live. · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
 raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
 is unchanged.
@@ -20,7 +20,8 @@ for both XSP and QQQ.
 - **No signal floor.** Every try is priced at the **live natural credit** (QQQ: short
   bid − long ask; XSP: the two short bids − the two long asks, one complete 4-leg order),
   rounded down to the cent, until filled or 15:00 ET. It follows the natural down as well
-  as up. XSP's `entry_min_credit` floor is removed.
+  as up. XSP's floor at the signal's natural is removed; `entry_min_credit` stays only
+  as an optional fixed minimum, **unset by default** (#136).
   - A credit of zero or less is never sent (the executors already refuse it).
   - **QQQ** keeps `qqq_spread_min_credit` (0.02) as the absolute minimum: every try is
     max(fresh natural, 0.02). The 0.02 is a sanity bound, not a signal floor. `entry_floor` is gone from the session data; each try
@@ -78,9 +79,10 @@ for both XSP and QQQ.
   - **QQQ:** a stubbed read (natural < mid − 0.05) keeps the resting order and re-reads;
     it never sells at the stub and never skips. Holds are recorded in
     `entry_stub_holds`, with one warning per stubbed stretch.
-  - **XSP:** the same (the PM's briefing to both teams): the resting combo stays at its
-    last clean price and is re-read each second, never cancelled for a stub; confirmed
-    from XSP's PR before acceptance.
+  - **XSP (#136):** the same: a natural more than `entry_max_natural_gap` (0.20) below
+    the mid is "held for a stub" (logged once per stretch); the resting combo keeps
+    resting and is re-read each second, never cancelled for a stub, and with none resting
+    no order is sent. Pricing resumes at the natural once it clears.
   - **QQQ at 10:30** (branch `feat/qqq-entry-no-floor`; the user: "Keep waiting, never
     skip"): no order until a clean read, then the first order at that read's natural.
     `stub_wait_seconds` (10) is now only the delay before one warning. If the book never
@@ -106,7 +108,9 @@ for both XSP and QQQ.
   stays stubbed all day).
 - **A restart during a signal-time wait:** QQQ resumes the wait (no order had been
   sent). Once an order has been sent, a mid-entry restart still cancels and never
-  re-enters. XSP's behaviour for a restart during its wait is recorded from its PR. Restarts are outside market hours by rule,
+  re-enters. For XSP the signal-time wait runs before the session's entry row: a worker
+  that first starts more than `entry_grace_seconds` (120 s) after 09:45 records the day as
+  missed, so a restart during XSP's wait ends the day (#136). Restarts are outside market hours by rule,
   so this should rarely matter.
 - **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
   signal is still read from the first hour's bars, and the entry goes out when they
