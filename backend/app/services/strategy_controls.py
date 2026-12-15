@@ -6,6 +6,8 @@ client never has to infer them from strategy names.
 """
 from __future__ import annotations
 
+import logging
+
 from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -21,6 +23,8 @@ LABELS = {
     "blocked": "Blocked",
     "paused": "Paused",
 }
+
+logger = logging.getLogger("trading.strategy_controls")
 
 
 def coming_soon_reason(strat) -> str:
@@ -125,7 +129,12 @@ async def pause(strat) -> dict:
             return {"key": key, "status": "exiting", "was_running": True}
     stopped = await engine_manager.stop_worker(key)
     if hasattr(strat, "end_entry_wait"):
-        await strat.end_entry_wait("strategy paused or stopped during the entry wait (no order was sent)")
+        try:
+            await strat.end_entry_wait("strategy paused or stopped during the entry wait (no order was sent)")
+        except Exception:  # noqa: BLE001 - the worker is stopped: the Stop itself succeeded
+            logger.exception("Ending the entry wait failed for %s", key)
+            await log_event("Could not end the saved entry wait; check the session before "
+                            "starting again", level="error", category="system", strategy_key=key)
     if strat.managed_exit and await strat.has_unfinished_session():
         await engine_manager.start_worker(key, strat.manage_existing())
         await log_event(managing, category="action", strategy_key=key)

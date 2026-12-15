@@ -911,3 +911,23 @@ async def test_a_resume_after_the_deadline_says_so():
     assert sess["reason"] == ("entry_unfilled (no clean quote from the signal to 15:00: "
                               "resumed after the entry deadline; no order was sent)")
     assert broker.submits == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_end_entry_wait_still_reports_the_stop(monkeypatch):
+    """BACKEND nit: the worker is already stopped, so a failing hook must not turn the
+    user's Stop into an error; it is logged at error level in the journal instead."""
+    from app.services import strategy_controls
+    strat = _strat(monkeypatch)
+    logged = []
+
+    async def boom(reason):
+        raise RuntimeError("db hiccup")
+
+    async def log_event(msg, **kw):
+        logged.append((msg, kw.get("level")))
+    strat.end_entry_wait = boom
+    monkeypatch.setattr(strategy_controls, "log_event", log_event)
+    out = await strategy_controls.pause(strat)
+    assert out["status"] == "stopped"
+    assert any("Could not end the saved entry wait" in m and lvl == "error" for m, lvl in logged)
