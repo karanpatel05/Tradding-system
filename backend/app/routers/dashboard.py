@@ -110,6 +110,9 @@ async def kill_switch() -> dict:
     structured report so the UI can show whether exposure actually reached zero.
     """
     report = await engine_manager.kill_all(flatten=flatten_all)
+    # The workers are cancelled: end any saved entry wait now, before the ledger reads
+    # below, so an error there can't leave a wait that a later Start would resume.
+    await _end_entry_waits()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -129,6 +132,26 @@ async def kill_switch() -> dict:
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
     result["strategies_stopped"] = await _mark_strategies_stopped()
     return result
+
+
+async def _end_entry_waits() -> None:
+    """A killed worker may have been waiting at its entry signal for clean data: end
+    that wait (skipped, no order was sent) so a later Start does not resume it."""
+    from app.strategies.registry import list_strategies
+    for strat in list_strategies():
+        if not hasattr(strat, "end_entry_wait"):
+            continue
+        try:
+            await strat.end_entry_wait("kill switch during the entry wait (no order was sent)")
+        except Exception:  # noqa: BLE001 - one strategy must not block the others
+            logger.exception("Ending the entry wait failed for %s", strat.key)
+            try:            # the DB that failed the hook may fail this write too: never raise
+                from app.services.journal import log_event
+                await log_event("Could not end the saved entry wait; check the session "
+                                "before starting again", level="error", category="system",
+                                strategy_key=strat.key)
+            except Exception:  # noqa: BLE001
+                logger.exception("journal write failed for %s", strat.key)
 
 
 async def _index_legs_still_held(*, check_orders: bool = False) -> set[str] | None:
