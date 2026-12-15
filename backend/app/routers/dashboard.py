@@ -128,7 +128,21 @@ async def kill_switch() -> dict:
     result = report.to_dict()
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
     result["strategies_stopped"] = await _mark_strategies_stopped()
+    await _end_entry_waits()
     return result
+
+
+async def _end_entry_waits() -> None:
+    """A strategy waiting to enter (nothing sent) is stopped by the kill switch: close
+    the wait so re-activating later never resumes it and enters late."""
+    from app.strategies.registry import list_strategies
+    for strat in list_strategies():
+        if hasattr(strat, "end_entry_wait"):
+            try:
+                await strat.end_entry_wait("kill switch during the entry wait (no order "
+                                           "was sent)")
+            except Exception:  # noqa: BLE001 - the kill switch must never fail on this
+                logger.warning("closing %s's entry wait failed", strat.key, exc_info=True)
 
 
 async def _index_legs_still_held(*, check_orders: bool = False) -> set[str] | None:

@@ -1251,3 +1251,58 @@ async def test_a_pause_during_a_live_wait_closes_the_day_with_no_order():
     s = await r.run_session(D)
     assert s["status"] == "skipped" and "paused during the entry wait" in s["reason"], s
     assert at(D, 10, 0) <= clock.now() <= at(D, 10, 1) and not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_user_pause_mid_wait_closes_it_so_a_later_restart_never_enters():
+    """CODE REVIEWER #139 S1: Pause/Stop cancels the worker (the wait loop's own check
+    never runs); strategy_controls.pause closes the waiting row, so re-activating later
+    the same day finds a skipped day, not a wait to resume."""
+    from app.db.models import StrategyState
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    assert (await store.get_session(KEY, D))["status"] == "waiting"
+    async with session_scope() as db:
+        await db.merge(StrategyState(key=KEY, name="XSP", status="scanning"))
+    await strategy_controls.pause(get_strategy(KEY))
+    row = await store.get_session(KEY, D)
+    assert row["status"] == "skipped" and "paused or stopped during the entry wait" in row["reason"]
+    clock.t = at(D, 13, 30)                                    # re-activated later
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D)
+    assert s["status"] == "skipped" and not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_the_kill_switch_closes_a_pending_entry_wait():
+    import inspect
+    from app.routers import dashboard
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    await dashboard._end_entry_waits()
+    row = await store.get_session(KEY, D)
+    assert row["status"] == "skipped" and "kill switch" in row["reason"]
+    assert "await _end_entry_waits()" in inspect.getsource(dashboard.kill_switch)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_row_changed_by_another_writer_is_never_entered_on():
+    """The waiting -> entering claim is a compare-and-swap: if the row was closed while
+    the runner waited (here at 10:30), the clean book at 11:00 sends nothing."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    real = feed.subscribe
+    done = []
+
+    async def sub(symbols):
+        if clock.now() >= at(D, 10, 30) and not done:
+            done.append(1)
+            await store.close_waiting(KEY, "closed by another writer")
+        return await real(symbols)
+    feed.subscribe = sub
+    s = await make(clock, feed).run_session(D)
+    assert s["status"] == "skipped" and "another writer" in s["reason"], s
+    assert not entry_fills(s)

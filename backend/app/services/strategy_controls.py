@@ -124,6 +124,11 @@ async def pause(strat) -> dict:
             await log_event(managing, category="action", strategy_key=key)
             return {"key": key, "status": "exiting", "was_running": True}
     stopped = await engine_manager.stop_worker(key)
+    if hasattr(strat, "end_entry_wait"):
+        # A pending entry wait (nothing sent) ends with the pause: re-activating later
+        # the same day must not resume it and enter late.
+        await strat.end_entry_wait("strategy paused or stopped during the entry wait "
+                                   "(no order was sent)")
     if strat.managed_exit and await strat.has_unfinished_session():
         await engine_manager.start_worker(key, strat.manage_existing())
         await log_event(managing, category="action", strategy_key=key)

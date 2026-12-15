@@ -97,6 +97,32 @@ async def unfinished_before(key: str, d: date) -> list[dict]:
         return [_to_dict(r) for r in rows]
 
 
+async def claim_waiting(sess_id: int) -> bool:
+    """Atomically move a "waiting" row to "entering" (compare-and-swap): False when
+    another writer (a pause, the kill switch, another runner) changed it first."""
+    from sqlalchemy import update
+    async with session_scope() as s:
+        res = await s.execute(update(IronFlySession).where(
+            IronFlySession.id == sess_id, IronFlySession.status == "waiting"
+        ).values(status="entering"))
+        return (res.rowcount or 0) == 1
+
+
+async def close_waiting(key: str, reason: str) -> list:
+    """Close the strategy's "waiting" rows (an entry wait that sent nothing) as skipped:
+    a user Pause/Stop or the kill switch ends the wait for good, so re-activating later
+    can never resume it and enter late. Returns the closed session dates."""
+    from datetime import datetime, timezone
+    async with session_scope() as s:
+        rows = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key,
+            IronFlySession.status == "waiting"))).scalars().all()
+        for r in rows:
+            r.status, r.reason = "skipped", reason
+            r.closed_time = datetime.now(timezone.utc)
+        return [r.session_date for r in rows]
+
+
 async def has_unfinished(key: str) -> bool:
     """Open exposure or an entry in flight. A "waiting" day has sent nothing, so it
     doesn't hold a stop/exit open (a pause or restart closes it as skipped)."""

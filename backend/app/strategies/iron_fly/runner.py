@@ -681,13 +681,20 @@ class IronFlyRunner:
             if row is not None:
                 return
             now = self.clock.now()
-            row = await store.create_session(
-                self.key, d, status="waiting", reason=f"waiting: {why}", mode=self.p.mode,
-                ticker=self.p.ticker,
-                reconciliation={"entry_waiting": {"since": _iso(now), "kind": kind,
-                                                  "why": why}})
-            if row is None:                   # another writer has today's row
-                row = await store.get_session(self.key, d)
+            try:
+                row = await store.create_session(
+                    self.key, d, status="waiting", reason=f"waiting: {why}",
+                    mode=self.p.mode, ticker=self.p.ticker,
+                    reconciliation={"entry_waiting": {"since": _iso(now), "kind": kind,
+                                                      "why": why}})
+                if row is None:               # another writer has today's row
+                    row = await store.get_session(self.key, d)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - retried on the next bad read
+                logger.warning("%s saving the entry wait failed", self.p.ticker,
+                               exc_info=True)
+                row = None
 
         async def end_day(status: str, why: str) -> dict | None:
             """End the day with no order sent: on the waiting row if there is one."""
@@ -826,8 +833,10 @@ class IronFlyRunner:
             s = await store.create_session(self.key, d, **fields)
             if s is None:   # another writer created today's row: never double-enter
                 return await store.get_session(self.key, d)
-        elif row.get("status") != "waiting":  # not ours to enter on (another writer)
-            return row
+        elif row.get("status") != "waiting" or not await store.claim_waiting(row["id"]):
+            # Not ours to enter on: another writer (a pause, the kill switch, another
+            # runner) changed the waiting row first. Never enter on it.
+            return await store.get_session(self.key, d)
         else:
             s = row
             s.update(fields)
