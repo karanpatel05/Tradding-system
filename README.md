@@ -332,7 +332,7 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     the quotes re-read; it never skips. A missing quote
     at the signal also holds: re-checked every second until clean, never a skip. So do
     missing first-hour bars at 10:30 (re-fetched every 5 s) and a mid credit under 0.02:
-    both wait, up to 15:00, instead of skipping. No first order goes out in the last 15 s
+    both wait, up to 15:00 (12:50 on a half day), instead of skipping. No first order goes out in the last 15 s
     before the deadline. A crash or service restart during the wait resumes it; a
     pause, stop or kill switch ends it and skips the day, with no order.
     Every second the app re-reads the quotes and the order, and replaces the order
