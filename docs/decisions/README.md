@@ -31,9 +31,9 @@ Status values:
 | [0014](0014-trade-updates-stream.md) | Alpaca trade_updates stream for order state (wakeups; polling fallback) | Accepted; steps 1–2 live (#112, #113; shadow on since 2026-12-09) |
 | 0015 (not written) | Replace (PATCH) for XSP entry combo resends | Parked: not pursued (the user, 2026-12-10); revisit only if natural entries still need many resends |
 | [0016](0016-natural-price-entries.md) | XSP and QQQ entries at the fresh natural price, floored at the signal's natural credit (supersedes the entry part of ADR-0010/0011) | Accepted (#124, #126; live since 2026-12-10); floor superseded by ADR-0017 (XSP #136, QQQ #141) |
-| [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; the stub check and bad signal data hold and never skip (supersedes ADR-0016's floor and signal skips) | Accepted (XSP #136, QQQ #141; XSP wait-resume #139 pending) |
-| [0018](0018-xsp-trades-half-days.md) | XSP trades half days: late-start guard 60 min, entry cutoff min(15:00, close − 30) | Accepted (#137) |
-| [0019](0019-xsp-recenter-unfilled-entry.md) | Re-center an unfilled XSP fly on the live spot (1.0 pt, 3 s, 30 s cooldown; quantity fixed) | Accepted (#138) |
+| [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; the stub check and bad signal data hold and never skip (supersedes ADR-0016's floor and signal skips) | Accepted (XSP #136, #139; QQQ #141; live since 2026-12-15) |
+| [0018](0018-xsp-trades-half-days.md) | XSP trades half days: late-start guard 60 min, entry cutoff min(15:00, close − 30) | Accepted (#137; live since 2026-12-15) |
+| [0019](0019-xsp-recenter-unfilled-entry.md) | Re-center an unfilled XSP fly on the live spot (1.0 pt, 3 s, 30 s cooldown; quantity fixed) | Accepted (#138; live since 2026-12-15) |
 
 Template:
 
