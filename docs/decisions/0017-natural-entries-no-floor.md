@@ -105,8 +105,8 @@ for both XSP and QQQ.
   goes unentered only if nothing fills by the entry cutoff (for example, a book that
   stays stubbed all day).
 - **A restart during a signal-time wait:** QQQ resumes the wait (no order had been
-  sent). For XSP, and for either strategy once an order has been sent, a mid-entry
-  restart still cancels and never re-enters. Restarts are outside market hours by rule,
+  sent). Once an order has been sent, a mid-entry restart still cancels and never
+  re-enters. XSP's behaviour for a restart during its wait is recorded from its PR. Restarts are outside market hours by rule,
   so this should rarely matter.
 - **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
   signal is still read from the first hour's bars, and the entry goes out when they
