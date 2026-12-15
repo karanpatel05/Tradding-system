@@ -1306,3 +1306,35 @@ async def test_a_waiting_row_changed_by_another_writer_is_never_entered_on():
     s = await make(clock, feed).run_session(D)
     assert s["status"] == "skipped" and "another writer" in s["reason"], s
     assert not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_on_the_managed_exit_early_return_ends_a_running_wait(monkeypatch):
+    """#141's pause(): iron_fly is managed_exit; with its worker RUNNING and an
+    unfinished session (here an earlier day's open fly) pause() takes the early return
+    and calls end_entry_wait while the worker still runs. The waiting row is closed, and
+    the still-running wait, once the data is clean at 11:00, loses the waiting->entering
+    compare-and-swap and sends nothing. (This runner has no pause signal of its own, so
+    only the hook can stop it.)"""
+    from app.db.models import StrategyState
+    from app.engine.manager import engine_manager
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy
+    prev = D - timedelta(days=1)
+    await store.create_session(KEY, prev, status="open", mode="sim", ticker="XSP",
+                               legs=[], fills=[])
+    async with session_scope() as db:
+        await db.merge(StrategyState(key=KEY, name="XSP", status="scanning"))
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    task = asyncio.ensure_future(make(clock, feed).run_session(D))
+    while clock.now() < at(D, 10, 0) and not task.done():
+        await asyncio.sleep(0)
+    assert (await store.get_session(KEY, D))["status"] == "waiting"
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == KEY)
+    res = await strategy_controls.pause(get_strategy(KEY))
+    assert res["status"] == "exiting" and res["was_running"] is True    # the early return
+    assert (await store.get_session(KEY, D))["status"] == "skipped"
+    s = await task                                             # the worker carries on...
+    assert s["status"] == "skipped" and not entry_fills(s)     # ...and never enters
+    assert clock.now() >= at(D, 11, 0)
