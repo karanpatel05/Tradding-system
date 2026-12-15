@@ -1,7 +1,7 @@
 # ADR-0018: XSP trades half days
 
-Status: **Accepted** (#137, merged 2026-12-15, checked at b35a4c1; live after the next
-restart). · Date: 2026-12-15 · Source: the user's decisions, relayed by the PM · Amends:
+Status: **Accepted** (#137, checked at b35a4c1), live on b6596d4 since 2026-12-15 16:59 ET (SYSTEM MAINTAINENCE's restart, relayed by the PM). The next half day,
+2026-12-24, is in the calendar. · Date: 2026-12-15 · Source: the user's decisions, relayed by the PM · Amends:
 ADR-0017's list of kept skips (XSP's half-day skip is removed).
 
 ## Context

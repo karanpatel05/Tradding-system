@@ -1,8 +1,7 @@
 # ADR-0017: Natural-price entries without a signal floor; stub holds, never skips
 
-Status: **Accepted for XSP** (#136, merged 2026-12-15, checked at fbd0fdd); XSP's
-wait-resume is pending in #139 (checked at 95f7413). **QQQ: Accepted** (#141, merged
-2026-12-15, checked at e9342e3; live after the next restart). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
+Status: **Accepted**, live on b6596d4 since 2026-12-15 16:59 ET (SYSTEM MAINTAINENCE's restart, relayed by the PM). XSP: #136 (checked at fbd0fdd) and the wait-resume #139
+(checked at cb05b2d). QQQ: #141 (checked at e9342e3). · Date: 2026-12-15 · Source: the user's decision, relayed by the PM
 · Supersedes: ADR-0016's **floor** (the natural credit at the signal, and XSP's
 raise-only `entry_min_credit`) and its **stub skip at the signal**. The rest of ADR-0016
 is unchanged.
@@ -78,7 +77,8 @@ for both XSP and QQQ.
       and before any ledger read). A strategy without the hook is skipped. If the hook
       fails, the pause or kill still succeeds, and the failure is logged and journaled at
       error level ("check the session before starting again"). XSP's wait-resume (#139)
-      adds its own `end_entry_wait` on this shared hook.
+      adds its own `end_entry_wait` on this shared hook, so a pause, stop or kill ends
+      XSP's 09:45 wait the same way.
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
     are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start

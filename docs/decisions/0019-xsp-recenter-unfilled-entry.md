@@ -1,7 +1,6 @@
 # ADR-0019: Re-center an unfilled XSP fly on the live spot
 
-Status: **Accepted** (#138, merged 2026-12-15, checked at 32e9224; live after the next
-restart). · Date: 2026-12-15 · Source: the user's decision,
+Status: **Accepted** (#138, checked at 32e9224), live on b6596d4 since 2026-12-15 16:59 ET (SYSTEM MAINTAINENCE's restart, relayed by the PM). · Date: 2026-12-15 · Source: the user's decision,
 relayed by the PM · Supersedes: "strikes are fixed at the signal" (ADR-0010's final rule,
 ADR-0016, ADR-0017) **for XSP entries with nothing filled**.
 
