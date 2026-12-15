@@ -308,7 +308,11 @@ class QqqSpreadRunner:
         if sess["status"] != "pending":
             return
         now = self.clock.now()
-        if not L.within_grace(plan.entry, now, self.p.grace_minutes):
+        # A day that began waiting for clean data in time (data.entry_waiting, saved when
+        # a wait starts) resumes the wait after a restart: the late-start rule is about
+        # the runner itself starting late, not about a data wait.
+        waiting = bool((sess.get("data") or {}).get("entry_waiting"))
+        if not waiting and not L.within_grace(plan.entry, now, self.p.grace_minutes):
             late = (now - plan.entry).total_seconds() / 60
             await self._finish(sess, "missed",
                                f"started {late:.0f} min after the {plan.entry:%H:%M} entry; "
@@ -328,8 +332,10 @@ class QqqSpreadRunner:
                 f = await self.fund_fn(plan.day)
                 retried = True
             if f is not None:
-                # The read itself can be slow: never send an order at the edge of the window.
-                if self.clock.now() >= deadline - timedelta(seconds=self.p.reprice_seconds):
+                # The read itself can be slow: never send an order at the edge of the window
+                # (a resumed data wait has its own 15:00 edge guard below).
+                if not waiting and self.clock.now() >= deadline - timedelta(
+                        seconds=self.p.reprice_seconds):
                     await self._finish(sess, "skipped",
                                        "entry window closed while waiting for the fund snapshot")
                     return
@@ -360,30 +366,29 @@ class QqqSpreadRunner:
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)
         signal, reason = L.first_hour_signal(bars, plan)
-        # Bad first-hour bars (the user, 2026-12-15, "Wait until 15:00"): re-fetch every
-        # second until the 9:30-10:29 hour is complete and valid, then run the normal
-        # signal on it; still bad at the 15:00 entry deadline -> unfilled. The late-start
-        # rule above (the runner itself starting after the grace window) is checked once
-        # at the start and is not tripped by this wait. A flat hour still skips.
+        # Never skip a day for bad data, never trade on it (the user, 2026-12-15: "Wait
+        # until 15:00", "Wait until cutoff", "Keep waiting, never skip"). Bad first-hour
+        # bars are re-fetched (every BAR_WAIT_STEP: each fetch is a candle snapshot) until
+        # the 9:30-10:29 hour is usable, then the normal signal runs on it. A flat hour
+        # still skips. No order is ever sent within reprice_seconds of the entry deadline
+        # (15:00, or a half day's final close): still waiting then -> the day is unfilled.
         entry_deadline = self._entry_deadline(plan)
+        last_send = entry_deadline - timedelta(seconds=self.p.reprice_seconds)
         bars_since = None
         while signal is None and reason in BAD_BARS:
             now = self.clock.now()
             if bars_since is None:
                 bars_since = now
                 await self._log(f"QQQ entry: first-hour bars not usable yet ({reason}); "
-                                f"re-checking every second, no order sent", level="warning")
-            if now + timedelta(seconds=STUB_STEP) >= entry_deadline:
+                                f"re-checking, no order sent", level="warning")
+                await self._mark_waiting(sess, "bars", reason)
+            if now + timedelta(seconds=BAR_WAIT_STEP) >= last_send:
                 data["entry_bars_wait"] = {"seconds": (now - bars_since).total_seconds(),
                                            "reason": reason, "cleared": False}
-                await self._finish(sess, "skipped",
-                                   f"entry_unfilled (first-hour bars still not usable at "
-                                   f"{entry_deadline:%H:%M}: {reason}; no order was sent)")
-                await self._alert(f"QQQ entry unfilled: the first-hour bars were not usable "
-                                  f"({reason}) from the signal to {entry_deadline:%H:%M} - "
-                                  f"no order was sent")
+                await self._unfilled(sess, f"first-hour bars still not usable at "
+                                           f"{entry_deadline:%H:%M}: {reason}")
                 return
-            await self.clock.sleep(STUB_STEP)
+            await self.clock.sleep(BAR_WAIT_STEP)
             bars = await self._first_hour_bars(plan, self.clock.now())
             signal, reason = L.first_hour_signal(bars, plan)
         if bars_since is not None:
@@ -396,85 +401,60 @@ class QqqSpreadRunner:
             return
         s, l = signal.short_symbol, signal.long_symbol
         data.update(signal=signal.to_dict(), quantity=qty)
-        # Bad quote data at the signal (the user, 2026-12-15, "Wait until cutoff"): a leg
-        # with no fresh valid quote (the feed drops stale, one-sided or crossed quotes),
-        # a non-positive mid credit, or no natural is never traded on and no longer skips
-        # the day: re-check every second, no order, until the data is clean, then price
-        # the first order off that clean read; still bad at the 15:00 entry deadline ->
-        # the day ends unfilled. A clean mid credit below min_credit waits the same way
-        # ("Keep waiting until 15:00") until it is >= min_credit.
-        bad_since, bad_why = None, None
+        # The first order is priced only off a CLEAN read: every leg has a fresh valid
+        # quote (the feed drops stale, one-sided and crossed ones), the mid credit is
+        # positive and >= min_credit, a natural exists and (natural entry) it is not a
+        # stub - within stub_gap of the mid (the 10:30 stub guard). Otherwise re-read
+        # every second with no order. The deadline is checked after every read, so a
+        # slow read that ends past the edge never sends.
+        gap = self.p.stub_gap
+        bad_since, last_why, reasons, logged = None, None, [], set()
         while True:
             quotes = await self.feed.option_quotes([s, l], plan.day)
             credit, reason = L.spread_limit_credit(quotes, s, l)
             first = self._entry_price(quotes, s, l, 0) if credit is not None else None
-            if credit is not None and first is not None and credit >= self.p.min_credit:
-                break
-            if credit is not None and first is not None:
-                bad_why = f"credit_below_min ({credit:.4f} < {self.p.min_credit:.2f})"
-            else:
-                bad_why = reason or "missing_option_quote"   # no natural: a bid/ask missing
+            kind, why = "data", None
+            if credit is None or first is None:
+                why = reason or "missing_option_quote"   # no natural: a bid/ask missing
+            elif credit < self.p.min_credit:
+                why = f"credit_below_min ({credit:.4f} < {self.p.min_credit:.2f})"
+            elif self.p.entry_price == "natural" and _stub_gap(first, gap):
+                kind = "stub"
+                why = f"stub (natural {first['natural']:.2f} vs mid {first['mid']:.3f})"
             now = self.clock.now()
-            if bad_since is None:
-                bad_since = now
-                await self._log(f"QQQ entry: bad quote data at the signal ({bad_why}); "
-                                f"re-checking every second, no order sent", level="warning")
-            if now + timedelta(seconds=STUB_STEP) >= entry_deadline:
-                data.update(entry_quotes=quotes, entry_data_wait={
-                    "seconds": (now - bad_since).total_seconds(), "reason": bad_why,
-                    "cleared": False})
-                await self._finish(sess, "skipped",
-                                   f"entry_unfilled (no clean quote data from the signal to "
-                                   f"{entry_deadline:%H:%M}: {bad_why}; no order was sent)")
-                await self._alert(f"QQQ entry unfilled: bad quote data ({bad_why}) from the "
-                                  f"10:30 signal to {entry_deadline:%H:%M} - no order was sent")
+            if why is None and now < last_send:
+                break
+            if why is not None:
+                last_why = why
+                if why.split(" ")[0] not in reasons:
+                    reasons.append(why.split(" ")[0])
+                if bad_since is None:
+                    bad_since = now
+                    await self._mark_waiting(sess, kind, why)
+                waited = (now - bad_since).total_seconds()
+                # A brief stub (under stub_wait_seconds) is routine: warn only if it lasts.
+                if kind not in logged and (kind == "data" or waited >= self.p.stub_wait_seconds):
+                    logged.add(kind)
+                    await self._log(f"QQQ entry: no clean quote at the signal ({why}); "
+                                    f"re-checking every second, no order sent",
+                                    level="warning")
+            if now + timedelta(seconds=STUB_STEP) >= last_send or now >= last_send:
+                data.update(entry_quotes=quotes, entry_quote_wait={
+                    "seconds": (now - (bad_since or now)).total_seconds(),
+                    "reasons": reasons, "last": last_why or "deadline", "cleared": False})
+                await self._unfilled(sess, f"no clean quote from the signal to "
+                                           f"{entry_deadline:%H:%M}: "
+                                           f"{last_why or 'the entry window closed'}")
                 return
             await self.clock.sleep(STUB_STEP)
         if bad_since is not None:
-            data["entry_data_wait"] = {
+            data["entry_quote_wait"] = {
                 "seconds": (self.clock.now() - bad_since).total_seconds(),
-                "reason": bad_why, "cleared": True}
+                "reasons": reasons, "last": last_why, "cleared": True}
         data["entry_quotes"] = quotes
-        if self.p.entry_price == "natural":
-            # Stub guard (the user, 2026-12-10; no skip since 2026-12-15, "Keep waiting,
-            # never skip"): the signal's natural prices the first order, so it must not be
-            # a stub. While natural < mid - stub_gap, re-read every second with NO order;
-            # the first clean read prices the first order at its fresh natural. One
-            # warning after stub_wait_seconds; a book that never clears ends the day
-            # unfilled at the entry deadline (15:00). A read with no natural never passes.
-            gap, wait = self.p.stub_gap, self.p.stub_wait_seconds
-            entry_deadline = self._entry_deadline(plan)
-            waited, warned = 0.0, False
-            while _stub_gap(first, gap):
-                if self.clock.now() + timedelta(seconds=STUB_STEP) >= entry_deadline:
-                    data.update(entry_quotes=quotes, observed_credit=first["mid"],
-                                natural_credit=first["natural"],
-                                entry_stub_wait={"seconds": waited, "cleared": False})
-                    await self._finish(sess, "skipped",
-                                       f"entry_unfilled (the book stayed stubbed from the "
-                                       f"signal to {entry_deadline:%H:%M}: natural "
-                                       f"{first['natural']:.2f} vs mid {first['mid']:.3f}; "
-                                       f"no order was sent)")
-                    await self._alert(f"QQQ entry unfilled: the book looked stubbed from the "
-                                      f"10:30 signal to {entry_deadline:%H:%M} (natural "
-                                      f"{first['natural']:.2f} vs mid {first['mid']:.3f}) - "
-                                      f"no order was sent")
-                    return
-                await self.clock.sleep(STUB_STEP)
-                waited += STUB_STEP
-                q = await self.feed.option_quotes([s, l], plan.day)
-                fresh = self._entry_price(q, s, l, 0)
-                if fresh is not None:
-                    quotes, first = q, fresh
-                if not warned and waited >= wait and _stub_gap(first, gap):
-                    warned = True
-                    await self._log(f"QQQ entry: the book has looked stubbed for {wait:.0f} s "
-                                    f"at the signal (natural {first['natural']:.2f} vs mid "
-                                    f"{first['mid']:.3f}); still waiting, no order sent",
-                                    level="warning")
-            if waited:
-                data["entry_stub_wait"] = {"seconds": waited, "cleared": True}
-            data["entry_quotes"] = quotes
+        if (bars_since or bad_since) is not None and (why := self.entry_block()) is not None:
+            await self._finish(sess, "skipped", why)   # a guard that changed during the wait
+            return
         credit = first["limit"]
         data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
@@ -510,6 +490,21 @@ class QqqSpreadRunner:
                                           reprice, cancel_at_deadline=True)
         data["entry_order"] = work
         await self._settle_entry(sess, work)
+
+    async def _mark_waiting(self, sess: dict, kind: str, why: str) -> None:
+        """Persist that the day is waiting for clean data (once), so a restart resumes
+        the wait instead of treating the day as a late start."""
+        if sess["data"].get("entry_waiting"):
+            return
+        sess["data"]["entry_waiting"] = {"since": self.clock.now().isoformat(),
+                                         "kind": kind, "why": why}
+        await self.store.save(sess)
+
+    async def _unfilled(self, sess: dict, detail: str) -> None:
+        """The entry deadline came while waiting for clean data: no order was ever
+        sent; the day ends unfilled (one alert)."""
+        await self._finish(sess, "skipped", f"entry_unfilled ({detail}; no order was sent)")
+        await self._alert(f"QQQ entry unfilled: {detail} - no order was sent")
 
     async def _note_entry_stub(self, data: dict, fresh: dict) -> None:
         """Record a mid-entry stub hold (count, first and last time) and log the start of
