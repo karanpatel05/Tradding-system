@@ -1161,3 +1161,180 @@ async def test_a_fund_read_after_a_long_data_wait_gets_its_own_grace():
     s = await r.run_session(D)
     assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
     assert at(D, 11, 0, 30) <= s["entry_time"] <= at(D, 11, 2)
+
+
+# --- a restart resumes the 09:45 wait (user 2026-12-15, like QQQ's entry_waiting) ------
+@pytest.mark.asyncio
+async def test_a_crash_mid_wait_resumes_and_enters_once_the_data_is_clean():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "waiting", mid                    # saved before any order
+    w = mid["reconciliation"]["entry_waiting"]
+    assert w["kind"] == "data" and "stale" in w["why"]
+    assert at(D, 9, 45) <= datetime.fromisoformat(w["since"]) <= at(D, 9, 46)
+    clock.t = at(D, 10, 30)                                    # a fresh runner, late
+    feed2 = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    s = await make(clock, feed2).run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 11, 0) <= s["entry_time"] <= at(D, 11, 1)    # not "missed"
+    assert s["reconciliation"]["entry_waiting"]["cleared"]
+
+
+@pytest.mark.asyncio
+async def test_a_wait_resumed_after_the_cutoff_ends_unfilled():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    clock.t = at(D, 15, 10)
+    alerts = []
+    s = await make(clock, FakeFeed(clock, flat()), alerts=alerts).run_session(D)
+    assert s["status"] == "skipped", s
+    assert "15:00 ET entry cutoff" in s["reason"] and "resumed after the cutoff" in s["reason"]
+    assert [k for k, _ in alerts if k.endswith("_entry_wait")]
+    assert not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_late_runner_with_no_saved_wait_is_still_missed():
+    clock = SimClock(at(D, 10, 30))
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D)
+    assert s["status"] == "missed"
+
+
+@pytest.mark.asyncio
+async def test_a_wait_left_from_an_earlier_day_is_closed_as_skipped():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 16, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    nxt = D + timedelta(days=1)
+    clock.t = at(nxt, 8, 0)
+    await make(clock, FakeFeed(clock, flat())).recover_stale(nxt)
+    old = await store.get_session(KEY, D)
+    assert old["status"] == "skipped" and "before it resumed" in old["reason"]
+    assert not await store.has_unfinished(KEY)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_does_not_count_as_open_exposure():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 16, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    assert (await store.get_session(KEY, D))["status"] == "waiting"
+    assert not await store.has_unfinished(KEY)
+    assert [x["status"] for x in await store.unfinished_before(KEY, D + timedelta(days=1))] \
+        == ["waiting"]
+
+
+@pytest.mark.asyncio
+async def test_a_halt_during_a_wait_ends_the_day_and_a_resumed_runner_never_enters():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    await store.set_halt("daily loss limit", key=KEY)
+    clock.t = at(D, 10, 30)
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D)
+    assert s["status"] == "skipped" and "halted" in s["reason"], s
+    assert not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_during_a_live_wait_closes_the_day_with_no_order():
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 16, 0))
+    r = make(clock, feed)
+
+    async def paused():
+        return clock.now() >= at(D, 10, 0)
+    r.entries_paused_fn = paused
+    s = await r.run_session(D)
+    assert s["status"] == "skipped" and "paused during the entry wait" in s["reason"], s
+    assert at(D, 10, 0) <= clock.now() <= at(D, 10, 1) and not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_user_pause_mid_wait_closes_it_so_a_later_restart_never_enters():
+    """CODE REVIEWER #139 S1: Pause/Stop cancels the worker (the wait loop's own check
+    never runs); strategy_controls.pause closes the waiting row, so re-activating later
+    the same day finds a skipped day, not a wait to resume."""
+    from app.db.models import StrategyState
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    assert (await store.get_session(KEY, D))["status"] == "waiting"
+    async with session_scope() as db:
+        await db.merge(StrategyState(key=KEY, name="XSP", status="scanning"))
+    await strategy_controls.pause(get_strategy(KEY))
+    row = await store.get_session(KEY, D)
+    assert row["status"] == "skipped" and "paused or stopped during the entry wait" in row["reason"]
+    clock.t = at(D, 13, 30)                                    # re-activated later
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D)
+    assert s["status"] == "skipped" and not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_the_kill_switch_closes_a_pending_entry_wait():
+    import inspect
+    from app.routers import dashboard
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    await _run_until(make(clock, feed).run_session(D), clock, at(D, 10, 0))
+    await dashboard._end_entry_waits()
+    row = await store.get_session(KEY, D)
+    assert row["status"] == "skipped" and "kill switch" in row["reason"]
+    assert "await _end_entry_waits()" in inspect.getsource(dashboard.kill_switch)
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_row_changed_by_another_writer_is_never_entered_on():
+    """The waiting -> entering claim is a compare-and-swap: if the row was closed while
+    the runner waited (here at 10:30), the clean book at 11:00 sends nothing."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    real = feed.subscribe
+    done = []
+
+    async def sub(symbols):
+        if clock.now() >= at(D, 10, 30) and not done:
+            done.append(1)
+            await store.close_waiting(KEY, "closed by another writer")
+        return await real(symbols)
+    feed.subscribe = sub
+    s = await make(clock, feed).run_session(D)
+    assert s["status"] == "skipped" and "another writer" in s["reason"], s
+    assert not entry_fills(s)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_on_the_managed_exit_early_return_ends_a_running_wait(monkeypatch):
+    """#141's pause(): iron_fly is managed_exit; with its worker RUNNING and an
+    unfinished session (here an earlier day's open fly) pause() takes the early return
+    and calls end_entry_wait while the worker still runs. The waiting row is closed, and
+    the still-running wait, once the data is clean at 11:00, loses the waiting->entering
+    compare-and-swap and sends nothing. (This runner has no pause signal of its own, so
+    only the hook can stop it.)"""
+    from app.db.models import StrategyState
+    from app.engine.manager import engine_manager
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy
+    prev = D - timedelta(days=1)
+    await store.create_session(KEY, prev, status="open", mode="sim", ticker="XSP",
+                               legs=[], fills=[])
+    async with session_scope() as db:
+        await db.merge(StrategyState(key=KEY, name="XSP", status="scanning"))
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    task = asyncio.ensure_future(make(clock, feed).run_session(D))
+    while clock.now() < at(D, 10, 0) and not task.done():
+        await asyncio.sleep(0)
+    assert (await store.get_session(KEY, D))["status"] == "waiting"
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: key == KEY)
+    res = await strategy_controls.pause(get_strategy(KEY))
+    assert res["status"] == "exiting" and res["was_running"] is True    # the early return
+    assert (await store.get_session(KEY, D))["status"] == "skipped"
+    s = await task                                             # the worker carries on...
+    assert s["status"] == "skipped" and not entry_fills(s)     # ...and never enters
+    assert clock.now() >= at(D, 11, 0)

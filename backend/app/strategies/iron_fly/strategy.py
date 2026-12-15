@@ -219,6 +219,12 @@ class IronFlyStrategy(BaseStrategy):
         await self.build_runner().run_forever()
         await self._finish_pause()
 
+    async def end_entry_wait(self, reason: str) -> list:
+        """Called by Pause/Stop and the kill switch after the worker is cancelled: a
+        09:45 entry wait (no order sent) is closed as skipped, never resumed later."""
+        from app.strategies.iron_fly import store
+        return await store.close_waiting(self.key, reason)
+
     async def _entries_paused(self) -> bool:
         from app.db.base import session_scope
         from app.db.models import StrategyState

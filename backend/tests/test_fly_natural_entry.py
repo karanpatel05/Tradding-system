@@ -294,3 +294,52 @@ async def test_a_fill_during_a_stub_hold_is_booked_and_protected_at_once(monkeyp
     assert all(l.get("stop_level") for l in s["legs"] if l["action"] == "SELL")
     stops = [b for b in alp.bodies if b.get("type") in ("stop", "stop_limit")]
     assert len(stops) == 2                                    # an Alpaca stop per short
+
+
+@pytest.mark.asyncio
+async def test_a_crash_during_a_signal_stub_resumes_the_wait_and_enters_when_clean(monkeypatch):
+    """The stub wait is saved before any order (status "waiting", kind "stub"); a fresh
+    runner after the crash resumes it and enters once the book is clean."""
+    from app.strategies.iron_fly import store
+    from tests.test_iron_fly_alpaca import _bound_fake, _crash_at, _runner
+    from tests.test_iron_fly_sim import FakeFeed, SimClock, flat
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = await _bound_fake(clock, feed)
+    _script(feed, [(at(D, 9, 0), *STUB), (at(D, 9, 50), *CLEAN)])
+    r = _runner(clock, feed, alp, replace(NAT, entry_fill_cutoff=time(15, 0)))
+    await _crash_at(r.run_session(D), clock, at(D, 9, 46))
+    mid = await store.get_session(r.key, D)
+    assert mid["status"] == "waiting" and mid["reconciliation"]["entry_waiting"]["kind"] == "stub"
+    assert not [b for b in alp.bodies if b.get("order_class") == "mleg"]
+    clock.t = at(D, 9, 48)
+    s = await _runner(clock, feed, alp, replace(NAT, entry_fill_cutoff=time(15, 0))).run_session(D)
+    assert s["status"] in ("open", "settled"), s["reason"]
+    assert s["entry_time"] >= at(D, 9, 50)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_right_after_the_first_post_of_a_resumed_wait_is_cancelled_by_restart():
+    """ADR-0010 condition 6 on a resumed wait: the row is "entering" with its legs before
+    the first POST, so a crash right after it leaves an order the restart finds (by the
+    day's legs / tsys- id) and cancels; the day ends failed, never re-entered."""
+    from app.strategies.iron_fly import store
+    from tests.test_iron_fly_alpaca import _bound_fake, _crash_at, _runner
+    from tests.test_iron_fly_sim import FakeFeed, SimClock, flat
+    P15 = replace(NAT, entry_fill_cutoff=time(15, 0))
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(600.2))
+    alp = await _bound_fake(clock, feed)
+    alp.open_polls = 10 ** 6                                   # the order rests
+    _script(feed, [(at(D, 9, 0), *STUB), (at(D, 9, 50), *CLEAN)])
+    await _crash_at(_runner(clock, feed, alp, P15).run_session(D), clock, at(D, 9, 46))
+    clock.t = at(D, 9, 48)                                     # resume, then crash after POST
+    await _crash_at(_runner(clock, feed, alp, P15).run_session(D), clock, at(D, 9, 50, 1))
+    combos = [o for o in alp.orders.values() if o["body"].get("order_class") == "mleg"]
+    assert len(combos) == 1 and combos[0]["status"] == "new"
+    assert combos[0]["client_order_id"].startswith("tsys-")     # app-owned
+    mid = await store.get_session("xsp_iron_fly", D)
+    assert mid["status"] == "entering" and mid["legs"]         # saved before the POST
+    s = await _runner(clock, feed, alp, P15).run_session(D)    # the next restart
+    assert combos[0]["status"] == "canceled"
+    assert s["status"] == "failed" and "before any fill" in s["reason"], s["reason"]
