@@ -631,13 +631,22 @@ class IronFlyRunner:
         last = None
         stub_since = None
         stub_alerted = wait_alerted = False
+        fund_since: datetime | None = None    # the first failed fund read
         # Bad data at the signal (a stub, a missing quote, a wide leg, a stale spot) is
         # waited out, never skipped (user 2026-12-15): re-checked every second up to the
         # entry cutoff (15:00 ET, or an earlier close). Only an unreadable fund snapshot
         # still skips at the end of the entry_grace_seconds window (user's choice).
         entry_cutoff = self._cutoff_for(d, close_dt)
         while True:
-            plan, why, permanent = await self._plan(d, close_dt)
+            try:
+                plan, why, permanent = await self._plan(d, close_dt)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one bad read must not end the wait
+                # A transient failure (a DB read, the chain or fund lookup, a subscribe)
+                # is one more bad read: logged and retried next second, never a skip.
+                logger.warning("%s entry plan failed", self.p.ticker, exc_info=True)
+                plan, why, permanent = None, f"plan error: {exc!r}", False
             if plan:
                 # Stub-at-signal guard (user 2026-12-10; never skips since 12-15): the fly's
                 # natural must be within entry_max_natural_gap of its mid, or the first order
@@ -684,7 +693,13 @@ class IronFlyRunner:
                 continue
             now = self.clock.now()
             fund_miss = why.endswith(FUND_UNAVAILABLE)
-            if permanent or now >= (deadline if fund_miss else entry_cutoff):
+            if fund_miss:
+                # The fund is read only once the quotes are clean, which can be after the
+                # grace: it still gets its own grace window from its first failed read.
+                fund_since = fund_since or now
+            fund_deadline = max(deadline, (fund_since or now)
+                                + timedelta(seconds=self.p.entry_grace_seconds))
+            if permanent or now >= (fund_deadline if fund_miss else entry_cutoff):
                 if fund_miss:
                     why = f"entry window closed: {why}"
                 elif not permanent:
@@ -1703,6 +1718,8 @@ class IronFlyRunner:
                 stub = gap > p.entry_max_natural_gap + L.EPS
                 if stub != stub_held:
                     stub_held = stub
+                    if not stub:
+                        self._last_miss = ""  # an earlier hold isn't the day's last miss
                     await self._log(
                         (f"entry held for a stub: live natural {nat_c:.2f} is {gap:.2f} "
                          f"below the mid {mid_c:.2f} (more than "

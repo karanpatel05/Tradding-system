@@ -1121,3 +1121,43 @@ async def test_excess_unwound_on_restart_keeps_its_fees_out_of_the_legs(restart_
     other = float(s["fees"]) - legs_fees
     assert s["realized_pnl"] == pytest.approx(
         sum(t.pnl for t in trs) + float(s["extra_pnl"]) - other, abs=0.02)
+
+
+@pytest.mark.asyncio
+async def test_a_transient_error_during_the_wait_is_retried_not_missed():
+    """CODE REVIEWER #136 S1: an exception in a wait read (here the subscribe) is one more
+    bad read, retried next second; the day still enters once clean."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0))
+    real = feed.subscribe
+
+    async def flaky(symbols):
+        if at(D, 10, 0) <= clock.now() < at(D, 10, 0, 5):
+            raise ConnectionError("streamer reset")
+        return await real(symbols)
+    feed.subscribe = flaky
+    s = await make(clock, feed).run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 11, 0) <= s["entry_time"] <= at(D, 11, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_fund_read_after_a_long_data_wait_gets_its_own_grace():
+    """The fund snapshot is read only once the quotes are clean. After a data wait that
+    clears at 11:00, one failed fund read is retried for the grace, not skipped at once."""
+    clock = SimClock(at(D, 9, 0))
+    r = make(clock, FakeFeed(clock, flat(), spot_stale_until=at(D, 11, 0)))
+
+    async def fund(d):
+        if clock.now() < at(D, 11, 0, 30):
+            return None                                        # unreadable for 30 s
+        return await real(d)
+
+    async def real(d):
+        from types import SimpleNamespace
+        return SimpleNamespace(fund=5000.0, position=1, equity=100000.0, percent=5.0,
+                               snapshot_date=D)
+    r.fund_fn = fund
+    s = await r.run_session(D)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s["reason"]
+    assert at(D, 11, 0, 30) <= s["entry_time"] <= at(D, 11, 2)
