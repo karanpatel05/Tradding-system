@@ -30,7 +30,7 @@ trader, replacing both LaunchAgents:
 | --- | --- |
 | `com.tradingsystem.web` (run_live.sh, uvicorn, SQLite) | `backend` container, `TS_LIVE_SERVICE=1`, Postgres |
 | `com.tradingsystem.backtest-refresh` | `refresher` container (same loop, `nice -n 15`, `cpus: 0.5`) |
-| tokenless LAN on :8765 with the Host allowlist (ADR-0001) | `caddy` on 443 (TLS + Basic Auth), reached over Tailscale |
+| tokenless LAN on :8765 with the Host allowlist (ADR-0001), plus `com.tradingsystem.wifi` (httpd on :8080 → :8765) | `caddy` on 443 (TLS + Basic Auth), reached over Tailscale and the LAN name (D7) |
 | `trading.db` + `.trader.lock` flock | `postgres` volume + a Postgres advisory lock (new) |
 | `~/Library/Logs/...` | `docker compose logs` (json-file, 5 × 10 MB per service) |
 
@@ -107,15 +107,27 @@ decides (open decision D1).
   - **Time zone:** the backend computes ET itself; the refresher sets `TZ=America/New_York`.
   - **Python:** the image is `python:3.14-slim`; the Mac venv is 3.14.2. Pin the image to a
     patch version in G1 so tests and live match.
+  - **The LAN proxy `com.tradingsystem.wifi`** (`/usr/sbin/httpd`, "Local WiFi/httpd.conf",
+    :8080, `karans-mac-mini.local`, ProxyPass to :8765 with websocket upgrade) breaks when
+    :8765 goes away. Retire it, or repoint it at Caddy (D7). Every entry point name (the
+    Tailscale name, `karans-mac-mini.local`, the LAN IP) must be in `SITE_ADDRESS`,
+    `ALLOWED_HOSTS` and Caddy's site list.
+  - **Settings writes into a bind-mounted single file** rely on ADR-0008's EBUSY/EXDEV
+    in-place fallback; the rehearsal saves a harmless setting and checks it persisted and
+    the file stayed 0600.
+- **G5. The served commit** (BACKEND, SM): `run_live.sh`'s "serving origin/main @ <sha>"
+  line goes away. A `GIT_SHA` build arg becomes an env var and a `/health` field, and
+  images are tagged by commit (`tradingsystem-backend:${GIT_SHA}`, the refresher on the
+  same tag), so a bad release rolls back with `--no-build`. The last ~5 tags are kept.
 
 ### 4. Updates and restarts under Docker
 
 - **Update** (SYSTEM MAINTAINENCE, after 17:05 ET, never 09:30–16:00): `git pull` on a
-  clean deploy checkout of `main`, then `docker compose up -d --build`. Builds happen on
+  clean deploy checkout of `main`, then `GIT_SHA=<sha> docker compose up -d --build`. Builds happen on
   the Mac's CPU; on 1-vCPU cloud hosts, build off-box and pull the image.
 - **Restart only the app:** `docker compose up -d --no-deps --force-recreate backend`.
-- **Rollback of a bad release:** check out the previous `main` commit and rebuild; images
-  are tagged with the commit so a known-good one can be started without a build.
+- **Rollback of a bad release:** `GIT_SHA=<previous> docker compose up -d --no-build`, from
+  the kept image tags (G5).
 - **Roles:** VERSION CONTROL is unchanged (merges on the user's OK). SM's restart
   checklist swaps `launchctl kickstart` for the compose commands and checks
   `docker compose ps`, `/health` (trader, settings_writable) and the served commit.
@@ -141,16 +153,37 @@ Same compose file; only the override and `.env` change.
 
 ### 6. Mac resources, sleep and logs
 
-- **Docker Desktop** runs a Linux VM: about 2 GB RAM reserved plus the containers (the
-  backend ~80 MB RSS, Postgres ~100–200 MB). Builds take 0.7–1.2 GB for a few minutes.
-  PaperNest keeps priority (team rule): cap the VM at 4 GB and 2 CPUs in Docker Desktop
-  settings, build only after hours, and report the measured impact, never pause PaperNest.
-- **Sleep and reboot:** as today, a sleeping Mac stops trading. Docker Desktop must start
-  at login, and the services use `restart: unless-stopped`. Keep the existing keep-awake
-  settings for market hours. After a reboot, startup recovery and the wait-resume rules
-  (ADR-0017) apply as they do now.
-- **Logs:** capped at 5 × 10 MB per service. For longer history, SM copies them nightly
-  or raises the cap (D5).
+- **Docker Desktop** runs a Linux VM: about 2 GB of its cap is its own reserve, plus the
+  containers. Measured on the Mac on 12-08 (bare metal; Docker isn't installed yet):
+  - the backend: 78–84 MB RSS at ~2–6% of one M1 core;
+  - a vite build: ~390 MB peak, 2.4 s idle, but 1–3 min under the PaperTack-simulator load
+    (load average 137–525);
+  - an XSP variant: ~270 MB and 3 s (a full rebuild ~18 s);
+  - data_cache ~142 MB, trading.db ~6 MB, logs ~5 MB/day.
+
+  PaperNest keeps priority (team rule): cap the VM at 4 GB and 2 CPUs, build only after
+  hours, and report the measured impact; never pause PaperNest. Bare metal has already
+  shown 35–40 s stale-data blips during simulator spikes, and a CPU-capped VM may see
+  more, so the rehearsal records `docker stats` during a build and an XSP rebuild.
+- **Sleep and reboot:** as today, a sleeping Mac stops trading, and Docker Desktop's VM
+  pauses with it. `pmset` shows `autorestart 1` and `sleep 1`, and nothing of ours keeps
+  the Mac awake today. So:
+  - add a market-day keep-awake (`caffeinate -s` as a LaunchAgent, or `pmset` `sleep 0` on
+    AC);
+  - set Docker Desktop to start at login, as a checked precondition;
+  - run the services with `restart: unless-stopped`.
+
+  After a reboot, startup recovery and the wait-resume rules (ADR-0017) apply as now.
+- **The old LaunchAgents must not come back.** `launchctl bootout` lasts only until the
+  next login, and both plists have RunAtLoad (web also KeepAlive). The Mac auto-rebooted
+  on 12-10 at 21:19 ET; such a reboot would start the old web agent, which trades on
+  SQLite while Docker trades on Postgres: two traders the advisory lock can't see. The
+  cutover therefore disables them (`launchctl disable`) and moves the plists to
+  `retired-launchagents/`, and every restart check confirms they stay gone.
+- **Logs:** at ~5 MB/day the 5 × 10 MB cap holds only ~10 days of the backend, and
+  TRADING MONITOR and the stream reviews need weeks. Recommended: a nightly
+  `docker compose logs --since 24h backend` to `~/Library/Logs/trading-system/`, gzipped
+  after 7 days and kept 90 (D5); or raise the backend to 10 × 20 MB.
 
 ## Risks
 
@@ -162,9 +195,14 @@ Same compose file; only the override and `.env` change.
    be clean before cutover; SQLite stays untouched for rollback.
 4. **Docker Desktop on macOS** (updates, VM restarts, licence terms for personal use):
    Docker Desktop updates are applied only after hours.
-5. **Self-signed TLS and Basic Auth** change how the user opens the dashboard.
-6. **The spreadlive guard** can't work inside a container (D4).
-7. **Rollback window:** after the first day of trading on Postgres, rolling back to SQLite
+5. **The old LaunchAgents returning after a reboot** (two traders on two databases):
+   disabled and retired at cutover, checked after every restart.
+6. **R1 depends on `main` still running on SQLite** while the agents can be restored.
+   Docker-era PRs (the advisory lock, GIT_SHA) must keep SQLite working until the retired
+   plists are deleted.
+7. **Self-signed TLS and Basic Auth** change how the user opens the dashboard.
+8. **The spreadlive guard** can't work inside a container (D4).
+9. **Rollback window:** after the first day of trading on Postgres, rolling back to SQLite
    loses that day's records unless they are copied back; the rollback is clean only
    before the first trade.
 
@@ -176,7 +214,9 @@ Same compose file; only the override and `.env` change.
 - **D3.** TLS on the Mac: Caddy's internal CA (trust its root once) or Tailscale HTTPS.
 - **D4.** Accept that the spreadlive guard is inert in Docker (the daemon stays stopped).
 - **D5.** Log retention: the 50 MB cap per service, or nightly copies.
-- **D6.** Cutover date (after hours, not the evening before a half day such as 12-23).
+- **D6.** Cutover date: 17:30 ET or later (after the 17:15 XSP publish), and not the
+  evening before a half day such as 12-23.
+- **D7.** The LAN proxy `com.tradingsystem.wifi`: retire it, or repoint it at Caddy.
 
 ## Estimated sequence of PRs
 
@@ -184,11 +224,15 @@ Same compose file; only the override and `.env` change.
 2. BACKEND: Postgres advisory trader lock + tests (G3), with an ADR-0005 amendment.
 3. BACKEND: the SQLite → Postgres migration script, verification report and a read-only
    DB role (G2).
-4. SM: compose override for the Mac, `.env` template, Docker Desktop settings, the
-   restart checklist; `install_autostart.sh` gains an uninstall path for both agents (G4).
-5. ARCHITECT: this ADR to Accepted, the runbook final, README "Run as a service" and the
+4. BACKEND + SM: `GIT_SHA` in `/health` and images tagged by commit (G5).
+5. SM: the Mac compose override and `.env` template, Docker Desktop settings, the
+   keep-awake, disabling and retiring both agents and the wifi proxy (D7) in
+   install/uninstall, nightly logs and `pg_dump`, and the restart checklist rewritten for
+   compose (G4).
+6. ARCHITECT: this ADR to Accepted, the runbook final, README "Run as a service" and the
    overview's deployment section.
-6. SM: rehearsal on copies (routing off), then the cutover, each step on the user's OK.
+7. SM: the rehearsal on copies (routing off), then the cutover, each step on the user's
+   OK.
 
 ## Where in the code
 
