@@ -330,7 +330,9 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     until the book is clean, then enters; it never skips. On every later try a book
     that looks stubbed the same way never sets the price: the resting order is kept and the quotes re-read (counted in
     `entry_stub_holds`, one warning per stubbed stretch); it never skips. A missing quote
-    at the signal also holds: re-checked every second until clean, never a skip.
+    at the signal also holds: re-checked every second until clean, never a skip. So do
+    missing first-hour bars at 10:30 and a mid credit under 0.02: both wait, up to
+    15:00, instead of skipping.
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.

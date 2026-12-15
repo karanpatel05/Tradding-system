@@ -40,10 +40,17 @@ for both XSP and QQQ.
   cutoff and enter once the data is clean; nothing is ever sent on bad data. This
   supersedes XSP's 120 s `entry_grace_seconds` skip and QQQ's missing-quote skip at the
   signal (ADR-0016). If the data never clears, the day ends unfilled at the cutoff.
+  - **QQQ, two more holds** (the user, relayed by the PM):
+    - missing or invalid first-hour bars at 10:30 **wait**, re-checked until 15:00, then
+      the normal signal and entry run; no skip. The late-start rule (a runner first
+      started after 10:40 marks the day missed) stays, and applies to a late runner start,
+      not to late bars;
+    - a clean mid credit under `min_credit` (0.02) at the signal **waits** until it is
+      ≥ 0.02, up to 15:00; the stand-down is removed (ADR-0016 had kept it).
   - **No price-, quote- or data-based skip remains.** Once a day has a signal and a
     size, the only way it goes unentered is no fill by the entry cutoff. The skips that come before pricing
-    are kept (the user, relayed by the PM): QQQ's flat first hour and late start after
-    10:40, and a fund snapshot or sizing that is unavailable. XSP's half-day skip is to
+    are kept (the user, relayed by the PM): QQQ's flat first hour, its late runner start
+    after 10:40, and a fund snapshot or sizing that is unavailable. XSP's half-day skip is to
     be **removed** (the user decided XSP trades half days); early-close timing affects
     entry, stops and settlement, so it comes as XSP's own plan and PR with its own
     docs, not in this ADR. Until that lands, XSP still skips half days.
@@ -79,6 +86,9 @@ for both XSP and QQQ.
 - **A restart during a signal-time wait ends the day**, as any mid-entry restart does
   today: the runner never re-enters, and the day is marked missed once past QQQ's 10-minute
   grace window. Restarts are outside market hours by rule, so this should not occur.
+- **A QQQ "first-hour" entry can come hours late.** If the 10:30 bars arrive late, the
+  signal is still read from the first hour's bars, and the entry goes out when they
+  arrive, at that moment's natural, with the 10:30 sizing.
 - **A late signal-time entry is possible.** If the book at the signal stays stubbed for a
   long time, the entry starts later, at that moment's natural, with strikes and quantity
   still from the signal.
