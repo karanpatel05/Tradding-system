@@ -1,7 +1,8 @@
 # ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
 
-Status: **Accepted, pending PRs #149** (QQQ, checked at 8992cbb) **and #150** (XSP, checked
-at 8d6abe8). · Date:
+Status: **Accepted** (#149 for QQQ, checked at 8992cbb; #150 for XSP, checked at 8d6abe8),
+live on 285a731 since 2026-12-15 22:02 ET (SYSTEM MAINTAINENCE's restart, relayed by the
+PM). · Date:
 2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
 price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
 ADR-0019 is unchanged.
