@@ -1747,12 +1747,14 @@ class IronFlyRunner:
         rc_pending: dict | None = None        # its audit entry, awaiting natural_after
         last_band_sub: datetime | None = None
         last_nat: float | None = None
-        # The 15 s walk (user 2026-12-15, ADR-0020): the first order of a fly starts
+        # The 15 s walk (user 2026-12-15, ADR-0021): the first order of a fly starts
         # entry_walk_fraction of the live gap above the live natural and walks down to
         # the natural over entry_walk_seconds; from then on, today's natural rule.
-        walk_on = p.entry_walk_fraction > 0 and p.entry_walk_seconds > 0
+        walk_on = (p.entry_price_basis == "natural" and p.entry_walk_fraction > 0
+                   and p.entry_walk_seconds > 0)
         walk_start: datetime | None = None    # the first order on the current fly
-        walk_fills: list[dict] = []           # per fill: in the walk?, vs the natural
+        walk_fills: list[dict] = []           # per fill: by a walked order?, vs its natural
+        walk_sent = 0                         # orders transmitted above the natural
         started = self.clock.now()
         cutoff = self._entry_cutoff(s)
         self._entry_stats = {"refreshes": 0, "resends": 0, "rate_limited": 0,
@@ -1822,12 +1824,14 @@ class IronFlyRunner:
                 protected = why
             credit = L.net_credit(prices)
             if walk_on:
-                in_walk = (walk_start is not None and (self.clock.now() - walk_start)
-                           .total_seconds() < p.entry_walk_seconds - L.EPS)
-                walk_fills.append({"qty": new, "in_walk": in_walk, "credit": credit,
-                                   "natural": last_nat,
-                                   "vs_natural": (None if last_nat is None
-                                                  else round(credit - last_nat, 4))})
+                # Classified by the ORDER that filled: was it sent above the natural (a
+                # walked price)? Compared with the natural at that order's send.
+                nat_w = w.get("natural_at_send")
+                walk_fills.append({"qty": new, "in_walk": bool(w.get("walked")),
+                                   "credit": credit, "limit": w["limit"],
+                                   "natural": nat_w,
+                                   "vs_natural": (None if nat_w is None
+                                                  else round(credit - nat_w, 4))})
             elapsed = (self.clock.now() - started).total_seconds()
             stats["seconds"] = round(elapsed, 3)
             await self._log(f"combo fill {new} ({filled}/{target}) at credit {credit:.2f} "
@@ -2022,8 +2026,12 @@ class IronFlyRunner:
                 if res.status == "unknown":
                     await self._fatal(s, f"entry order state unknown: {res.detail}")
                     return
+                nat_floor = L.round_to_tick(nat_c, p.tick, "down")
+                walked = walk_on and limit > nat_floor + L.EPS
                 working = {"oid": res.order_id, "limit": limit, "qty": qty, "mids": mids,
-                           "booked": 0, "notional": {}}
+                           "booked": 0, "notional": {}, "walked": walked,
+                           "natural_at_send": nat_floor}
+                walk_sent += int(walked)
                 if walk_start is None:
                     walk_start = self.clock.now()   # the walk clock: the first order sent
                 stats["resends"] += 1
@@ -2042,18 +2050,21 @@ class IronFlyRunner:
         await self.ex.cancel_all()
         if not filled and refreshes and not drifted and not self._last_miss:
             self._last_miss = f"{refreshes} refreshes, not filled at the mid"
-        if walk_on and walk_fills:
+        if walk_on and (walk_sent or walk_fills):
+            # One line per entry: did the walk send an above-natural price, did a walked
+            # order fill, and by how much vs the natural at that order's send.
             q = sum(f["qty"] for f in walk_fills)
             in_q = sum(f["qty"] for f in walk_fills if f["in_walk"])
             vs = [f["vs_natural"] * f["qty"] for f in walk_fills if f["vs_natural"] is not None]
-            avg = round(sum(vs) / q, 4) if vs else None
-            stats["walk"] = {"attempted": True, "filled_in_walk": in_q > 0,
-                             "qty_in_walk": in_q, "qty": q, "vs_natural": avg,
-                             "fills": walk_fills}
+            avg = round(sum(vs) / q, 4) if vs and q else None
+            stats["walk"] = {"attempted": walk_sent > 0, "walked_orders": walk_sent,
+                             "filled_in_walk": in_q > 0, "qty_in_walk": in_q, "qty": q,
+                             "vs_natural": avg, "fills": walk_fills}
             await self._log(
-                f"entry walk: attempted; filled during the walk: "
-                f"{'yes' if in_q else 'no'} ({in_q}/{q}); improvement vs the natural at the "
-                f"fill: {'n/a' if avg is None else f'{avg:+.2f}'} per fly",
+                f"entry walk: {'attempted' if walk_sent else 'not attempted (no gap)'} "
+                f"({walk_sent} above-natural orders); filled during the walk: "
+                f"{'yes' if in_q else 'no'} ({in_q}/{q}); improvement vs the natural at "
+                f"send: {'n/a' if avg is None else f'{avg:+.2f}'} per fly",
                 category="trade", data=stats["walk"])
         if 0 < filled < target:
             await self._log(f"combo partially filled {filled}/{target}; remainder cancelled, "

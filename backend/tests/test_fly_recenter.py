@@ -199,14 +199,17 @@ async def test_after_a_partial_fill_it_never_recenters(monkeypatch):
 async def test_new_strikes_without_quotes_wait_and_the_old_legs_are_never_priced_again():
     def prep(clock, feed, alp):
         _rest(clock, feed, alp)
-        for r in ("C", "P"):                                   # 599 body: no quote till 9:46:20
-            sym = feed.sym(D, r, 599)
-            feed.overrides[sym] = (lambda t, r=r: None
+        from datetime import timedelta
+        for r in ("C", "P"):                                   # 599 body: only STALE quotes
+            sym = feed.sym(D, r, 599)                          # (60 s old) till 9:46:20
+            feed.overrides[sym] = (lambda t, r=r: (2.00, 2.02, t - timedelta(seconds=60))
                                    if t < at(D, 9, 46, 20) else _bs(feed, r, 599, t))
     s, seen, alp, _ = await _run(NAT, path=steps((at(D, 9, 46), 598.9)), prep=prep)
     b = _bodies(alp)
-    t_rc = s["reconciliation"]["recenters"][0]["time"]
-    after = [(x["t"], body) for x, body in zip(seen, b) if x["t"].isoformat() > t_rc]
+    from datetime import datetime
+    t_rc = datetime.fromisoformat(s["reconciliation"]["recenters"][0]["time"])
+    assert t_rc < at(D, 9, 46, 20)                             # moved before quotes came
+    after = [(x["t"], body) for x, body in zip(seen, b) if x["t"] >= t_rc]
     assert after and all(body == 599.0 for _, body in after)   # never the old 600 legs
     assert min(t for t, _ in after) >= at(D, 9, 46, 20)        # waited for fresh quotes
 

@@ -162,7 +162,7 @@ class Settings(BaseSettings):
     xsp_fly_recenter_distance: float = 1.0          # index points from the body
     xsp_fly_recenter_confirm_seconds: float = 3.0
     xsp_fly_recenter_cooldown_seconds: float = 30.0
-    # ADR-0020: the first order walks from natural + 0.5 x gap down to the natural over
+    # ADR-0021: the first order walks from natural + 0.5 x gap down to the natural over
     # 15 s (either 0 = price at the natural from the first order).
     xsp_fly_entry_walk_fraction: float = 0.5
     xsp_fly_entry_walk_seconds: float = 15.0
