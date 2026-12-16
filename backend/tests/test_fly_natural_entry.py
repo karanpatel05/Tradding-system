@@ -25,10 +25,13 @@ from tests.test_fly_mid_entry import _run
 from tests.test_iron_fly_alpaca import PA, _clean
 from tests.test_iron_fly_sim import D, at
 
-# The live entry rule on its real defaults (natural, no floor, no ladder).
+# The live entry rule on its real defaults (natural, no floor, no ladder), with the 15 s
+# walk off: these tests pin the natural rule itself (the walk ends on it; see
+# tests/test_fly_entry_walk.py).
 NAT = replace(PA, **{f: getattr(IronFlyParams(), f) for f in (
     "entry_price_basis", "entry_min_credit", "entry_mid_tries", "entry_reprice_step",
-    "max_entry_concession", "entry_max_tries")}, entry_fill_cutoff=time(9, 50))
+    "max_entry_concession", "entry_max_tries")}, entry_fill_cutoff=time(9, 50),
+    entry_walk_fraction=0.0)
 SHORTS = ("C", 600), ("P", 600)
 WINGS = ("C", 610), ("P", 590)
 

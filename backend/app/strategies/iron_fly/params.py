@@ -6,6 +6,7 @@ fixed by the spec; everything else here is execution hygiene or a risk limit.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import math
 from datetime import date, datetime, time, timedelta
 
 
@@ -81,6 +82,13 @@ class IronFlyParams:
     recenter_distance: float = 1.0
     recenter_confirm_seconds: float = 3.0
     recenter_cooldown_seconds: float = 30.0
+    # The 15 s walk (user 2026-12-15, ADR-0021): each try's limit = live natural +
+    # round_down(entry_walk_fraction x live gap x max(0, 1 - t/entry_walk_seconds)), t =
+    # seconds since the fly's first order (after any waits; restarts on a re-center;
+    # partial fills keep the clock). From t = entry_walk_seconds on, the natural rule.
+    # Either 0 = the natural rule from the first order.
+    entry_walk_fraction: float = 0.5
+    entry_walk_seconds: float = 15.0
     rate_limit_backoff_seconds: float = 2.0 # after a 429 on a resend
     entry_legged_attempts: int = 7          # marketable tries per leg (no-combo executors)
     # Completing an unpaired entry leg in-process (user 2026-12-08): completion_mid_tries
@@ -203,6 +211,10 @@ class IronFlyParams:
                 or self.recenter_cooldown_seconds < 0):
             errs.append("recenter_distance, recenter_confirm_seconds and "
                         "recenter_cooldown_seconds must be >= 0")
+        if not (0 <= self.entry_walk_fraction < 1 and math.isfinite(self.entry_walk_seconds)
+                and 0 <= self.entry_walk_seconds <= 60):
+            errs.append("entry_walk_fraction must be in [0, 1) and entry_walk_seconds in "
+                        "[0, 60]")
         if self.entry_fill_cutoff_before_close < 0 or self.min_minutes_to_close < 0:
             errs.append("entry_fill_cutoff_before_close and min_minutes_to_close must be >= 0")
         # On the shortest session (a 13:00 half day) the cutoff must still be after entry.
@@ -251,6 +263,8 @@ class IronFlyParams:
             recenter_distance=s.xsp_fly_recenter_distance,
             recenter_confirm_seconds=s.xsp_fly_recenter_confirm_seconds,
             recenter_cooldown_seconds=s.xsp_fly_recenter_cooldown_seconds,
+            entry_walk_fraction=s.xsp_fly_entry_walk_fraction,
+            entry_walk_seconds=s.xsp_fly_entry_walk_seconds,
             entry_grace_seconds=s.xsp_fly_entry_grace_seconds,
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,
