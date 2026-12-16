@@ -1,6 +1,6 @@
 # ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
 
-Status: **Accepted, pending PRs #149** (QQQ, checked at eb64f4d) **and #150** (XSP, checked
+Status: **Accepted, pending PRs #149** (QQQ, checked at 8992cbb) **and #150** (XSP, checked
 at 1b06bc7). · Date:
 2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
 price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
@@ -40,9 +40,14 @@ that gap before falling back to the natural.
     is replaced.
   - **Logging:** each try in `entry_order.tries[]` keeps its limit, mid and natural (try 0
     is the step). `data.entry_improvement` = {attempted, cents, limit, natural, mid,
-    filled_in_window, fill, vs_natural, vs_natural_dollars}, plus one journal line.
-    `filled_in_window` is true only when that first order filled completely; a partial
-    counts as not, and `vs_natural` uses the blended fill price.
+    filled_in_window, first_order_age_s, fill, vs_natural, vs_natural_dollars}, plus one
+    journal line. It describes the first **transmitted** try: if the improved first submit
+    is refused (a 429) and re-priced to the natural, it records `attempted: false` with
+    the natural limit. `filled_in_window` is true only when that first order filled
+    completely; a partial counts as not, and `vs_natural` uses the blended fill price.
+  - **The fallback credit** (`limit_credit`, booked when a fill has no price or after a
+    restart mid-entry) is the **natural** limit, never the improved one, so a fallback can
+    only understate the credit.
 - **When it starts:** after any signal-time wait has cleared (the stub, data, bars or
   low-credit waits of ADR-0017). The walk never delays or replaces a wait.
 - **XSP: a re-center restarts the walk; a partial fill doesn't** (the user approved XSP's
