@@ -62,12 +62,15 @@ that gap before falling back to the natural.
     leg sizes and `stub_held`.
   - Each sent order is stamped **walked** when its limit is above round_down(natural at
     send).
-  - One "entry walk" journal line per entry, logged whenever a walked price was sent
-    (even with no fill) and never under the `"mid"` basis, records:
-    - `attempted`: at least one walked price was transmitted;
+  - One "entry walk" journal line per entry, logged whenever a walked price was sent or a
+    fill was booked with the walk on (even with no fill), and never under the `"mid"`
+    basis, records:
+    - `attempted`: at least one walked price was transmitted (a refused send counts
+      nothing);
     - the number of walked orders;
     - per fill, whether it was filled by a walked order (classified by the order, not by
-      time), its credit, and `vs_natural` against that order's natural at send;
+      time), its credit, and `vs_natural` against that order's natural at send (never the
+      latest read, which a stub can set);
     - the quantity-weighted improvement.
   - The "combo fill" line gives the time from the signal.
 - **Never a skip:** an unfilled walk falls through to the natural and keeps going until
