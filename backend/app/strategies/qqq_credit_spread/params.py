@@ -44,6 +44,11 @@ class QqqSpreadParams:
     # every later try a stubbed read keeps the resting order and re-reads. Never skips.
     stub_gap: float = 0.05
     stub_wait_seconds: float = 10.0
+    # Price improvement on the FIRST entry order (the user, 2026-12-15: "+1c for 3 s"):
+    # the natural plus this many cents, capped at the highest cent strictly below the
+    # mid, when that is above the natural; the first replace (min_replace_seconds, 3 s)
+    # goes to the natural as usual. 0 = no improvement (the plain natural rule).
+    improve_cents: int = 1
     # ADR-0012: the same-day fee estimate, per option contract per fill (each leg of
     # each entry, close or Alpaca liquidation fill; none on a worthless expiry). The
     # next-day true-up (BACKEND's strategy_fee_actuals) replaces it in the views.
@@ -58,7 +63,8 @@ class QqqSpreadParams:
                    reprice_seconds=s.qqq_spread_reprice_seconds,
                    grace_minutes=s.qqq_spread_grace_minutes,
                    final_close_seconds=s.qqq_spread_final_close_seconds,
-                   close_deadline_seconds=s.qqq_spread_close_deadline_seconds)
+                   close_deadline_seconds=s.qqq_spread_close_deadline_seconds,
+                   improve_cents=s.qqq_spread_improve_cents)
 
     def validate(self) -> list[str]:
         errs = []
@@ -79,6 +85,8 @@ class QqqSpreadParams:
             errs.append("entry_deadline must be HH:MM ET between 10:00 and 15:59")
         if not 0 < self.stub_gap <= 0.5 or not 0 <= self.stub_wait_seconds <= 30:
             errs.append("need 0 < stub_gap <= 0.5 and 0 <= stub_wait_seconds <= 30")
+        if not 0 <= int(self.improve_cents) <= 2 or int(self.improve_cents) != self.improve_cents:
+            errs.append("improve_cents must be 0, 1 or 2")
         if self.entry_price not in ("natural", "mid"):
             errs.append("entry_price must be 'natural' or 'mid'")
         if not 0 <= self.fees_per_contract <= 1:
