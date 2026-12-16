@@ -26,6 +26,16 @@ that gap before falling back to the natural.
     first 3 s replace goes to the natural. `QQQ_SPREAD_IMPROVE_CENTS` (default 1; 0 is off;
     validated 0–2). It runs only after the clean-read gate, not on the `"mid"` rollback,
     and the day records `data.entry_improvement`.
+  - **A partial fill on the step's order:** the remainder rests at natural + 1¢ until the
+    first replace, 3 s after the send (`min_replace_seconds`). That replace cancels
+    (confirmed), books the partial at its own price and resends only the remainder at the
+    fresh natural. If the natural has risen to the limit or above within the 3 s, nothing
+    is replaced.
+  - **Logging:** each try in `entry_order.tries[]` keeps its limit, mid and natural (try 0
+    is the step). `data.entry_improvement` = {attempted, cents, limit, natural, mid,
+    filled_in_window, fill, vs_natural, vs_natural_dollars}, plus one journal line.
+    `filled_in_window` is true only when that first order filled completely; a partial
+    counts as not, and `vs_natural` uses the blended fill price.
 - **When it starts:** after any signal-time wait has cleared (the stub, data, bars or
   low-credit waits of ADR-0017). The walk never delays or replaces a wait.
 - **XSP: a re-center restarts the walk; a partial fill doesn't** (the user approved XSP's
