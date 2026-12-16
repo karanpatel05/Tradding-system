@@ -1,7 +1,7 @@
 # ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
 
-Status: **Approved, not built.** XSP and QQQ LIVE are building it; this ADR becomes
-"Accepted, pending PR #N" once their PRs are open and checked against it. · Date:
+Status: **Approved, not built.** QQQ: PR #149 (checked at eb64f4d). XSP: being built. This
+ADR becomes "Accepted, pending PRs" once both are open and checked against it. · Date:
 2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
 price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
 ADR-0019 is unchanged.
@@ -21,6 +21,11 @@ that gap before falling back to the natural.
   either value to 0 turns the walk off.
 - **QQQ (one step):** the first limit is the natural + 1¢, **only if that is strictly below
   the mid**, for one 3 s window (one replace cycle); then the natural.
+  - As built in #149: the first entry order goes at min(natural + `improve_cents`, the
+    highest cent strictly below the mid), and only when that is above the natural; the
+    first 3 s replace goes to the natural. `QQQ_SPREAD_IMPROVE_CENTS` (default 1; 0 is off;
+    validated 0–2). It runs only after the clean-read gate, not on the `"mid"` rollback,
+    and the day records `data.entry_improvement`.
 - **When it starts:** after any signal-time wait has cleared (the stub, data, bars or
   low-credit waits of ADR-0017). The walk never delays or replaces a wait.
 - **XSP: a re-center restarts the walk; a partial fill doesn't** (the user approved XSP's
@@ -48,11 +53,14 @@ that gap before falling back to the natural.
 - **On paper, results above the natural depend on Alpaca's simulator.** The 12-15 XSP
   natural rested 12 minutes without filling, so paper may rarely fill a combo above the
   natural; the walk's value has to be measured per day (fill vs the natural and mid at
-  the signal), not assumed. QQQ's one-cent step is small and bounded by the mid.
+  the signal), not assumed. QQQ's one-cent step is small and bounded by the mid; paper fills only at the far
+  touch, so it understates the step's gain (QQQ LIVE).
 - **More requests during the walk:** XSP's limit moves each second, so the 1¢ guard fires
   more often for 15 s; within the existing request budget.
 
 ## Where in the code
 
-To be filled from the code PRs: `iron_fly/params.py` and `runner.py` (XSP walk),
-`qqq_credit_spread/params.py` and `runner.py` (QQQ step), with their tests.
+- **QQQ (#149):** `backend/app/config.py` (`qqq_spread_improve_cents`),
+  `qqq_credit_spread/params.py` (`improve_cents`), `runner.py` (`_improve_first`,
+  `_note_improvement`); tests in `test_qqq_entry_improvement.py`.
+- **XSP:** to be filled from its PR (`iron_fly/params.py`, `runner.py`).

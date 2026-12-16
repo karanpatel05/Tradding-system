@@ -323,7 +323,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
   - **Pricing (ADR-0016, ADR-0017, ADR-0021):** once any signal wait has cleared, the first
-    3 s window tries the natural + 1¢ (only if that is strictly below the mid); after that
+    3 s window tries the natural + 1¢ (`QQQ_SPREAD_IMPROVE_CENTS`, 0 = off; only if that is
+    strictly below the mid); after that
     the limit is the **live natural credit** (short bid − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02). There is no floor at the
     10:30 signal's natural (the user, 2026-12-15: "i don't want to skip any day"), so
     fills below it are accepted. At the signal the natural must be within $0.05 of the
