@@ -38,7 +38,6 @@ that gap before falling back to the natural.
   the cutoffs (ADR-0018); closes, stops and emergency exits.
 - **To confirm from the code PRs** before this ADR is accepted:
   - the XSP step shape (linear in time or stepped, and the tick rounding of each limit);
-
   - how the walk is logged (each try's limit, natural and mid, and whether it filled
     during the walk).
 
