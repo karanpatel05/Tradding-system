@@ -23,6 +23,12 @@ that gap before falling back to the natural.
   the mid**, for one 3 s window (one replace cycle); then the natural.
 - **When it starts:** after any signal-time wait has cleared (the stub, data, bars or
   low-credit waits of ADR-0017). The walk never delays or replaces a wait.
+- **XSP: a re-center restarts the walk; a partial fill doesn't** (the user approved XSP's
+  proposal). A re-center (ADR-0019) means new strikes and a new book, so the walk starts
+  again from natural + ½ gap. A partial fill keeps the same walk clock for the remainder.
+  Re-centers are already limited (3 s confirm, 30 s cooldown, a chop alert after the 6th),
+  so at most about half of any choppy stretch is spent walking, and a walk only ever asks
+  for more credit than the natural: the cost of a restart is delay, not price.
 - **Never a skip:** an unfilled walk falls through to the natural and keeps going until
   filled or the entry cutoff, as in ADR-0017.
 - **The stub hold still applies on every try:** a stubbed book sends nothing new at any
@@ -32,8 +38,7 @@ that gap before falling back to the natural.
   the cutoffs (ADR-0018); closes, stops and emergency exits.
 - **To confirm from the code PRs** before this ADR is accepted:
   - the XSP step shape (linear in time or stepped, and the tick rounding of each limit);
-  - what a re-center or a partial fill during the walk does (restart the walk, or carry
-    on);
+
   - how the walk is logged (each try's limit, natural and mid, and whether it filled
     during the walk).
 
