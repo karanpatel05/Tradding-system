@@ -1356,19 +1356,27 @@ class QqqSpreadRunner:
         return data["held_to_expiry"]
 
     async def _held_at_close(self, sess: dict) -> bool:
-        """The real state after the close: the legs are still open at the broker and both
-        are ITM, so the spread is worth its full width and expires at max loss, however
-        the last close limit was priced. A broker read that fails is not held (the old
-        path alerts)."""
+        """The real state after the close: the WHOLE spread is still open - the app's
+        ledger and the Alpaca account both hold exactly the session's open quantity on
+        each leg (short == long == open_qty > 0) - and both legs are ITM, so it is worth
+        its full width and expires at max loss, however the last close limit was priced.
+        Anything else - a partial or mismatched leg (a late partial close or sweep not yet
+        settled, or a restart that skipped the watcher), an account that disagrees (an
+        untagged manual close), a read that fails, a stale spot - is not held: the old
+        path alerts."""
         if not await self._both_itm(sess):
+            return False
+        want = int(sess["data"].get("open_qty") or 0)
+        if want <= 0:
             return False
         s, l = self._syms(sess)
         try:
-            sq, lq = await self.broker.leg_quantities(s, l)
+            ledger = await self.broker.leg_quantities(s, l)
+            account = await self.broker.account_leg_quantities(s, l)
         except Exception:  # noqa: BLE001 - unknown state: never claim it is held
             logger.exception("QQQ after-close leg read failed")
             return False
-        return min(sq, lq) > 0
+        return tuple(ledger) == (want, want) and tuple(account) == (want, want)
 
     async def _last_resort_moved(self, plan: L.SessionPlan, sess: dict) -> bool:
         """True when the takeable limit now differs by a cent or more from the resting
@@ -1433,8 +1441,8 @@ class QqqSpreadRunner:
                 what = (f"provisional P&L ${figure:+,.2f} booked" if figure is not None
                         else f"expected ${held['expected_pnl']:+,.2f}")
                 await self._alert(f"QQQ spread held to expiry at max loss: {what}, awaiting "
-                                  f"broker exercise/assignment (both legs ITM; the "
-                                  f"$1.00-capped close could not fill)", held, info=True)
+                                  f"broker exercise/assignment (still open after the close "
+                                  f"with both legs ITM)", held, info=True)
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)

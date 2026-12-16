@@ -26,11 +26,28 @@ def _at(h, m, s=0):
     return PLAN.close.replace(hour=h, minute=m, second=s)
 
 
-async def _toggling_day(end_q=Q99, spot=640.0, flat_after_close=False):
+AFTER_CLOSE = PLAN.close + timedelta(minutes=4)            # _after_close runs at 16:04
+
+
+def _from_1604(broker, clock, name, value):
+    """From 16:04 the broker's ``name`` read returns ``value`` (a tuple), or raises it."""
+    real = getattr(broker, name)
+
+    async def read(s, l):
+        if clock.now() >= AFTER_CLOSE:
+            if isinstance(value, Exception):
+                raise value
+            return value
+        return await real(s, l)
+    setattr(broker, name, read)
+
+
+async def _toggling_day(end_q=Q99, spot=640.0, flat_after_close=False, legs=None,
+                        account=None, qty=1, restart=False):
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
     broker = _TakeableBroker(feed)
-    r = make(clock, feed, broker)
+    r = make(clock, feed, broker, max_contracts=qty)
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     broker.hold = True                                   # nothing fills the close
     feed.quotes, feed.spot_price = {k: dict(v) for k, v in Q99.items()}, spot
@@ -39,14 +56,20 @@ async def _toggling_day(end_q=Q99, spot=640.0, flat_after_close=False):
     await run_until(r, clock, _at(15, 59, 15), max_steps=200)
     feed.quotes = {k: dict(v) for k, v in end_q.items()}
     if flat_after_close:
-        real = broker.leg_quantities
-
-        async def flat(s, l):
-            if clock.now() >= PLAN.close + timedelta(minutes=4):   # _after_close: 16:04
-                return 0, 0
-            return await real(s, l)
-        broker.leg_quantities = flat
-    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=2000)
+        legs = (0, 0)
+    if legs is not None:
+        _from_1604(broker, clock, "leg_quantities", legs)
+    if account is not None:
+        _from_1604(broker, clock, "account_leg_quantities", account)
+    if restart:
+        # The runner is down across 16:04 (no watcher pass after 16:00); a fresh runner
+        # first steps at 16:06 and goes straight to _after_close via step().
+        await run_until(r, clock, PLAN.close - timedelta(seconds=10), max_steps=2000)
+        clock.t = PLAN.close + timedelta(minutes=6)
+        r = make(clock, feed, broker, max_contracts=qty)
+        await run_until(r, clock, PLAN.close + timedelta(minutes=7), max_steps=50)
+    else:
+        await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=2000)
     sess = await store.get_session(KEY, DAY)
     limits = [t["limit"] for c in sess["data"].get("closes") or [] for t in c.get("tries") or []]
     return r, sess, limits
@@ -63,7 +86,8 @@ async def test_12_16_toggling_close_ending_at_the_cap_is_held_with_a_provisional
     assert sess["data"]["held_to_expiry"]["reason"].startswith("held to expiry at max loss")
     assert sess["data"]["provisional_pnl"]["status"] == "provisional"
     assert sess["realized_pnl"] == sess["data"]["provisional_pnl"]["pnl"] < 0
-    assert not any("still open after the close" in m for m in r.alerts)
+    assert not any("still open after the close (Alpaca paper)" in m for m in r.alerts)
+    assert any("held to expiry at max loss" in m and "both legs ITM" in m for m in r.alerts)
 
 
 @pytest.mark.asyncio
@@ -93,3 +117,59 @@ async def test_legs_flat_at_the_broker_after_the_close_are_not_held():
     r, sess, limits = await _toggling_day(end_q=Q99, flat_after_close=True)
     assert sess["status"] == "error"
     assert "held_to_expiry" not in sess["data"] and "provisional_pnl" not in sess["data"]
+
+
+
+# --- CODE REVIEWER S1/S2 on #152: only the WHOLE spread, confirmed by ledger and account --
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legs", [(1, 0), (0, 1)])
+async def test_one_leg_open_after_the_close_is_not_held(legs):
+    r, sess, limits = await _toggling_day(legs=legs)
+    assert sess["status"] == "error" and "provisional_pnl" not in sess["data"]
+
+
+@pytest.mark.asyncio
+async def test_partial_or_mismatched_legs_are_not_held():
+    """3 spreads entered, the ledger holds 1/1 (a late partial close not yet settled) or
+    3 short vs 2 long: not the clean max-loss hold -> error, nothing provisional."""
+    for legs in ((1, 1), (3, 2)):
+        await store_reset()
+        r, sess, limits = await _toggling_day(qty=3, legs=legs)
+        assert sess["status"] == "error" and "provisional_pnl" not in sess["data"], legs
+
+
+@pytest.mark.asyncio
+async def test_a_leg_read_error_at_1604_is_not_held():
+    r, sess, limits = await _toggling_day(legs=RuntimeError("Alpaca ledger read timed out"))
+    assert sess["status"] == "error" and "held_to_expiry" not in sess["data"]
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_disagrees_with_the_ledger_is_not_held():
+    """The ledger still holds the legs but the account is flat (an untagged manual close
+    after 15:55): not held."""
+    r, sess, limits = await _toggling_day(account=(0, 0))
+    assert sess["status"] == "error" and "provisional_pnl" not in sess["data"]
+
+
+@pytest.mark.asyncio
+async def test_a_runner_down_across_1604_still_decides_from_the_state():
+    """A restart that first reaches _after_close at 16:06 via step(): the 12-16 state
+    (whole spread open, both ITM) is held; partial legs are not."""
+    r, sess, limits = await _toggling_day(restart=True)
+    assert sess["status"] == "expiry_pending"
+    assert sess["data"]["provisional_pnl"]["status"] == "provisional"
+    await store_reset()
+    r, sess, limits = await _toggling_day(restart=True, qty=3, legs=(1, 1))
+    assert sess["status"] == "error" and "provisional_pnl" not in sess["data"]
+
+
+async def store_reset():
+    """A fresh day for a second scenario inside one test."""
+    from tests.test_qqq_spread_runner import clean_db as _fixture  # noqa: F401
+    from sqlalchemy import delete
+    from app.db.base import session_scope
+    from app.db.models import QqqSpreadSession, TradeRecord
+    async with session_scope() as db:
+        await db.execute(delete(QqqSpreadSession))
+        await db.execute(delete(TradeRecord))
