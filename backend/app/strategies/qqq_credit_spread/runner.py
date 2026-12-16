@@ -1322,18 +1322,23 @@ class QqqSpreadRunner:
             return None
         return spot < lo if sig.get("right") == "P" else spot > hi
 
-    async def _note_held_to_expiry(self, plan: L.SessionPlan, sess: dict) -> None:
+    async def _note_held_to_expiry(self, plan: L.SessionPlan, sess: dict, *,
+                                   at_close: bool = False) -> dict | None:
         """At the 15:55 last resort: an order resting at the $1.00 width cap with both
         legs ITM can't fill (the spread is worth its full width), so the spread is held
         to expiry at max loss - the same as a $1.00 close. Records it once for the
-        dashboard and logs it plainly; no price or order changes."""
+        dashboard and logs it plainly; no price or order changes. ``at_close`` (16:04,
+        _after_close): the caller already checked the real state (legs open at the
+        broker, both ITM), so no cap condition applies - 12-16's close toggled
+        1.00/0.91/1.00 after a 15:55 re-price and was never noted. Returns the note."""
         data = sess["data"]
         if data.get("held_to_expiry"):
-            return
+            return data["held_to_expiry"]
         width = abs(data["signal"]["long_strike"] - data["signal"]["short_strike"])
         last = (data.get("closes") or [{}])[-1].get("last_limit")
-        if last is None or last < round(width, 2) - 1e-9 or not await self._both_itm(sess):
-            return
+        if not at_close and (last is None or last < round(width, 2) - 1e-9
+                             or not await self._both_itm(sess)):
+            return None
         qty = int(data.get("open_qty") or 0)
         credit = float(data.get("filled_credit") or 0.0)
         fees = float(data.get("fees") or 0.0)
@@ -1343,9 +1348,35 @@ class QqqSpreadRunner:
             "at": self.clock.now().isoformat(), "reason": HELD_REASON,
             "expected_pnl": expected, "settles": "awaiting broker exercise/assignment",
             "settles_on": nxt.isoformat() if nxt else None}
-        await self._log(f"QQQ spread deep ITM, resting at the ${width:.2f} cap; expiry = max "
-                        f"loss (expected ${expected:+,.2f} for {qty} spreads, awaiting broker "
+        where = ("still open after the close with both legs ITM" if at_close
+                 else f"resting at the ${width:.2f} cap")
+        await self._log(f"QQQ spread deep ITM, {where}; expiry = max loss (expected "
+                        f"${expected:+,.2f} for {qty} spreads, awaiting broker "
                         f"exercise/assignment)", level="info")
+        return data["held_to_expiry"]
+
+    async def _held_at_close(self, sess: dict) -> bool:
+        """The real state after the close: the WHOLE spread is still open - the app's
+        ledger and the Alpaca account both hold exactly the session's open quantity on
+        each leg (short == long == open_qty > 0) - and both legs are ITM, so it is worth
+        its full width and expires at max loss, however the last close limit was priced.
+        Anything else - a partial or mismatched leg (a late partial close or sweep not yet
+        settled, or a restart that skipped the watcher), an account that disagrees (an
+        untagged manual close), a read that fails, a stale spot - is not held: the old
+        path alerts."""
+        if not await self._both_itm(sess):
+            return False
+        want = int(sess["data"].get("open_qty") or 0)
+        if want <= 0:
+            return False
+        s, l = self._syms(sess)
+        try:
+            ledger = await self.broker.leg_quantities(s, l)
+            account = await self.broker.account_leg_quantities(s, l)
+        except Exception:  # noqa: BLE001 - unknown state: never claim it is held
+            logger.exception("QQQ after-close leg read failed")
+            return False
+        return tuple(ledger) == (want, want) and tuple(account) == (want, want)
 
     async def _last_resort_moved(self, plan: L.SessionPlan, sess: dict) -> bool:
         """True when the takeable limit now differs by a cent or more from the resting
@@ -1395,9 +1426,12 @@ class QqqSpreadRunner:
         sess = await self.store.get_session(self.key, plan.day)
         if sess and sess["status"] in HOLDING and not sess["data"].get("after_close_alerted"):
             sess["data"]["after_close_alerted"] = True
-            held = sess["data"].get("held_to_expiry")
-            if held and await self._both_itm(sess):
-                # Knowingly held to expiry (recorded at 15:55, still both ITM): not an
+            # Decided by the state at 16:04 (legs open at the broker, both ITM), not by
+            # the 15:55 note alone: a day re-priced at 15:55 is noted here.
+            held = (await self._note_held_to_expiry(plan, sess, at_close=True)
+                    if await self._held_at_close(sess) else None)
+            if held:
+                # Knowingly held to expiry (legs open after the close, both ITM): not an
                 # error. The max loss is booked now as a PROVISIONAL realized P&L (the
                 # leg records stay open); the expiry reconciler replaces it with the
                 # broker's actual outcome ("settled") the next morning.
@@ -1407,8 +1441,8 @@ class QqqSpreadRunner:
                 what = (f"provisional P&L ${figure:+,.2f} booked" if figure is not None
                         else f"expected ${held['expected_pnl']:+,.2f}")
                 await self._alert(f"QQQ spread held to expiry at max loss: {what}, awaiting "
-                                  f"broker exercise/assignment (both legs ITM; the "
-                                  f"$1.00-capped close could not fill)", held, info=True)
+                                  f"broker exercise/assignment (still open after the close "
+                                  f"with both legs ITM)", held, info=True)
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)

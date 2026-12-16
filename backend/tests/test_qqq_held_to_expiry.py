@@ -49,7 +49,7 @@ async def test_a_deep_itm_day_is_held_to_expiry_not_an_error():
     assert held["settles_on"] == (DAY + timedelta(days=1)).isoformat()   # Mon -> Tue
     assert all(c["price"] <= 1.00 for c in closing_submits(broker))     # no price change
     assert any("deep ITM, resting at the $1.00 cap; expiry = max loss" in m for m in r.journal)
-    assert not any("still open after the close" in m for m in r.alerts)
+    assert not any("still open after the close (Alpaca paper)" in m for m in r.alerts)
     assert any("held to expiry at max loss" in m for m in r.alerts)
 
 
