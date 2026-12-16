@@ -398,7 +398,8 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
 - **Entry pricing (ADR-0016, ADR-0017, ADR-0021).** Once any signal wait has cleared, a 15 s
   walk starts at the natural + half the mid − natural gap and steps down to the natural
-  (`entry_walk_fraction` 0.5, `entry_walk_seconds` 15; 0 turns it off). From then on the
+  (`XSP_FLY_ENTRY_WALK_FRACTION` 0.5, `XSP_FLY_ENTRY_WALK_SECONDS` 15; either 0 turns it
+  off; a re-center restarts it). From then on the
   combo is sent at the **live natural credit** (the two short bids − the two long asks),
   with no floor at the signal's natural (the
   user, 2026-12-15), so a late fill can carry more max loss than the sizing assumed. At

@@ -1,7 +1,7 @@
 # ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
 
-Status: **Approved, not built.** QQQ: PR #149 (checked at eb64f4d). XSP: being built. This
-ADR becomes "Accepted, pending PRs" once both are open and checked against it. · Date:
+Status: **Accepted, pending PRs #149** (QQQ, checked at eb64f4d) **and #150** (XSP, checked
+at 1b06bc7). · Date:
 2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
 price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
 ADR-0019 is unchanged.
@@ -19,8 +19,9 @@ that gap before falling back to the natural.
   (`entry_walk_fraction` 0.5). It steps down toward the natural and reaches it by
   `entry_walk_seconds` (15 s); from then on, ADR-0017's natural pricing applies. Setting
   either value to 0 turns the walk off.
-  - As XSP reports for its build (committed at 1b06bc7, PR to come; to be checked against
-    the diff): the walk is linear in time and re-evaluated on every 1 s try against the
+  - As built in #150 (settings `XSP_FLY_ENTRY_WALK_FRACTION` 0.5, validated 0–1, and
+    `XSP_FLY_ENTRY_WALK_SECONDS` 15): the walk clock starts at the first order sent on
+    the current fly, and the walk is linear in time and re-evaluated on every 1 s try against the
     **live** book. limit = round_down(live natural, cent) + round_down(0.5 × live gap ×
     max(0, 1 − t/15), cent); both parts round toward the natural. The 1¢ resend rule makes
     it move in cent steps, with at most one cancel and resend per cent. From t = 15 s it
@@ -50,7 +51,7 @@ that gap before falling back to the natural.
   Re-centers are already limited (3 s confirm, 30 s cooldown, a chop alert after the 6th),
   so at most about half of any choppy stretch is spent walking, and a walk only ever asks
   for more credit than the natural: the cost of a restart is delay, not price.
-- **XSP logging (reported):** each order's "entry try" line keeps its limit, the live
+- **XSP logging (#150):** each order's "entry try" line keeps its limit, the live
   natural and mid, the body, the leg sizes and `stub_held`. One "entry walk" journal line
   per day records: attempted; filled during the walk (quantity in the walk vs total); the
   quantity-weighted improvement over the live natural at the fill; and per-fill detail
@@ -63,9 +64,6 @@ that gap before falling back to the natural.
 - **Unchanged:** the 1 s re-read and the 1¢ resend guard (QQQ at most every 3 s); one order
   at a time, remainder only, no PATCH; the quantity rules; XSP's re-centering (ADR-0019);
   the cutoffs (ADR-0018); closes, stops and emergency exits.
-- **To confirm from the code PRs** before this ADR is accepted:
-  - XSP's step shape, rounding and logging against its PR diff (reported, not yet
-    checked).
 
 ## Consequences
 
@@ -84,4 +82,7 @@ that gap before falling back to the natural.
 - **QQQ (#149):** `backend/app/config.py` (`qqq_spread_improve_cents`),
   `qqq_credit_spread/params.py` (`improve_cents`), `runner.py` (`_improve_first`,
   `_note_improvement`); tests in `test_qqq_entry_improvement.py`.
-- **XSP:** to be filled from its PR (`iron_fly/params.py`, `runner.py`).
+- **XSP (#150):** `backend/app/config.py` (`xsp_fly_entry_walk_fraction`,
+  `xsp_fly_entry_walk_seconds`), `iron_fly/params.py`, `runner.py` (the walk inside the
+  entry loop, `walk_start` reset on a re-center, the "entry walk" journal line); tests in
+  `test_fly_entry_walk.py`.
