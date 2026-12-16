@@ -1,0 +1,54 @@
+# ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
+
+Status: **Approved, not built.** XSP and QQQ LIVE are building it; this ADR becomes
+"Accepted, pending PR #N" once their PRs are open and checked against it. · Date:
+2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
+price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
+ADR-0019 is unchanged.
+
+## Context
+
+Under ADR-0017 every entry try is priced at the live natural credit. That gives up the
+whole gap between the mid and the natural: about 8.5¢ a fly for XSP on the 10-fly days and
+about 2¢ a spread for QQQ (ADR-0016). The user approved a short attempt to collect part of
+that gap before falling back to the natural.
+
+## Decision
+
+- **XSP (a 15 s walk):** the first limit is the natural plus half the mid − natural gap
+  (`entry_walk_fraction` 0.5). It steps down toward the natural and reaches it by
+  `entry_walk_seconds` (15 s); from then on, ADR-0017's natural pricing applies. Setting
+  either value to 0 turns the walk off.
+- **QQQ (one step):** the first limit is the natural + 1¢, **only if that is strictly below
+  the mid**, for one 3 s window (one replace cycle); then the natural.
+- **When it starts:** after any signal-time wait has cleared (the stub, data, bars or
+  low-credit waits of ADR-0017). The walk never delays or replaces a wait.
+- **Never a skip:** an unfilled walk falls through to the natural and keeps going until
+  filled or the entry cutoff, as in ADR-0017.
+- **The stub hold still applies on every try:** a stubbed book sends nothing new at any
+  point of the walk.
+- **Unchanged:** the 1 s re-read and the 1¢ resend guard (QQQ at most every 3 s); one order
+  at a time, remainder only, no PATCH; the quantity rules; XSP's re-centering (ADR-0019);
+  the cutoffs (ADR-0018); closes, stops and emergency exits.
+- **To confirm from the code PRs** before this ADR is accepted:
+  - the XSP step shape (linear in time or stepped, and the tick rounding of each limit);
+  - what a re-center or a partial fill during the walk does (restart the walk, or carry
+    on);
+  - how the walk is logged (each try's limit, natural and mid, and whether it filled
+    during the walk).
+
+## Consequences
+
+- **Better credit when the book allows it**, at the cost of up to 15 s (XSP) or 3 s (QQQ)
+  of delay on days that don't fill above the natural.
+- **On paper, results above the natural depend on Alpaca's simulator.** The 12-15 XSP
+  natural rested 12 minutes without filling, so paper may rarely fill a combo above the
+  natural; the walk's value has to be measured per day (fill vs the natural and mid at
+  the signal), not assumed. QQQ's one-cent step is small and bounded by the mid.
+- **More requests during the walk:** XSP's limit moves each second, so the 1¢ guard fires
+  more often for 15 s; within the existing request budget.
+
+## Where in the code
+
+To be filled from the code PRs: `iron_fly/params.py` and `runner.py` (XSP walk),
+`qqq_credit_spread/params.py` and `runner.py` (QQQ step), with their tests.

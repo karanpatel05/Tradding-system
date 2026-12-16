@@ -34,6 +34,7 @@ Status values:
 | [0017](0017-natural-entries-no-floor.md) | Natural-price entries without a signal floor; the stub check and bad signal data hold and never skip (supersedes ADR-0016's floor and signal skips) | Accepted (XSP #136, #139; QQQ #141; live since 2026-12-15) |
 | [0018](0018-xsp-trades-half-days.md) | XSP trades half days: late-start guard 60 min, entry cutoff min(15:00, close − 30) | Accepted (#137; live since 2026-12-15) |
 | [0019](0019-xsp-recenter-unfilled-entry.md) | Re-center an unfilled XSP fly on the live spot (1.0 pt, 3 s, 30 s cooldown; quantity fixed) | Accepted (#138; live since 2026-12-15) |
+| [0021](0021-entry-price-improvement-walk.md) | A short price-improvement step before the natural: XSP 15 s walk from natural + ½ gap; QQQ natural + 1¢ for 3 s (amends ADR-0017) | Approved, not built (XSP and QQQ LIVE building) |
 
 Template:
 

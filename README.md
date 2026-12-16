@@ -322,8 +322,9 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
-  - **Pricing (ADR-0016, ADR-0017):** the limit is the **live natural credit** (short bid
-    − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02). There is no floor at the
+  - **Pricing (ADR-0016, ADR-0017, ADR-0021):** once any signal wait has cleared, the first
+    3 s window tries the natural + 1¢ (only if that is strictly below the mid); after that
+    the limit is the **live natural credit** (short bid − long ask), never below `QQQ_SPREAD_MIN_CREDIT` (0.02). There is no floor at the
     10:30 signal's natural (the user, 2026-12-15: "i don't want to skip any day"), so
     fills below it are accepted. At the signal the natural must be within $0.05 of the
     mid (a stub-quote guard): otherwise no order is sent and it re-reads every second
@@ -394,8 +395,11 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   the close), and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
-- **Entry pricing (ADR-0016, ADR-0017).** The combo is sent at the **live natural credit**
-  (the two short bids − the two long asks), with no floor at the signal's natural (the
+- **Entry pricing (ADR-0016, ADR-0017, ADR-0021).** Once any signal wait has cleared, a 15 s
+  walk starts at the natural + half the mid − natural gap and steps down to the natural
+  (`entry_walk_fraction` 0.5, `entry_walk_seconds` 15; 0 turns it off). From then on the
+  combo is sent at the **live natural credit** (the two short bids − the two long asks),
+  with no floor at the signal's natural (the
   user, 2026-12-15), so a late fill can carry more max loss than the sizing assumed. At
   the signal the natural must be within $0.20 of the mid (a stub-quote guard,
   `entry_max_natural_gap`): otherwise no order is sent and it re-reads every second until
