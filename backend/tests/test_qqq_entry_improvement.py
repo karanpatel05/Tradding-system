@@ -80,7 +80,8 @@ async def test_first_order_at_natural_plus_1c_then_the_natural_at_the_3s_replace
     imp = sess["data"]["entry_improvement"]
     assert (imp["attempted"], imp["filled_in_window"], imp["limit"], imp["natural"]) == (
         True, False, 0.23, 0.22)
-    assert sess["data"]["limit_credit"] == 0.23
+    # the fallback credit for an unpriced fill is the natural, never the improved price
+    assert sess["data"]["limit_credit"] == 0.22
     assert any("not filled in the window" in m for m in r.journal)
 
 
@@ -93,6 +94,7 @@ async def test_filled_in_the_window_logs_the_improvement_vs_the_natural():
     assert [p for _, p in opens] == [0.23] and sess["status"] == "open"
     imp = sess["data"]["entry_improvement"]
     assert imp["attempted"] and imp["filled_in_window"]
+    assert imp["first_order_age_s"] is not None and 0 <= imp["first_order_age_s"] <= 3.0
     assert imp["vs_natural"] == pytest.approx(imp["fill"] - 0.22)
     assert imp["vs_natural_dollars"] == pytest.approx(imp["vs_natural"] * 100 * 1)
     assert any("filled in the window" in m and "vs the natural" in m for m in r.journal)
@@ -142,3 +144,81 @@ async def test_a_fill_after_the_replace_is_not_in_the_window():
     imp = sess["data"]["entry_improvement"]
     assert [o["price"] for o in broker.submits if o["opening"]] == [0.23, 0.22]
     assert imp["attempted"] and not imp["filled_in_window"] and sess["status"] == "open"
+
+
+
+# --- CODE REVIEWER S1/S2 (2026-12-15): the safety paths with the improvement ON ---------
+class _RefuseFirstBroker(FakeBroker):
+    """Alpaca refuses the first opening submit with a 429 (nothing lands)."""
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        if opening and not getattr(self, "refused", None):
+            self.refused = [round(price, 2)]
+            return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
+        return await super().submit_spread(s, l, qty, price, opening)
+
+
+@pytest.mark.asyncio
+async def test_a_429_on_the_improved_first_submit_is_not_logged_as_attempted():
+    """S1: the improved 0.23 is refused (never transmitted); _send re-prices to the fresh
+    natural 0.22, which fills. The audit records the TRANSMITTED price: no attempt."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _RefuseFirstBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural", improve_cents=1)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert broker.refused == [0.23]
+    assert [o["price"] for o in broker.submits if o["opening"]] == [0.22]
+    imp = sess["data"]["entry_improvement"]
+    assert (imp["attempted"], imp["limit"], imp["filled_in_window"]) == (False, 0.22, False)
+    assert sess["data"]["limit_credit"] == 0.22
+    assert not any("entry improvement" in m for m in r.journal)
+
+
+@pytest.mark.asyncio
+async def test_a_stub_right_after_the_improved_first_order_is_held_then_the_natural():
+    """S2: the book stubs right after the 0.23 order: it is never re-priced at the stub;
+    once the book is real (natural 0.20) the next order is the natural. Not in window."""
+    from tests.test_qqq_natural_entry import _mid_entry_stub_day
+    r, broker, sess, entries = await _mid_entry_stub_day(20, PLAN.entry + timedelta(minutes=2),
+                                                         improve_cents=1)
+    assert entries[:2] == [0.23, 0.20] and 0.08 not in entries
+    imp = sess["data"]["entry_improvement"]
+    assert imp["attempted"] and not imp["filled_in_window"]
+    assert sess["data"]["entry_stub_holds"]["count"] >= 15
+
+
+@pytest.mark.asyncio
+async def test_a_restart_while_entering_books_the_natural_never_the_improved_price():
+    """S2 + nit: the worker dies with the improved 0.23 order out; the account shows it
+    filled but no fill price is known. A fresh runner resolves the interrupted entry and
+    books the conservative natural 0.22 (limit_credit), not the 0.23 limit."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = FakeBroker(feed, fill_open=False)
+    real = feed.option_quotes
+    sent = []
+
+    def on_submit(n):
+        sent.append(n)
+    broker.on_submit = on_submit
+
+    async def dying(occs, expiry, max_age=30.0):
+        if sent:                                    # the first reprice after the order
+            raise RuntimeError("worker died")
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = dying
+    r1 = make(clock, feed, broker, entry_price="natural", improve_cents=1)
+    with pytest.raises(RuntimeError):
+        await run_until(r1, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "entering" and broker.submits[0]["price"] == 0.23
+    feed.option_quotes = real
+    broker.net.update({SHORT: -1, LONG: 1})          # filled at Alpaca, price unknown here
+    r2 = make(clock, feed, broker, entry_price="natural", improve_cents=1)
+    await run_until(r2, clock, clock.now() + timedelta(minutes=1), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open"
+    assert sess["data"]["filled_credit"] == 0.22 and sess["data"]["filled_credit_source"] == "limit"

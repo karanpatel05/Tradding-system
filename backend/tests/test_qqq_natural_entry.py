@@ -533,7 +533,7 @@ class _MidEntryStubFeed(FakeFeed):
         return {k: dict(v) for k, v in book.items()}
 
 
-async def _mid_entry_stub_day(stub_seconds, until):
+async def _mid_entry_stub_day(stub_seconds, until, improve_cents=0):
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = _MidEntryStubFeed(clock, day_bars(), stub_seconds)
     broker = FakeBroker(feed, fill_open=False)
@@ -542,7 +542,7 @@ async def _mid_entry_stub_day(stub_seconds, until):
         if feed.sent_at is None:
             feed.sent_at = clock.now()
     broker.on_submit = first_sent
-    r = make(clock, feed, broker, entry_price="natural")
+    r = make(clock, feed, broker, entry_price="natural", improve_cents=improve_cents)
     await run_until(r, clock, until, max_steps=400)
     sess = await store.get_session(KEY, DAY)
     return r, broker, sess, [o["price"] for o in broker.submits if o["opening"]]

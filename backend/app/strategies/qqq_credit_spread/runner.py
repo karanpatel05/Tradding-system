@@ -460,7 +460,11 @@ class QqqSpreadRunner:
             return
         first = self._improve_first(first)
         credit = first["limit"]
-        data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
+        # limit_credit is the booked credit when a fill has no price (or after a restart
+        # mid-entry): the NATURAL, never the improved first price, so it can only
+        # understate. The improved price is in the tries and data.entry_improvement.
+        data.update(observed_credit=round(first["mid"], 4),
+                    limit_credit=first.get("natural_limit", credit),
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
@@ -519,18 +523,26 @@ class QqqSpreadRunner:
         if self.p.entry_price != "natural":
             return
         natural = first.get("natural_limit", first["limit"])
-        attempted = bool(first.get("improvement"))
+        # What was actually TRANSMITTED first (a refused first submit is re-priced to the
+        # fresh natural by _send): never the intended price.
+        tries = work.get("tries") or []
+        sent = tries[0].get("limit") if tries else None
+        attempted = sent is not None and sent > natural + 1e-9
         fill, filled = work.get("fill_price"), int(work.get("filled") or 0)
         in_window = attempted and work.get("status") == "filled" and len(work.get("order_ids") or []) == 1
+        age = None
+        if in_window and tries[0].get("submitted_at"):
+            age = round((self.clock.now()
+                         - datetime.fromisoformat(tries[0]["submitted_at"])).total_seconds(), 1)
         vs = round(fill - natural, 4) if fill is not None else None
         data["entry_improvement"] = {
             "attempted": attempted, "cents": int(self.p.improve_cents),
-            "limit": first["limit"], "natural": natural, "mid": first.get("mid"),
-            "filled_in_window": in_window, "fill": fill,
+            "limit": sent, "natural": natural, "mid": first.get("mid"),
+            "filled_in_window": in_window, "first_order_age_s": age, "fill": fill,
             "vs_natural": vs, "vs_natural_dollars": (round(vs * 100 * filled, 2)
                                                      if vs is not None else None)}
         if attempted:
-            await self._log(f"QQQ entry improvement: first order at {first['limit']:.2f} vs "
+            await self._log(f"QQQ entry improvement: first order at {sent:.2f} vs "
                             f"natural {natural:.2f} (mid {first['mid']:.3f}); "
                             f"{'filled in the window' if in_window else 'not filled in the window'}"
                             + (f"; fill {fill:.2f} = {vs:+.2f} vs the natural" if vs is not None
