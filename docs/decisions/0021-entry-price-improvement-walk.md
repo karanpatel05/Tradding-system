@@ -19,6 +19,12 @@ that gap before falling back to the natural.
   (`entry_walk_fraction` 0.5). It steps down toward the natural and reaches it by
   `entry_walk_seconds` (15 s); from then on, ADR-0017's natural pricing applies. Setting
   either value to 0 turns the walk off.
+  - As XSP reports for its build (committed at 1b06bc7, PR to come; to be checked against
+    the diff): the walk is linear in time and re-evaluated on every 1 s try against the
+    **live** book. limit = round_down(live natural, cent) + round_down(0.5 × live gap ×
+    max(0, 1 − t/15), cent); both parts round toward the natural. The 1¢ resend rule makes
+    it move in cent steps, with at most one cancel and resend per cent. From t = 15 s it
+    equals the natural rule. An `entry_min_credit`, if set, still raises it.
 - **QQQ (one step):** the first limit is the natural + 1¢, **only if that is strictly below
   the mid**, for one 3 s window (one replace cycle); then the natural.
   - As built in #149: the first entry order goes at min(natural + `improve_cents`, the
@@ -44,6 +50,12 @@ that gap before falling back to the natural.
   Re-centers are already limited (3 s confirm, 30 s cooldown, a chop alert after the 6th),
   so at most about half of any choppy stretch is spent walking, and a walk only ever asks
   for more credit than the natural: the cost of a restart is delay, not price.
+- **XSP logging (reported):** each order's "entry try" line keeps its limit, the live
+  natural and mid, the body, the leg sizes and `stub_held`. One "entry walk" journal line
+  per day records: attempted; filled during the walk (quantity in the walk vs total); the
+  quantity-weighted improvement over the live natural at the fill; and per-fill detail
+  (in_walk, credit, natural, vs_natural). The "combo fill" line gives the time from the
+  signal.
 - **Never a skip:** an unfilled walk falls through to the natural and keeps going until
   filled or the entry cutoff, as in ADR-0017.
 - **The stub hold still applies on every try:** a stubbed book sends nothing new at any
@@ -52,9 +64,8 @@ that gap before falling back to the natural.
   at a time, remainder only, no PATCH; the quantity rules; XSP's re-centering (ADR-0019);
   the cutoffs (ADR-0018); closes, stops and emergency exits.
 - **To confirm from the code PRs** before this ADR is accepted:
-  - the XSP step shape (linear in time or stepped, and the tick rounding of each limit);
-  - how the walk is logged (each try's limit, natural and mid, and whether it filled
-    during the walk).
+  - XSP's step shape, rounding and logging against its PR diff (reported, not yet
+    checked).
 
 ## Consequences
 
