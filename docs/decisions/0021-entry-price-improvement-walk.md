@@ -1,7 +1,7 @@
 # ADR-0021: A short price-improvement step before the natural, for XSP and QQQ entries
 
 Status: **Accepted, pending PRs #149** (QQQ, checked at 8992cbb) **and #150** (XSP, checked
-at 1b06bc7). · Date:
+at 8d6abe8). · Date:
 2026-12-15 · Source: the user's decision, relayed by the PM · Amends: ADR-0017's entry
 price (the first seconds of each entry). Everything else in ADR-0017, ADR-0018 and
 ADR-0019 is unchanged.
@@ -19,8 +19,9 @@ that gap before falling back to the natural.
   (`entry_walk_fraction` 0.5). It steps down toward the natural and reaches it by
   `entry_walk_seconds` (15 s); from then on, ADR-0017's natural pricing applies. Setting
   either value to 0 turns the walk off.
-  - As built in #150 (settings `XSP_FLY_ENTRY_WALK_FRACTION` 0.5, validated 0–1, and
-    `XSP_FLY_ENTRY_WALK_SECONDS` 15): the walk clock starts at the first order sent on
+  - As built in #150 (settings `XSP_FLY_ENTRY_WALK_FRACTION` 0.5, validated in [0, 1), and
+    `XSP_FLY_ENTRY_WALK_SECONDS` 15, finite and ≤ 60; the walk runs only on the natural
+    basis): the walk clock starts at the first order sent on
     the current fly, and the walk is linear in time and re-evaluated on every 1 s try against the
     **live** book. limit = round_down(live natural, cent) + round_down(0.5 × live gap ×
     max(0, 1 − t/15), cent); both parts round toward the natural. The 1¢ resend rule makes
@@ -56,12 +57,19 @@ that gap before falling back to the natural.
   Re-centers are already limited (3 s confirm, 30 s cooldown, a chop alert after the 6th),
   so at most about half of any choppy stretch is spent walking, and a walk only ever asks
   for more credit than the natural: the cost of a restart is delay, not price.
-- **XSP logging (#150):** each order's "entry try" line keeps its limit, the live
-  natural and mid, the body, the leg sizes and `stub_held`. One "entry walk" journal line
-  per day records: attempted; filled during the walk (quantity in the walk vs total); the
-  quantity-weighted improvement over the live natural at the fill; and per-fill detail
-  (in_walk, credit, natural, vs_natural). The "combo fill" line gives the time from the
-  signal.
+- **XSP logging (#150):**
+  - Each order's "entry try" line keeps its limit, the live natural and mid, the body, the
+    leg sizes and `stub_held`.
+  - Each sent order is stamped **walked** when its limit is above round_down(natural at
+    send).
+  - One "entry walk" journal line per entry, logged whenever a walked price was sent
+    (even with no fill) and never under the `"mid"` basis, records:
+    - `attempted`: at least one walked price was transmitted;
+    - the number of walked orders;
+    - per fill, whether it was filled by a walked order (classified by the order, not by
+      time), its credit, and `vs_natural` against that order's natural at send;
+    - the quantity-weighted improvement.
+  - The "combo fill" line gives the time from the signal.
 - **Never a skip:** an unfilled walk falls through to the natural and keeps going until
   filled or the entry cutoff, as in ADR-0017.
 - **The stub hold still applies on every try:** a stubbed book sends nothing new at any
