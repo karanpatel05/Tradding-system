@@ -33,7 +33,7 @@ def test_strategies_routes_for_the_fly_never_500(client, monkeypatch, tmp_path):
 
     monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))   # empty cache
     for path in ("", f"/{FLY}", f"/{FLY}/position", f"/{FLY}/positions", f"/{FLY}/risk",
-                 f"/{FLY}/backtest/last", f"/{FLY}/selection-history"):
+                 f"/{FLY}/backtest/last"):
         r = client.get(f"/api/strategies{path}")
         assert r.status_code == 200, (path, r.text)
     assert client.get(f"/api/strategies/{FLY}").json()["overview"]["ready"] is True

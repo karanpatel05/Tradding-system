@@ -1,7 +1,7 @@
-"""Risk engine for the multi-position EMA crossover strategy.
+"""Risk engine behind the ``/api/strategies/{key}/risk`` read.
 
-Sizing here is **risk-fractional**, not capital/price (that's the scalper's model
-in :mod:`app.engine.sizing`). For a candidate entry the engine sizes:
+It was written for the removed multi-position EMA crossover. Sizing here is
+**risk-fractional**, not capital/price (that model is in :mod:`app.engine.sizing`). For a candidate entry the engine sizes:
 
     risk_shares = floor(equity × risk_per_trade_pct / per_share_risk)
 

@@ -114,7 +114,7 @@ The backend has ~140 test files and 987+ tests on `main` (2026-12-03):
 | Broker / orders | `test_kill_switch.py`, `test_alpaca_*`, `test_broker_*`, `test_orders*`, `test_paper_routing_default.py` | Alpaca client, ownership tags, kill switch, paper-only routing, env guards |
 | Engine / workers | `test_worker_*`, `test_recon*`, `test_resume*`, `test_strategies_architecture.py` | worker lifecycle, recovery, reconciliation, strategy directory and ledger |
 | Market data | `test_market_*`, `test_tt_*`, `test_minute*`, `test_backfill_*`, `test_chart_*` | Tastytrade streamer, candles, history store, chart data |
-| Other strategies / research | `test_ema_*`, `test_crossover_*`, `test_optimizer*`, `test_backtest*`, … | legacy and research strategies |
+| Backtest engine | `test_backtest*`, … | generic backtest runner and report plumbing |
 
 The frontend has 41 `node:test` tests next to their modules in `frontend/src/**`. They
 cover chart math, market data, alerts, workspace layout, market-tick sockets, backtest

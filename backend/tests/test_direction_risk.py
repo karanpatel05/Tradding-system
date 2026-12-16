@@ -3,7 +3,7 @@
 Run: DATABASE_URL=sqlite+aiosqlite:///./_test_dir.db python -m tests.test_direction_risk
 
 Covers: the additive ``direction`` migration on a pre-existing table, the
-``direction_gates`` parity helper, the PUT /direction endpoint (+validation), and
+PUT /direction endpoint (+validation), and
 the /positions and /risk read endpoints (risk reconstructed from the DB).
 """
 
@@ -14,17 +14,6 @@ import asyncio
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.strategies.ema_crossover.signals import direction_gates
-
-
-def _test_direction_gates() -> None:
-    # direction AND HTF, the single shared gate for live + backtest.
-    assert direction_gates("both", True, True) == (True, True)
-    assert direction_gates("long", True, True) == (True, False)
-    assert direction_gates("short", True, True) == (False, True)
-    assert direction_gates("long", False, True) == (False, False)   # HTF vetoes long
-    assert direction_gates("both", True, False) == (True, False)    # HTF vetoes short
-    print("PASS: direction_gates combines direction × HTF")
 
 
 def _test_migration() -> None:
@@ -120,7 +109,6 @@ def _test_endpoints() -> None:
 
 
 def _run() -> None:
-    _test_direction_gates()
     _test_migration()
     _test_endpoints()
 
