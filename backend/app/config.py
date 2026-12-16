@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     qqq_spread_grace_minutes: int = 10
     qqq_spread_final_close_seconds: int = 600    # 15:50 ET sweep
     qqq_spread_close_deadline_seconds: int = 300  # aim flat by 15:55 ET
+    qqq_spread_improve_cents: int = 1            # first entry order: natural + this, below the mid; 0 = off
 
     # --- 0DTE iron fly: XSP (xsp_iron_fly). IronFlyParams.for_xsp always holds XSP to cash
     # settlement with the 1.5x ask stop and never closes a stop with a market order. (The

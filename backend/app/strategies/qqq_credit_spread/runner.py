@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import date, datetime, time, timedelta
 
 import httpx
@@ -457,8 +458,13 @@ class QqqSpreadRunner:
         if (bars_since or bad_since) is not None and (why := self.entry_block()) is not None:
             await self._finish(sess, "skipped", why)   # a guard that changed during the wait
             return
+        first = self._improve_first(first)
         credit = first["limit"]
-        data.update(observed_credit=round(first["mid"], 4), limit_credit=credit,
+        # limit_credit is the booked credit when a fill has no price (or after a restart
+        # mid-entry): the NATURAL, never the improved first price, so it can only
+        # understate. The improved price is in the tries and data.entry_improvement.
+        data.update(observed_credit=round(first["mid"], 4),
+                    limit_credit=first.get("natural_limit", credit),
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
@@ -491,7 +497,56 @@ class QqqSpreadRunner:
             work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
                                           reprice, cancel_at_deadline=True)
         data["entry_order"] = work
+        await self._note_improvement(data, first, work, qty)
         await self._settle_entry(sess, work)
+
+    def _improve_first(self, first: dict) -> dict:
+        """The first entry order's price improvement (params.improve_cents): the natural
+        plus that many cents, capped at the highest cent strictly below the mid, used only
+        when that is above the natural. Later tries price at the fresh natural, so the
+        first replace (after min_replace_seconds) is the plain natural rule."""
+        k = int(self.p.improve_cents)
+        natural = first["limit"]
+        if self.p.entry_price != "natural" or k <= 0 or first.get("mid") is None:
+            return first
+        below_mid = math.ceil(round(float(first["mid"]) * 100, 6)) / 100 - 0.01
+        improved = round(min(natural + 0.01 * k, below_mid), 2)
+        if improved <= natural + 1e-9:
+            return {**first, "improvement": 0.0}
+        return {**first, "limit": improved, "improvement": round(improved - natural, 2),
+                "natural_limit": natural}
+
+    async def _note_improvement(self, data: dict, first: dict, work: dict, qty: int) -> None:
+        """Per day: was the first-order improvement attempted, did it fill in its window
+        (on that first order, before any replace), and the fill vs the natural limit at
+        the signal (per spread and in dollars for the filled quantity)."""
+        if self.p.entry_price != "natural":
+            return
+        natural = first.get("natural_limit", first["limit"])
+        # What was actually TRANSMITTED first (a refused first submit is re-priced to the
+        # fresh natural by _send): never the intended price.
+        tries = work.get("tries") or []
+        sent = tries[0].get("limit") if tries else None
+        attempted = sent is not None and sent > natural + 1e-9
+        fill, filled = work.get("fill_price"), int(work.get("filled") or 0)
+        in_window = attempted and work.get("status") == "filled" and len(work.get("order_ids") or []) == 1
+        age = None
+        if in_window and tries[0].get("submitted_at"):
+            age = round((self.clock.now()
+                         - datetime.fromisoformat(tries[0]["submitted_at"])).total_seconds(), 1)
+        vs = round(fill - natural, 4) if fill is not None else None
+        data["entry_improvement"] = {
+            "attempted": attempted, "cents": int(self.p.improve_cents),
+            "limit": sent, "natural": natural, "mid": first.get("mid"),
+            "filled_in_window": in_window, "first_order_age_s": age, "fill": fill,
+            "vs_natural": vs, "vs_natural_dollars": (round(vs * 100 * filled, 2)
+                                                     if vs is not None else None)}
+        if attempted:
+            await self._log(f"QQQ entry improvement: first order at {sent:.2f} vs "
+                            f"natural {natural:.2f} (mid {first['mid']:.3f}); "
+                            f"{'filled in the window' if in_window else 'not filled in the window'}"
+                            + (f"; fill {fill:.2f} = {vs:+.2f} vs the natural" if vs is not None
+                               else ""), category="trade")
 
     async def _mark_waiting(self, sess: dict, kind: str, why: str) -> None:
         """Persist that the day is waiting for clean data (once), so a restart resumes
