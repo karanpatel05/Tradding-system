@@ -692,9 +692,24 @@ class QqqSpreadRunner:
         trust the broker's fills."""
         s, l = self._syms(sess)
         ids = [o["id"] for o in await self.broker.working_orders({s, l})]
-        saved = (sess["data"].get("entry_order") or {}).get("working_order_id")
+        saved_order = sess["data"].get("entry_order") or {}
+        saved = saved_order.get("working_order_id")
         if saved and saved not in ids:
             ids.append(saved)                  # the order a cancel_unconfirmed left behind
+        ref = saved_order.get("unresolved_ref")
+        if ref:
+            # A submit whose reply was lost and never resolved: look it up first. Found
+            # -> cancel it below; lookup failed -> stay entering and retry; missing ->
+            # it never landed.
+            state, o = await self.broker.order_by_ref(ref)
+            if state == "found" and (o or {}).get("id"):
+                if str(o["id"]) not in ids:
+                    ids.append(str(o["id"]))
+            elif state != "missing":
+                await self._log(f"QQQ entry order ref {ref} still unresolved (lookup "
+                                f"failed); retrying before settling", level="warning")
+                await self.clock.sleep(self.p.reprice_seconds)
+                return
         for oid in ids:
             final = await self.broker.cancel_confirmed(oid)
             if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
@@ -839,6 +854,13 @@ class QqqSpreadRunner:
                         await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit "
                                           f"may have landed and the lookup failed - check "
                                           f"the Alpaca paper account for it")
+                        if opening:
+                            # An entry that may have landed is never abandoned: the
+                            # caller keeps the day "entering" (cancel_unconfirmed) and
+                            # recovery resolves the ref before settling.
+                            return ({"transmitted": False, "unknown_state": True, "ref": ref,
+                                     "detail": f"order ref {ref} state unknown at the "
+                                     f"deadline (lookup failed)"}, price, info)
                 return sent, price, info
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
@@ -921,7 +943,7 @@ class QqqSpreadRunner:
                                              reprice, 0)
         out["last_limit"] = round(price, 2)
         if not sent.get("transmitted"):
-            if sent.get("unknown_state") and sent.get("paused"):
+            if opening and sent.get("unknown_state") and sent.get("ref"):
                 out["unresolved_ref"] = sent.get("ref")
                 return done("cancel_unconfirmed", sent.get("detail", ""))
             return done("paused" if sent.get("paused") else "rejected",
@@ -991,7 +1013,7 @@ class QqqSpreadRunner:
                                                      deadline, reprice, attempt)
                 out["last_limit"] = round(price, 2)
                 if not sent.get("transmitted"):
-                    if sent.get("unknown_state") and sent.get("paused"):
+                    if opening and sent.get("unknown_state") and sent.get("ref"):
                         out["unresolved_ref"] = sent.get("ref")
                         return done("cancel_unconfirmed", sent.get("detail", ""))
                     return done("paused" if sent.get("paused") else "rejected_on_reprice",

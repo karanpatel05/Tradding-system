@@ -554,6 +554,11 @@ async def test_b2_an_unresolvable_ref_keeps_the_day_entering_until_the_ledger_re
     sess = await store.get_session(KEY, DAY)
     assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
     assert any("cancel NOT confirmed" in m for m in r.alerts)
+    # S7: while the ref can't be resolved the day is never settled (o1 may rest).
+    assert sess["status"] == "entering" and await store.has_unfinished(KEY) is True
+    broker.lookup_fails = False                             # Alpaca answers again
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
     assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
     assert sess["status"] == "skipped" and await store.has_unfinished(KEY) is False
 
@@ -689,6 +694,9 @@ async def test_s5_a_replacement_lookup_error_alerts_with_the_ref_and_stays_enter
     assert sess["data"]["entry_order"]["unresolved_ref"] == "r2"
     alert = next(m for m in r.alerts if "cancel NOT confirmed" in m)
     assert "client ref r2" in alert and "None" not in alert
+    assert sess["status"] == "entering"                    # unresolved: never settled
+    broker.lookup_fails = False
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=4), max_steps=400)
     assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
 
 
@@ -726,3 +734,137 @@ async def test_the_final_close_alert_fires_once_while_the_cancel_stays_unconfirm
                     max_steps=2000)
     loud = [m for m in r.alerts if "STILL not confirmed" in m]
     assert (await store.get_session(KEY, DAY))["status"] == "entering" and len(loud) == 1
+
+
+# --- CODE REVIEWER S6/S7/S8 on #154 ---------------------------------------------------------
+@pytest.mark.asyncio
+async def test_s6_h1_an_unpaused_deadline_lookup_error_keeps_the_entry_entering():
+    """H1: o1 lands (reply lost), every same-ref resend gets a 429 and at the 15:00
+    deadline the lookup fails. The day is NOT skipped (o1 may rest): it stays entering,
+    the first send's unresolved ref r1 is saved; once Alpaca answers, recovery finds o1
+    by ref, cancels it and only then settles."""
+    from datetime import datetime, time
+    clock, feed, broker, r = _loss_day(lose=1, then_429=10**6)
+    broker.lookup_fails = True
+    at_1501 = datetime.combine(DAY, time(15, 1), PLAN.entry.tzinfo)
+    await run_until(r, clock, at_1501, max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "entering"
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    assert sess["data"]["entry_order"]["unresolved_ref"] == "r1"        # first-send path
+    assert broker.orders[broker.lost]["status"] == "new"               # still resting
+    broker.lookup_fails = False
+    await run_until(r, clock, at_1501 + timedelta(minutes=2), max_steps=400)
+    assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
+    assert (await store.get_session(KEY, DAY))["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_s7_h4_recovery_resolves_the_saved_ref_when_the_listing_misses_it():
+    """H4: entering, cancel_unconfirmed with unresolved_ref r1 and no working order id;
+    the working-order listing misses o1. Recovery looks r1 up, cancels o1 (confirmed)
+    and only then settles."""
+    clock = FakeClock(PLAN.entry + timedelta(minutes=2))
+    feed = FakeFeed(clock, day_bars())
+
+    class B(FakeBroker):
+        async def order_by_ref(self, ref):
+            return ("found", dict(self.orders["o1"])) if ref == "r1" else ("missing", None)
+
+        async def working_orders(self, symbols):
+            return []                                   # the stale listing misses o1
+    broker = B(feed, fill_open=False)
+    broker.orders["o1"] = {"id": "o1", "status": "new", "qty": 1, "price": 0.22,
+                           "opening": True, "s": SHORT, "l": LONG, "filled_qty": "0", "legs": []}
+    sess = await store.create_session(KEY, DAY, status="entering")
+    sess["data"].update(signal={"short_symbol": SHORT, "long_symbol": LONG},
+                        entry_order={"status": "cancel_unconfirmed", "unresolved_ref": "r1"})
+    await store.save(sess)
+    r = make(clock, feed, broker, entry_price="natural")
+    await r.startup()
+    assert "o1" in broker.cancels and broker.orders["o1"]["status"] == "canceled"
+    assert (await store.get_session(KEY, DAY))["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_s8a_an_ended_earlier_submit_clears_the_ref_and_reprices():
+    """'earlier submit for ref ... ended': nothing landed, so the ref is cleared and the
+    next try is a FRESH order (re-priced), not an endless dead-ref resend."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+
+    class B(FakeBroker):
+        refs = []
+
+        async def submit_spread(self, s, l, qty, price, opening, **kw):
+            ref = kw.get("ref")
+            self.refs.append(ref)
+            if opening and ref is None and len(self.refs) == 1:
+                return {"transmitted": False, "unknown_state": True, "ref": "r1",
+                        "detail": "Alpaca HTTP 502; order state unknown"}
+            if opening and ref == "r1":
+                return {"transmitted": False,
+                        "detail": "earlier submit for ref r1 ended unfilled"}
+            return await super().submit_spread(s, l, qty, price, opening)
+    broker = B(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    assert broker.refs[:3] == [None, "r1", None]                  # then a fresh order
+    assert [o for o in broker.submits if o["opening"]]
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_s8b_closes_keep_repricing_while_entries_are_paused():
+    """Paused at 11:00 with the spread open; the 15:50 mid close never fills (wide
+    book) and is re-priced / replaced through the 15:55 last resort, which fills at the
+    takeable: entries-paused never cancels or blocks a CLOSE."""
+    from tests.test_qqq_mid_rule import WIDE, _TakeableBroker
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = _TakeableBroker(feed)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    r.entries_paused_fn = _paused_after(clock, PLAN.entry + timedelta(minutes=30))
+    feed.quotes = {k: dict(v) for k, v in WIDE.items()}
+    cancelled_at = []
+    real_cancel = broker.cancel_confirmed
+
+    async def cancel(oid, wait=6.0, step=0.25):
+        if not broker.orders[oid]["opening"]:
+            cancelled_at.append(clock.now())
+        return await real_cancel(oid, wait, step)
+    broker.cancel_confirmed = cancel
+    await run_until(r, clock, PLAN.close + timedelta(minutes=1), max_steps=2000)
+    assert (await store.get_session(KEY, DAY))["status"] == "closed"
+    # The 15:50 close rests until the 15:55 last resort replaces it: the pause never
+    # cancels a close order on its own.
+    assert cancelled_at and min(cancelled_at) >= PLAN.close_deadline
+
+
+@pytest.mark.asyncio
+async def test_s8c_the_manage_only_loop_never_spins():
+    """Every manage-only pass takes at least 1 s of clock, however fast step() returns
+    (several manage-only returns don't sleep): no busy loop."""
+    clock = _YieldingClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    r = make(clock, feed, FakeBroker(feed), entry_price="natural")
+    steps = []
+
+    async def quick_step():
+        steps.append(clock.now())
+        await asyncio.sleep(0)       # yields, so a spinning loop times out, never hangs
+
+    async def always_unfinished(key):
+        return True
+    r.step = quick_step
+    r.startup = quick_step
+    r.store = type("S", (), {"has_unfinished": staticmethod(always_unfinished),
+                             "get_session": store.get_session})()
+    start = clock.now()
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(r.run_forever(manage_only=True), timeout=0.3)
+    elapsed = (clock.now() - start).total_seconds()
+    assert len(steps) >= 2 and elapsed >= len(steps) - 2           # >= ~1 s of clock per pass
