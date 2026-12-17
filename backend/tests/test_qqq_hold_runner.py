@@ -347,12 +347,13 @@ async def test_h18_one_morning_alert_per_day_and_the_banner_source(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_h18_the_strategies_list_carries_the_banner_fields(real_key_rows):
+async def test_h18_the_strategies_list_carries_the_banner_notice(real_key_rows):
     from app.routers import strategies as routes
     await _shares_open_day(key=qexpiry.KEY)
     out = await routes.list_all()
-    assert out["delivered_shares"][0]["quantity"] == -100
-    assert out["xsp_buying_power_note"]
+    notice = [n for n in out["notices"] if n["kind"] == "delivered_shares"]
+    assert len(notice) == 1 and notice[0]["level"] == "warn" and "XSP" in notice[0]["text"]
+    assert notice[0]["data"]["lots"][0]["quantity"] == -100
 
 
 # H19, H20 ---------------------------------------------------------------------------------
@@ -428,3 +429,15 @@ async def test_h20_d06_an_entry_owned_block_still_classifies_at_16_04():
                            "s": SHORT, "l": LONG, "filled_qty": "0", "legs": []}
     await run_until(r, clock, PLAN.close + timedelta(minutes=4, seconds=40), max_steps=8000)
     assert (await store.get_session(KEY, DAY))["data"].get("after_close_alerted")
+
+
+@pytest.mark.asyncio
+async def test_h18_no_notice_when_flat_and_a_failing_strategy_adds_nothing(real_key_rows, monkeypatch):
+    from app.routers import strategies as routes
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    assert (await routes.list_all())["notices"] == []
+
+    async def boom(self):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(QqqCreditSpreadStrategy, "notices", boom)
+    assert (await routes.list_all())["notices"] == []

@@ -238,15 +238,22 @@ async def list_all() -> dict:
     from app.services.strategy_directory import totals
 
     out, today = await _summaries()
-    try:      # ADR-0022 §10: the app-wide banner while delivered QQQ shares stay open
-        from app.strategies.qqq_credit_spread import expiry as qqq_expiry
-        shares = await qqq_expiry.delivered_shares()
-        note = qqq_expiry.XSP_BUYING_POWER_NOTE if shares else None
-    except Exception:  # noqa: BLE001 - the list must never fail on the banner
-        logger.exception("QQQ delivered-shares read failed")
-        shares, note = [], None
     return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out),
-            "delivered_shares": shares, "xsp_buying_power_note": note}
+            "notices": await _notices()}
+
+
+async def _notices() -> list[dict]:
+    """App-wide banner notices, collected from each ready strategy (``notices()``,
+    DB reads only). A strategy whose read fails adds nothing; the list never fails."""
+    found: list[dict] = []
+    for strat in list_strategies():
+        if not getattr(strat, "ready", False):
+            continue
+        try:
+            found.extend(await strat.notices() or [])
+        except Exception:  # noqa: BLE001
+            logger.exception("notices read failed for %s", strat.key)
+    return found
 
 
 @router.get("/directory")

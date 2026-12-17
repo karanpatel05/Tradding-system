@@ -148,6 +148,19 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         await self._finish_pause()
 
     # --- managed exit (the user, 2026-12-16: "Manage until close"; XSP's semantics) ----
+    async def notices(self) -> list[dict]:
+        """ADR-0022 §10: the red banner while QQQ shares delivered by a pin day stay
+        open (DB only: the shares_open sessions)."""
+        from app.strategies.qqq_credit_spread import expiry
+        lots = await expiry.delivered_shares()
+        if not lots:
+            return []
+        what = ", ".join(f"{x['quantity']:+d} QQQ ({x['session_date']})" for x in lots)
+        return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",
+                 "text": (f"Open QQQ shares from a pin day: {what}. Not booked automatically "
+                          f"yet - book/close them by hand. {expiry.XSP_BUYING_POWER_NOTE}"),
+                 "data": {"lots": lots}}]
+
     async def has_unfinished_session(self) -> bool:
         from app.strategies.qqq_credit_spread import store
         return await store.has_unfinished(self.key)
