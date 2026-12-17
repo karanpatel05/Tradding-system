@@ -113,7 +113,8 @@ def test_historical_gets_honor_pagination_and_raise_provider_errors():
         return httpx.Response(200, json={"bars": {first: legs[first]}, "next_page_token": "more"})
 
     with httpx.Client(base_url="https://data.alpaca.markets", transport=httpx.MockTransport(handle)) as client:
-        assert price_session(client, DAY) == price_bars(DAY, equity, legs)
+        assert price_session(client, DAY) == {series: price_bars(DAY, equity, legs, series)
+                                              for series in ("hold", "close")}
         assert len(requests) == 3
     with httpx.Client(base_url="https://data.alpaca.markets", transport=httpx.MockTransport(
             lambda request: httpx.Response(429))) as client, pytest.raises(httpx.HTTPStatusError):
