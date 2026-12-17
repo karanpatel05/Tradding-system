@@ -34,6 +34,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     key = "qqq_credit_spread"
     name = "QQQ First-Hour Credit Spread"
     ready = True
+    # Pause/Stop with a session in flight keeps the worker managing it to the close
+    # (status "exiting"), like the XSP fly (the user, 2026-12-16: "Manage until close").
+    managed_exit = True
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
 
@@ -130,12 +133,41 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return QqqSpreadRunner(
             self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
             store=store, alert_fn=send_alert, log_fn=log_event,
-            entry_guard_fn=self._entry_guard,
+            entry_guard_fn=self._entry_guard, entries_paused_fn=self._entries_paused,
             fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))
 
     async def run_live(self) -> None:
         """Engine entry point (dispatched first by ``engine.worker.run_strategy``)."""
         await self.build_runner().run_forever()
+        await self._finish_pause()
+
+    # --- managed exit (the user, 2026-12-16: "Manage until close"; XSP's semantics) ----
+    async def has_unfinished_session(self) -> bool:
+        from app.strategies.qqq_credit_spread import store
+        return await store.has_unfinished(self.key)
+
+    async def _entries_paused(self) -> bool:
+        """Pause/Stop sets "exiting" (a session in flight) or "stopped": no new entry."""
+        from app.db.base import session_scope
+        from app.db.models import StrategyState
+        async with session_scope() as session:
+            state = await session.get(StrategyState, self.key)
+            return state is None or state.status in ("stopped", "exiting")
+
+    async def manage_existing(self) -> None:
+        """Finish the session in flight (entry order to fill or cancel, the 15:50 close,
+        the 15:55 last resort, 16:04's held handling), then leave the strategy stopped."""
+        await self.build_runner().run_forever(manage_only=True)
+        await self._finish_pause()
+
+    async def _finish_pause(self) -> None:
+        from sqlalchemy import update
+        from app.db.base import session_scope
+        from app.db.models import StrategyState
+        async with session_scope() as session:
+            await session.execute(update(StrategyState).where(
+                StrategyState.key == self.key, StrategyState.status == "exiting"
+            ).values(status="stopped"))
 
     # --- Strategies screen ----------------------------------------------------
     async def research_record(self) -> dict | None:

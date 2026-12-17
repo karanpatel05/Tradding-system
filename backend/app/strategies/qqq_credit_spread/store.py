@@ -81,6 +81,17 @@ async def recent_sessions(key: str, limit: int = 10) -> list[dict]:
         return [_to_dict(r) for r in rows]
 
 
+async def has_unfinished(key: str) -> bool:
+    """A session still in flight on any day - entering (an entry order may be resting),
+    open or closing: a Pause/Stop keeps the worker managing it (managed_exit). A
+    "pending" day (nothing sent, incl. a saved entry wait) and finished or after-close
+    days (error, expiry_pending: the expiry reconciler books them) are not."""
+    async with session_scope() as s:
+        return (await s.scalar(select(QqqSpreadSession.id).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status.in_(("entering", "open", "closing"))).limit(1))) is not None
+
+
 async def unresolved_before(key: str, d: date) -> list[dict]:
     """Earlier days still marked as holding (or entering) a position."""
     async with session_scope() as s:
@@ -103,6 +114,36 @@ async def open_leg_trades(key: str, short_occ: str, long_occ: str, qty: int,
             await s.flush()
             ids[side] = tr.id
     return ids
+
+
+async def add_to_open_legs(trade_ids: dict, extra: int, short_px: float, long_px: float) -> None:
+    """A later fill of the day's entry (an order whose reply was lost, resolved after the
+    day settled open): add ``extra`` contracts to each OPEN leg record at the blended
+    entry price, so the records match what the account holds."""
+    async with session_scope() as s:
+        for side, tid in (trade_ids or {}).items():
+            tr = await s.get(TradeRecord, tid)
+            if tr is None or tr.status != "open" or extra <= 0:
+                continue
+            px = short_px if side == "sell" else long_px
+            held = float(tr.quantity or 0)
+            tr.entry_price = round(((tr.entry_price or 0) * held + px * extra) / (held + extra), 4)
+            tr.quantity = held + extra
+
+
+async def reprice_open_legs(trade_ids: dict, n: int, old: dict, new: dict) -> None:
+    """``n`` of the day's spreads were booked open at ``old`` prices ({"sell": px,
+    "buy": px}: the limit, or another order's average) and their own fill prices are now
+    known (``new``): move each OPEN leg record's entry price to match."""
+    async with session_scope() as s:
+        for side, tid in (trade_ids or {}).items():
+            tr = await s.get(TradeRecord, tid)
+            if tr is None or tr.status != "open" or n <= 0 or side not in old or side not in new:
+                continue
+            q = float(tr.quantity or 0)
+            if q <= 0:
+                continue
+            tr.entry_price = round((tr.entry_price or 0) + n * (new[side] - old[side]) / q, 4)
 
 
 def blended_exit(side: str, entry: float, qty: float, pnl: float) -> float:

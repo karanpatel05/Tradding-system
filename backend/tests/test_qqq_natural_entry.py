@@ -807,6 +807,16 @@ async def _waiting_then_crash(clock, feed, crash_at):
     return broker
 
 
+async def _ensure_state():
+    """The strategy_state row every registered strategy has in production (QQQ is
+    managed_exit since 2026-12-16, so pause() writes its status)."""
+    from app.db.base import session_scope
+    from app.db.models import StrategyState
+    async with session_scope() as s:
+        if await s.get(StrategyState, KEY) is None:
+            s.add(StrategyState(key=KEY, name="QQQ", status="active"))
+
+
 def _strat(monkeypatch):
     from app.services import strategy_summary
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
@@ -833,6 +843,7 @@ async def test_a_pause_during_the_entry_wait_ends_it_and_a_later_start_never_ent
     feed = _SeqFeed(clock, day_bars(), [(10**9, LOW)])
     broker = await _waiting_then_crash(clock, feed, PLAN.entry + timedelta(minutes=5))
     strat = _strat(monkeypatch)
+    await _ensure_state()
     out = await strategy_controls.pause(strat)              # the real UI Pause/Stop path
     assert out["status"] == "stopped"
     sess = await store.get_session(KEY, DAY)
@@ -929,6 +940,7 @@ async def test_a_failing_end_entry_wait_still_reports_the_stop(monkeypatch):
         logged.append((msg, kw.get("level")))
     strat.end_entry_wait = boom
     monkeypatch.setattr(strategy_controls, "log_event", log_event)
+    await _ensure_state()
     out = await strategy_controls.pause(strat)
     assert out["status"] == "stopped"
     assert any("Could not end the saved entry wait" in m and lvl == "error" for m, lvl in logged)
@@ -1004,6 +1016,7 @@ async def test_pause_ends_the_entry_wait_on_every_path_incl_managed_exit(monkeyp
         coro.close()
     monkeypatch.setattr(engine_manager, "stop_worker", stop_worker)
     monkeypatch.setattr(engine_manager, "start_worker", start_worker)
+    await _ensure_state()
     out = await strategy_controls.pause(strat)
     assert out["status"] == "exiting"
     assert strat.calls == ["strategy paused or stopped during the entry wait (no order was sent)"]
@@ -1066,5 +1079,6 @@ async def test_pause_returns_stopped_when_the_hook_and_the_journal_both_fail(mon
             raise RuntimeError("database is locked")
         return await real(msg, **kw)
     monkeypatch.setattr(strategy_controls, "log_event", log_event)
+    await _ensure_state()
     out = await strategy_controls.pause(strat)
     assert out["status"] == "stopped"

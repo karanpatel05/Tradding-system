@@ -139,6 +139,9 @@ async def test_unknown_state_with_nothing_at_alpaca_ends_cleanly():
 
 @pytest.mark.asyncio
 async def test_unknown_state_and_a_failed_lookup_alert():
+    """The lookup fails at the deadline: the order may have landed, so it is never
+    abandoned as "rejected" (CODE REVIEWER S6 on #154): the entry ends
+    cancel_unconfirmed with the ref saved for recovery (do_entry alerts once)."""
     clock, r = _runner_1s()
     alerts = []
 
@@ -147,8 +150,10 @@ async def test_unknown_state_and_a_failed_lookup_alert():
     r._alert = alert
     b = _ScriptedBroker(clock, {k: UNKNOWN for k in range(2, 50)}, lookup=("error", None))
     work = await _run(r, b, 9, _moving(r))
-    assert work["status"] == "rejected_on_reprice"
-    assert alerts and "UNKNOWN (ref R7)" in alerts[0]
+    assert work["status"] == "cancel_unconfirmed" and work["unresolved_ref"] == "R7"
+    # The one alert for this ref comes from do_entry, which keeps it in U (I10; row E8
+    # in test_qqq_recovery_table asserts it).
+    assert not alerts
 
 
 # --- the broker pieces ------------------------------------------------------------------------

@@ -50,6 +50,18 @@ def spread_body(short_occ: str, long_occ: str, qty: int, price: float, opening: 
             "legs": legs}
 
 
+def mark_opening(o: dict, entry_ids=(), entry_coids=()) -> dict:
+    """Mark an entry order in an open-orders listing, so a close path never books an
+    entry order's fill as a close fill: first by its id (the runner's known entry
+    orders - independent of what Alpaca echoes), then by any *_to_open position_intent
+    on the order or its legs, if Alpaca returns one."""
+    intents = [str(x.get("position_intent") or "") for x in [o, *(o.get("legs") or [])]]
+    o["opening"] = (str(o.get("id")) in {str(i) for i in entry_ids}
+                    or (o.get("client_order_id") or None) in set(entry_coids)
+                    or any(i.endswith("_to_open") for i in intents))
+    return o
+
+
 def order_status(o: dict | None) -> str:
     return str((o or {}).get("status") or "").lower()
 
@@ -92,6 +104,10 @@ class AlpacaSpreadBroker:
 
     def __init__(self, strategy_key: str) -> None:
         self.key = strategy_key
+        # The day's entry order ids, as the runner knows them (U, the entry record):
+        # marked opening in a listing whatever Alpaca's response shape is.
+        self.entry_ids: set[str] = set()
+        self.entry_coids: set[str] = set()      # tagged client_order_ids of U's refs
 
     def routing_block(self) -> str | None:
         """Why no order can reach Alpaca paper right now, or None."""
@@ -125,6 +141,14 @@ class AlpacaSpreadBroker:
         out = await _transmit(body, ref, what)
         logger.warning("[ALPACA PAPER] %s -> %s", what, out)
         return out
+
+    async def new_ref(self, opening: bool, qty: int) -> str:
+        """The order-store ref (its intent row) BEFORE the POST, so the runner can save
+        it first: an order that lands while the reply is lost is then always found by
+        its client_order_id (P5)."""
+        from app.engine.order_store import record_intent
+        return await record_intent(self.key, "QQQ", "spread_open" if opening else
+                                   "spread_close", int(qty))
 
     async def order_by_ref(self, ref: str) -> tuple[str, dict | None]:
         """Look an order up by its client_order_id: ("found", order), ("missing", None)
@@ -216,5 +240,6 @@ class AlpacaSpreadBroker:
             syms = {ac.occ_unpadded(l.get("symbol") or "") for l in o.get("legs") or []}
             syms.add(ac.occ_unpadded(o.get("symbol") or ""))
             if syms & symbols:
-                out.append(o)
+                out.append(mark_opening(o, getattr(self, "entry_ids", ()),
+                                        getattr(self, "entry_coids", ())))
         return out
