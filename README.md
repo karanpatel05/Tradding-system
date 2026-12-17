@@ -4,8 +4,10 @@ Runs trading strategies with **orders routed to an Alpaca paper account** (paper
 code; live Alpaca is a deliberate future code change) and **Tastytrade for market data
 only** (quotes, option chains, history; OAuth personal grant). The Alpaca paper account
 may be shared with other tools: the app only touches orders it tagged (`tsys-`
-client_order_id). Includes a live engine, dashboard, journal and equity backtests.
-The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron fly (cash-settled).
+client_order_id). Includes a live engine, dashboard, journal and daily backtests of both
+strategies. The Strategies tab lists the QQQ first-hour credit spread and the XSP 0DTE iron
+fly (cash-settled), plus three "Coming Soon" placeholder slots (`strategy_2`–`strategy_4`);
+the old research strategies were removed on 2026-12-15 (#147).
 The former SPY 0DTE iron fly was removed from the app on 2026-12-09 (ADR-0013); its past days stay
 visible in the journal and calendar. Runs as a local web app, a macOS LaunchAgent service, or a
 hosted Docker stack.
@@ -138,8 +140,8 @@ backend/   FastAPI + async SQLAlchemy + httpx (Alpaca) + tastytrade SDK (data)
     auth/                connection-state auth (authenticated == Tastytrade OAuth probe verifies)
     broker/              Alpaca paper orders (paper lock, tsys- tag), app-owned ledger, account
     engine/              kill-switch task registry, per-strategy workers, execution, recovery
-    strategies/          BaseStrategy + registry (QQQ credit spread listed, switched off;
-                         other slots Coming Soon)
+    strategies/          BaseStrategy + registry: qqq_credit_spread and iron_fly (XSP);
+                         strategy_2–4 are Coming Soon placeholders
     backtest/            pure-Python metrics + historical runner
     services/            market status/overview, logging + journal/calendar
     routers/             dashboard, strategies, journal, websocket
@@ -152,7 +154,7 @@ frontend/  React + Vite + Recharts — the operator console (see "Frontend" belo
                          CalendarTab (journal), ApiTab (connections), shared widgets
     operator.css         operator console design system (layout, panels, tables, charts)
     redesign/            standalone sample-data concept preview (never calls the API)
-docker-compose.yml       postgres + backend (serves the built UI) + caddy
+docker-compose.yml       postgres + backend (serves the built UI) + refresher + caddy
 ```
 
 ## Frontend: operator console
@@ -308,8 +310,9 @@ At 09:30 ET on each trading day the app freezes a snapshot of equity, each strat
 (`equity x percent`) and its whole-unit position (XSP: 1 fly per $5,000; QQQ: 1 spread
 per $1,000). The strategies size from that snapshot all day. Changes you save apply from the next
 trading morning's snapshot, never to a snapshot already taken. If Alpaca equity can't be read,
-no snapshot is written and the strategies skip with "fund snapshot unavailable". Both flies still
-apply their max-loss, buying-power and daily-loss checks to the snapshot position.
+no snapshot is written and the strategies skip with "fund snapshot unavailable" (each after
+its own grace). XSP's max-loss, buying-power and daily-loss checks apply to the snapshot
+position.
 
 ## Strategies
 
@@ -340,10 +343,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     Every second the app re-reads the quotes and the order, and replaces the order
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.
-  - It keeps working until filled or **15:00 ET** (half days: the 12:50 close), at the size
-    taken at 10:30, with no
-    concession and no re-cut. A runner that first starts after 10:40 marks the day
-    missed.
+  - It keeps working until filled or **15:00 ET** (12:50 on a half day), at the size
+    taken at 10:30, with no concession and no re-cut. A runner that first starts after
+    10:40 marks the day missed; a saved wait resumed after a restart is exempt. The kept
+    skips are a flat first hour, a late start and unavailable sizing.
   - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
 - **15:50 close.** No model, stop or target. From 15:50 the close rests at the **fresh mid**
   debit, rounded down and never above the $1.00 width, with the same 1 s / 1¢ / 3 s
@@ -353,6 +356,21 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     from 15:45 ET when the account can't carry the assignment, often before 15:50. The
     user accepted this; the app books it at Alpaca's fill prices (see the architecture
     overview §5.1).
+- **Held to expiry (#129, #131, #132, #133, #152).** At 16:04 ET (13:04 on a half day) the
+  runner decides from the real state, however the last close limit was priced: if the app
+  ledger **and** Alpaca both still hold the session's full open quantity on each leg, and
+  both legs are in the money, the day is `expiry_pending` ("held to expiry").
+  - Its max loss is booked as a **provisional** realized P&L: (credit − width) × open qty
+    × 100, less the estimated settlement fees, plus anything booked from partial closes.
+    It shows, marked provisional, in the session P&L, Live P&L "Today", the Strategies
+    Today and net totals, the calendar and the journal.
+  - The next morning the expiry reconciler books Alpaca's actual exercise/assignment and
+    records it as confirmed or adjusted, with no double count.
+  - Until 09:30 ET the next session day, legs already flat at Alpaca whose expiry
+    activities haven't posted are "awaiting broker expiry booking": no false
+    reconciliation alert, and the kill switch sends nothing for them.
+  - Anything else (a partial or mismatched leg, a failed read, only one leg in the money)
+    takes the old path: "still open after the close", with an alert.
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
   cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
   skips.
@@ -360,8 +378,10 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
   tests and replays).
 - **Safety:** every order goes through the app's tagged, paper-locked Alpaca path, and every
   open/closed decision reads what the app's own tagged orders filled. The day's session row
-  is written before any order, so a restart never enters twice; a restart mid-entry cancels
-  the resting order and trusts the broker. Stopping the worker cancels its working order.
+  is written before any order, so a restart never enters twice. A restart during a signal
+  wait resumes it; once an order has been sent, a restart cancels the resting order and
+  trusts the broker. Pause, Stop or the kill switch ends a saved wait (no order) and
+  cancels any working order.
 - **Activation is refused** while `ENABLE_LIVE_ORDERS` is off (it never runs on simulated
   fills), without Alpaca keys, or while `com.karan.spreadlive` runs with
   `--alpaca-paper`: that paper copy uses the same Alpaca paper account and closes by the
@@ -396,6 +416,13 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   the close), and
   `floor(fund / $5,000)` flies from the 09:30 fund snapshot, with the max-loss,
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
+- **09:45 waits never skip (ADR-0017).** A missing or stale quote or spot, a too-wide leg,
+  a stub book, a failed chain lookup or an implausible credit at the signal is re-checked
+  every second until clean or the entry cutoff, with no order. Only an unreadable fund
+  snapshot (after its grace) and permanent reasons (a halt, no 0DTE expiry) skip. During
+  the wait the strikes and size are re-picked from live data each second. The wait is
+  saved as `waiting` before any order: a crash or restart resumes it (#139), and Pause,
+  Stop or the kill switch ends it with no order (#141).
 - **Entry pricing (ADR-0016, ADR-0017, ADR-0021).** Once any signal wait has cleared, a 15 s
   walk starts at the natural + half the mid − natural gap and steps down to the natural
   (`XSP_FLY_ENTRY_WALK_FRACTION` 0.5, `XSP_FLY_ENTRY_WALK_SECONDS` 15; either 0 turns it
@@ -431,12 +458,12 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   A stale, missing or
   wide leg quote never re-prices; the resting order keeps resting. A 429 backs off and
   keeps going; an ambiguous POST (5xx or timeout) is resolved by its client id before
-  anything else is sent; an unknown order state halts. A restart mid-window never
-  re-enters. If the entry fills unpaired (legged path), the missing legs go at the fresh
+  anything else is sent; an unknown order state halts. Once an order has been sent, a
+  restart mid-entry cancels it and never re-enters. If the entry fills unpaired (legged path), the missing legs go at the fresh
   mid (5 tries, 1 s each), then at the takeable price for up to 60 s; still unpaired,
   the excess is unwound and the strategy halts with an alert. There is no drift guard
   by default (`entry_max_drift` is opt-in): the order follows the live natural wherever it
-  moves, while sizing and max loss stay as fixed at the signal. At 09:44 the app looks
+  moves, with the quantity fixed at the first order. At 09:44 the app looks
   up the chain and subscribes the spot plus the strikes around the expected body (body
   ±2, each wing ±2), so 09:45 finds live quotes; priming is best effort and changes no
   freshness check.
@@ -596,6 +623,10 @@ its code, its backtests and its daily refresh are gone from the app.
   the strategy sizes from, today's max loss and the open legs or spreads.
 - **API:** `GET /api/strategies/{key}/risk` returns each strategy's own risk state
   (`source: "strategy"`).
+- **Open P&L with an unquoted leg (#143):** a leg with no quote uses its last valid mark
+  this session; failing that a long is valued at $0, and a short at $0 only when far out of
+  the money (1% of spot beyond its strike). Such totals are marked approximate. A short
+  near or in the money with no mark stays unknown, so the total isn't understated.
 - **The real gates** stay in the strategies:
   - XSP's halt flag and per-fly daily-loss limit;
   - the end-of-day unbooked-fill halt;
@@ -636,10 +667,15 @@ its code, its backtests and its daily refresh are gone from the app.
 - **Backtest refresh:** one job (`com.tradingsystem.backtest-refresh`, installed with
   `scripts/install_backtest_refresh.py`) publishes QQQ at about 17:00 ET (close + 60 min)
   and XSP at about 17:15 ET (close + 75 min) on regular days.
-- **Tests:** no full test suite during market hours (09:30–16:00 ET), because the load
-  slows the live trader. Single test files are fine.
-- **Hosted (VPS) stack:** the Docker `refresher` and the cloud guide exist, but the VPS
-  move is parked.
+- **The live service on this Mac:** `com.tradingsystem.web` runs `scripts/run_live.sh`,
+  which serves the latest `origin/main` from its own worktree on SQLite
+  (`backend/trading.db`). It's in LAN mode on :8765 (`RUN_WEB_HOST=0.0.0.0`), with the
+  Host guard (`ALLOWED_HOSTS`). The backtest refresh is the second LaunchAgent.
+- **Tests:** a full suite may run when needed, even in market hours (the user,
+  2026-12-15), but under `nice -n 19` and only one at a time across all sessions.
+- **Hosted stack:** the Docker `refresher` and the cloud guide exist. A plan to run the
+  live trader as the Docker stack on this Mac, then in the cloud, is a **draft only**
+  (ADR-0020, PR #146), waiting on the user's decisions; nothing has changed.
 
 ## Run the full stack (Docker, hosted)
 
@@ -675,15 +711,14 @@ Set a strong `BASIC_AUTH_HASH` (`caddy hash-password`) and a real `APP_SECRET_KE
 
 ## Tests
 
-Run tests only from a git worktree with its own `backend/.env` copy, or none, and never
-the full suite between 09:30 and 16:00 ET.
+Run tests only from a git worktree with its own `backend/.env` copy, or none. A full suite
+runs under `nice -n 19`, one at a time across all sessions.
 
 ```bash
 cd backend
 ../.venv/bin/python -m tests.test_kill_switch
 ../.venv/bin/python -m tests.test_backtest
 DATABASE_URL=sqlite+aiosqlite:///./_t.db ../.venv/bin/python -m tests.test_journal
-DATABASE_URL=sqlite+aiosqlite:///./_t.db ../.venv/bin/python -m tests.test_strategies
 DATABASE_URL=sqlite+aiosqlite:///./_t.db ../.venv/bin/python -m tests.test_engine_worker
 ```
 
