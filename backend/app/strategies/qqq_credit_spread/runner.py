@@ -213,8 +213,12 @@ class QqqSpreadRunner:
                     started = True
                 before = self.clock.now()
                 await self.step()
-                if self._manage_only and self.clock.now() <= before:
-                    await self.clock.sleep(1.0)    # a step that made no progress: never spin
+                if self._manage_only:
+                    # Never spin: at least 1 s per manage-only pass (a step that slept or
+                    # waited on its own already used it up).
+                    elapsed = (self.clock.now() - before).total_seconds()
+                    if elapsed < 1.0:
+                        await self.clock.sleep(1.0 - elapsed)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one bad step must not end the day
@@ -549,7 +553,9 @@ class QqqSpreadRunner:
             # "entering" (unfinished: the worker stays) - the next step re-cancels and
             # settles from the ledger only once the cancel is confirmed.
             await self.store.save(sess)
-            await self._alert(f"QQQ entry order {work.get('working_order_id')} cancel NOT "
+            which = (work.get("working_order_id")
+                     or f"with client ref {work.get('unresolved_ref')}")
+            await self._alert(f"QQQ entry order {which} cancel NOT "
                               f"confirmed ({work.get('detail')}); the day stays entering "
                               f"and the worker keeps managing it")
             return
@@ -812,8 +818,13 @@ class QqqSpreadRunner:
             detail = str(sent.get("detail") or "")
             if sent.get("unknown_state") and sent.get("ref"):
                 ref = sent["ref"]
-            elif sent.get("http_status") == 429 or detail.startswith("earlier submit for ref"):
-                ref = None                       # refused, or the earlier one ended unfilled
+            elif sent.get("http_status") == 429:
+                # Refused (nothing new landed) - but a 429 on a SAME-REF resend says
+                # nothing about the earlier submit, which may have landed: keep ``ref``,
+                # so the next try resolves it rather than sending a second order.
+                pass
+            elif detail.startswith("earlier submit for ref"):
+                ref = None                       # the earlier one ended unfilled
             else:
                 return sent, price, info         # a real rejection: as before
             backoff = SEND_BACKOFF[min(wait, len(SEND_BACKOFF) - 1)]
@@ -911,6 +922,7 @@ class QqqSpreadRunner:
         out["last_limit"] = round(price, 2)
         if not sent.get("transmitted"):
             if sent.get("unknown_state") and sent.get("paused"):
+                out["unresolved_ref"] = sent.get("ref")
                 return done("cancel_unconfirmed", sent.get("detail", ""))
             return done("paused" if sent.get("paused") else "rejected",
                         sent.get("detail", "not transmitted"))
@@ -980,6 +992,7 @@ class QqqSpreadRunner:
                 out["last_limit"] = round(price, 2)
                 if not sent.get("transmitted"):
                     if sent.get("unknown_state") and sent.get("paused"):
+                        out["unresolved_ref"] = sent.get("ref")
                         return done("cancel_unconfirmed", sent.get("detail", ""))
                     return done("paused" if sent.get("paused") else "rejected_on_reprice",
                                 sent.get("detail", ""))

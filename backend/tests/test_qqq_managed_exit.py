@@ -577,3 +577,152 @@ async def test_s3_an_unconfirmed_cancel_at_the_1500_deadline_keeps_the_day_enter
     broker.release = True
     await run_until(r, clock, at_1501 + timedelta(minutes=2), max_steps=400)
     assert (await store.get_session(KEY, DAY))["status"] == "open"
+
+
+# --- CODE REVIEWER S4/S5 on #154 ------------------------------------------------------------
+class _LossBroker(FakeBroker):
+    """Opening submit number ``lose`` LANDS but its reply is lost (unknown state, ref
+    r<lose>); the next ``then_429`` same-ref resends get a 429 (Alpaca's rate limit
+    answers before its duplicate check); later same-ref resends resolve to the landed
+    order (Alpaca's duplicate-client-id). ``lookup_fails`` breaks order_by_ref."""
+    def __init__(self, feed, lose=1, then_429=0, **kw):
+        super().__init__(feed, **kw)
+        self.lose, self.then_429, self.lost, self.lookups = lose, then_429, None, 0
+        self.lookup_fails, self.opening_calls = False, 0
+        self.working_override = None
+
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        ref = kw.get("ref")
+        if opening and ref and self.lost and ref == f"r{self.lose}":
+            if self.then_429 > 0:
+                self.then_429 -= 1
+                return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
+            return {"transmitted": True, "order_id": self.lost, "ref": ref, "resolved": True}
+        if opening:
+            self.opening_calls += 1
+        out = await super().submit_spread(s, l, qty, price, opening)
+        if opening and self.opening_calls == self.lose and self.lost is None:
+            self.lost, self.lost_at = out["order_id"], self.clock_now()
+            return {"transmitted": False, "unknown_state": True, "ref": f"r{self.lose}",
+                    "detail": "Alpaca HTTP 502; order state unknown"}
+        return out
+
+    async def order_by_ref(self, ref):
+        self.lookups += 1
+        if self.lookup_fails:
+            return "error", None
+        return (("found", dict(self.orders[self.lost]))
+                if self.lost and ref == f"r{self.lose}" else ("missing", None))
+
+    def paused_after_loss(self, seconds):
+        async def paused():
+            return self.lost is not None and \
+                (self.clock_now() - self.lost_at).total_seconds() >= seconds
+        return paused
+
+
+def _loss_day(lose=1, then_429=0, fill_open=False, rising=False):
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _LossBroker(feed, lose=lose, then_429=then_429, fill_open=fill_open)
+    broker.clock_now = clock.now
+    if rising:                                  # the natural rises: a 3 s re-price replacement
+        real = feed.option_quotes
+
+        async def quotes(occs, expiry, max_age=30.0):
+            if [o for o in broker.submits if o["opening"]]:
+                feed.quotes[SHORT]["bid"] = round(feed.quotes[SHORT]["bid"] + 0.01, 2)
+            return await real(occs, expiry, max_age)
+        feed.option_quotes = quotes
+    r = make(clock, feed, broker, entry_price="natural")
+    return clock, feed, broker, r
+
+
+@pytest.mark.asyncio
+async def test_s4_a_429_on_the_same_ref_resend_never_sends_a_second_order():
+    """(b) No pause: o1 landed (reply lost), the r1 resend gets a 429. The ref is kept,
+    so the next try resolves o1 - a second opening order is never created."""
+    clock, feed, broker, r = _loss_day(lose=1, then_429=1, fill_open=True)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    opens = [o for o in broker.submits if o["opening"]]
+    assert len(opens) == 1 and opens[0]["id"] == broker.lost
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_s4_a_429_then_pause_still_resolves_and_cancels_the_landed_order():
+    """(a) o1 landed, the r1 resend gets a 429, then Pause: the kept ref is resolved and
+    o1 cancelled - not abandoned resting."""
+    clock, feed, broker, r = _loss_day(lose=1, then_429=1)
+    r.entries_paused_fn = broker.paused_after_loss(1.5)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    assert broker.lookups >= 1 and broker.lost in broker.cancels
+    assert broker.orders[broker.lost]["status"] == "canceled"
+    assert len([o for o in broker.submits if o["opening"]]) == 1
+    assert await store.has_unfinished(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_s5_a_lost_reply_replacement_then_pause_is_cancelled():
+    """The re-price REPLACEMENT (2nd opening submit) lands with its reply lost, then
+    Pause: its ref is resolved and o2 cancelled; no third order."""
+    clock, feed, broker, r = _loss_day(lose=2, rising=True)
+    r.entries_paused_fn = broker.paused_after_loss(0.5)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    assert broker.lost is not None and broker.lost in broker.cancels
+    assert broker.orders[broker.lost]["status"] == "canceled"
+    assert len([o for o in broker.submits if o["opening"]]) == 2
+    assert await store.has_unfinished(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_s5_a_replacement_lookup_error_alerts_with_the_ref_and_stays_entering():
+    """The replacement's lookup fails: cancel_unconfirmed with an alert naming the ref
+    (not 'None'); the ref is saved; the ledger path then cancels o2 before settling."""
+    clock, feed, broker, r = _loss_day(lose=2, rising=True)
+    broker.lookup_fails = True
+    r.entries_paused_fn = broker.paused_after_loss(0.5)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    assert sess["data"]["entry_order"]["unresolved_ref"] == "r2"
+    alert = next(m for m in r.alerts if "cancel NOT confirmed" in m)
+    assert "client ref r2" in alert and "None" not in alert
+    assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_s5_resolve_cancels_the_saved_working_order_the_ledger_missed():
+    """_resolve_interrupted_entry cancel-confirms the saved entry_order.working_order_id
+    even when the ledger's working-order list misses it, before settling."""
+    clock = FakeClock(PLAN.entry + timedelta(minutes=2))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed, fill_open=False)
+    broker.orders["o9"] = {"id": "o9", "status": "new", "qty": 1, "price": 0.22,
+                           "opening": True, "s": SHORT, "l": LONG, "filled_qty": "0", "legs": []}
+
+    async def none_working(symbols):
+        return []
+    broker.working_orders = none_working
+    sess = await store.create_session(KEY, DAY, status="entering")
+    sess["data"].update(signal={"short_symbol": SHORT, "long_symbol": LONG},
+                        entry_order={"status": "cancel_unconfirmed", "working_order_id": "o9"})
+    await store.save(sess)
+    r = make(clock, feed, broker, entry_price="natural")
+    await r.startup()
+    assert "o9" in broker.cancels and broker.orders["o9"]["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_the_final_close_alert_fires_once_while_the_cancel_stays_unconfirmed():
+    from datetime import datetime, time
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _StickyCancelBroker(feed, fill_open=False)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, datetime.combine(DAY, time(15, 58), PLAN.entry.tzinfo),
+                    max_steps=2000)
+    loud = [m for m in r.alerts if "STILL not confirmed" in m]
+    assert (await store.get_session(KEY, DAY))["status"] == "entering" and len(loud) == 1
