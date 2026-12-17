@@ -125,22 +125,30 @@ and Kill; a restart before and after 16:04; a half day (13:04).
 
 ### 7. The backtest follows the same rule (BACKEND, backtest code only)
 
-The user asked for the QQQ backtest to match. Each replayed day holds the spread to the 16:00
-close and settles at that day's **16:00 QQQ close**:
+The user asked for the QQQ backtest to match. Each replayed day holds the spread to the close
+and settles at that day's **QQQ close**: the latest QQQ minute close at the session close
+(16:00, or 13:00 on a half day), within a 15-minute window; with no such close the row is
+`unresolved`. A spot exactly at the short strike counts as out of the money.
 
-- **both legs OTM:** the credit is kept;
-- **both legs ITM:** the max loss, (width − credit);
-- **between the strikes (a pin day):** valued at **intrinsic at the 16:00 close**: the short
-  leg's intrinsic value (QQQ close − strike for calls, strike − close for puts) against
-  the credit, as if the assigned shares were closed at the 16:00 price. These days are
-  **flagged** in the CSV and report.
+- **both legs OTM:** the credit is kept (closing debit 0), `exit_method` = `expiry`;
+- **both legs ITM:** the max loss (closing debit = the $1.00 width), `exit_method` = `expiry`;
+- **between the strikes (a pin day):** the closing debit is the short leg's **intrinsic value
+  at the close** (QQQ close − strike for calls, strike − close for puts), as if the assigned
+  shares were closed at the close price; `exit_method` = `expiry_pin`.
 
-Fees stay as the backtest already models them. The old 15:50-close series is kept alongside
-for comparison.
+The CSV header is unchanged, so older files still parse; the report adds
+`summary.pin_days` and `pin_dates`. **Fees:** two fills instead of four (the entry's buy and
+sell, with the FINRA TAF); expiry and assignment add nothing. The new series is
+`first-hour-hold-to-expiry` (`daily_hold_to_expiry.csv`), listed first so the UI shows it;
+the old 15:50-close series keeps its id (`first-hour-alpaca-zero-spread`) and CSV for
+comparison.
 
 **Where live and backtest can differ (documented, not modelled):**
-- **Pin days:** live shares are held overnight and closed the next session, so the real P&L
-  includes the overnight move; the backtest's intrinsic value assumes a 16:00 exit.
+- **Pin days:** live shares are held overnight and closed by Alpaca or the user the next
+  session, so the real P&L includes the overnight move; the backtest assumes a close-price
+  exit, and models **no stock fees** for closing the delivered shares.
+- **The pin band:** live treats a strike within the band of the close as a pin (section 2);
+  the backtest classifies by the close alone.
 - **Alpaca's 15:45 liquidation** (section 3) closes many near-money live days at market
   before 16:00; the backtest doesn't model it.
 
