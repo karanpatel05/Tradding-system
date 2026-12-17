@@ -26,7 +26,7 @@ const timeOf = (iso) =>
 const dayLabel = (iso) => (iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "—");
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 const SESSION_TONE = { closed: "", open: "live", entering: "live", missed: "warn", skipped: "", failed: "bad", rejected: "bad", abandoned: "bad", interrupted: "bad",
-  error: "bad", expiry_pending: "warn", settled: "" };
+  error: "bad", expiry_pending: "warn", settled: "", shares_open: "bad" };
 // A session's outcome word: a QQQ day held to expiry reads as such, not as "Expiry pending".
 const outcomeLabel = (row) => {
   const h = heldToExpiry(row);
