@@ -382,8 +382,8 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
   open/closed decision reads what the app's own tagged orders filled. The day's session row
   is written before any order, so a restart never enters twice. A restart during a signal
   wait resumes it; once an order has been sent, a restart cancels the resting order and
-  trusts the broker. Pause, Stop or the kill switch ends a saved wait (no order) and
-  cancels any working order.
+  trusts the broker. Pause or Stop ends a saved wait (no order); the kill switch also
+  cancels any working order and flattens.
 - **Activation is refused** while `ENABLE_LIVE_ORDERS` is off (it never runs on simulated
   fills), without Alpaca keys, or while `com.karan.spreadlive` runs with
   `--alpaca-paper`: that paper copy uses the same Alpaca paper account and closes by the
