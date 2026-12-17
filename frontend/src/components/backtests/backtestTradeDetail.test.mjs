@@ -27,6 +27,9 @@ test("net credit and leg P&L add up to the day's gross at cent precision", () =>
 test("QQQ exits and skip reasons read as words", () => {
   assert.equal(qqqExitLabel("bar"), "15:50 ET close");
   assert.equal(qqqExitLabel("intrinsic"), "Intrinsic value");
+  // Hold-to-expiry series (ADR-0022, #157).
+  assert.equal(qqqExitLabel("expiry"), "Held to expiry");
+  assert.equal(qqqExitLabel("expiry_pin"), "Pin day: held, assigned at the 16:00 close");
   assert.equal(qqqExitLabel(null), "—");
   assert.equal(reasonLabel("missing_paired_entry"), "Missing paired entry");
   assert.equal(reasonLabel(null), "");

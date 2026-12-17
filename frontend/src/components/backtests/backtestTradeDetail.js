@@ -29,7 +29,14 @@ export function exitLabel(leg) {
   return leg.exit > 0 ? "Expired in the money" : "Expired worthless";
 }
 
-const QQQ_EXIT = { bar: "15:50 ET close", intrinsic: "Intrinsic value" };
+const QQQ_EXIT = {
+  bar: "15:50 ET close",
+  intrinsic: "Intrinsic value",
+  // Hold-to-expiry series (ADR-0022): settled at expiry; a pin day is held and assigned
+  // at the 16:00 close (the underlying finished between the strikes).
+  expiry: "Held to expiry",
+  expiry_pin: "Pin day: held, assigned at the 16:00 close",
+};
 export const qqqExitLabel = (method) => QQQ_EXIT[method] ?? method ?? "—";
 
 // "missing_paired_entry" → "Missing paired entry"
