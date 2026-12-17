@@ -131,6 +131,7 @@ class QqqSpreadRunner:
         self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
         self._u_fail_alerted: set[str] = set()
         self._paused_cache: tuple[bool, datetime] | None = None
+        self._after_close_logged: dict[str, datetime] = {}
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
@@ -2230,9 +2231,12 @@ class QqqSpreadRunner:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                await self._log(f"QQQ after-close entry check failed ({type(exc).__name__}); "
-                                f"retrying", level="info")
                 day = str(plan.day)
+                last = self._after_close_logged.get(day)
+                if last is None or (self.clock.now() - last).total_seconds() >= 60:
+                    self._after_close_logged[day] = self.clock.now()     # once a minute
+                    await self._log(f"QQQ after-close entry check failed "
+                                    f"({type(exc).__name__}); retrying", level="info")
                 since = self._u_fail_since.setdefault(day, self.clock.now())
                 if ((self.clock.now() - since).total_seconds() >= WATCH_ALERT_AFTER
                         and day not in self._u_fail_alerted):

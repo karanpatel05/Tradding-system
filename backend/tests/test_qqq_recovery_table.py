@@ -59,6 +59,7 @@ class _U(FakeBroker):
                  sticky=False, listed=True, fill_open=False, intents=True):
         super().__init__(feed, fill_open=fill_open)
         self.intents, self.entry_ids = intents, set()      # intents: Alpaca echoes them
+        self.entry_coids = set()
         self.lose, self.landed, self.resend, self.lookup = lose, landed, resend, lookup
         self.sticky, self.listed = sticky, listed
         self.lost, self.lost_done, self.lookups, self.lost_at = None, False, [], None
@@ -123,7 +124,7 @@ class _U(FakeBroker):
                 if not self.intents:                   # CODE REVIEWER's probe shape
                     for leg in d["legs"]:
                         leg.pop("position_intent", None)
-                out.append(mark_opening(d, self.entry_ids))
+                out.append(mark_opening(d, self.entry_ids, self.entry_coids))
         return out
 
 
@@ -1167,3 +1168,111 @@ def test_rev9_mark_opening_matches_a_lost_reply_entry_by_its_client_order_id():
     o = {"id": "x9", "client_order_id": ac.tag("r1"), "legs": [{"symbol": SHORT}]}
     assert mark_opening(o, (), {ac.tag("r1")})["opening"] is True
     assert mark_opening({"id": "c1", "legs": [{"symbol": SHORT}]}, (), {ac.tag("r1")})["opening"] is False
+
+
+# --- CODE REVIEWER on #154-core (dd1e743): tests that pin the remaining mutants -------------
+@pytest.mark.asyncio
+async def test_rev10_n09_a_close_that_ended_unfilled_still_blocks_a_late_fold():
+    """N09: a close was SENT and ended (rejected), so the day is back to 'open' with
+    closes recorded; a late entry fill is alerted, never folded."""
+    clock, feed, broker, r = _day({"sticky": True, "listed": False}, qty=2)
+    broker.on_submit = lambda n: n == 1 and _fill(broker, broker.orders["o1"], 1)
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    broker.reject_closes = "some rejection"
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=20), max_steps=8000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and sess["data"].get("closes")
+    _fill(broker, broker.orders["o1"], 2, short=0.60, long=0.20)
+    broker.sticky = False
+    await run_until(r, clock, PLAN.final_close + timedelta(minutes=2), max_steps=8000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["entry_quantity"] == 1
+    assert len([m for m in r.alerts if "after the close began" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_rev10_n05_the_entry_recheck_runs_every_pass_after_the_final_close():
+    """N05: from 15:50 the entry re-check runs on EVERY pass - also once the final close
+    is done (here blocked by the entry order) - not only every U_RETRY."""
+    clock, feed, broker, r = _e12p()
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=5), max_steps=8000)
+    assert (await store.get_session(KEY, DAY))["data"]["final_close"]["done"]
+    n0 = broker.cancels.count("o1")
+    await run_until(r, clock, PLAN.final_close + timedelta(minutes=4), max_steps=8000)
+    # every pass waits reprice_seconds (15 s): about 16 re-checks in 4 min, not 8
+    assert broker.cancels.count("o1") - n0 >= 12
+
+
+@pytest.mark.asyncio
+async def test_rev10_d07_pin_alerts_still_fire_while_an_entry_order_holds_the_close():
+    """D07: while the close is blocked by an entry order, the pin checks still run."""
+    clock, feed, broker, r = _e12p()
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=5), max_steps=8000)
+    feed.spot_price = 649.5                                          # between the strikes
+    await run_until(r, clock, PLAN.close - timedelta(seconds=5), max_steps=8000)
+    pins = [m for m in r.alerts if "PIN RISK" in m]
+    assert len(pins) == 2 and "15:55" in pins[0] and "15:59" in pins[1]
+
+
+async def _settled_entry_block(clock, broker, r, *, keep):
+    """An open day whose entry order o1 is already settled (gone from U) but still named
+    by close_blocked; ``keep`` = which record still knows o1 is an entry order."""
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    broker.sticky = False
+    await r._reconcile_entry(await store.get_session(KEY, DAY), r.plan(DAY))
+    sess = await store.get_session(KEY, DAY)
+    d = sess["data"]
+    assert not d.get("unsettled")
+    if keep != "late_fills":
+        d["entry_late_fills"], d["entry_used"] = [], {}
+    if keep != "order_ids":
+        d.setdefault("entry_order", {})["order_ids"] = []
+    else:
+        d.setdefault("entry_order", {})["order_ids"] = ["o1"]
+    d["close_blocked"] = {"id": "o1"}
+    await store.save(sess)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep", ["late_fills", "order_ids"])
+async def test_rev10_d02_d17_d18_a_settled_entry_block_is_dropped_never_booked(keep):
+    """D02-D04, D17, D18: close_blocked names an entry order the entry side already
+    settled; whichever record identifies it (the late fills, or the entry record's
+    order ids), the block is dropped and the close runs - o1 is never read as a close."""
+    clock, feed, broker, r = _e12p()
+    await _settled_entry_block(clock, broker, r, keep=keep)
+    await run_until(r, clock, PLAN.close + timedelta(minutes=1), max_steps=8000)
+    sess = await store.get_session(KEY, DAY)
+    assert "close_blocked" not in sess["data"]
+    assert not [c for c in sess["data"].get("closes") or [] if "o1" in (c.get("order_ids") or [])]
+    assert sess["status"] == "closed"
+    assert [o["qty"] for o in broker.submits if not o["opening"]] == [1]
+
+
+@pytest.mark.asyncio
+async def test_rev10_d15_the_runner_shares_a_lost_reply_ref_as_a_client_order_id():
+    """D15: an entry known only by ref (reply lost, lookup failing) - the runner hands
+    its tagged client_order_id to the broker."""
+    clock, feed, broker, r = _day({"lose": True, "landed": "partial", "lookup": "error",
+                                   "listed": False, "intents": False}, qty=2)
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    assert broker.entry_coids == {ac.tag("r1")}
+
+
+@pytest.mark.asyncio
+async def test_rev10_d16_the_real_listing_marks_an_entry_by_client_order_id(monkeypatch):
+    """D16: the real broker's listing uses the shared client_order_ids: an entry with no
+    known id and no position_intent is still marked opening; a close is not."""
+    from app.broker import ledger
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+
+    async def listing():
+        return ([{"id": "x9", "client_order_id": ac.tag("r1"), "legs": [{"symbol": SHORT}]},
+                 {"id": "c1", "client_order_id": ac.tag("c-ref"), "legs": [{"symbol": SHORT}]}],
+                {"x9", "c1"})
+    monkeypatch.setattr(ledger, "app_open_orders", listing)
+    b = AlpacaSpreadBroker("qqq_test")
+    b.entry_coids = {ac.tag("r1")}
+    out = await b.working_orders({SHORT, LONG})
+    assert {o["id"]: o["opening"] for o in out} == {"x9": True, "c1": False}
