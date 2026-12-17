@@ -162,7 +162,7 @@ comparison.
 The user: "i won't have that much funds so, broker will liquidate immediately", and later
 "at any cost my broker will not assign me shares, they will liquidate all the shares
 immediately because i won't have that kind of margin in account." **The app never trades
-shares.** It relies on Alpaca: its 15:45 option liquidation (section
+shares**, with one exception: the kill switch (section 10, F). It relies on Alpaca: its 15:45 option liquidation (section
 3), or its own forced liquidation of an assignment the account can't carry. The app must:
 
 - **alert clearly** on any `shares_open` (at 16:04 for a pin, and when the reconciler books the
@@ -225,6 +225,22 @@ day naming the held lot**, and enters as usual.
 - **Kill switch between 15:44 and 16:00 on a held day (E):** it flattens at market at once.
   That is intended: the kill switch is the emergency button, even at the most expensive
   moment of the day.
+- **Kill switch with assigned QQQ shares (F; the user, via the PM, 2026-12-17):** the kill
+  switch **does** sell delivered QQQ shares at market. This is the only exception to "the
+  app never trades shares", and only when the user presses Kill. The sale is an app-tagged
+  order, so the app books it: the share `TradeRecord` closes at the fill price, and the
+  session moves from `shares_open` to `settled` with the options' and the shares' P&L.
+- **Kill-switch gaps found while planning the build** (BACKEND fixes them in the shared kill
+  code; they must merge with or before the hold-to-expiry build, which turns hold on by
+  default):
+  - **16:00–16:04:** `flatten_all` must defer while the day's row is still `open` between the
+    16:00 expiry and the 16:04 classification, and not try to close options that have just
+    expired.
+  - **No unpriced closing of held legs:** `close_open_trades` must not close the leg records of
+    an `expiry_pending` day with no price (pnl `None`). Today it would, after any kill between
+    the close and the next morning, so the reconciler could no longer book that day. Such
+    legs stay open for the morning booking, and the kill reports them as awaiting expiry
+    booking (#133).
 
 ## Consequences
 
