@@ -196,3 +196,95 @@ async def test_boot_resumes_an_exiting_qqq_with_its_own_store(monkeypatch):
     monkeypatch.setattr(engine_manager, "start_worker", start_worker)
     await main._resume_active_workers()
     assert started == [KEY] and await _status(KEY) == "exiting"
+
+
+# --- the Strategy section's checks (controls owner) ----------------------------------------
+@pytest.mark.asyncio
+async def test_a_pause_during_the_wait_ends_it_and_starts_no_manage_worker(monkeypatch):
+    """(a) A pending day with a saved wait is not unfinished: pause stops the worker,
+    end_entry_wait closes the wait as skipped, no manage worker is started."""
+    from app.engine.manager import engine_manager
+    from app.services import strategy_controls, strategy_summary
+    monkeypatch.setattr(strategy_summary, "today_et", lambda: DAY)
+    strat = _strat()
+    await _state(KEY, "active")
+    sess = await store.create_session(KEY, DAY)
+    sess["data"]["entry_waiting"] = {"kind": "data", "why": "missing_option_quote"}
+    await store.save(sess)
+    started, stopped = [], []
+
+    async def stop_worker(key):
+        stopped.append(key)
+        return True
+
+    async def start_worker(key, coro):
+        started.append(key)
+        coro.close()
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: True)
+    monkeypatch.setattr(engine_manager, "stop_worker", stop_worker)
+    monkeypatch.setattr(engine_manager, "start_worker", start_worker)
+    out = await strategy_controls.pause(strat)
+    assert out["status"] == "stopped" and stopped == [KEY] and started == []
+    row = await store.get_session(KEY, DAY)
+    assert row["status"] == "skipped" and "entry wait" in row["reason"]
+
+
+@pytest.mark.asyncio
+async def test_pause_with_an_open_spread_runs_the_manage_worker_to_stopped(monkeypatch):
+    """(b) The worker is not running (e.g. it died) and the spread is open: pause starts
+    manage_existing, which closes the spread at 15:50 and leaves the strategy stopped."""
+    from app.engine.manager import engine_manager
+    from app.services import strategy_controls
+    clock = _YieldingClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    strat = _strat()
+    await _state(KEY, "active")
+    workers = []
+
+    async def stop_worker(key):
+        return False
+
+    async def start_worker(key, coro):
+        workers.append(coro)
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: False)
+    monkeypatch.setattr(engine_manager, "stop_worker", stop_worker)
+    monkeypatch.setattr(engine_manager, "start_worker", start_worker)
+    monkeypatch.setattr(strat, "build_runner", lambda: make(clock, feed, broker,
+                                                            entry_price="natural"))
+    out = await strategy_controls.pause(strat)
+    assert out["status"] == "exiting" and await _status(KEY) == "exiting" and len(workers) == 1
+    await asyncio.wait_for(workers[0], timeout=20)                # manage_existing()
+    assert (await store.get_session(KEY, DAY))["status"] == "closed"
+    assert await _status(KEY) == "stopped"
+
+
+def test_start_is_refused_while_exiting(monkeypatch):
+    """(c) start_refusal: a managed-exit QQQ that is finishing its session refuses Start."""
+    from types import SimpleNamespace
+    from app.services import strategy_controls
+    strat = _strat()
+    monkeypatch.setattr(strat, "activation_block_reason", lambda: None)
+    why = strategy_controls.start_refusal(strat, SimpleNamespace(status="exiting"), True)
+    assert why == "Finishing the existing QQQ session"
+
+
+@pytest.mark.asyncio
+async def test_a_paused_runner_closes_a_saved_wait_instead_of_resuming_it():
+    """A runner that starts (or resumes) while paused finds today's saved wait: it closes
+    it as skipped (no order was sent), so a later Start can never resume it late."""
+    clock = FakeClock(PLAN.entry + timedelta(minutes=30))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    sess = await store.create_session(KEY, DAY)
+    sess["data"]["entry_waiting"] = {"kind": "data", "why": "missing_option_quote"}
+    await store.save(sess)
+    r = make(clock, feed, broker, entry_price="natural")
+    r.entries_paused_fn = _paused_after(clock, PLAN.entry)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=35))
+    row = await store.get_session(KEY, DAY)
+    assert row["status"] == "skipped" and row["reason"].startswith("strategy paused during")
+    assert broker.submits == []

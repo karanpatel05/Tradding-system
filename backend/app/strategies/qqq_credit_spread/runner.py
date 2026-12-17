@@ -238,8 +238,13 @@ class QqqSpreadRunner:
             return
         if status == "pending":
             if self._manage_only or await self._entries_paused():
-                # Pause/Stop: never a new entry. run_forever returns here (nothing in
-                # flight); a bare step loop (tests) rests to the end of the day.
+                # Pause/Stop: never a new entry. A wait saved before the pause (no order
+                # sent) is closed as skipped, so a later Start never resumes it and
+                # enters late (like the fly's "waiting" row). run_forever returns here
+                # (nothing in flight); a bare step loop (tests) rests to the end of day.
+                if sess and sess["data"].get("entry_waiting") and not sess["data"].get("entry_order"):
+                    await self._finish(sess, "skipped", "strategy paused during the entry "
+                                                        "wait (no order was sent)")
                 if not self._manage_only:
                     await self._sleep_until(plan.close + timedelta(minutes=5))
                 return
