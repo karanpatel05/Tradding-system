@@ -118,7 +118,7 @@ const TICKS = [OPEN, 660, 720, 780, 840, 900, CLOSE];
 
 // The regular session drawn to scale: when the strategy enters, when it is out,
 // and where New York is right now. Holidays and half days are not modelled.
-export function SessionRail({ entry, exit, compact = false }) {
+export function SessionRail({ entry, exit, exitLabel = "Exit", compact = false }) {
   const { minutes, tradingDay } = useNyClock();
   if (entry == null && exit == null) return null;
   const open = tradingDay && minutes >= OPEN && minutes < CLOSE;
@@ -127,7 +127,7 @@ export function SessionRail({ entry, exit, compact = false }) {
   if (!tradingDay) next = "Market closed today";
   else if (!open) next = "Market closed";
   else if (entry != null && minutes < entry) next = `Entry at ${hhmm(entry)}, in ${span(entry - minutes)}`;
-  else if (exit != null && minutes < exit) next = `Exit at ${hhmm(exit)}, in ${span(exit - minutes)}`;
+  else if (exit != null && minutes < exit) next = `${exitLabel} at ${hhmm(exit)}, in ${span(exit - minutes)}`;
   else next = "Done for the session";
 
   return (
@@ -147,7 +147,7 @@ export function SessionRail({ entry, exit, compact = false }) {
         )}
         {exit != null && (
           <div className={"rail-mark exit" + (exit >= CLOSE - 20 ? " end" : "")} style={{ left: at(exit) }}>
-            <span>Exit {hhmm(exit)}</span>
+            <span>{exitLabel} {hhmm(exit)}</span>
           </div>
         )}
         {open && (

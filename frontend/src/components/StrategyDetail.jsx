@@ -148,7 +148,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   };
   const overview = view === "overview";
   const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
-  const { entry, exit } = scheduleOf(ov, detail.session?.scheduled);
+  const { entry, exit, exitLabel } = scheduleOf(ov, detail.session?.scheduled);
   const today = nyToday();
   const todaySession = sessions?.find((x) => x.session_date === today);
   const emptyPosition = settlementPending(awaitingSettlement, detail, todaySession) ? "Awaiting settlement" : "Flat";
@@ -206,7 +206,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 <h2>Today</h2>
                 <span className="sd-card-meta">{dayLabel(today)}</span>
               </div>
-              <SessionRail entry={entry} exit={exit} />
+              <SessionRail entry={entry} exit={exit} exitLabel={exitLabel} />
               <dl className="sd-facts">
                 <div><dt>Phase</dt><dd>{humanize(detail.phase || detail.status)}</dd></div>
                 <div><dt>Trades today</dt><dd>{fmt(detail.trades_today)}</dd></div>

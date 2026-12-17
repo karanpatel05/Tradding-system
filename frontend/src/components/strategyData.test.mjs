@@ -317,6 +317,10 @@ test("hold-to-expiry outcome kinds (ADR-0022): otm, itm and pin", () => {
   assert.equal(pin.expectedPnl, null);
   // Older rows (before held_kind) were always max-loss days.
   assert.equal(heldToExpiry({ held_expected_pnl: -4226 }).kind, "itm");
+  // Alpaca closed the short leg; the long expires OTM: held, no provisional figure.
+  const oneLeg = heldToExpiry({ status: "expiry_pending", held_kind: "one_leg", held_expected_pnl: null });
+  assert.equal(oneLeg.kind, "one_leg");
+  assert.equal(oneLeg.expectedPnl, null);
   assert.equal(heldToExpiry({ held_kind: "unknown" }), null);
   assert.equal(heldToExpiry({ status: "expiry_pending" }), null);
 });
@@ -335,4 +339,14 @@ test("delivered QQQ shares drive the app-wide banner until flat", () => {
   assert.equal(open.rows[0].sessionDate, "2026-12-15");
   assert.equal(open.note, "Open QQQ shares can reduce the buying power XSP needs");
   assert.equal(deliveredShares({ delivered_shares: [{ quantity: 100 }] }).rows[0].side, "long");
+});
+
+test("a strategy held to expiry shows its expiry, not an exit, on the session rail", () => {
+  const held = [
+    { kind: "entry", label: "Sell the first-hour spread", at: "2026-12-17T10:30:00-05:00" },
+    { kind: "expiry", label: "Holds to expiry", at: "2026-12-17T16:00:00-05:00" },
+  ];
+  assert.deepEqual(scheduledMinutes(held), { entry: 630, exit: 960, exitLabel: "Expiry" });
+  // An explicit exit still wins and keeps the default label.
+  assert.equal(scheduledMinutes([held[0], { kind: "exit", at: "2026-12-17T15:50:00-05:00" }]).exitLabel, undefined);
 });

@@ -61,7 +61,7 @@ const heldReasonText = (h) => {
 };
 
 // The held-to-expiry outcome in words (ADR-0022 held_kind).
-const HELD_TITLE = { otm: "expires worthless", itm: "max loss", pin: "pin day" };
+const HELD_TITLE = { otm: "expires worthless", itm: "max loss", pin: "pin day", one_leg: "short leg closed, long expires" };
 
 // A spread knowingly held to expiry at max loss: a calm, expected state, not an error.
 // Shows the reason, the expected P&L at expiry and when it settles.
@@ -78,7 +78,7 @@ export function HeldNotice({ row, compact = false }) {
         {booked
           ? <span className="strat-held-pnl booked">Booked as today's P&amp;L (provisional)</span>
           : h.expectedPnl == null
-            ? <span className="strat-held-pnl booked">Outcome known once the broker reports assignment</span>
+            ? <span className="strat-held-pnl booked">{h.kind === "one_leg" ? "No provisional figure; books at expiry" : "Outcome known once the broker reports assignment"}</span>
             : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
       </div>
       {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}

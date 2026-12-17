@@ -63,8 +63,10 @@ export function etMinutes(iso) {
 export function scheduledMinutes(scheduled) {
   if (!Array.isArray(scheduled) || !scheduled.length) return null;
   const entry = scheduled.find((e) => e.kind === "entry" && !e.skipped);
-  const exit = scheduled.find((e) => e.kind === "exit");
-  return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null };
+  // A strategy held to expiry (ADR-0022) has an "expiry" item at the close instead of an exit.
+  const exit = scheduled.find((e) => e.kind === "exit") || scheduled.find((e) => e.kind === "expiry");
+  return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null,
+    ...(exit?.kind === "expiry" ? { exitLabel: "Expiry" } : {}) };
 }
 
 const legText = (leg) => `${humanize(leg.side)} ${text(leg.quantity)} ${text(leg.symbol)} @ ${text(leg.entry_price)}`;
@@ -300,7 +302,7 @@ export function heldToExpiry(row) {
   // ADR-0022: held_kind "otm" (expires worthless, +credit), "itm" (max loss) or "pin"
   // (between the strikes, or moneyness unknown: no figure until the broker reports).
   // Older rows carry only held_expected_pnl and were always max-loss days.
-  const kind = ["otm", "itm", "pin"].includes(row.held_kind) ? row.held_kind
+  const kind = ["otm", "itm", "pin", "one_leg"].includes(row.held_kind) ? row.held_kind
     : Number.isFinite(row.held_expected_pnl) ? "itm" : null;
   if (!kind) return null;
   return {
