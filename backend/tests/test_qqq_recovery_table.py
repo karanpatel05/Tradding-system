@@ -15,6 +15,7 @@ from datetime import datetime, time, timedelta
 import pytest
 
 from app.broker import alpaca_client as ac
+from app.strategies.qqq_credit_spread.broker import mark_opening, spread_body
 from tests.test_qqq_spread_runner import (DAY, KEY, LONG, PLAN, SHORT, FakeBroker, FakeClock,
                                           FakeFeed, day_bars, make, run_until, store, trades)
 from tests.test_qqq_spread_runner import clean_db  # noqa: F401  (autouse: fresh rows)
@@ -60,9 +61,17 @@ class _U(FakeBroker):
         self.lose, self.landed, self.resend, self.lookup = lose, landed, resend, lookup
         self.sticky, self.listed = sticky, listed
         self.lost, self.lost_done, self.lookups, self.lost_at = None, False, [], None
+        self.k = 0
+
+    async def new_ref(self, opening, qty):
+        """Like the real broker: the order-store ref before the POST (P5)."""
+        self.k += 1
+        return "r1" if (self.lose and not self.lost_done) else f"n{self.k}"
 
     async def submit_spread(self, s, l, qty, price, opening, **kw):
-        if opening and kw.get("ref") == "r1":
+        if opening and self.lose and not self.lost_done:
+            pass                                       # the first submit: lost below
+        elif opening and kw.get("ref") == "r1":
             if self.resend == "blocked":
                 return {"transmitted": False, "detail": "blocked: order routing is off"}
             return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
@@ -100,10 +109,18 @@ class _U(FakeBroker):
         return dict(o)
 
     async def working_orders(self, symbols):
+        """Alpaca's listing shape: no "opening" key, legs with position_intent; marked
+        by the real broker's mark_opening."""
         if not self.listed:
             return []
-        return [dict(o) for o in self.orders.values()
-                if o["status"] in ("new", "partially_filled") and {o["s"], o["l"]} & symbols]
+        out = []
+        for o in self.orders.values():
+            if o["status"] in ("new", "partially_filled") and {o["s"], o["l"]} & symbols:
+                d = {k: v for k, v in o.items() if k not in ("opening", "legs")}
+                d["legs"] = spread_body(o["s"], o["l"], o["qty"], o["price"],
+                                        o["opening"])["legs"]
+                out.append(mark_opening(d))
+        return out
 
 
 def _day(broker_kw=None, *, qty=1, natural=True):
@@ -167,6 +184,8 @@ LOST = {   # row: (_U kwargs, qty, paused, expected status, open_qty, U refs)
             1, False, "entering", None, ["r1"]),
     "E8b-found": ({"landed": "resting", "lookup": "found", "resend": "blocked",
                    "listed": False}, 1, False, "skipped", None, []),
+    "E5p": ({"landed": "partial", "lookup": "found", "listed": False}, 2, False,
+            "open", 1, []),
     "E13": ({"landed": "partial", "lookup": "error", "listed": False}, 2, False,
             "open", 1, ["r1"]),
 }
@@ -193,6 +212,8 @@ async def test_entry_reply_lost(row):
     assert len(landed) <= 1, row                                      # never a 2nd order
     if want == "skipped" and broker.lost:
         assert broker.orders[broker.lost]["status"] == "canceled"     # cancel -> confirm
+    if want == "skipped":
+        assert ("paused" if paused else "entry_unfilled") in sess["reason"], sess["reason"]
     if row in ("E1", "E5"):                                           # I8: its own prices
         assert sess["data"]["filled_credit"] == 0.30
         assert sess["data"]["filled_credit_source"] == "fill"
@@ -236,6 +257,8 @@ async def test_entry_reply_ok(row):
     await run_until(r, clock, until, max_steps=4000)
     sess = await _invariants(r, broker, row)
     assert sess["status"] == want, (row, sess["reason"])
+    if want == "skipped":
+        assert ("paused" if paused else "unfilled_by_deadline") in sess["reason"], sess["reason"]
     if open_qty is not None:
         assert sess["data"]["open_qty"] == open_qty
     u = [m["id"] for m in sess["data"].get("unsettled") or []]
@@ -404,6 +427,8 @@ async def test_recovery_of_an_entering_day(row):
         assert [m["ref"] for m in sess["data"]["unsettled"]] == ["r1"]
     if want == "entering":
         assert any("not settled" in m for m in r.alerts)
+    if row == "R2p":
+        assert len([m for m in r.alerts if "still unresolved" in m]) == 1     # I7, once
     if want == "open" and row == "R2p":
         # The #154-core exception to I7: the entry cancel stays unconfirmed, so main's
         # _close (C11) sends no close; the 16:04 path classifies the held day.
@@ -694,8 +719,8 @@ async def test_r11_a_partly_liquidated_flat_day_is_an_error_for_the_rest():
     r = make(clock, feed, broker, entry_price="natural")
     await r.startup()
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "error" and "no booked close" in sess["reason"]
-    assert any("no booked close" in m for m in r.alerts)
+    assert sess["status"] == "error" and "no fill found" in sess["reason"]
+    assert any("no fill found" in m for m in r.alerts)
 
 
 @pytest.mark.asyncio
@@ -723,3 +748,203 @@ async def test_e16_a_paused_worker_keeps_rechecking_until_the_after_close_alert(
     assert (await store.get_session(KEY, DAY))["status"] not in ("open", "closing")
     assert any("still unresolved after the close" in m for m in r.alerts)
     assert any("still unresolved at 15:50" in m for m in r.alerts)
+
+
+# --- CODE REVIEWER on #154-core (c2f8d4c) -------------------------------------------------
+@pytest.mark.asyncio
+async def test_rev1_a_late_fill_survives_a_failed_ledger_read():
+    """Blocking 1 (E14/I2): the re-check that reads o1's late fill then fails its ledger
+    read. The fill is kept and folded on a later pass - the close sends and books 2."""
+    clock, feed, broker, r = _e12p()
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    _fill(broker, broker.orders["o1"], 2, short=0.60, long=0.20)
+    broker.sticky = False
+    real = broker.leg_quantities
+    failed = {"n": 0}
+
+    async def once(s, l):
+        if not failed["n"]:
+            failed["n"] = 1
+            import httpx
+            raise httpx.ConnectTimeout("Alpaca connect timed out")
+        return await real(s, l)
+    broker.leg_quantities = once
+    await run_until(r, clock, AT_1501 + timedelta(minutes=3), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert failed["n"] and not sess["data"].get("unsettled")
+    assert sess["data"]["entry_quantity"] == 2 and sess["data"]["open_qty"] == 2
+    await run_until(r, clock, PLAN.close + timedelta(minutes=1), max_steps=8000)
+    assert [o["qty"] for o in broker.submits if not o["opening"]][0] == 2
+    assert (await store.get_session(KEY, DAY))["status"] == "closed"
+
+
+@pytest.mark.asyncio
+async def test_rev2_an_entry_fill_is_never_booked_as_a_close_fill():
+    """Blocking 2: qty 3, 2 filled, o1's cancel stuck past 15:50 (the I7 exception);
+    Alpaca liquidates 1 at 15:45:30; o1's cancel then confirms. The entry side folds
+    o1 and the close books Alpaca's part - o1 is never booked as a close."""
+    clock, feed, broker, r = _day({"sticky": True}, qty=3)
+    broker.on_submit = lambda n: n == 1 and _fill(broker, broker.orders["o1"], 2)
+    await run_until(r, clock, datetime.combine(DAY, time(15, 45, 30), PLAN.entry.tzinfo),
+                    max_steps=8000)
+    assert (await store.get_session(KEY, DAY))["data"]["open_qty"] == 2
+    broker.liquidate(qty=1, short_px=0.14, long_px=0.06, remaining=1)
+    await run_until(r, clock, PLAN.final_close + timedelta(minutes=1), max_steps=8000)
+    broker.sticky = False
+    await run_until(r, clock, PLAN.close + timedelta(minutes=1), max_steps=8000)
+    sess = await store.get_session(KEY, DAY)
+    assert not [c for c in sess["data"].get("closes") or [] if c.get("status") == "filled_found"]
+    assert (sess["data"].get("broker_liquidation") or {}).get("qty") == 1
+    assert sess["status"] == "closed"
+
+
+@pytest.mark.asyncio
+async def test_rev2_the_listing_marks_entry_orders_from_their_legs(monkeypatch):
+    """Real listings carry no "opening" key: the broker marks an order whose legs are
+    *_to_open, and leaves a close (*_to_close) unmarked."""
+    from app.broker import ledger
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+
+    async def listing():
+        return ([{"id": "e1", "legs": spread_body(SHORT, LONG, 1, .3, True)["legs"]},
+                 {"id": "c1", "legs": spread_body(SHORT, LONG, 1, .2, False)["legs"]}],
+                {"e1", "c1"})
+    monkeypatch.setattr(ledger, "app_open_orders", listing)
+    out = await AlpacaSpreadBroker.working_orders(object.__new__(AlpacaSpreadBroker),
+                                                  {SHORT, LONG})
+    assert {o["id"]: o["opening"] for o in out} == {"e1": True, "c1": False}
+
+
+@pytest.mark.asyncio
+async def test_rev3_a_replaced_order_leaves_u_at_once():
+    """Should-fix 3: an entry re-priced every few seconds never piles up in the saved
+    U - a confirmed-terminal old order is removed as soon as it is replaced."""
+    clock, feed, broker, r = _day()
+    real = feed.option_quotes
+
+    async def flicker(occs, expiry, max_age=30.0):
+        if [o for o in broker.submits if o["opening"]]:
+            feed.quotes[SHORT]["bid"] = .45 if feed.quotes[SHORT]["bid"] == .44 else .44
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = flicker
+    sizes = []
+    real_sleep = clock.sleep
+
+    async def spy(seconds):
+        sess = await store.get_session(KEY, DAY)
+        if sess:
+            sizes.append(len(sess["data"].get("unsettled") or []))
+        await real_sleep(seconds)
+    clock.sleep = spy
+    await r.startup()
+    _pause_at(r, clock, PLAN.entry + timedelta(minutes=3))
+    await r.step()
+    assert len([o for o in broker.submits if o["opening"]]) >= 5      # it did re-price
+    assert max(sizes) <= 2
+
+
+@pytest.mark.asyncio
+async def test_rev4_an_entering_day_is_quiet_through_an_outage():
+    """Should-fix 4 (I10): Alpaca reads fail for 20 min on an entering day: no step
+    fails; one alert after 3 min (plus the one 'not settled' alert)."""
+    clock = FakeClock(PLAN.entry + timedelta(minutes=30))
+    feed = FakeFeed(clock, day_bars())
+    broker = _U(feed, lookup="error", listed=False)
+    await _entering([{"id": None, "ref": "r1", "side": "entry"}])
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=31), max_steps=400)
+    n0 = len(r.alerts)
+    broker.transient_fails = 10**6
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=51), max_steps=4000)
+    new = r.alerts[n0:]
+    assert len(new) == 1 and "cannot reach Alpaca" in new[0]
+
+
+@pytest.mark.asyncio
+async def test_rev5_m23_an_open_day_never_adopts_a_close_order():
+    """M23: on an open day the entry re-check refreshes only its own orders: a resting
+    close order on the same legs is neither cancelled nor put into U."""
+    clock, feed, broker, r = _e12p()
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    broker.orders["c1"] = {"id": "c1", "status": "new", "qty": 1, "price": 0.25,
+                           "opening": False, "s": SHORT, "l": LONG, "filled_qty": "0",
+                           "legs": []}
+    sess = await store.get_session(KEY, DAY)
+    await r._reconcile_entry(sess, r.plan(DAY))
+    sess = await store.get_session(KEY, DAY)
+    assert "c1" not in broker.cancels
+    assert [m["id"] for m in sess["data"]["unsettled"]] == ["o1"]
+
+
+@pytest.mark.asyncio
+async def test_rev5_m25_a_paused_worker_outlives_a_1550_close_while_u_has_an_order():
+    """M25: the 15:50 close fills (the entry order is not listed, so nothing blocks
+    it) and the day is closed - but an entry order is still in U: the manage-only
+    worker keeps re-checking it and returns only after the after-close alert."""
+    clock, feed, broker, r = _day({"sticky": True, "listed": False}, qty=2)
+    broker.on_submit = lambda n: n == 1 and _fill(broker, broker.orders["o1"], 1)
+    await run_until(r, clock, AT_1501, max_steps=4000)
+    n_1550 = {}
+    real = broker.cancel_confirmed
+
+    async def counting(oid, wait=6.0, step=0.25):
+        if clock.now() >= PLAN.final_close + timedelta(minutes=1):
+            n_1550[oid] = n_1550.get(oid, 0) + 1
+        return await real(oid, wait, step)
+    broker.cancel_confirmed = counting
+    await asyncio.wait_for(r.run_forever(manage_only=True), 120)
+    assert clock.now() >= PLAN.close + timedelta(minutes=4)
+    assert n_1550.get("o1", 0) >= 5                       # re-checked after the close
+    assert any("still unresolved after the close" in m for m in r.alerts)
+
+
+@pytest.mark.asyncio
+async def test_rev5_m26_a_leg_once_held_then_flat_is_never_a_quiet_skip():
+    """M26 (R11): while U is unresolved the ledger showed a leg (one side filled); it
+    then goes flat and the ref is confirmed missing: error + alert, never skipped."""
+    clock = FakeClock(PLAN.entry + timedelta(minutes=30))
+    feed = FakeFeed(clock, day_bars())
+    broker = _U(feed, lookup="error", listed=False)
+    broker.net = {SHORT: -1, LONG: 0}                            # one leg showed
+    await _entering([{"id": None, "ref": "r1", "side": "entry"}])
+    r = make(clock, feed, broker, entry_price="natural")
+    await r.startup()
+    assert (await store.get_session(KEY, DAY))["data"].get("entry_ever_held")
+    broker.net = {SHORT: 0, LONG: 0}
+    broker.lookup = "missing"
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=32), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and any("flat now" in m for m in r.alerts)
+
+
+@pytest.mark.asyncio
+async def test_r9c_an_unreadable_ref_after_the_close_with_a_liquidation_is_an_error():
+    """R9c: the ref still can't be read after the close, and Alpaca liquidation fills
+    exist: error + alert (state unknown), never a guessed R10 booking."""
+    clock = FakeClock(PLAN.close + timedelta(minutes=4))
+    feed = FakeFeed(clock, day_bars())
+    broker = _U(feed, lookup="error", listed=False)
+    broker.liquidate(qty=1, short_px=0.14, long_px=0.06, remaining=0)
+    await _entering([{"id": None, "ref": "r1", "side": "entry"}])
+    r = make(clock, feed, broker, entry_price="natural")
+    await r._after_close(r.plan(DAY))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and "state unknown after the close" in sess["reason"]
+    assert not sess["data"].get("broker_liquidation") and not await trades()
+    assert len([m for m in r.alerts if "r1" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_r12_a_stale_entering_row_with_legs_held_books_nothing_today():
+    """R12 with legs still held on a later start: main's 'legs still held' error, and no
+    leg records booked today for an earlier day's entry."""
+    clock = FakeClock(PLAN.entry + timedelta(days=1))
+    feed = FakeFeed(clock, day_bars())
+    broker = _U(feed, lookup="missing", listed=False)
+    broker.net = {SHORT: -1, LONG: 1}
+    await _entering([{"id": None, "ref": "r1", "side": "entry"}])
+    r = make(clock, feed, broker, entry_price="natural")
+    await r.startup()
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "error" and "legs still held" in sess["reason"]
+    assert not await trades()

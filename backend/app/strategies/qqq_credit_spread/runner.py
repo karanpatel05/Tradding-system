@@ -130,6 +130,7 @@ class QqqSpreadRunner:
         self._u_next: dict[str, datetime] = {}           # day -> next U re-check (open)
         self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
         self._u_fail_alerted: set[str] = set()
+        self._paused_cache: tuple[bool, datetime] | None = None
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
@@ -194,17 +195,23 @@ class QqqSpreadRunner:
         return sig["short_symbol"], sig["long_symbol"]
 
     # ------------------------------------------------------------------ main loop
-    async def _entries_paused(self) -> bool:
+    async def _entries_paused(self, *, fresh: bool = False) -> bool:
         """Pause/Stop seen (no new entry). A failed read is "not paused" for this check
         (logged): a transient DB error must not abort an entry already in flight; the
         next check reads again."""
         if self.entries_paused_fn is None:
             return False
+        now = self.clock.now()
+        cached = self._paused_cache
+        if not fresh and cached is not None and 0 <= (now - cached[1]).total_seconds() < 1.0:
+            return cached[0]          # at most one DB read a second (the entry chase polls)
         try:
-            return bool(await self.entries_paused_fn())
+            value = bool(await self.entries_paused_fn())
         except Exception:  # noqa: BLE001
             logger.exception("QQQ entries-paused read failed; treated as not paused")
             return False
+        self._paused_cache = (value, now)
+        return value
 
     async def run_forever(self, *, manage_only: bool = False) -> None:
         """The worker loop. ``manage_only`` (manage_existing) or a Pause/Stop seen while
@@ -246,8 +253,9 @@ class QqqSpreadRunner:
         if plan is None:
             return False
         sess = await self.store.get_session(self.key, plan.day)
-        return bool(self._unsettled(sess) and not (sess or {}).get("data", {}).get(
-            "u_close_alerted"))
+        return bool(self._entry_pending(sess)
+                    and not (sess or {}).get("data", {}).get("u_close_alerted")
+                    and now < plan.close + timedelta(minutes=6))   # the after-close check ran
 
     async def startup(self) -> None:
         """Resolve days left holding by an earlier run before acting on today."""
@@ -256,7 +264,11 @@ class QqqSpreadRunner:
             await self._resolve_stale(old)
         sess = await self.store.get_session(self.key, today)
         if sess and sess["status"] == "entering":
-            await self._reconcile_entry(sess)
+            plan = self.plan(today)
+            if plan is not None:
+                await self._u_recheck(sess, plan)        # quiet through an outage (I10)
+            else:
+                await self._reconcile_entry(sess)
 
     async def step(self) -> None:
         now = self.clock.now()
@@ -273,8 +285,10 @@ class QqqSpreadRunner:
         if status == "entering":
             # An entry order whose state isn't settled (a lost reply, an unconfirmed
             # cancel), or a step that failed after the row was written: reconcile from
-            # the ledger and the unsettled orders - never re-enter.
-            await self._reconcile_entry(sess)
+            # the ledger and the unsettled orders - never re-enter. Quiet through an
+            # Alpaca outage (I10): retried with a back-off, one alert after 3 min.
+            if not await self._u_recheck(sess, plan):
+                await self.clock.sleep(self.p.reprice_seconds)
             return
         if status == "pending":
             if self._manage_only or await self._entries_paused():
@@ -300,15 +314,14 @@ class QqqSpreadRunner:
                 return
             await self.do_entry(plan, sess)
             return
-        if self._unsettled(sess) and now < plan.close:
+        if self._entry_pending(sess) and now < plan.close:
             # E16 (entry side): an entry order still unsettled on an open or later day.
             # Re-check it (cancel by id/ref, fold a late fill) at most every U_RETRY s,
             # until 16:00. Never touches a close order.
-            closing_now = (now >= plan.final_close
-                           and not (sess["data"].get("final_close") or {}).get("done"))
-            if now >= self._u_next.get(str(plan.day), now) or closing_now:
-                # Before the first close is sent, always (I7): cancel-confirm the entry
-                # orders and fold their fills, so the close books what it sends.
+            if now >= self._u_next.get(str(plan.day), now) or now >= plan.final_close:
+                # From 15:50, on every pass before the close path runs (I7): cancel-confirm
+                # the entry orders and fold their fills, so a close books what it sends
+                # and an entry order's fill is never taken for a close fill.
                 self._u_next[str(plan.day)] = now + timedelta(seconds=U_RETRY)
                 await self._u_recheck(sess, plan)
             status = sess["status"]
@@ -316,12 +329,12 @@ class QqqSpreadRunner:
             if not self._manage_only:
                 await self._sleep_until(min(plan.close + timedelta(minutes=5),
                                             now + timedelta(seconds=U_RETRY))
-                                        if self._unsettled(sess)
+                                        if self._entry_pending(sess)
                                         else plan.close + timedelta(minutes=5))   # day done
             return
         data = sess["data"]
         if now < plan.final_close:                   # hold to the 15:50 flat exit
-            if self._unsettled(sess):                # wake for the next U re-check
+            if self._entry_pending(sess):            # wake for the next U re-check
                 await self._sleep_until(min(plan.final_close,
                                             self._u_next.get(str(plan.day), now)))
                 return
@@ -560,7 +573,7 @@ class QqqSpreadRunner:
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
         # below the signal's natural are accepted.
-        if self._manage_only or await self._entries_paused():
+        if self._manage_only or await self._entries_paused(fresh=True):
             await self._finish(sess, "skipped", "strategy paused before the entry "
                                                 "(no order was sent)")
             return
@@ -776,6 +789,14 @@ class QqqSpreadRunner:
     def _unsettled(sess: dict | None) -> list[dict]:
         return list(((sess or {}).get("data") or {}).get("unsettled") or [])
 
+    def _entry_pending(self, sess: dict | None) -> bool:
+        """Entry work left on a day: an order in U, or fills read but not yet folded
+        into the position (a fold a failed ledger read interrupted - I2, E14)."""
+        if not sess:
+            return False
+        return bool(self._unsettled(sess)) or (
+            sess["status"] != "entering" and bool(self._new_tranches(sess["data"])))
+
     @staticmethod
     def _u_names(sess: dict) -> str:
         return ", ".join(m.get("id") or f"ref {m.get('ref')}"
@@ -881,6 +902,11 @@ class QqqSpreadRunner:
                 m["state"] = "cancel_unconfirmed"
                 continue
             u.remove(m)
+            blocked = data.get("close_blocked")
+            if isinstance(blocked, dict) and str(blocked.get("id")) == str(m["id"]):
+                # main's _close was blocked by THIS entry order (C11, the I7 exception):
+                # it is settled here, on the entry side - never re-read as a close.
+                data.pop("close_blocked", None)
         for key in ("working_order_id", "unresolved_ref"):
             eo.pop(key, None)                    # U holds them now
         if not fills:
@@ -978,8 +1004,8 @@ class QqqSpreadRunner:
         tranches = self._new_tranches(data)
         new_n = sum(n for n, _, _ in tranches)
         open_qty = int(data.get("open_qty") or 0)
-        fold_ok = (sess["status"] == "open" and not (data.get("final_close") or {}).get("done")
-                   and not data.get("closes"))
+        # Until a close ORDER is sent (a 15:50 close blocked by C11 sent none).
+        fold_ok = sess["status"] == "open" and not data.get("closes")
         if not new_n and held <= open_qty:
             return
         if not fold_ok:
@@ -1048,13 +1074,16 @@ class QqqSpreadRunner:
         await self._alert(f"QQQ entry: {'; '.join(notes)}; the position is now {open_qty} "
                           f"spread(s) @ {credit:.2f} credit", info=True)
 
-    async def _u_recheck(self, sess: dict, plan: L.SessionPlan) -> None:
+    async def _u_recheck(self, sess: dict, plan: L.SessionPlan) -> bool:
         """The E16 re-check on an open day, quiet through an Alpaca outage (I10): a
         failed read is logged and retried; one alert only if it keeps failing."""
         day = str(plan.day)
         try:
             await self._reconcile_entry(sess, plan)
             self._u_fail_since.pop(day, None)
+            return True
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001 - the close path has its own handling
             now = self.clock.now()
             since = self._u_fail_since.setdefault(day, now)
@@ -1066,6 +1095,7 @@ class QqqSpreadRunner:
                 await self._alert(f"QQQ entry re-check cannot reach Alpaca for "
                                   f"{down / 60:.1f} min: entry order(s) "
                                   f"{self._u_names(sess)} may still fill - check the account")
+            return False
 
     async def _entering_retry(self, sess: dict, why: str) -> None:
         """An entering day that can't be settled yet (an order may still rest or fill):
@@ -1105,8 +1135,8 @@ class QqqSpreadRunner:
                 rest = int(sess["data"].get("open_qty") or 0)
                 sess["status"] = "error"
                 sess["reason"] = (f"{n - rest} spread(s) booked as Alpaca's liquidation; "
-                                  f"{rest} more filled and are flat now with no booked "
-                                  f"close - P&L unknown for them, book it by hand")
+                                  f"the other {rest} were closed outside the runner with "
+                                  f"no fill found - their P&L is unknown, book it by hand")
                 await self.store.save(sess)
                 await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
                 return
@@ -1116,7 +1146,7 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
 
-    async def _entering_after_close(self, sess: dict) -> None:
+    async def _entering_after_close(self, sess: dict, *, book_held: bool = True) -> None:
         """R9/R9b/R12: an entering day after the close (or on a later start). Every DAY
         order is terminal: look up each unsettled order (by id or ref) and the ledger.
         Held -> open (the after-close checks follow); a fill found -> R10/R11; lookups
@@ -1129,8 +1159,9 @@ class QqqSpreadRunner:
         work = self._entry_work(data, eo.get("status") or "interrupted",
                                 eo.get("detail") or "unresolved at the close")
         if min(sq, lq) >= 1:
-            await self._settle_entry(sess, work)
-            return
+            if book_held:
+                await self._settle_entry(sess, work)
+            return            # (a stale row: left to the caller's "legs still held" path)
         if data.get("unsettled"):
             sess["status"] = "error"
             sess["reason"] = (f"entry order(s) {self._u_names(sess)} state unknown after "
@@ -1227,7 +1258,7 @@ class QqqSpreadRunner:
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
         while True:
-            if opening and (self._manage_only or await self._entries_paused()):
+            if opening and (self._manage_only or await self._entries_paused(fresh=True)):
                 # Pause/Stop (E15): never transmit a NEW opening order - neither the
                 # first, a resend nor a re-price replacement. An earlier submit whose
                 # reply was lost (``ref``) may have landed: resolve it first.
@@ -1453,6 +1484,8 @@ class QqqSpreadRunner:
                 if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                     continue                     # cancel unconfirmed: never send a second order
                 remaining -= record(final)
+                if track is not None:            # confirmed terminal: out of U now
+                    await track({"id": oid, "gone": True})
                 if remaining <= 0 or order_status(final) == "filled":
                     return done("filled")
                 out["reprices"].append({"at": self.clock.now().isoformat(),
@@ -2142,8 +2175,24 @@ class QqqSpreadRunner:
         sess = await self.store.get_session(self.key, plan.day)
         if sess and sess["status"] == "entering":
             # R9/R9b: every DAY order is terminal now. Settle from the lookups and the
-            # ledger; a day that held contracts goes on to the checks below.
-            await self._entering_after_close(sess)
+            # ledger; a day that held contracts goes on to the checks below. An Alpaca
+            # outage is retried quietly (I10), never a "step failed" every pass.
+            try:
+                await self._entering_after_close(sess)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                await self._log(f"QQQ after-close entry check failed ({type(exc).__name__}); "
+                                f"retrying", level="info")
+                day = str(plan.day)
+                since = self._u_fail_since.setdefault(day, self.clock.now())
+                if ((self.clock.now() - since).total_seconds() >= WATCH_ALERT_AFTER
+                        and day not in self._u_fail_alerted):
+                    self._u_fail_alerted.add(day)
+                    await self._alert(f"QQQ spread {plan.day}: the after-close entry check "
+                                      f"cannot reach Alpaca - check the account")
+                await self.clock.sleep(self.p.reprice_seconds)
+                return
         if sess and self._unsettled(sess) and not sess["data"].get("u_close_alerted"):
             sess["data"]["u_close_alerted"] = True              # I7 at 16:00
             await self.store.save(sess)
@@ -2225,8 +2274,8 @@ class QqqSpreadRunner:
         if old["status"] == "entering":
             # R12: an entry left unsettled on an earlier day goes through R9b (look up
             # its unsettled orders and the fills), never a quiet "closed".
-            await self._entering_after_close(old)
-            if old["status"] == "entering" or old["status"] not in HOLDING:
+            await self._entering_after_close(old, book_held=False)
+            if old["status"] not in HOLDING:
                 return
         if sq == 0 and lq == 0:
             if await self._book_broker_liquidation(old, s, l):

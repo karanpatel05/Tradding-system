@@ -50,6 +50,14 @@ def spread_body(short_occ: str, long_occ: str, qty: int, price: float, opening: 
             "legs": legs}
 
 
+def mark_opening(o: dict) -> dict:
+    """Mark an entry order in an open-orders listing (any leg or the order itself
+    *_to_open), so a close path never books an entry order's fill as a close fill."""
+    intents = [str(x.get("position_intent") or "") for x in [o, *(o.get("legs") or [])]]
+    o["opening"] = any(i.endswith("_to_open") for i in intents)
+    return o
+
+
 def order_status(o: dict | None) -> str:
     return str((o or {}).get("status") or "").lower()
 
@@ -224,5 +232,5 @@ class AlpacaSpreadBroker:
             syms = {ac.occ_unpadded(l.get("symbol") or "") for l in o.get("legs") or []}
             syms.add(ac.occ_unpadded(o.get("symbol") or ""))
             if syms & symbols:
-                out.append(o)
+                out.append(mark_opening(o))
         return out
