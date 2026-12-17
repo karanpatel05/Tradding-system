@@ -344,9 +344,11 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     (cancel-confirmed, then a new tagged order) only when the limit moves by at least
     $0.01, at most every 3 s.
   - It keeps working until filled or **15:00 ET** (12:50 on a half day), at the size
-    taken at 10:30, with no concession and no re-cut. A runner that first starts after
-    10:40 marks the day missed; a saved wait resumed after a restart is exempt. The kept
-    skips are a flat first hour, a late start and unavailable sizing.
+    taken at 10:30, with no concession and no re-cut. The kept skips are a flat first hour
+    or a strike that can't be placed, an unavailable or too-small fund snapshot, and an
+    entry guard (Pause, the kill switch, invalid settings, a routing block). A runner that
+    first starts after 10:40 is marked missed; a saved wait resumed after a restart is
+    exempt.
   - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
 - **15:50 close.** No model, stop or target. From 15:50 the close rests at the **fresh mid**
   debit, rounded down and never above the $1.00 width, with the same 1 s / 1¢ / 3 s
@@ -418,11 +420,13 @@ whatever is held at 4:00 pm settles to cash. Code: `backend/app/strategies/iron_
   buying-power and daily-loss checks. Settings: `XSP_FLY_*`.
 - **09:45 waits never skip (ADR-0017).** A missing or stale quote or spot, a too-wide leg,
   a stub book, a failed chain lookup or an implausible credit at the signal is re-checked
-  every second until clean or the entry cutoff, with no order. Only an unreadable fund
-  snapshot (after its grace) and permanent reasons (a halt, no 0DTE expiry) skip. During
-  the wait the strikes and size are re-picked from live data each second. The wait is
-  saved as `waiting` before any order: a crash or restart resumes it (#139), and Pause,
-  Stop or the kill switch ends it with no order (#141).
+  every second until clean or the entry cutoff; a wait still open at the cutoff ends the
+  day with no order. Only an unreadable fund snapshot (after its grace) and permanent
+  reasons skip: a halt, no 0DTE expiry or no listed strikes, too little time to the
+  close, or sizing to 0. During the wait the strikes and size are re-picked from live data
+  each second. A data or stub wait is saved as `waiting` before any order: a crash or
+  restart resumes it, and Pause, Stop or the kill switch ends it with no order (both
+  #139; a fund-only wait isn't saved, so a restart during it can end as missed).
 - **Entry pricing (ADR-0016, ADR-0017, ADR-0021).** Once any signal wait has cleared, a 15 s
   walk starts at the natural + half the mid − natural gap and steps down to the natural
   (`XSP_FLY_ENTRY_WALK_FRACTION` 0.5, `XSP_FLY_ENTRY_WALK_SECONDS` 15; either 0 turns it
@@ -667,10 +671,13 @@ its code, its backtests and its daily refresh are gone from the app.
 - **Backtest refresh:** one job (`com.tradingsystem.backtest-refresh`, installed with
   `scripts/install_backtest_refresh.py`) publishes QQQ at about 17:00 ET (close + 60 min)
   and XSP at about 17:15 ET (close + 75 min) on regular days.
-- **The live service on this Mac:** `com.tradingsystem.web` runs `scripts/run_live.sh`,
-  which serves the latest `origin/main` from its own worktree on SQLite
-  (`backend/trading.db`). It's in LAN mode on :8765 (`RUN_WEB_HOST=0.0.0.0`), with the
-  Host guard (`ALLOWED_HOSTS`). The backtest refresh is the second LaunchAgent.
+- **The live service on this Mac:** `com.tradingsystem.web` runs an installed copy of
+  `scripts/run_live.sh` (`~/Library/Application Support/TradingSystem/run_live.sh`, put
+  there by `scripts/install_autostart.sh`). It serves the latest `origin/main` from its own
+  worktree, on the repo checkout's SQLite database (`backend/trading.db`), in LAN mode on
+  :8765 (`RUN_WEB_HOST=0.0.0.0`). The Host guard is always on: IP addresses, `localhost`
+  and `.local` names always pass, and `ALLOWED_HOSTS` adds names. The backtest refresh is
+  the other trading LaunchAgent.
 - **Tests:** a full suite may run when needed, even in market hours (the user,
   2026-12-15), but under `nice -n 19` and only one at a time across all sessions.
 - **Hosted stack:** the Docker `refresher` and the cloud guide exist. A plan to run the
