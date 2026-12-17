@@ -252,3 +252,34 @@ async def test_m10_no_reattempt_while_a_close_is_working_before_1555():
     working = [o for o in broker.orders.values() if not o["opening"] and o["status"] == "new"]
     assert len(working) == 1
     assert not sess["data"].get("last_resort")
+
+
+@pytest.mark.asyncio
+async def test_review_a3_a_one_sided_ledger_drop_without_a_close_never_spins():
+    """a3: from 15:46 the ledger shows one leg gone with no close order (a residual).
+    The watcher must pace itself (no MIN_PASS-only loop) and alert once."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    await run_until(r, clock, PLAN.final_close - timedelta(minutes=4), max_steps=4000)
+    broker.net[LONG] = 0                                   # the long leg is gone
+    calls = {"n": 0}
+    real = broker.leg_quantities
+
+    async def counted(s, l):
+        if clock.now() >= PLAN.final_close:
+            calls["n"] += 1
+        return await real(s, l)
+    broker.leg_quantities = counted
+    for _ in range(3000):
+        if clock.now() >= PLAN.close + timedelta(minutes=3):
+            break
+        await r.step()
+    minutes = (min(clock.now(), PLAN.close + timedelta(minutes=3))
+               - PLAN.final_close).total_seconds() / 60
+    assert clock.now() >= PLAN.close                       # time advanced
+    assert calls["n"] / minutes <= 60
+    assert len([m for m in r.alerts if "residual leg" in m]) == 1
+    assert not any("no fill price is known" in m for m in r.alerts)

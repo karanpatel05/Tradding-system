@@ -1258,9 +1258,9 @@ class QqqSpreadRunner:
         if not data.get("close_unpriced_alerted"):
             data["close_unpriced_alerted"] = True
             await self.store.save(sess)
-            await self._alert(f"QQQ spread {sess['session_date']}: a close filled (now short "
-                              f"{sq}, long {lq}) but its price is unknown - book it by hand "
-                              f"(Alpaca paper)")
+            await self._alert(f"QQQ spread {sess['session_date']}: the app's position dropped "
+                              f"(now short {sq}, long {lq}) after a close was sent, but no "
+                              f"fill price is known - book it by hand (Alpaca paper)")
         if sq == 0 and lq == 0:
             await self.store.close_leg_trades_unpriced(data.get("trade_ids") or {},
                                                        self.clock.now())
@@ -1381,9 +1381,16 @@ class QqqSpreadRunner:
                     sess["data"].pop("close_blocked", None)
                     await self._settle_close(sess, self._found_close(sess["data"], o), "final")
                     return
+            if not sess["data"].get("closes"):
+                # No close was ever sent (nor blocked): a one-sided drop is a residual
+                # leg, not a close fill - _close alerted it; wait, never spin (C9).
+                await self.clock.sleep(self.p.reprice_seconds)
+                return
             o = await self.broker.get_order(oid) if oid else None
-            await self._settle_close(sess, {**work, "fill_price": net_fill_price(o, False),
-                                            "leg_prices": leg_fill_prices(o)}, "final")
+            result = await self._settle_close(sess, {**work, "fill_price": net_fill_price(o, False),
+                                                     "leg_prices": leg_fill_prices(o)}, "final")
+            if result == "unpriced":
+                await self.clock.sleep(self.p.reprice_seconds)   # never spin (C9)
             return
         if (min(sq, lq) > 0 and now < plan.close - timedelta(seconds=30)
                 and self._close_rejects < CLOSE_MAX_REJECTS
