@@ -25,27 +25,46 @@ The user has chosen to stop closing and let every spread expire.
 - Emergency exits are unchanged and stay marketable: the kill switch (`flatten_all`) and
   any flatten still close the spread at once.
 - Alpaca's own near-close liquidation is accepted (section 3).
+- **A watch-only pass from about 15:44 to 16:04** (QQQ LIVE's design, the same cadence as
+  today's post-15:55 watcher) replaces the close. It books Alpaca's fills at Alpaca's
+  prices (`_book_broker_liquidation`), keeps the pin-risk alerts (`_check_pin_risk`) and
+  sends no close order. Without it, a 15:45 liquidation would no longer be booked the same
+  day: today that booking only runs inside the 15:50 close, the post-15:55 watcher and
+  `_resolve_stale`, and #152's 16:04 check would raise a false "still open after the close"
+  alert for a spread Alpaca had already flattened.
 
 ### 2. Every held day ends through the after-close step (16:04 ET, 13:04 on a half day)
 
 The runner classifies the day from the real state, as #152 does: the app ledger and the
 Alpaca account must both hold the session's full open quantity on each leg; otherwise the
-existing "still open after the close" / broker-close paths run. **The moneyness must use the
-QQQ 16:00 closing price** (the price OCC exercises against), not the post-close spot the
-runner reads at 16:04 today (`_both_itm` reads `feed.spot()`); a strike within a few cents of
-the close is the pin case below whatever the after-hours print says.
+existing "still open after the close" / broker-close paths run.
+
+- **Moneyness from the regular-session close,** not the after-hours spot the runner reads at
+  16:04 today (`_both_itm` uses `feed.spot()`). It uses the close of the 15:59 one-minute
+  candle (`minute_bars`, the same source as the 10:30 signal), which is final by 16:04 and
+  is the last regular-session trade. It can differ by a cent or two from the official
+  closing cross, so spot is only a logged fallback when that candle is missing.
+- **A pin band:** if either strike is within a settable band of that close (default in the
+  $0.10–0.25 range; the build sets it), the day is classified as a pin, with no
+  provisional figure. A cent against the official close, and after-hours moves until OCC's
+  17:30 cut-off, decide assignment near a strike anyway; the morning reconciler corrects
+  any wrong guess.
+- **One status for all three cases:** `expiry_pending`, with `data.held_to_expiry.kind`
+  ∈ {`otm`, `itm`, `pin`}. The reconciler's eligibility and #133's awaiting-booking already
+  cover `expiry_pending`, so no new reason strings are needed for booking.
 
 | At 16:00 | Expected at the broker | Status at 16:04 | Provisional P&L | Next morning (expiry reconciler) |
 | --- | --- | --- | --- | --- |
-| **Both legs OTM** | both expire worthless (OPEXP) | `expiry_pending`, reason "held to expiry: both legs out of the money" | **+credit × open qty × 100, less the entry fees already booked**, plus any partial closes; no settlement fees | `settled`, provisional `confirmed` (or `adjusted` if the evidence differs) |
-| **Both legs ITM** | short assigned, long exercised: shares net to zero; the loss is the full width | `expiry_pending` (#152, unchanged) | the max loss: (credit − width) × open qty × 100, less estimated settlement fees, plus partial closes (#131) | `settled`, provisional `confirmed` or `adjusted` |
-| **Between the strikes (pin)** | the short is assigned, the long expires: **~100 × qty shares** short (calls) or long (puts) overnight | `expiry_pending`, reason "pin: short leg in the money, shares expected", **no provisional figure**, and a clear alert at 16:04 | none | `shares_open`, realized `None`, an alert to close the shares by hand (they are never sold automatically) |
+| **Both legs OTM** | both expire worthless (OPEXP) | `expiry_pending`, kind `otm` | **+credit × open qty × 100, less the fees the reconciler books for a worthless expiry**, plus any partial closes | `settled`, provisional `confirmed` with adjustment 0 when it pairs (or `adjusted`) |
+| **Both legs ITM** | short assigned, long exercised: shares net to zero; the loss is the full width | `expiry_pending`, kind `itm` (#152) | the max loss: (credit − width) × open qty × 100, less estimated settlement fees, plus partial closes (#131) | `settled`, provisional `confirmed` or `adjusted` |
+| **Between the strikes, or within the pin band (pin)** | the short is assigned, the long expires: **~100 × qty shares** short (calls) or long (puts) overnight | `expiry_pending`, kind `pin`, **no provisional figure**, and a clear alert at 16:04 | none | `shares_open`, realized `None`, an alert to close the shares by hand (they are never sold automatically) |
 
 - **#133 (awaiting booking)** keeps all three cases quiet between Alpaca flattening the
   options and posting the activities (until 09:30 ET the next session day): no false
   `reconciliation_failed`, no drift warning, nothing sent by the kill switch.
-- **The reconciler's eligibility** already covers `expiry_pending`; the new reasons must be
-  added so each case is booked once and only once.
+- **The provisional booking** generalizes `store.provisional_max_loss` to one function for
+  the ITM (short exit = width, long 0) and OTM (both exits 0) cases; the reconciler's
+  provisional-base logic (#131) works unchanged for OTM.
 - **Views:** the provisional figure shows in session P&L, Live P&L "Today", the Strategies
   Today and net totals, the calendar and the journal (#132), marked provisional until the
   morning booking replaces it.
@@ -59,7 +78,9 @@ both-ITM days, will be liquidated by Alpaca before 16:00**. Those days are booke
 (#52, #56): the runner books Alpaca's fills as a broker close at Alpaca's prices; a one-leg
 close (Alpaca closes only the short) books the closed leg at its fill and leaves the long to
 expire through the normal evidence. At 16:04 the ledger no longer holds the full spread, so
-the day is not classified as held. The user accepts this; TRADING MONITOR keeps logging each
+the day is not classified as held: a fully liquidated day ends `closed` (broker
+liquidation) the same day, through the watch-only pass (section 1); a one-leg close books
+that leg and lets the other expire. The user accepts this; TRADING MONITOR keeps logging each
 day in the shared `qqq-liquidation-vs-mid.md`.
 
 ### 4. Pause, Stop and the kill switch with an open spread
@@ -67,9 +88,10 @@ day in the shared `qqq-liquidation-vs-mid.md`.
 Built on #154 (QQQ becomes `managed_exit`, like XSP):
 
 - **Pause or Stop** with a spread open: the strategy goes to `exiting` and the worker keeps
-  running in manage-only mode **until the 16:04 classification**, sending no close order;
-  then it stops. With nothing in flight it stops at once; a resting entry order is
-  cancelled as #154 defines.
+  running in manage-only mode (#154's `run_forever`) through the watch-only pass and **the
+  16:04 classification**, sending no close order. Once the day is `expiry_pending`,
+  `has_unfinished` is false, the loop returns and the strategy is `stopped`. With nothing
+  in flight it stops at once; a resting entry order is still cancelled as #154 defines.
 - **Kill switch:** unchanged. It cancels the worker and the app's orders and flattens the
   spread at once (marketable). A kill after 16:00 sends nothing for legs awaiting expiry
   booking (#133).
@@ -78,10 +100,13 @@ Built on #154 (QQQ becomes `managed_exit`, like XSP):
 
 ### 5. Wording
 
-- Strategy card and panel: "Holds to expiry" in place of "Closes 15:50"; after 16:04 one of
-  "Expired worthless (provisional)", "Max loss at expiry (provisional)" or "Pin: shares
-  expected tomorrow" (with the alert). The 15:55 held-to-expiry notice from #130 becomes the
-  normal state, not a warning.
+- Strategy card, panel and the schedule (`strategy.schedule()`'s "Flat exit" item): "Holds
+  to expiry" in place of the 15:50 close; after 16:04 one of "Expired worthless
+  (provisional)", "Max loss at expiry (provisional)" or "Pin: shares expected tomorrow"
+  (with the alert). The 15:55 held-to-expiry notice from #130 becomes the normal state.
+- **New fields for the views:** `held_kind` (`otm` / `itm` / `pin`); `held_expected_pnl`
+  becomes +credit for OTM and `None` for a pin (today it is max-loss shaped), alongside
+  `held_settles`.
 - Overview and Strategies totals: the provisional marker as today (#132).
 - README: the QQQ "15:50 close" bullet becomes "Held to expiry", with this section's table;
   the architecture overview §4.2 the same.
@@ -91,7 +116,12 @@ Built on #154 (QQQ becomes `managed_exit`, like XSP):
 `QQQ_HOLD_TO_EXPIRY=true` (default). Setting it to `false` restores the 15:50 / 15:55 close
 without a code change. **Recommended**: the close path exists and is tested, and the user
 can revert in one settings change (and a restart) if pin days prove costly. The cost is two
-paths to keep tested; the test suite runs the runner's day both ways.
+paths to keep tested. One runner flag gates `do_final_close`, the 15:55 last resort and
+the watcher's close re-pricing; the 15:55 held note and last-resort branch are gated, not
+deleted. The test helper keeps `hold_to_expiry=False` by default so the existing close
+tests keep pinning the old path, and new tests run with it on: OTM, ITM, pin and the band;
+a full and a one-leg 15:45 liquidation (closed the same day, no false alert); Pause, Stop
+and Kill; a restart before and after 16:04; a half day (13:04).
 
 ### 7. The backtest follows the same rule (BACKEND, backtest code only)
 
@@ -118,10 +148,13 @@ for comparison.
 
 1. **The shares after a pin day.** They are never sold automatically today; someone must
    close them by hand on the next morning. Should the app close delivered shares at the next
-   open (a new rule), or stay hands-off?
+   open (a new rule), or stay hands-off? Note: ~6,500 shares (~$4.2M) on a ~$110k account
+   is heavily margined, so if Alpaca doesn't liquidate at 15:45 it may force-close the shares
+   itself at the next open, outside the app's control.
 2. **The next day's entry while shares are held.** Nothing in the QQQ runner checks
    `shares_open` before the next entry. Should QQQ skip (or alert) while shares from a pin
-   day are still held?
+   day are still held? QQQ LIVE recommends at least an alert and a skip: with ~$4.2M of
+   stock held, the next spread's margin is unreliable.
 
 ## Consequences
 
