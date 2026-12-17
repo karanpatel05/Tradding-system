@@ -288,3 +288,199 @@ async def test_a_paused_runner_closes_a_saved_wait_instead_of_resuming_it():
     row = await store.get_session(KEY, DAY)
     assert row["status"] == "skipped" and row["reason"].startswith("strategy paused during")
     assert broker.submits == []
+
+
+# --- CODE REVIEWER B1/S1/S2 on #154 ---------------------------------------------------------
+from tests.test_qqq_spread_runner import LONG, SHORT  # noqa: E402
+
+GOOD = {SHORT: {"bid": .44, "ask": .48, "mid": .46}, LONG: {"bid": .20, "ask": .22, "mid": .21}}
+
+
+class _Refuse429Broker(FakeBroker):
+    """The first ``n`` opening submits are refused with a 429 (nothing lands)."""
+    def __init__(self, feed, n, **kw):
+        super().__init__(feed, **kw)
+        self.n, self.refused = n, 0
+
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        if opening and self.refused < self.n:
+            self.refused += 1
+            return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
+        return await super().submit_spread(s, l, qty, price, opening)
+
+
+@pytest.mark.asyncio
+async def test_b1_a_pause_during_a_429_backoff_never_transmits_the_entry():
+    """CODE REVIEWER's probe: 4 x 429, Pause 6 s in. No opening order is ever
+    transmitted after the pause; the day is skipped, no position."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _Refuse429Broker(feed, 4)
+    r = make(clock, feed, broker, entry_price="natural")
+    r.entries_paused_fn = _paused_after(clock, PLAN.entry + timedelta(seconds=21))
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=3), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert broker.refused >= 1 and [o for o in broker.submits if o["opening"]] == []
+    assert sess["status"] == "skipped" and "paused" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_b1_a_pause_at_the_reprice_never_sends_the_replacement():
+    """The pause lands during the re-price's cancel of the old order - after the loop's
+    pause check, right before the replacement would be transmitted: the replacement is
+    never sent (the _send gate)."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = FakeBroker(feed, fill_open=False)
+    paused = {"on": False}
+    real = feed.option_quotes
+
+    async def quotes(occs, expiry, max_age=30.0):
+        if [o for o in broker.submits if o["opening"]]:
+            feed.quotes[SHORT]["bid"] = round(feed.quotes[SHORT]["bid"] + 0.01, 2)  # re-price
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = quotes
+    real_cancel = broker.cancel_confirmed
+
+    async def cancel(oid, wait=6.0, step=0.25):
+        if not paused["on"]:                     # the re-price's cancel of the old order
+            paused["on"], paused["at"] = True, clock.now()
+        return await real_cancel(oid, wait, step)
+    broker.cancel_confirmed = cancel
+    sent_at = []
+    broker.on_submit = lambda n: sent_at.append(clock.now())
+    r = make(clock, feed, broker, entry_price="natural")
+
+    async def is_paused():
+        return paused["on"]
+    r.entries_paused_fn = is_paused
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=3), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    sent_after = [o for o in broker.submits if o["opening"]]
+    assert sess["status"] == "skipped" and "paused" in sess["reason"]
+    assert all(o["status"] in ("new", "canceled") for o in sent_after)
+    assert len(sent_after) == len(broker.cancels)          # every transmitted one cancelled
+    assert all(t < paused["at"] for t in sent_at)          # NOTHING transmitted after it
+
+
+@pytest.mark.asyncio
+async def test_b1_a_pause_just_before_the_entering_save_sends_nothing():
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = FakeBroker(feed)
+    paused = {"on": False}
+    real = feed.option_quotes
+
+    async def quotes(occs, expiry, max_age=30.0):
+        paused["on"] = True                       # flips during the clean read
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = quotes
+    r = make(clock, feed, broker, entry_price="natural")
+
+    async def is_paused():
+        return paused["on"]
+    r.entries_paused_fn = is_paused
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2))
+    sess = await store.get_session(KEY, DAY)
+    assert broker.submits == [] and sess["reason"] == (
+        "strategy paused before the entry (no order was sent)")
+
+
+class _StickyCancelBroker(FakeBroker):
+    """Opening cancels stay pending_cancel until ``release``; then the order is found
+    filled (it filled during the sticky cancel)."""
+    release = False
+
+    async def cancel_confirmed(self, oid, wait=6.0, step=0.25):
+        o = self.orders[oid]
+        self.cancels.append(oid)
+        if o["opening"] and not self.release:
+            return {**dict(o), "status": "pending_cancel"}
+        if o["opening"] and o["status"] == "new":
+            o.update(status="filled", filled_qty=str(o["qty"]), filled_avg_price=str(o["price"]),
+                     legs=[{"symbol": o["s"], "filled_avg_price": "0.46"},
+                           {"symbol": o["l"], "filled_avg_price": str(round(0.46 - o["price"], 4))}])
+            self.net[o["s"]] -= o["qty"]
+            self.net[o["l"]] += o["qty"]
+        return dict(o)
+
+    async def working_orders(self, symbols):
+        return [dict(o) for o in self.orders.values()
+                if o["status"] == "new" and {o["s"], o["l"]} & symbols]
+
+
+@pytest.mark.asyncio
+async def test_s1_an_unconfirmed_paused_cancel_keeps_the_day_entering_until_settled():
+    """CODE REVIEWER's probe: the paused cancel sticks (pending_cancel). The day must NOT
+    be skipped (the worker would exit and a later fill go unmanaged): it stays entering
+    with an alert; once the cancel resolves (here: it had filled), the day settles open."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _StickyCancelBroker(feed, fill_open=False)
+    r = make(clock, feed, broker, entry_price="natural")
+    r.entries_paused_fn = _paused_after(clock, PLAN.entry + timedelta(seconds=20))
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=1), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "entering"
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    assert any("cancel NOT confirmed" in m for m in r.alerts)
+    assert await store.has_unfinished(KEY) is True             # the worker stays
+    broker.release = True
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=3), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and sess["data"]["open_qty"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,paused", [("exiting", True), ("stopped", True),
+                                           ("active", False), ("scanning", False)])
+async def test_s2_exiting_and_stopped_count_as_paused(status, paused):
+    strat = _strat()
+    await _state(KEY, status)
+    assert await strat._entries_paused() is paused
+
+
+@pytest.mark.asyncio
+async def test_a_partial_fill_returned_by_the_paused_cancel_is_booked_and_managed():
+    """The paused cancel's final state carries a partial fill (1 of 3): it is booked
+    (open_qty 1) and managed, not lost."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+
+    class PartialOnCancel(FakeBroker):
+        async def cancel_confirmed(self, oid, wait=6.0, step=0.25):
+            o = self.orders[oid]
+            self.cancels.append(oid)
+            if o["opening"] and o["status"] == "new":
+                o.update(status="canceled", filled_qty="1", filled_avg_price=str(o["price"]),
+                         legs=[{"symbol": o["s"], "filled_avg_price": "0.46"},
+                               {"symbol": o["l"], "filled_avg_price": str(round(0.46 - o["price"], 4))}])
+                self.net[o["s"]] -= 1
+                self.net[o["l"]] += 1
+            return dict(o)
+    broker = PartialOnCancel(feed, fill_open=False)
+    r = make(clock, feed, broker, max_contracts=3, entry_price="natural")
+    r.entries_paused_fn = _paused_after(clock, PLAN.entry + timedelta(seconds=20))
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "open" and sess["data"]["open_qty"] == 1
+    assert sess["data"]["entry_order"]["filled"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pause_read_does_not_abort_the_entry():
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural")
+
+    async def broken():
+        raise RuntimeError("database is locked")
+    r.entries_paused_fn = broken
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
