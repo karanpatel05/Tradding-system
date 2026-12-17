@@ -218,7 +218,10 @@ day naming the held lot**, and enters as usual.
   the expired contracts while the app ledger still holds the full spread, the day is **treated
   as held**, not the error path: classified from the 15:59 close as in section 2 (credit kept,
   max loss, or a pin per the table), the provisional P&L booked as there, and the morning
-  reconciler confirms or adjusts.
+  reconciler confirms or adjusts. **Before** treating it as held, the runner checks Alpaca's
+  activities for liquidation fills on those legs since 15:44: if there are any, it is a late
+  broker close and is booked through `_book_broker_liquidation`, not with a provisional
+  figure (CODE REVIEWER).
 - **Kill switch between 15:44 and 16:00 on a held day (E):** it flattens at market at once.
   That is intended: the kill switch is the emergency button, even at the most expensive
   moment of the day.
@@ -242,7 +245,7 @@ cases, moneyness from the 16:00 close; the provisional +credit booking), `store.
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
 open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
 mismatched, and a same-size hand sale that must not be booked), the repeated morning alert and
-the banner, the "contracts already dropped" held case, and the alert-only check at the next
+the banner, the "contracts already dropped" held case (and its late-broker-close check), and the alert-only check at the next
 entry. The backtest (BACKEND): the QQQ replay and
 report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
 with the 16:00 settlement, the pin flag and the kept 15:50-close comparison series.
