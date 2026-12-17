@@ -8,6 +8,7 @@ import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
+import DeliveredSharesBanner from "./components/DeliveredSharesBanner.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import DataBrokerChips from "./components/DataBrokerChips.jsx";
 
@@ -273,6 +274,7 @@ export default function App() {
             </div>
           </header>
           <ConnectionBanner auth={auth} />
+          <DeliveredSharesBanner />
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}

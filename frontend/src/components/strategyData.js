@@ -296,9 +296,16 @@ export function riskFigures(risk) {
 // awaiting-expiry state (XSP) and keeps its own wording. `settled` once the next
 // morning's reconciler has booked it.
 export function heldToExpiry(row) {
-  if (!row || !Number.isFinite(row.held_expected_pnl)) return null;
+  if (!row) return null;
+  // ADR-0022: held_kind "otm" (expires worthless, +credit), "itm" (max loss) or "pin"
+  // (between the strikes, or moneyness unknown: no figure until the broker reports).
+  // Older rows carry only held_expected_pnl and were always max-loss days.
+  const kind = ["otm", "itm", "pin"].includes(row.held_kind) ? row.held_kind
+    : Number.isFinite(row.held_expected_pnl) ? "itm" : null;
+  if (!kind) return null;
   return {
-    expectedPnl: row.held_expected_pnl,
+    kind,
+    expectedPnl: Number.isFinite(row.held_expected_pnl) ? row.held_expected_pnl : null,
     settles: row.held_settles || "awaiting broker exercise/assignment",
     settlesOn: row.held_settles_on || null,
     reason: row.held_reason || row.reason || null,
@@ -310,4 +317,22 @@ export function heldToExpiry(row) {
 export function sessionDayLabel(iso) {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
   return new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// QQQ shares left open after a pin day (assignment/exercise delivered shares), from the
+// /api/strategies list's delivered_shares, for the app-wide red banner. Null when flat.
+export function deliveredShares(directory) {
+  const rows = (directory?.delivered_shares || []).filter((r) => Number.isFinite(r?.quantity) && r.quantity !== 0);
+  if (!rows.length) return null;
+  return {
+    rows: rows.map((r) => ({
+      symbol: r.symbol || "QQQ",
+      quantity: r.quantity,
+      side: r.quantity < 0 ? "short" : "long",
+      since: r.since || null,
+      sessionDate: r.session_date || null,
+      message: r.message || null,
+    })),
+    note: directory.xsp_buying_power_note || null,
+  };
 }

@@ -7,6 +7,7 @@ import {
   canToggle,
   fundLine,
   fundSizing,
+  deliveredShares,
   fundTotals,
   heldToExpiry,
   isProvisional,
@@ -302,4 +303,36 @@ test("a provisionally booked max loss is today's P&L, marked, never added to the
   assert.equal(isProvisional({ status: "expiry_pending" }), false);
   // A provisional flag without a figure (shares delivered: realized null) isn't counted.
   assert.equal(todayPnl({ realized_pnl: null, unrealized_pnl: 0, pnl_status: "provisional", expiry_unconfirmed: true }).provisional, false);
+});
+
+test("hold-to-expiry outcome kinds (ADR-0022): otm, itm and pin", () => {
+  const otm = heldToExpiry({ status: "expiry_pending", held_kind: "otm", held_expected_pnl: 2079, pnl_status: "provisional" });
+  assert.equal(otm.kind, "otm");
+  assert.equal(otm.expectedPnl, 2079);
+  const itm = heldToExpiry({ status: "expiry_pending", held_kind: "itm", held_expected_pnl: -4226 });
+  assert.equal(itm.kind, "itm");
+  // A pin day has no figure until the broker reports assignment, but is still held.
+  const pin = heldToExpiry({ status: "expiry_pending", held_kind: "pin", held_expected_pnl: null, held_reason: "pin day" });
+  assert.equal(pin.kind, "pin");
+  assert.equal(pin.expectedPnl, null);
+  // Older rows (before held_kind) were always max-loss days.
+  assert.equal(heldToExpiry({ held_expected_pnl: -4226 }).kind, "itm");
+  assert.equal(heldToExpiry({ held_kind: "unknown" }), null);
+  assert.equal(heldToExpiry({ status: "expiry_pending" }), null);
+});
+
+test("delivered QQQ shares drive the app-wide banner until flat", () => {
+  assert.equal(deliveredShares(null), null);
+  assert.equal(deliveredShares({ delivered_shares: [] }), null);
+  assert.equal(deliveredShares({ delivered_shares: [{ symbol: "QQQ", quantity: 0 }] }), null);
+  const open = deliveredShares({
+    delivered_shares: [{ symbol: "QQQ", quantity: -6300, since: "2026-12-16", session_date: "2026-12-15", strategy_key: "qqq_credit_spread", message: "Close them at the broker" }],
+    xsp_buying_power_note: "Open QQQ shares can reduce the buying power XSP needs",
+  });
+  assert.equal(open.rows.length, 1);
+  assert.equal(open.rows[0].side, "short");
+  assert.equal(open.rows[0].quantity, -6300);
+  assert.equal(open.rows[0].sessionDate, "2026-12-15");
+  assert.equal(open.note, "Open QQQ shares can reduce the buying power XSP needs");
+  assert.equal(deliveredShares({ delivered_shares: [{ quantity: 100 }] }).rows[0].side, "long");
 });
