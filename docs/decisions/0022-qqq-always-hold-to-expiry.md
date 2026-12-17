@@ -156,28 +156,39 @@ sells delivered shares itself.** It relies on Alpaca: its 15:45 option liquidati
   ledger (`expiry.CLOSE_SHARES`: "an untagged close ... leaves the app ledger out of step"),
   so a broker-forced share liquidation is **not** booked yet. This ADR adds that path, a
   build requirement (QQQ LIVE, with BACKEND for the ledger):
-  1. **How it shows up:** a broker-initiated QQQ stock order with no `tsys-` tag, and its FILL
-     activity (or activities, for a sale in parts) on the morning after the delivery.
-  2. **Matching:** for a session in `shares_open`, the untagged QQQ stock fills after the
-     delivery whose side closes the delivered lot (a buy for a short lot, a sell for a long
-     one), up to the lot's quantity.
-  3. **Booking:** the share `TradeRecord` is closed at the fills' quantity-weighted price; the
-     session's realized P&L becomes the option P&L plus the lot's P&L, less the fees; the
-     status moves to `settled` with the reason "shares liquidated by Alpaca"; the ledger
-     treats those fills as closing the delivered shares, as #52 does for broker option
-     closes; one alert says what was booked.
-  4. **Fail closed:** a partial or mismatched liquidation, extra QQQ stock fills, or an
-     unreadable activity feed books nothing and alerts once; the session stays
-     `shares_open`. A manual untagged close in the Alpaca UI is treated the same way, as a
-     broker close of the lot.
+  1. **How it shows up:** a QQQ stock order with no `tsys-` tag, and its FILL activity (or
+     activities, for a sale in parts), after the delivery. It may be Alpaca's forced sale or
+     the user's own close in the Alpaca UI; both are booked ("hands-off" means the app never
+     sells, not that the user can't).
+  2. **Matching (QQQ LIVE's rule, failing closed):** all of
+     - fills after the delivery (the evidence's assignment time), on the side that reduces
+       the lot;
+     - their quantities sum **exactly** to the lot;
+     - afterwards the account's QQQ position equals what the app ledger expects without the
+       lot (flat in QQQ when the app holds nothing else).
+
+     Broker-originated orders (Alpaca's liquidation origin, as #52 uses for options) are
+     preferred when Alpaca marks them; a plain untagged order qualifies under the same rules.
+     QQQ shares held by another tool on the shared account make the position check fail,
+     so the app books nothing and alerts (fail closed).
+  3. **Booking:** the share `TradeRecord` is closed at the matched fills' quantity-weighted
+     price; the session moves from `shares_open` to `settled`, with realized P&L = the
+     options' P&L + the shares' P&L, less fees, and the reason "shares closed outside the
+     app"; one alert says what was booked.
+  4. **Ledger (BACKEND):** the matched fills count as closing the delivered shares, keyed on
+     the expiry evidence's `stock_trade_id` and the matched order ids, so recovery and the
+     kill switch agree, as #52 retires broker option closes.
+  5. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
+     an unreadable activity feed books nothing and alerts once; the session stays
+     `shares_open`.
 
 ### 9. The next entry while shares are held: trade and alert (default)
 
 The user didn't choose. Since Alpaca is expected to liquidate the shares well before the
 10:30 entry, and the user's general rule is not to skip days, the default is **trade and
 alert**: QQQ enters as normal and raises an alert if a `shares_open` QQQ session still exists
-at the signal. **Open choice:** the user can switch this to skip the day while shares are
-held.
+at the signal: one alert per day, naming the held lot. **Open choice:** a setting switches it
+to skip the day while shares are held.
 
 ## Consequences
 
