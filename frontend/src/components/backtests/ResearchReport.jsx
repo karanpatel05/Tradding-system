@@ -56,7 +56,7 @@ export function DailyReportDetails({ report }) {
         <SessionDates dates={missingDates} description="with missing data" />
         <SessionDates dates={skippedDates} description="skipped under the trading rules" />
         <SessionDates dates={unresolvedDates} description="with unresolved exits" />
-        <SessionDates dates={pinDates} description="were pin days: held, assigned at the 16:00 close" />
+        <SessionDates dates={pinDates} description="held as a pin day, assigned at the 16:00 close" />
         {intrinsicExits > 0 && <p className="research-method">
           {intrinsicExits} {intrinsicExits === 1 ? "spread used a modeled intrinsic-value exit" : "spreads used modeled intrinsic-value exits"}.
         </p>}
