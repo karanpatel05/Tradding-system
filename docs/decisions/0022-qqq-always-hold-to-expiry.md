@@ -1,7 +1,7 @@
 # ADR-0022: QQQ always holds the spread to expiry (no 15:50 close)
 
-Status: **Proposed** (design only; nothing built). QQQ LIVE builds it after #154 merges (same
-runner file). · Date: 2026-12-16 · Source: the user's decision, relayed by the PM: "Always
+Status: **Approved, not built.** The user chose the rule and answered its questions (via the
+PM). QQQ LIVE builds it after #154 merges (same runner file); BACKEND builds the backtest part. · Date: 2026-12-16 · Source: the user's decision, relayed by the PM: "Always
 hold to expiry", chosen over "close only on pin risk" after the PM's pin-risk warning ·
 Supersedes: the QQQ close of ADR-0010's final rule (the 15:50 mid close and the 15:55 last
 resort). Entries (ADR-0016, ADR-0017, ADR-0021) are unchanged.
@@ -39,7 +39,7 @@ The runner classifies the day from the real state, as #152 does: the app ledger 
 Alpaca account must both hold the session's full open quantity on each leg; otherwise the
 existing "still open after the close" / broker-close paths run.
 
-- **Moneyness from the regular-session close,** not the after-hours spot the runner reads at
+- **Moneyness from the regular-session close (a build requirement),** not the after-hours spot the runner reads at
   16:04 today (`_both_itm` uses `feed.spot()`). It uses the close of the 15:59 one-minute
   candle (`minute_bars`, the same source as the 10:30 signal), which is final by 16:04 and
   is the last regular-session trade. It can differ by a cent or two from the official
@@ -144,17 +144,40 @@ for comparison.
 - **Alpaca's 15:45 liquidation** (section 3) closes many near-money live days at market
   before 16:00; the backtest doesn't model it.
 
-## Open questions for the user (via the PM)
+### 8. Shares after a pin day: hands-off (the user's decision)
 
-1. **The shares after a pin day.** They are never sold automatically today; someone must
-   close them by hand on the next morning. Should the app close delivered shares at the next
-   open (a new rule), or stay hands-off? Note: ~6,500 shares (~$4.2M) on a ~$110k account
-   is heavily margined, so if Alpaca doesn't liquidate at 15:45 it may force-close the shares
-   itself at the next open, outside the app's control.
-2. **The next day's entry while shares are held.** Nothing in the QQQ runner checks
-   `shares_open` before the next entry. Should QQQ skip (or alert) while shares from a pin
-   day are still held? QQQ LIVE recommends at least an alert and a skip: with ~$4.2M of
-   stock held, the next spread's margin is unreliable.
+The user: "i won't have that much funds so, broker will liquidate immediately". **The app never
+sells delivered shares itself.** It relies on Alpaca: its 15:45 option liquidation (section
+3), or its own forced liquidation of an assignment the account can't carry. The app must:
+
+- **alert clearly** on any `shares_open` (at 16:04 for a pin, and when the reconciler books the
+  delivery);
+- **book whatever Alpaca does.** Today only a tagged close nets delivered shares out of the app
+  ledger (`expiry.CLOSE_SHARES`: "an untagged close ... leaves the app ledger out of step"),
+  so a broker-forced share liquidation is **not** booked yet. This ADR adds that path, a
+  build requirement (QQQ LIVE, with BACKEND for the ledger):
+  1. **How it shows up:** a broker-initiated QQQ stock order with no `tsys-` tag, and its FILL
+     activity (or activities, for a sale in parts) on the morning after the delivery.
+  2. **Matching:** for a session in `shares_open`, the untagged QQQ stock fills after the
+     delivery whose side closes the delivered lot (a buy for a short lot, a sell for a long
+     one), up to the lot's quantity.
+  3. **Booking:** the share `TradeRecord` is closed at the fills' quantity-weighted price; the
+     session's realized P&L becomes the option P&L plus the lot's P&L, less the fees; the
+     status moves to `settled` with the reason "shares liquidated by Alpaca"; the ledger
+     treats those fills as closing the delivered shares, as #52 does for broker option
+     closes; one alert says what was booked.
+  4. **Fail closed:** a partial or mismatched liquidation, extra QQQ stock fills, or an
+     unreadable activity feed books nothing and alerts once; the session stays
+     `shares_open`. A manual untagged close in the Alpaca UI is treated the same way, as a
+     broker close of the lot.
+
+### 9. The next entry while shares are held: trade and alert (default)
+
+The user didn't choose. Since Alpaca is expected to liquidate the shares well before the
+10:30 entry, and the user's general rule is not to skip days, the default is **trade and
+alert**: QQQ enters as normal and raises an alert if a `shares_open` QQQ session still exists
+at the signal. **Open choice:** the user can switch this to skip the day while shares are
+held.
 
 ## Consequences
 
@@ -173,6 +196,7 @@ for comparison.
 cases, moneyness from the 16:00 close; the provisional +credit booking), `store.py`
 (provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
-open spread, and the 15:45 liquidation day. The backtest (BACKEND): the QQQ replay and
+open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
+mismatched) and the trade-and-alert entry while shares are held. The backtest (BACKEND): the QQQ replay and
 report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
 with the 16:00 settlement, the pin flag and the kept 15:50-close comparison series.

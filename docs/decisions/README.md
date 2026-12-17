@@ -35,7 +35,7 @@ Status values:
 | [0018](0018-xsp-trades-half-days.md) | XSP trades half days: late-start guard 60 min, entry cutoff min(15:00, close − 30) | Accepted (#137; live since 2026-12-15) |
 | [0019](0019-xsp-recenter-unfilled-entry.md) | Re-center an unfilled XSP fly on the live spot (1.0 pt, 3 s, 30 s cooldown; quantity fixed) | Accepted (#138; live since 2026-12-15) |
 | [0021](0021-entry-price-improvement-walk.md) | A short price-improvement step before the natural: XSP 15 s walk from natural + ½ gap; QQQ natural + 1¢ for 3 s (amends ADR-0017) | Accepted (#149, #150; live since 2026-12-15) |
-| [0022](0022-qqq-always-hold-to-expiry.md) | QQQ always holds the spread to expiry: no 15:50 close; every day classified at 16:04 (OTM, ITM, pin); setting to revert | Proposed (design; builds after #154) |
+| [0022](0022-qqq-always-hold-to-expiry.md) | QQQ always holds the spread to expiry: no 15:50 close; every day classified at 16:04 (OTM, ITM, pin); setting to revert | Approved, not built (QQQ LIVE after #154; BACKEND the backtest) |
 
 Template:
 
