@@ -51,6 +51,8 @@ PRIME_MARGIN = 2.0
 # The worker loop's floor: no pass of run_forever is shorter than this, whatever path a
 # step took (a path that forgets to wait can never spin: C9).
 MIN_PASS = 1.0
+# A close Alpaca accepted and then killed: treated like a rejection (backoff + cap).
+REFUSED_AFTER_ACCEPT = ("order_rejected", "order_canceled", "order_expired")
 
 
 def _stub_gap(price: dict, gap: float) -> bool:
@@ -191,8 +193,8 @@ class QqqSpreadRunner:
                 before = self.clock.now()
                 await self.step()
                 elapsed = (self.clock.now() - before).total_seconds()
-                if elapsed < MIN_PASS:
-                    await self.clock.sleep(MIN_PASS - elapsed)
+                if elapsed < MIN_PASS:                  # (a clock step back: just MIN_PASS)
+                    await self.clock.sleep(min(MIN_PASS, MIN_PASS - elapsed))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one bad step must not end the day
@@ -889,6 +891,14 @@ class QqqSpreadRunner:
             raise
 
     # ------------------------------------------------------------------ closes
+    @staticmethod
+    def _close_refused(status) -> bool:
+        """A close Alpaca refused at submit ("rejected...") or accepted and then killed
+        (order_rejected / order_canceled / order_expired): either way nothing is working
+        and the re-attempt backs off and is capped (the 12-03 pattern)."""
+        st = str(status or "")
+        return st.startswith("rejected") or st in REFUSED_AFTER_ACCEPT
+
     async def do_final_close(self, plan: L.SessionPlan, sess: dict) -> None:
         started = self.clock.now().isoformat()
         result = await self._close(plan, sess, deadline=plan.close_deadline,
@@ -899,7 +909,7 @@ class QqqSpreadRunner:
         # "residual_leg": no close was sent (it has its own alert), so none is working.
         if sess["status"] in HOLDING and result not in ("capped", "backoff", "residual_leg",
                                                         "cancel_unconfirmed"):
-            if str(result).startswith("rejected"):
+            if self._close_refused(result):
                 last = (sess["data"].get("closes") or [{}])[-1]
                 await self._alert(f"QQQ spread close REJECTED by Alpaca at "
                                   f"{self.clock.now():%H:%M} ET: {last.get('detail', '')} "
@@ -921,20 +931,33 @@ class QqqSpreadRunner:
             return "capped"
         if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
             return "backoff"
-        for o in await self.broker.working_orders({s, l}):     # never two closes at once
+        blocked = data.get("close_blocked")
+        listed = await self.broker.working_orders({s, l})
+        if isinstance(blocked, dict) and blocked.get("id") and not any(
+                str(o.get("id")) == str(blocked["id"]) for o in listed):
+            listed.append({"id": blocked["id"]})         # re-check it even if unlisted
+        for o in listed:                                          # never two closes at once
             final = await self.broker.cancel_confirmed(o["id"])
             if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                 # It may still fill: no new close until its cancel is confirmed (C11).
                 # The watcher retries this cancel (data.close_blocked), backing off.
                 msg = (f"QQQ close: the cancel of working order {o['id']} is not confirmed; "
                        f"no new close is sent until it is - check the Alpaca paper account")
-                if not data.get("close_blocked"):
-                    data["close_blocked"] = True
-                    await self.store.save(sess)
+                first_time = not data.get("close_blocked")
+                data["close_blocked"] = {"id": str(o["id"])}
+                await self.store.save(sess)
+                if first_time:
                     await self._alert(msg)
                 else:
                     await self._log(msg, level="warning")
                 return "cancel_unconfirmed"
+            if filled_qty(final) > 0 and not o.get("opening"):
+                # It filled (before or during the cancel): book THAT close at its own
+                # prices, never as "already flat" with no P&L.
+                data.pop("close_blocked", None)
+                result = await self._settle_close(sess, self._found_close(data, final), "final")
+                if sess["status"] not in HOLDING:
+                    return result
         if data.pop("close_blocked", None):
             await self.store.save(sess)
         lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
@@ -1009,7 +1032,7 @@ class QqqSpreadRunner:
             work = await self._work_order(s, l, qty, first, False, deadline, limit,
                                           cancel_at_deadline=cancel_at_deadline)
         data.setdefault("closes", []).append({"stage": label, **work})
-        if str(work.get("status", "")).startswith("rejected"):
+        if self._close_refused(work.get("status")):
             if await self._rejected_close(sess, work, s, l):
                 return "closed_outside"
         return await self._settle_close(sess, work, label)
@@ -1186,6 +1209,10 @@ class QqqSpreadRunner:
         net = work.get("fill_price")
         if net is None:
             net = work.get("last_limit")
+        if net is None and not legs:
+            return await self._close_unpriced(sess, sq, lq)
+        if net is None:
+            net = round(legs.get(s, 0.0) - legs.get(l, 0.0), 4)
         exit_prices = {"sell": legs.get(s, net), "buy": legs.get(l, 0.0 if s not in legs
                                                                  else max(0.0, legs[s] - net))}
         before = int(data.get("open_qty") or 0)
@@ -1212,6 +1239,36 @@ class QqqSpreadRunner:
         sess["status"] = "closing" if work.get("working_order_id") else "open"
         await self.store.save(sess)
         return work.get("status", "unfilled")
+
+    @staticmethod
+    def _found_close(data: dict, o: dict | None) -> dict:
+        """A close order found filled (not the one in data.closes): settle at its own
+        fill prices, recorded so the expiry evidence sees its id."""
+        oid = str((o or {}).get("id") or "")
+        rec = {"stage": "final", "status": "filled_found", "filled": filled_qty(o),
+               "order_ids": [oid] if oid else [], "fill_price": net_fill_price(o, False),
+               "leg_prices": leg_fill_prices(o), "last_limit": None}
+        data.setdefault("closes", []).append(rec)
+        return rec
+
+    async def _close_unpriced(self, sess: dict, sq: int, lq: int) -> str:
+        """The ledger dropped but no price is known for the close that did it: never
+        raise (a crash loop) - alert once and leave the day for booking by hand."""
+        data = sess["data"]
+        if not data.get("close_unpriced_alerted"):
+            data["close_unpriced_alerted"] = True
+            await self.store.save(sess)
+            await self._alert(f"QQQ spread {sess['session_date']}: a close filled (now short "
+                              f"{sq}, long {lq}) but its price is unknown - book it by hand "
+                              f"(Alpaca paper)")
+        if sq == 0 and lq == 0:
+            await self.store.close_leg_trades_unpriced(data.get("trade_ids") or {},
+                                                       self.clock.now())
+            data["open_qty"] = 0
+            sess["status"], sess["reason"] = "error", ("closed, but the close's fill price "
+                                                       "is unknown - book the P&L by hand")
+        await self.store.save(sess)
+        return "unpriced"
 
     async def _mark_flat(self, sess: dict, reason: str) -> None:
         """Broker shows nothing open (e.g. the kill switch flattened it). Close the
@@ -1316,6 +1373,14 @@ class QqqSpreadRunner:
             # ... then settle the app's OWN close fill for whatever drop remains.
             work = (sess["data"].get("closes") or [{}])[-1]
             oid = work.get("working_order_id")
+            blocked = sess["data"].get("close_blocked")
+            if isinstance(blocked, dict) and blocked.get("id"):
+                # The close whose cancel wasn't confirmed filled: book IT, at its prices.
+                o = await self.broker.get_order(blocked["id"])
+                if filled_qty(o) > 0:
+                    sess["data"].pop("close_blocked", None)
+                    await self._settle_close(sess, self._found_close(sess["data"], o), "final")
+                    return
             o = await self.broker.get_order(oid) if oid else None
             await self._settle_close(sess, {**work, "fill_price": net_fill_price(o, False),
                                             "leg_prices": leg_fill_prices(o)}, "final")
