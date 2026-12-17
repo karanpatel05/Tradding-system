@@ -282,6 +282,7 @@ class QqqSpreadRunner:
             return
         sess = await self.store.get_session(self.key, plan.day)
         status = sess["status"] if sess else "pending"
+        self._share_entry_ids(sess)
         if status == "entering":
             # An entry order whose state isn't settled (a lost reply, an unconfirmed
             # cancel), or a step that failed after the row was written: reconcile from
@@ -802,6 +803,18 @@ class QqqSpreadRunner:
         return ", ".join(m.get("id") or f"ref {m.get('ref')}"
                          for m in sess["data"].get("unsettled") or [])
 
+    def _share_entry_ids(self, sess: dict | None) -> None:
+        """Tell the broker which open-order ids are this day's ENTRY orders (in U, or
+        recorded by the entry), so its listing marks them opening whatever Alpaca's
+        response shape - the close path never books an entry fill as a close fill."""
+        if not hasattr(self.broker, "entry_ids"):
+            return
+        data = (sess or {}).get("data") or {}
+        ids = {str(m["id"]) for m in data.get("unsettled") or [] if m.get("id")}
+        ids |= {str(i) for i in (data.get("entry_order") or {}).get("order_ids") or []}
+        ids |= {str(f["id"]) for f in data.get("entry_late_fills") or []}
+        self.broker.entry_ids = ids
+
     async def _track(self, sess: dict, m: dict) -> None:
         """Persist an entry order the moment it may exist (a transmitted id, or a ref
         whose reply was lost), so a kill or crash mid-send never loses it (P5)."""
@@ -818,6 +831,7 @@ class QqqSpreadRunner:
             u.append({"id": m.get("id"), "ref": ref, "side": "entry",
                       "state": m.get("state")})
         await self.store.save(sess)
+        self._share_entry_ids(sess)
 
     @staticmethod
     def _ever_filled(data: dict, work: dict | None = None) -> bool:

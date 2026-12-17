@@ -56,8 +56,9 @@ class _U(FakeBroker):
     listed    the open-orders listing shows working orders (False: a stale listing)."""
 
     def __init__(self, feed, *, lose=False, landed=None, resend="429", lookup="found",
-                 sticky=False, listed=True, fill_open=False):
+                 sticky=False, listed=True, fill_open=False, intents=True):
         super().__init__(feed, fill_open=fill_open)
+        self.intents, self.entry_ids = intents, set()      # intents: Alpaca echoes them
         self.lose, self.landed, self.resend, self.lookup = lose, landed, resend, lookup
         self.sticky, self.listed = sticky, listed
         self.lost, self.lost_done, self.lookups, self.lost_at = None, False, [], None
@@ -119,7 +120,10 @@ class _U(FakeBroker):
                 d = {k: v for k, v in o.items() if k not in ("opening", "legs")}
                 d["legs"] = spread_body(o["s"], o["l"], o["qty"], o["price"],
                                         o["opening"])["legs"]
-                out.append(mark_opening(d))
+                if not self.intents:                   # CODE REVIEWER's probe shape
+                    for leg in d["legs"]:
+                        leg.pop("position_intent", None)
+                out.append(mark_opening(d, self.entry_ids))
         return out
 
 
@@ -779,11 +783,12 @@ async def test_rev1_a_late_fill_survives_a_failed_ledger_read():
 
 
 @pytest.mark.asyncio
-async def test_rev2_an_entry_fill_is_never_booked_as_a_close_fill():
+@pytest.mark.parametrize("intents", [True, False])
+async def test_rev2_an_entry_fill_is_never_booked_as_a_close_fill(intents):
     """Blocking 2: qty 3, 2 filled, o1's cancel stuck past 15:50 (the I7 exception);
     Alpaca liquidates 1 at 15:45:30; o1's cancel then confirms. The entry side folds
     o1 and the close books Alpaca's part - o1 is never booked as a close."""
-    clock, feed, broker, r = _day({"sticky": True}, qty=3)
+    clock, feed, broker, r = _day({"sticky": True, "intents": intents}, qty=3)
     broker.on_submit = lambda n: n == 1 and _fill(broker, broker.orders["o1"], 2)
     await run_until(r, clock, datetime.combine(DAY, time(15, 45, 30), PLAN.entry.tzinfo),
                     max_steps=8000)
@@ -812,6 +817,26 @@ async def test_rev2_the_listing_marks_entry_orders_from_their_legs(monkeypatch):
     monkeypatch.setattr(ledger, "app_open_orders", listing)
     out = await AlpacaSpreadBroker.working_orders(object.__new__(AlpacaSpreadBroker),
                                                   {SHORT, LONG})
+    assert {o["id"]: o["opening"] for o in out} == {"e1": True, "c1": False}
+
+
+@pytest.mark.asyncio
+async def test_rev2_without_position_intent_the_runner_s_entry_ids_mark_it(monkeypatch):
+    """CODE REVIEWER's probe shape: Alpaca echoes NO position_intent. The runner's known
+    entry ids (U, the entry record) still mark the entry order; a close stays unmarked."""
+    from app.broker import ledger
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+
+    def bare(oid):
+        return {"id": oid, "legs": [{"symbol": SHORT}, {"symbol": LONG}]}
+
+    async def listing():
+        return [bare("e1"), bare("c1")], {"e1", "c1"}
+    monkeypatch.setattr(ledger, "app_open_orders", listing)
+    b = AlpacaSpreadBroker("qqq_test")
+    r = make(FakeClock(PLAN.entry), FakeFeed(FakeClock(PLAN.entry), day_bars()), b)
+    r._share_entry_ids({"status": "open", "data": {"unsettled": [{"id": "e1"}]}})
+    out = await b.working_orders({SHORT, LONG})
     assert {o["id"]: o["opening"] for o in out} == {"e1": True, "c1": False}
 
 
