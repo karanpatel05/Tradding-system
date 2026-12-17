@@ -211,9 +211,10 @@ class QqqSpreadRunner:
                 if not started:
                     await self.startup()
                     started = True
+                before = self.clock.now()
                 await self.step()
-                if self._manage_only:
-                    await self.clock.sleep(1.0)    # never spin if a step makes no progress
+                if self._manage_only and self.clock.now() <= before:
+                    await self.clock.sleep(1.0)    # a step that made no progress: never spin
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - one bad step must not end the day
@@ -684,13 +685,25 @@ class QqqSpreadRunner:
         """A restart found the day mid-entry: cancel the resting opening order, then
         trust the broker's fills."""
         s, l = self._syms(sess)
-        for o in await self.broker.working_orders({s, l}):
-            final = await self.broker.cancel_confirmed(o["id"])
+        ids = [o["id"] for o in await self.broker.working_orders({s, l})]
+        saved = (sess["data"].get("entry_order") or {}).get("working_order_id")
+        if saved and saved not in ids:
+            ids.append(saved)                  # the order a cancel_unconfirmed left behind
+        for oid in ids:
+            final = await self.broker.cancel_confirmed(oid)
             if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                 # Not confirmed: it may still fill. Stay "entering" and retry later;
                 # never settle (and skip) a day whose order may yet fill.
-                await self._log(f"QQQ entry order {o['id']} cancel not confirmed yet; "
+                await self._log(f"QQQ entry order {oid} cancel not confirmed yet; "
                                 f"retrying before settling", level="warning")
+                plan = self.plan(sess["session_date"])
+                if (plan and self.clock.now() >= plan.final_close
+                        and not sess["data"].get("entering_at_close_alerted")):
+                    sess["data"]["entering_at_close_alerted"] = True
+                    await self.store.save(sess)
+                    await self._alert(f"QQQ entry order {oid} cancel STILL not confirmed at "
+                                      f"{plan.final_close:%H:%M}: no close can run until it "
+                                      f"resolves - check the Alpaca account")
                 await self.clock.sleep(self.p.reprice_seconds)
                 return
         await self._log("QQQ entry was interrupted by a restart; working order cancelled, "
@@ -773,7 +786,20 @@ class QqqSpreadRunner:
         while True:
             if opening and await self._entries_paused():
                 # Pause/Stop: never transmit a NEW opening order - neither the first, a
-                # 429/unknown-state resend nor a re-price replacement.
+                # 429/unknown-state resend nor a re-price replacement. But an earlier
+                # submit whose reply was lost (``ref``) may have LANDED: resolve it first.
+                # Found -> hand it back as transmitted, so the caller's paused
+                # cancel-confirm handles it; missing -> nothing landed; lookup failed ->
+                # unknown (the caller keeps the day "entering" and alerts).
+                if ref is not None:
+                    state, o = await self.broker.order_by_ref(ref)
+                    if state == "found" and (o or {}).get("id"):
+                        return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
+                                 "resolved": True}, price, info)
+                    if state != "missing":
+                        return ({"transmitted": False, "paused": True, "unknown_state": True,
+                                 "ref": ref, "detail": f"entries paused; order ref {ref} "
+                                 f"state unknown (lookup failed)"}, price, info)
                 return ({"transmitted": False, "paused": True,
                          "detail": "entries paused by Pause/Stop"}, price, info)
             kw = {"ref": ref} if ref is not None else {}
@@ -884,6 +910,8 @@ class QqqSpreadRunner:
                                              reprice, 0)
         out["last_limit"] = round(price, 2)
         if not sent.get("transmitted"):
+            if sent.get("unknown_state") and sent.get("paused"):
+                return done("cancel_unconfirmed", sent.get("detail", ""))
             return done("paused" if sent.get("paused") else "rejected",
                         sent.get("detail", "not transmitted"))
         oid = sent["order_id"]
@@ -951,6 +979,8 @@ class QqqSpreadRunner:
                                                      deadline, reprice, attempt)
                 out["last_limit"] = round(price, 2)
                 if not sent.get("transmitted"):
+                    if sent.get("unknown_state") and sent.get("paused"):
+                        return done("cancel_unconfirmed", sent.get("detail", ""))
                     return done("paused" if sent.get("paused") else "rejected_on_reprice",
                                 sent.get("detail", ""))
                 oid = sent["order_id"]

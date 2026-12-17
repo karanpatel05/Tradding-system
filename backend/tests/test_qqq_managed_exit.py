@@ -484,3 +484,96 @@ async def test_a_failed_pause_read_does_not_abort_the_entry():
     r.entries_paused_fn = broken
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     assert (await store.get_session(KEY, DAY))["status"] == "open"
+
+
+# --- CODE REVIEWER B2/S3 on #154 ------------------------------------------------------------
+class _LostReplyBroker(FakeBroker):
+    """The first opening submit LANDS (order o1 rests) but its reply is lost: unknown
+    state with ref r1. order_by_ref resolves r1 (or fails, with ``lookup_fails``)."""
+    lookup_fails = False
+
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        if opening and kw.get("ref") == "r1" and getattr(self, "lost", None):
+            # Alpaca dedupes a same-client_order_id resend: the runner resolves it to
+            # the order that already landed (no new order).
+            return {"transmitted": True, "order_id": self.lost, "ref": "r1", "resolved": True}
+        out = await super().submit_spread(s, l, qty, price, opening)
+        if opening and not getattr(self, "lost", None):
+            self.lost, self.lost_at = out["order_id"], self.clock_now()
+            return {"transmitted": False, "unknown_state": True, "ref": "r1",
+                    "detail": "Alpaca HTTP 502; order state unknown"}
+        return out
+
+    def paused_after_loss(self, seconds=2):
+        async def paused():
+            return getattr(self, "lost", None) is not None and \
+                (self.clock_now() - self.lost_at).total_seconds() >= seconds
+        return paused
+
+    async def order_by_ref(self, ref):
+        if self.lookup_fails:
+            return "error", None
+        return ("found", dict(self.orders[self.lost])) if ref == "r1" else ("missing", None)
+
+
+@pytest.mark.asyncio
+async def test_b2_a_pause_during_an_unknown_state_resend_resolves_and_cancels_the_order():
+    """CODE REVIEWER's probe: o1 landed (reply lost), Pause during the backoff. The gate
+    resolves ref r1 and hands o1 back, so the paused path cancels it (confirmed): no
+    order is left resting unmanaged; the day is skipped, nothing unfinished."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _LostReplyBroker(feed, fill_open=False)
+    broker.clock_now = clock.now
+    r = make(clock, feed, broker, entry_price="natural")
+    r.entries_paused_fn = broker.paused_after_loss(0.5)    # Pause inside the 1 s backoff
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert broker.lost in broker.cancels
+    assert broker.orders[broker.lost]["status"] == "canceled"
+    assert len([o for o in broker.submits if o["opening"]]) == 1        # nothing new sent
+    assert sess["status"] == "skipped" and "paused" in sess["reason"]
+    assert await store.has_unfinished(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_b2_an_unresolvable_ref_keeps_the_day_entering_until_the_ledger_resolves_it():
+    """The lookup fails: the order may rest. The entry ends "cancel_unconfirmed" with an
+    alert and the day stays entering (the worker stays); the next step finds o1 through
+    the ledger, cancels it (confirmed) and only then settles - nothing left resting."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _LostReplyBroker(feed, fill_open=False)
+    broker.lookup_fails = True
+    broker.clock_now = clock.now
+    r = make(clock, feed, broker, entry_price="natural")
+    r.entries_paused_fn = broker.paused_after_loss(0.5)
+    await run_until(r, clock, PLAN.entry + timedelta(seconds=40), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    assert any("cancel NOT confirmed" in m for m in r.alerts)
+    assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
+    assert sess["status"] == "skipped" and await store.has_unfinished(KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_s3_an_unconfirmed_cancel_at_the_1500_deadline_keeps_the_day_entering():
+    """No pause: the entry order rests unfilled to 15:00 and its cancel sticks
+    (pending_cancel). Not "unfilled_by_deadline"/skipped: the day stays entering with an
+    alert until the cancel resolves (here it had filled -> open)."""
+    from datetime import datetime, time
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    feed.quotes = {k: dict(v) for k, v in GOOD.items()}
+    broker = _StickyCancelBroker(feed, fill_open=False)
+    r = make(clock, feed, broker, entry_price="natural")
+    at_1501 = datetime.combine(DAY, time(15, 1), PLAN.entry.tzinfo)
+    await run_until(r, clock, at_1501, max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "entering"
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    broker.release = True
+    await run_until(r, clock, at_1501 + timedelta(minutes=2), max_steps=400)
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
