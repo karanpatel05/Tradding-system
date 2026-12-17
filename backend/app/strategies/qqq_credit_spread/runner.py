@@ -123,6 +123,8 @@ class QqqSpreadRunner:
         self.entries_paused_fn = entries_paused_fn
         self._manage_only = False
         self._u_next: dict[str, datetime] = {}           # day -> next U re-check (open)
+        self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
+        self._u_fail_alerted: set[str] = set()
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
@@ -210,7 +212,8 @@ class QqqSpreadRunner:
             try:
                 if self._manage_only or await self._entries_paused():
                     self._manage_only = True
-                    if not await self.store.has_unfinished(self.key):
+                    if (not await self.store.has_unfinished(self.key)
+                            and not await self._u_pending()):
                         await self._log("QQQ spread worker finished the session in flight; "
                                         "stopping (entries paused)")
                         return
@@ -231,6 +234,17 @@ class QqqSpreadRunner:
                 logger.exception("QQQ spread step failed")
                 await self._alert(f"QQQ spread step failed: {type(exc).__name__}: {exc}")
                 await self.clock.sleep(ERROR_BACKOFF)
+
+    async def _u_pending(self) -> bool:
+        """Today's day still has an entry order in U before its after-close check: the
+        worker keeps re-checking it (E16, I7), even once the day is closed."""
+        now = self.clock.now()
+        plan = self.plan(now.date())
+        if plan is None:
+            return False
+        sess = await self.store.get_session(self.key, plan.day)
+        return bool(self._unsettled(sess) and not (sess or {}).get("data", {}).get(
+            "u_close_alerted"))
 
     async def startup(self) -> None:
         """Resolve days left holding by an earlier run before acting on today."""
@@ -287,9 +301,13 @@ class QqqSpreadRunner:
             # E16 (entry side): an entry order still unsettled on an open or later day.
             # Re-check it (cancel by id/ref, fold a late fill) at most every U_RETRY s,
             # until 16:00. Never touches a close order.
-            if now >= self._u_next.get(str(plan.day), now):
+            closing_now = (now >= plan.final_close
+                           and not (sess["data"].get("final_close") or {}).get("done"))
+            if now >= self._u_next.get(str(plan.day), now) or closing_now:
+                # Before the first close is sent, always (I7): cancel-confirm the entry
+                # orders and fold their fills, so the close books what it sends.
                 self._u_next[str(plan.day)] = now + timedelta(seconds=U_RETRY)
-                await self._reconcile_entry(sess, plan)
+                await self._u_recheck(sess, plan)
             status = sess["status"]
         if status not in HOLDING:
             if not self._manage_only:
@@ -719,6 +737,22 @@ class QqqSpreadRunner:
         long_px = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
         ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px,
                                                self.clock.now())
+        # Fill accounting for later passes (E14, I8): how many known fills this booking
+        # accounts for, and the spreads booked WITHOUT their own fill price (a lot at
+        # ``net``), re-priced once their fills are read.
+        priced = int(work.get("priced", work.get("filled") if work.get("fill_price")
+                                is not None else 0) or 0)
+        known = int(work.get("filled") or 0)
+        data["entry_fills_booked"] = known
+        data["entry_unpriced"] = ([{"n": qty - min(qty, priced), "net": round(net, 4),
+                                    "sell": round(short_px, 4), "buy": round(long_px, 4)}]
+                                  if qty > priced else [])
+        data["entry_used"] = {f["id"]: {k: f.get(k) for k in ("n", "px", "legs")}
+                              for f in data.get("entry_late_fills") or []}
+        if known > qty:
+            await self._alert(f"QQQ entry: {known} spread(s) filled but the account holds "
+                              f"{qty} - the other {known - qty} were closed outside the "
+                              f"runner; their P&L is not booked - check the account")
         data.update(trade_ids=ids, entry_quantity=qty, open_qty=qty, filled_credit=round(net, 4),
                     # "limit" when Alpaca gave no fill price and the limit stands in.
                     filled_credit_source="fill" if work.get("fill_price") is not None
@@ -777,9 +811,9 @@ class QqqSpreadRunner:
             parts.append((int(eo["filled"]), eo.get("fill_price"), eo.get("leg_prices") or {}))
         for f in data.get("entry_late_fills") or []:
             parts.append((int(f["n"]), f.get("px"), f.get("legs") or {}))
-        out = {"status": status, "detail": detail, "filled": sum(n for n, _, _ in parts),
-               "fill_price": None, "leg_prices": {}}
         priced = [(n, px) for n, px, _ in parts if px is not None]
+        out = {"status": status, "detail": detail, "filled": sum(n for n, _, _ in parts),
+               "priced": sum(n for n, _ in priced), "fill_price": None, "leg_prices": {}}
         if priced:
             out["fill_price"] = round(sum(n * px for n, px in priced)
                                       / sum(n for n, _ in priced), 4)
@@ -871,9 +905,6 @@ class QqqSpreadRunner:
                 eo = data.get("entry_order") or {}
                 await self._settle_entry(sess, self._entry_work(
                     data, eo.get("status") or "interrupted", eo.get("detail") or "restart"))
-                data["entry_folded"] = {f["id"]: f["n"]
-                                        for f in data.get("entry_late_fills") or []}
-                await self.store.save(sess)
                 if u and not data.get("u_alerted"):
                     data["u_alerted"] = True
                     await self.store.save(sess)
@@ -899,48 +930,139 @@ class QqqSpreadRunner:
             await self._settle_entry(sess, self._entry_work(
                 data, eo.get("status") or "interrupted", eo.get("detail") or "restart"))
             return
-        # An open (or later) day with entry fills not yet in the position: fold them.
-        folded = dict(data.get("entry_folded") or {})
-        new = [{**f, "n": f["n"] - folded.get(f["id"], 0)}
-               for f in data.get("entry_late_fills") or [] if f["n"] > folded.get(f["id"], 0)]
-        extra = held - int(data.get("open_qty") or 0)
-        if new:
-            data["entry_folded"] = {**folded, **{f["id"]: f["n"] + folded.get(f["id"], 0)
-                                                 for f in new}}
-            fold_ok = (sess["status"] == "open"
-                       and not (data.get("final_close") or {}).get("done")
-                       and not data.get("closes"))
-            if extra > 0 and fold_ok:
-                w = self._entry_work({"entry_late_fills": new}, "late", "")
-                net = w["fill_price"] if w["fill_price"] is not None else data.get("limit_credit") or 0.0
-                legs = w["leg_prices"]
-                spx = legs.get(s, net)
-                lpx = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
-                await self.store.add_to_open_legs(data.get("trade_ids") or {}, extra, spx, lpx)
-                old = int(data.get("open_qty") or 0)
-                data["filled_credit"] = round(((data.get("filled_credit") or 0) * old
-                                               + net * extra) / (old + extra), 4)
-                data["open_qty"] = old + extra
-                data["entry_quantity"] = int(data.get("entry_quantity") or 0) + extra
-                self._book_fill_fees(data, extra)
-                await self.store.save(sess)
-                await self._alert(f"QQQ entry: {extra} more spread(s) filled late @ "
-                                  f"{net:.2f}; folded into the open position", info=True)
-            elif extra > 0:
-                await self.store.save(sess)
-                await self._alert(f"QQQ entry order filled {extra} more spread(s) after the "
-                                  f"close began: they are NOT in the booked position - "
-                                  f"check the Alpaca paper account")
-            else:
-                await self.store.save(sess)
+        await self._fold_entry(sess, held)
         plan = plan or self.plan(sess["session_date"])
         if (u and plan is not None and self.clock.now() >= plan.final_close
                 and not data.get("u_final_alerted")):
             data["u_final_alerted"] = True                       # I7 at the close
             await self.store.save(sess)
             await self._alert(f"QQQ entry order(s) {self._u_names(sess)} still unresolved "
-                              f"at {plan.final_close:%H:%M}: a late fill would not be "
-                              f"closed - check the Alpaca paper account")
+                              f"at {plan.final_close:%H:%M}: a later fill would be neither "
+                              f"booked nor closed - check the Alpaca paper account")
+
+    def _new_tranches(self, data: dict) -> list[tuple[int, float | None, dict]]:
+        """Fills read since the last booking, per order: (n, net, legs) of the NEW part
+        only - backed out of Alpaca's cumulative averages (I8)."""
+        used = data.get("entry_used") or {}
+        out = []
+        for f in data.get("entry_late_fills") or []:
+            u = used.get(f["id"]) or {"n": 0, "px": None, "legs": {}}
+            d = int(f["n"]) - int(u.get("n") or 0)
+            if d <= 0:
+                continue
+            un = int(u.get("n") or 0)
+
+            def back(now, before):
+                if now is None:
+                    return None
+                if un == 0:
+                    return now
+                return None if before is None else round((f["n"] * now - un * before) / d, 4)
+            legs = {sym: back(px, (u.get("legs") or {}).get(sym))
+                    for sym, px in (f.get("legs") or {}).items()}
+            out.append((d, back(f.get("px"), u.get("px")),
+                        {k: v for k, v in legs.items() if v is not None}))
+        return out
+
+    async def _fold_entry(self, sess: dict, held: int) -> None:
+        """E14/E16 on an open day: book what the entry orders did since the position was
+        booked. New fills first re-price the spreads booked without their own price, then
+        grow the position at their own prices; a ledger above the position with no fill
+        read yet grows it at the limit (I2, I5). Only before the first close is sent; after
+        that it is alerted (the follow-up close is the ADR-0022 build)."""
+        data = sess["data"]
+        s, l = self._syms(sess)
+        tranches = self._new_tranches(data)
+        new_n = sum(n for n, _, _ in tranches)
+        open_qty = int(data.get("open_qty") or 0)
+        fold_ok = (sess["status"] == "open" and not (data.get("final_close") or {}).get("done")
+                   and not data.get("closes"))
+        if not new_n and held <= open_qty:
+            return
+        if not fold_ok:
+            if not data.get("late_entry_alerted"):
+                data["late_entry_alerted"] = True
+                await self.store.save(sess)
+                await self._alert(f"QQQ entry filled more after the close began (fills "
+                                  f"{new_n}, ledger {held} vs position {open_qty}): not in "
+                                  f"the booked position - check the Alpaca paper account")
+            return
+        data["entry_used"] = {f["id"]: {k: f.get(k) for k in ("n", "px", "legs")}
+                              for f in data.get("entry_late_fills") or []}
+        data["entry_fills_booked"] = int(data.get("entry_fills_booked") or 0) + new_n
+        ids = data.get("trade_ids") or {}
+        entry_qty = int(data.get("entry_quantity") or 0)
+        credit = float(data.get("filled_credit") or 0.0)
+        lots = data.get("entry_unpriced") or []
+        pieces = [[n, px, legs] for n, px, legs in tranches]
+        notes = []
+        # 1) Re-price spreads booked without their own fill price (FIFO over the lots).
+        for lot in lots:
+            for p in pieces:
+                if lot["n"] <= 0 or p[0] <= 0 or p[1] is None:
+                    continue
+                k = min(lot["n"], p[0])
+                new = {"sell": p[2].get(s, p[1]),
+                       "buy": p[2].get(l, 0.0 if s not in p[2] else max(0.0, p[2][s] - p[1]))}
+                await self.store.reprice_open_legs(ids, k, {"sell": lot["sell"], "buy": lot["buy"]},
+                                                   new)
+                credit += k * (p[1] - lot["net"]) / max(1, entry_qty)
+                lot["n"] -= k
+                p[0] -= k
+                notes.append(f"{k} re-priced {lot['net']:.2f} -> {p[1]:.2f}")
+        lots = [x for x in lots if x["n"] > 0]
+        # 2) New spreads from the fills read.
+        for n, px, legs in pieces:
+            if n <= 0:
+                continue
+            net = px if px is not None else data.get("limit_credit") or 0.0
+            spx = legs.get(s, net)
+            lpx = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
+            await self.store.add_to_open_legs(ids, n, spx, lpx)
+            credit = (credit * entry_qty + net * n) / (entry_qty + n)
+            entry_qty += n
+            open_qty += n
+            if px is None:
+                lots.append({"n": n, "net": round(net, 4), "sell": spx, "buy": lpx})
+            notes.append(f"{n} more filled late @ {net:.2f}")
+        # 3) The ledger holds more than that, with no fill read yet: at the limit.
+        if held > open_qty:
+            x = held - open_qty
+            net = float(data.get("limit_credit") or 0.0)
+            await self.store.add_to_open_legs(ids, x, net, 0.0)
+            credit = (credit * entry_qty + net * x) / (entry_qty + x)
+            entry_qty += x
+            open_qty += x
+            lots.append({"n": x, "net": round(net, 4), "sell": net, "buy": 0.0})
+            notes.append(f"{x} more held (no fill read yet) @ {net:.2f} limit")
+        grown = entry_qty - int(data.get("entry_quantity") or 0)
+        if grown:
+            self._book_fill_fees(data, grown)
+        data.update(entry_quantity=entry_qty, open_qty=open_qty, filled_credit=round(credit, 4),
+                    entry_unpriced=lots,
+                    filled_credit_source="fill" if not lots else "limit")
+        await self.store.save(sess)
+        await self._alert(f"QQQ entry: {'; '.join(notes)}; the position is now {open_qty} "
+                          f"spread(s) @ {credit:.2f} credit", info=True)
+
+    async def _u_recheck(self, sess: dict, plan: L.SessionPlan) -> None:
+        """The E16 re-check on an open day, quiet through an Alpaca outage (I10): a
+        failed read is logged and retried; one alert only if it keeps failing."""
+        day = str(plan.day)
+        try:
+            await self._reconcile_entry(sess, plan)
+            self._u_fail_since.pop(day, None)
+        except Exception as exc:  # noqa: BLE001 - the close path has its own handling
+            now = self.clock.now()
+            since = self._u_fail_since.setdefault(day, now)
+            await self._log(f"QQQ entry re-check failed ({type(exc).__name__}); retrying",
+                            level="info")
+            down = (now - since).total_seconds()
+            if down >= WATCH_ALERT_AFTER and day not in self._u_fail_alerted:
+                self._u_fail_alerted.add(day)
+                await self._alert(f"QQQ entry re-check cannot reach Alpaca for "
+                                  f"{down / 60:.1f} min: entry order(s) "
+                                  f"{self._u_names(sess)} may still fill - check the account")
 
     async def _entering_retry(self, sess: dict, why: str) -> None:
         """An entering day that can't be settled yet (an order may still rest or fill):
@@ -974,6 +1096,16 @@ class QqqSpreadRunner:
         if n >= 1 and fs and fl and fs.get("qty", 0) > 0 and fl.get("qty", 0) < 0:
             await self._open_position(sess, work, n)
             if await self._book_broker_liquidation(sess, s, l, ledger_open=0):
+                if sess["status"] not in HOLDING:
+                    return
+                # Alpaca's fills explain only part: the rest is flat with no booked close.
+                rest = int(sess["data"].get("open_qty") or 0)
+                sess["status"] = "error"
+                sess["reason"] = (f"{n - rest} spread(s) booked as Alpaca's liquidation; "
+                                  f"{rest} more filled and are flat now with no booked "
+                                  f"close - P&L unknown for them, book it by hand")
+                await self.store.save(sess)
+                await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
                 return
         sess["status"] = "error"
         sess["reason"] = (f"entry filled ({n or 'some'} spread(s)) and the account is flat "
@@ -1000,6 +1132,7 @@ class QqqSpreadRunner:
             sess["status"] = "error"
             sess["reason"] = (f"entry order(s) {self._u_names(sess)} state unknown after "
                               f"the close (lookups failed) - check the Alpaca account")
+            data["u_close_alerted"] = True                  # this is the I7 alert too
             await self.store.save(sess)
             await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
             return
@@ -1099,13 +1232,24 @@ class QqqSpreadRunner:
                     ref, {"transmitted": False, "paused": True,
                           "detail": "entries paused by Pause/Stop"}, price, info)
             kw = {"ref": ref} if ref is not None else {}
+            pre = None
+            if opening and track is not None and ref is None and hasattr(self.broker, "new_ref"):
+                # P5: the ref is saved in U BEFORE the POST - a stop or crash while it
+                # is in flight leaves a ref recovery can look up, never an untracked order.
+                pre = await self.broker.new_ref(True, qty)
+                await track({"ref": pre, "state": "sending"})
+                kw = {"ref": pre}
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
                                        natural_at_send=info.get("natural"),
                                        legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
             if sent.get("transmitted"):
+                if pre is not None:
+                    sent = {"ref": pre, **sent}
                 return sent, price, info
             detail = str(sent.get("detail") or "")
+            if pre is not None and not sent.get("unknown_state"):
+                await track({"ref": pre, "gone": True})   # refused: nothing landed
             if sent.get("unknown_state") and sent.get("ref"):
                 if opening and track is not None and sent["ref"] != ref:
                     await track({"ref": sent["ref"], "state": "unknown"})   # durable now
@@ -1164,10 +1308,7 @@ class QqqSpreadRunner:
             if track is not None:
                 await track({"ref": ref, "gone": True})
             return {**sent, "unknown_state": False}, price, info
-        if at_deadline:
-            await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit may have "
-                              f"landed and the lookup failed - check the Alpaca paper "
-                              f"account for it")
+        # (No alert here: do_entry alerts once for the unsettled order - I10.)
         return ({"transmitted": False, "unknown_state": True, "ref": ref,
                  "paused": bool(sent.get("paused")),
                  "detail": f"order ref {ref} state unknown (lookup failed; "

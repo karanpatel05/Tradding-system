@@ -126,6 +126,14 @@ class AlpacaSpreadBroker:
         logger.warning("[ALPACA PAPER] %s -> %s", what, out)
         return out
 
+    async def new_ref(self, opening: bool, qty: int) -> str:
+        """The order-store ref (its intent row) BEFORE the POST, so the runner can save
+        it first: an order that lands while the reply is lost is then always found by
+        its client_order_id (P5)."""
+        from app.engine.order_store import record_intent
+        return await record_intent(self.key, "QQQ", "spread_open" if opening else
+                                   "spread_close", int(qty))
+
     async def order_by_ref(self, ref: str) -> tuple[str, dict | None]:
         """Look an order up by its client_order_id: ("found", order), ("missing", None)
         when Alpaca has none (the POST never landed), or ("error", None)."""

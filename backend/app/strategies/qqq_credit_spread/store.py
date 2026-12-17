@@ -131,6 +131,21 @@ async def add_to_open_legs(trade_ids: dict, extra: int, short_px: float, long_px
             tr.quantity = held + extra
 
 
+async def reprice_open_legs(trade_ids: dict, n: int, old: dict, new: dict) -> None:
+    """``n`` of the day's spreads were booked open at ``old`` prices ({"sell": px,
+    "buy": px}: the limit, or another order's average) and their own fill prices are now
+    known (``new``): move each OPEN leg record's entry price to match."""
+    async with session_scope() as s:
+        for side, tid in (trade_ids or {}).items():
+            tr = await s.get(TradeRecord, tid)
+            if tr is None or tr.status != "open" or n <= 0 or side not in old or side not in new:
+                continue
+            q = float(tr.quantity or 0)
+            if q <= 0:
+                continue
+            tr.entry_price = round((tr.entry_price or 0) + n * (new[side] - old[side]) / q, 4)
+
+
 def blended_exit(side: str, entry: float, qty: float, pnl: float) -> float:
     """The single exit price that books ``pnl`` on ``qty`` contracts opened at ``entry``:
     the quantity-weighted average of every tranche's exit (broker and app fills)."""
