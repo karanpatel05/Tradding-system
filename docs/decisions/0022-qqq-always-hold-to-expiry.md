@@ -213,7 +213,8 @@ day naming the held lot**, and enters as usual.
 - **Pin-day alerting (A, B, C):** a **red dashboard banner** and an alert at 16:04 on a pin
   day, **repeated every morning** while any QQQ shares stay open (a `shares_open` session or
   app-attributed QQQ shares). The alert says the shares may reduce buying power and could
-  block the XSP entry on the same account. The app still never trades shares.
+  block the XSP entry on the same account. The app still never trades shares (except the
+  kill switch, F).
 - **Alpaca already dropped the contracts by 16:04 (D):** if Alpaca's positions no longer show
   the expired contracts while the app ledger still holds the full spread, the day is **treated
   as held**, not the error path: classified from the 15:59 close as in section 2 (credit kept,
