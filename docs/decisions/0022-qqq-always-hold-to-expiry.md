@@ -226,17 +226,32 @@ day naming the held lot**, and enters as usual.
   That is intended: the kill switch is the emergency button, even at the most expensive
   moment of the day.
 - **Kill switch with assigned QQQ shares (F; the user, via the PM, 2026-12-17):** the kill
-  switch **does** sell delivered QQQ shares at market. This is the only exception to "the
-  app never trades shares", and only when the user presses Kill. The sale is an app-tagged
-  order, so the app books it as a stock fill with `source="kill_switch"`: the share
-  `TradeRecord` closes at the fill price, and the session moves from `shares_open` to
-  `settled` with the options' and the shares' P&L.
+  switch **does** close the delivered QQQ lot at market. This is the only exception to "the
+  app never trades shares", and only when the user presses Kill.
+  - **Direction:** sell if the lot is long (a put pin), buy to cover if it is short (a call
+    pin).
+  - **Quantity:** only the app-attributed lot (the expiry evidence's `stock_trade_id` / the
+    ledger's quantity), never the account's whole QQQ position: other tools' QQQ shares on
+    the shared account are never traded.
+  - **Timing:** delivered shares appear the next morning, so a kill may come before the open
+    or after hours. The kill sends a market DAY order with no extended-hours trading; if
+    Alpaca queues it for the next open or rejects it, the kill's report and alert say which,
+    and that the lot is still open.
+  - **Booking:** the order is app-tagged, so §8's broker-marker matcher doesn't apply.
+    BACKEND's flatten code books it through the ledger, keyed on the `stock_trade_id` and the
+    sale's order id, as a stock fill with `source="kill_switch"`: the share `TradeRecord`
+    closes at the fill price, and the session moves from `shares_open` to `settled` with the
+    options' and the shares' P&L. Once settled, the §10 morning alert, the red banner and the
+    §9 next-entry alert stop.
+  - **A partial fill** (a large lot at market) keeps `shares_open` for the remainder, with one
+    alert naming the quantity left.
 - **Kill-switch gaps found while planning the build** (BACKEND fixes them in the shared kill
   code; they must merge with or before the hold-to-expiry build, which turns hold on by
   default):
   - **16:00–16:04:** `flatten_all` must defer while the day's row is still `open` between the
     16:00 expiry and the 16:04 classification, and not try to close options that have just
-    expired.
+    expired. The kill reports this to the user as "deferred: awaiting the 16:04
+    classification", so a deferred kill doesn't read as a failed one.
   - **No unpriced closing of held legs:** `close_open_trades` must not close the leg records of
     an `expiry_pending` day with no price (pnl `None`). Today it would, after any kill between
     the close and the next morning, so the reconciler could no longer book that day. Such
@@ -261,7 +276,9 @@ cases, moneyness from the 16:00 close; the provisional +credit booking), `store.
 (provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
 open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
-mismatched, and a same-size hand sale that must not be booked), the repeated morning alert and
+mismatched, and a same-size hand sale that must not be booked), the kill's share close
+(long and short lots, queued or rejected out of hours, a partial fill, the alerts stopping
+once settled), the repeated morning alert and
 the banner, the "contracts already dropped" held case (and its late-broker-close check), and the alert-only check at the next
 entry. The backtest (BACKEND): the QQQ replay and
 report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
