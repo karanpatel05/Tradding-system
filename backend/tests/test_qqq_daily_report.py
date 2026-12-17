@@ -169,3 +169,28 @@ def test_invalid_costs_rejected_before_publication(tmp_path, invalid):
     with pytest.raises(ValueError):
         publish_rows(path, {"one": row("2024-02-01") | invalid}, report)
     assert not path.exists()
+
+
+def test_refresh_is_complete_only_when_both_series_are(tmp_path, monkeypatch):
+    """The nightly job retries until refresh() is complete; a hold row still waiting for
+    its expiry close keeps it incomplete even when the 15:50 row traded."""
+    monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
+    monkeypatch.setattr(report, "bundled_csv_path", lambda: tmp_path / "no-bundled-qqq.csv")
+    monday = {"date": "2026-11-30", "open": "09:30", "close": "16:00"}
+    hold_status = iter(["unresolved", "traded"])
+
+    def price(_client, s):
+        close = row(s["date"])
+        status = next(hold_status)
+        hold = both(close)["hold"] if status == "traded" else row(s["date"], "unresolved",
+                                                                  reason="missing_expiry_close")
+        return {"close": close, "hold": hold}
+
+    monkeypatch.setattr(job, "price_session", price)
+    calendar = httpx.MockTransport(lambda req: httpx.Response(200, json=[monday]))
+    with httpx.Client(base_url="https://test", transport=calendar) as client:
+        assert job.refresh(date(2026, 11, 30), client, None) is False
+        assert report.read()["end"] == monday["date"]
+        assert report.hold.read()["unresolved_dates"] == [monday["date"]]
+        assert job.refresh(date(2026, 11, 30), client, None) is True
+        assert report.hold.read()["unresolved_dates"] == []

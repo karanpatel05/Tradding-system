@@ -9,6 +9,10 @@ The replay also re-prices the 15:50 row; any day where it no longer matches the 
 is listed (a check that the shared entry and the old exit are unchanged).
 
     python -m scripts.build_qqq_hold_snapshot BASE.csv OUT.csv
+
+Write OUT to a scratch path and copy it into the bundle afterwards: the CLI takes no
+refresh lock, so never point it at the runtime cache (history_cache_dir) the nightly
+refresh publishes to.
 """
 from __future__ import annotations
 

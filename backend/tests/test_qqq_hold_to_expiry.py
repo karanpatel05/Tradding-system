@@ -34,6 +34,7 @@ def settle(spot, *, call=False, session=DAY, clock=None):
     (False, 498, "1.00", "expiry"),        # both ITM: max loss
     # calls 500/501
     (True, 499, "0.00", "expiry"),
+    (True, 500, "0.00", "expiry"),          # exactly at the short strike: not assigned
     (True, 500.30, "0.30", "expiry_pin"),
     (True, 501, "1.00", "expiry_pin"),
     (True, 502.50, "1.00", "expiry"),
