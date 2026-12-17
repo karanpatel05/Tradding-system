@@ -1132,7 +1132,6 @@
 .alloc-table th, .alloc-table td { white-space: nowrap; }
 .alloc-table td:first-child { min-width: 150px; white-space: normal; }
 
-/* App-wide: QQQ shares left open after a pin day (ADR-0022). */
-.shares-banner { display: grid; gap: 4px; margin: 0 0 12px; }
-.shares-banner p { margin: 0; }
-.shares-banner-note { font-size: 12px; opacity: 0.9; }
+/* App-wide strategy notices (e.g. QQQ shares open after a pin day, ADR-0022). */
+.strategy-notices { display: grid; gap: 8px; margin: 0 0 12px; }
+.strategy-notices .banner { margin: 0; }

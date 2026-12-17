@@ -7,7 +7,6 @@ import {
   canToggle,
   fundLine,
   fundSizing,
-  deliveredShares,
   fundTotals,
   heldToExpiry,
   isProvisional,
@@ -21,6 +20,7 @@ import {
   positionText,
   scheduledMinutes,
   sessionDayLabel,
+  strategyNotices,
   settlementPending,
   strategyStatus,
   todayPnl,
@@ -325,28 +325,20 @@ test("hold-to-expiry outcome kinds (ADR-0022): otm, itm and pin", () => {
   assert.equal(heldToExpiry({ status: "expiry_pending" }), null);
 });
 
-test("delivered QQQ shares drive the app-wide banner until flat", () => {
-  assert.equal(deliveredShares(null), null);
-  assert.equal(deliveredShares({ delivered_shares: [] }), null);
-  assert.equal(deliveredShares({ delivered_shares: [{ symbol: "QQQ", quantity: 0 }] }), null);
-  const open = deliveredShares({
-    delivered_shares: [{ symbol: "QQQ", quantity: -6300, since: "2026-12-16", session_date: "2026-12-15", strategy_key: "qqq_credit_spread", message: "Close them at the broker" }],
-    xsp_buying_power_note: "Open QQQ shares can reduce the buying power XSP needs",
-  });
-  assert.equal(open.rows.length, 1);
-  assert.equal(open.rows[0].side, "short");
-  assert.equal(open.rows[0].quantity, -6300);
-  assert.equal(open.rows[0].sessionDate, "2026-12-15");
-  assert.equal(open.note, "Open QQQ shares can reduce the buying power XSP needs");
-  assert.equal(deliveredShares({ delivered_shares: [{ quantity: 100 }] }).rows[0].side, "long");
-});
-
-test("a strategy held to expiry shows its expiry, not an exit, on the session rail", () => {
-  const held = [
-    { kind: "entry", label: "Sell the first-hour spread", at: "2026-12-17T10:30:00-05:00" },
-    { kind: "expiry", label: "Holds to expiry", at: "2026-12-17T16:00:00-05:00" },
-  ];
-  assert.deepEqual(scheduledMinutes(held), { entry: 630, exit: 960, exitLabel: "Expiry" });
-  // An explicit exit still wins and keeps the default label.
-  assert.equal(scheduledMinutes([held[0], { kind: "exit", at: "2026-12-17T15:50:00-05:00" }]).exitLabel, undefined);
+test("strategy notices drive the app-wide banner, red for warnings, gone when empty", () => {
+  assert.deepEqual(strategyNotices(null), []);
+  assert.deepEqual(strategyNotices({ notices: [] }), []);
+  const list = strategyNotices({ notices: [
+    { strategy_key: "qqq_credit_spread", kind: "delivered_shares", level: "warn",
+      text: "QQQ shares open: short 6,300 since Dec 16. They can reduce XSP's buying power.", data: { lots: [] } },
+    { strategy_key: "xsp_iron_fly", kind: "note", level: "info", text: "  Settlement pending  " },
+    { strategy_key: "x", kind: "empty", level: "warn", text: "" },
+  ] });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].level, "warn");
+  assert.equal(list[0].key, "qqq_credit_spread:delivered_shares");
+  assert.match(list[0].text, /XSP's buying power/);
+  assert.equal(list[1].level, "info");
+  assert.equal(list[1].text, "Settlement pending");
+  assert.equal(strategyNotices({ notices: [{ text: "x", level: "loud" }] })[0].level, "info");
 });

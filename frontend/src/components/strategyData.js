@@ -321,20 +321,18 @@ export function sessionDayLabel(iso) {
   return new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-// QQQ shares left open after a pin day (assignment/exercise delivered shares), from the
-// /api/strategies list's delivered_shares, for the app-wide red banner. Null when flat.
-export function deliveredShares(directory) {
-  const rows = (directory?.delivered_shares || []).filter((r) => Number.isFinite(r?.quantity) && r.quantity !== 0);
-  if (!rows.length) return null;
-  return {
-    rows: rows.map((r) => ({
-      symbol: r.symbol || "QQQ",
-      quantity: r.quantity,
-      side: r.quantity < 0 ? "short" : "long",
-      since: r.since || null,
-      sessionDate: r.session_date || null,
-      message: r.message || null,
-    })),
-    note: directory.xsp_buying_power_note || null,
-  };
+// Strategy notices for the app-wide banner, from the /api/strategies list's
+// strategy-neutral `notices` ([{strategy_key, kind, level "warn" | "info", text, data}]).
+// E.g. QQQ shares left open after a pin day (kind "delivered_shares", level "warn"), whose
+// text already includes the XSP buying-power note. Empty list when there is nothing to show.
+export function strategyNotices(directory) {
+  return (directory?.notices || [])
+    .filter((n) => n && typeof n.text === "string" && n.text.trim())
+    .map((n, i) => ({
+      key: `${n.strategy_key || "app"}:${n.kind || i}`,
+      level: n.level === "warn" ? "warn" : "info",
+      text: n.text.trim(),
+      strategyKey: n.strategy_key || null,
+      kind: n.kind || null,
+    }));
 }
