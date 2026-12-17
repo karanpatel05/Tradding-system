@@ -154,8 +154,10 @@ comparison.
 
 ### 8. Shares after a pin day: hands-off (the user's decision)
 
-The user: "i won't have that much funds so, broker will liquidate immediately". **The app never
-sells delivered shares itself.** It relies on Alpaca: its 15:45 option liquidation (section
+The user: "i won't have that much funds so, broker will liquidate immediately", and later
+"at any cost my broker will not assign me shares, they will liquidate all the shares
+immediately because i won't have that kind of margin in account." **The app never trades
+shares.** It relies on Alpaca: its 15:45 option liquidation (section
 3), or its own forced liquidation of an assignment the account can't carry. The app must:
 
 - **alert clearly** on any `shares_open` (at 16:04 for a pin, and when the reconciler books the
@@ -190,13 +192,14 @@ sells delivered shares itself.** It relies on Alpaca: its 15:45 option liquidati
      an unreadable activity feed books nothing and alerts once; the session stays
      `shares_open`.
 
-### 9. The next entry while shares are held: trade and alert (default)
+### 9. The next entry while shares are held: trade normally, alert only
 
-The user didn't choose. Since Alpaca is expected to liquidate the shares well before the
-10:30 entry, and the user's general rule is not to skip days, the default is **trade and
-alert**: QQQ enters as normal and raises an alert if a `shares_open` QQQ session still exists
-at the signal: one alert per day, naming the held lot. **Open choice:** a setting switches it
-to skip the day while shares are held.
+The user considers held shares at the next entry impossible: "at any cost my broker will not
+assign me shares, they will liquidate all the shares immediately because i won't have that
+kind of margin in account." So there is **no skip logic and no setting for it**: QQQ trades
+normally. As a cheap safety net, if a `shares_open` QQQ session (or QQQ shares the app
+ledger attributes to the strategy) still exists at the signal, the app sends **one alert per
+day naming the held lot**, and enters as usual.
 
 ## Consequences
 
@@ -216,6 +219,6 @@ cases, moneyness from the 16:00 close; the provisional +credit booking), `store.
 (provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
 open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
-mismatched) and the trade-and-alert entry while shares are held. The backtest (BACKEND): the QQQ replay and
+mismatched) and the alert-only check at the next entry. The backtest (BACKEND): the QQQ replay and
 report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
 with the 16:00 settlement, the pin flag and the kept 15:50-close comparison series.
