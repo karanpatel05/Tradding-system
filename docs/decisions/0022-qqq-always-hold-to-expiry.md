@@ -66,7 +66,7 @@ existing "still open after the close" / broker-close paths run.
   the ITM (short exit = width, long 0) and OTM (both exits 0) cases; the reconciler's
   provisional-base logic (#131) works unchanged for OTM.
 - **Views:** the provisional figure shows in session P&L, Live P&L "Today", the Strategies
-  Today and net totals, the calendar and the journal (#132), marked provisional until the
+  Today and net totals, the calendar and the journal (#131), marked provisional until the
   morning booking replaces it.
 
 ### 3. Alpaca's 15:45 auto-liquidation
@@ -75,7 +75,9 @@ Alpaca closes near-the-money expiring options from about 15:45 ET at market when
 can't carry the assignment. On this paper account (about $110k) a QQQ spread of ~65 lots
 would mean ~6,500 shares (~$4M notional) on assignment, so **most pin days, and many
 both-ITM days, will be liquidated by Alpaca before 16:00**. Those days are booked as today
-(#52, #56): the runner books Alpaca's fills as a broker close at Alpaca's prices; a one-leg
+(the runner's `_book_broker_liquidation` from #51, the ledger's broker-close counting from
+#52, and #56 for a short-only close): the runner books Alpaca's fills as a broker close at
+Alpaca's prices; a one-leg
 close (Alpaca closes only the short) books the closed leg at its fill and leaves the long to
 expire through the normal evidence. At 16:04 the ledger no longer holds the full spread, so
 the day is not classified as held: a fully liquidated day ends `closed` (broker
@@ -103,19 +105,22 @@ Built on #154 (QQQ becomes `managed_exit`, like XSP):
 - Strategy card, panel and the schedule (`strategy.schedule()`'s "Flat exit" item): "Holds
   to expiry" in place of the 15:50 close; after 16:04 one of "Expired worthless
   (provisional)", "Max loss at expiry (provisional)" or "Pin: shares expected tomorrow"
-  (with the alert). The 15:55 held-to-expiry notice from #130 becomes the normal state.
+  (with the alert). The 15:55 held-to-expiry notice from #129 becomes the normal state.
 - **New fields for the views:** `held_kind` (`otm` / `itm` / `pin`); `held_expected_pnl`
   becomes +credit for OTM and `None` for a pin (today it is max-loss shaped), alongside
   `held_settles`.
-- Overview and Strategies totals: the provisional marker as today (#132).
+- Overview and Strategies totals: the provisional marker as today (#131).
 - README: the QQQ "15:50 close" bullet becomes "Held to expiry", with this section's table;
   the architecture overview §4.2 the same.
 
 ### 6. Keep the old close behind a setting (recommended)
 
-`QQQ_HOLD_TO_EXPIRY=true` (default). Setting it to `false` restores the 15:50 / 15:55 close
+`qqq_spread_hold_to_expiry` (env `QQQ_SPREAD_HOLD_TO_EXPIRY`, following the `qqq_spread_*`
+convention) = `true` by default. Setting it to `false` restores the 15:50 / 15:55 close
 without a code change. **Recommended**: the close path exists and is tested, and the user
-can revert in one settings change (and a restart) if pin days prove costly. The cost is two
+can revert in one settings change if pin days prove costly. The change takes effect only
+after a restart, and restarts are barred 09:30–16:00 ET, so **there is no same-day revert**:
+a revert applies from the next trading day at the earliest. The cost is two
 paths to keep tested. One runner flag gates `do_final_close`, the 15:55 last resort and
 the watcher's close re-pricing; the 15:55 held note and last-resort branch are gated, not
 deleted. The test helper keeps `hold_to_expiry=False` by default so the existing close
@@ -167,9 +172,7 @@ shares.** It relies on Alpaca: its 15:45 option liquidation (section
   so a broker-forced share liquidation is **not** booked yet. This ADR adds that path, a
   build requirement (QQQ LIVE, with BACKEND for the ledger):
   1. **How it shows up:** a QQQ stock order with no `tsys-` tag, and its FILL activity (or
-     activities, for a sale in parts), after the delivery. It may be Alpaca's forced sale or
-     the user's own close in the Alpaca UI; both are booked ("hands-off" means the app never
-     sells, not that the user can't).
+     activities, for a sale in parts), after the delivery.
   2. **Matching (QQQ LIVE's rule, failing closed):** all of
      - fills after the delivery (the evidence's assignment time), on the side that reduces
        the lot;
@@ -177,17 +180,21 @@ shares.** It relies on Alpaca: its 15:45 option liquidation (section
      - afterwards the account's QQQ position equals what the app ledger expects without the
        lot (flat in QQQ when the app holds nothing else).
 
-     Broker-originated orders (Alpaca's liquidation origin, as #52 uses for options) are
-     preferred when Alpaca marks them; a plain untagged order qualifies under the same rules.
-     QQQ shares held by another tool on the shared account make the position check fail,
-     so the app books nothing and alerts (fail closed).
+     - **and the order carries Alpaca's liquidation / broker-origin marker** (the same kind
+       of marker the ledger uses for broker option closes, #52).
+
+     A plain untagged sale, including a same-size sale by hand in the Alpaca UI, is **not**
+     booked as the liquidation (the user's decision): the app alerts and leaves the session
+     `shares_open` for a human to resolve. QQQ shares held by another tool on the shared
+     account make the position check fail, so the app books nothing and alerts (fail
+     closed).
   3. **Booking:** the share `TradeRecord` is closed at the matched fills' quantity-weighted
      price; the session moves from `shares_open` to `settled`, with realized P&L = the
-     options' P&L + the shares' P&L, less fees, and the reason "shares closed outside the
-     app"; one alert says what was booked.
+     options' P&L + the shares' P&L, less fees, and the reason "shares liquidated by
+     Alpaca"; one alert says what was booked.
   4. **Ledger (BACKEND):** the matched fills count as closing the delivered shares, keyed on
      the expiry evidence's `stock_trade_id` and the matched order ids, so recovery and the
-     kill switch agree, as #52 retires broker option closes.
+     kill switch agree, as the ledger counts broker option closes (#52).
   5. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
      an unreadable activity feed books nothing and alerts once; the session stays
      `shares_open`.
@@ -200,6 +207,21 @@ kind of margin in account." So there is **no skip logic and no setting for it**:
 normally. As a cheap safety net, if a `shares_open` QQQ session (or QQQ shares the app
 ledger attributes to the strategy) still exists at the signal, the app sends **one alert per
 day naming the held lot**, and enters as usual.
+
+### 10. Review decisions (the user, via the PM, on CODE REVIEWER's points)
+
+- **Pin-day alerting (A, B, C):** a **red dashboard banner** and an alert at 16:04 on a pin
+  day, **repeated every morning** while any QQQ shares stay open (a `shares_open` session or
+  app-attributed QQQ shares). The alert says the shares may reduce buying power and could
+  block the XSP entry on the same account. The app still never trades shares.
+- **Alpaca already dropped the contracts by 16:04 (D):** if Alpaca's positions no longer show
+  the expired contracts while the app ledger still holds the full spread, the day is **treated
+  as held**, not the error path: classified from the 15:59 close as in section 2 (credit kept,
+  max loss, or a pin per the table), the provisional P&L booked as there, and the morning
+  reconciler confirms or adjusts.
+- **Kill switch between 15:44 and 16:00 on a held day (E):** it flattens at market at once.
+  That is intended: the kill switch is the emergency button, even at the most expensive
+  moment of the day.
 
 ## Consequences
 
@@ -219,6 +241,8 @@ cases, moneyness from the 16:00 close; the provisional +credit booking), `store.
 (provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
 open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
-mismatched) and the alert-only check at the next entry. The backtest (BACKEND): the QQQ replay and
+mismatched, and a same-size hand sale that must not be booked), the repeated morning alert and
+the banner, the "contracts already dropped" held case, and the alert-only check at the next
+entry. The backtest (BACKEND): the QQQ replay and
 report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
 with the 16:00 settlement, the pin flag and the kept 15:50-close comparison series.
