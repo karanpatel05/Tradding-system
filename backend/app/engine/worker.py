@@ -208,14 +208,24 @@ async def close_open_trades(reason: str = "kill_switch", *,
     a QQQ spread held to expiry, from its close on) also stays OPEN: the kill switch
     sent nothing for it, and the expiry reconciler books it from the broker's
     activities, which needs the open leg records (ADR-0022).
+
+    The delivered-share lot of a QQQ ``shares_open`` session (``data.expiry.stock_trade_id``)
+    also stays OPEN: the kill switch sells those shares at market (the user's one exception
+    to "the app never trades shares") and the QQQ expiry booking closes the lot from that
+    sale's fills, with its real P&L (ADR-0022 section 8).
     """
     from sqlalchemy import select
+
+    from app.db.models import QqqSpreadSession
 
     now = datetime.now(timezone.utc)
     async with session_scope() as session:
         rows = (await session.execute(
             select(TradeRecord).where(TradeRecord.status == "open")
         )).scalars().all()
+        held_lots = {((data or {}).get("expiry") or {}).get("stock_trade_id")
+                     for data in (await session.execute(select(QqqSpreadSession.data).where(
+                         QqqSpreadSession.status == "shares_open"))).scalars()}
         from app.broker.ledger import option_past_close
         from app.broker.orders import is_guarded_option
         kept = 0
@@ -225,7 +235,7 @@ async def close_open_trades(reason: str = "kill_switch", *,
                     or tr.symbol.replace(" ", "") in keep_index_symbols):
                 kept += 1
                 continue
-            if tr.transmitted and option_past_close(tr.symbol or ""):
+            if (tr.transmitted and option_past_close(tr.symbol or "")) or tr.id in held_lots:
                 kept += 1
                 continue
             tr.status = "closed"
@@ -234,8 +244,9 @@ async def close_open_trades(reason: str = "kill_switch", *,
     if n:
         logger.warning("Kill switch closed %d open trade record(s) [%s]", n, reason)
     if kept:
-        logger.error("Kill switch left %d option leg record(s) OPEN: still held at "
-                     "Alpaca, unreadable, or past the close awaiting expiry booking [%s]",
+        logger.error("Kill switch left %d record(s) OPEN: still held at "
+                     "Alpaca, unreadable, past the close awaiting expiry booking, or a delivered "
+                     "QQQ share lot left for its booking [%s]",
                      kept, reason)
     return n
 

@@ -409,3 +409,61 @@ async def expiry_adjustments(key: str, days: set[date]) -> tuple[dict[str, int],
             qty = int(leg["quantity"]) * (1 if leg["action"] == "BUY" else -1)
             retired[leg["symbol"]] = retired.get(leg["symbol"], 0) + qty
     return retired, shares
+
+
+# --- delivered shares closed (ADR-0022 section 8) ---------------------------------
+SHARE_CLOSE_SOURCES = {"kill_switch": "QQQ shares sold by the kill switch",
+                       "alpaca_liquidation": "QQQ shares liquidated by Alpaca"}
+
+
+async def book_share_close(sess_id: int, fills: list[dict], source: str,
+                           now: datetime) -> tuple[dict, bool]:
+    """Close a ``shares_open`` day's delivered-share lot from the fills that sold (or
+    covered) it, and settle the day: one compare-and-set transaction (``save`` refuses
+    status changes on an expiry-booked row). Returns (row, whether this call booked);
+    a row no longer ``shares_open`` is left alone (idempotent).
+
+    ``fills``: ``{order_id, activity_id, quantity (unsigned), price, time, origin,
+    broker_reason}``; their quantities must sum exactly to the lot (callers match first;
+    anything else raises ValueError and books nothing). They are stored as
+    ``data.expiry.stock_fills`` with ``source``: "kill_switch" fills are tagged app orders
+    the ledger already nets; "alpaca_liquidation" ones are untagged and the ledger
+    subtracts them (PR C). realized_pnl = the legs' booked P&L + the lot's P&L (the
+    provisional base is superseded on a shares row)."""
+    if source not in SHARE_CLOSE_SOURCES:
+        raise ValueError(f"unknown share-close source {source!r}")
+    async with session_scope() as db:
+        changed = await db.execute(update(QqqSpreadSession).where(
+            QqqSpreadSession.id == sess_id, QqqSpreadSession.status == "shares_open"
+        ).values(status="settled"))
+        row = await db.get(QqqSpreadSession, sess_id)
+        if not changed.rowcount:
+            return _to_dict(row), False
+        data = copy.deepcopy(row.data or {})
+        proof = data.get("expiry") or {}
+        lot = await db.get(TradeRecord, proof.get("stock_trade_id"))
+        if lot is None or lot.status != "open" or lot.symbol != "QQQ":
+            raise ValueError("QQQ delivered-share lot is missing or no longer open")
+        qty = sum(int(f["quantity"]) for f in fills)
+        if not fills or qty != int(lot.quantity or 0) or any(int(f["quantity"]) <= 0 for f in fills):
+            raise ValueError(f"share fills ({qty}) do not match the delivered lot ({lot.quantity:g})")
+        price = round(sum(int(f["quantity"]) * float(f["price"]) for f in fills) / qty, 4)
+        sign = 1 if lot.side == "buy" else -1
+        share_pnl = round(sign * (price - float(lot.entry_price or 0)) * qty, 2)
+        when = max(_aware(datetime.fromisoformat(f["time"].replace("Z", "+00:00"))) for f in fills)
+        lot.status, lot.exit_price, lot.exit_time, lot.pnl = "closed", price, when, share_pnl
+        legs = [await db.get(TradeRecord, tid) for tid in (data.get("trade_ids") or {}).values()]
+        if any(t is None or t.status != "closed" or t.pnl is None for t in legs):
+            raise ValueError("QQQ leg records are not booked; the share close cannot settle the day")
+        realized = round(sum(t.pnl for t in legs) + share_pnl, 2)
+        label = SHARE_CLOSE_SOURCES[source]
+        proof["stock_fills"] = [{**f, "source": source} for f in fills]
+        proof["share_close"] = {"source": source, "quantity": qty, "price": price,
+                                "pnl": share_pnl, "booked_at": now.astimezone(timezone.utc).isoformat()}
+        data["expiry"] = proof
+        row.data = data
+        row.realized_pnl = realized
+        row.reason = (f"{label}: {qty} @ {price:.2f} (P&L ${share_pnl:+,.2f}); "
+                      f"P&L ${realized:+,.2f}")
+        await db.flush()
+        return _to_dict(row), True

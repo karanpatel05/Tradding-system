@@ -128,6 +128,14 @@ async def kill_switch() -> dict:
             report.flatten_ok = False
             state = "still held" if held is not None else "broker state unavailable"
             report.flatten_error = f"Flatten incomplete: SPY options {state}: {', '.join(spy_legs)}"
+    # The kill switch sells a QQQ pin day's delivered shares (ADR-0022): book that sale
+    # now, before the ledger close below, so the day settles with its real P&L. A sale
+    # still queued (out of hours) or partial is retried by the expiry pass.
+    try:
+        from app.strategies.qqq_credit_spread.expiry import book_kill_share_sales
+        await book_kill_share_sales()
+    except Exception:  # noqa: BLE001 - booking must never break the kill switch
+        logger.exception("QQQ kill-switch share-sale booking failed; the expiry pass retries")
     result = report.to_dict()
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
     result["strategies_stopped"] = await _mark_strategies_stopped()

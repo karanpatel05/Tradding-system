@@ -813,6 +813,23 @@ async def transmitted_open_trades() -> dict[str, int]:
 
 
 PAST_CLOSE = "held to expiry, left for the broker's expiry booking"
+CLASSIFYING = "deferred: awaiting the 16:04 classification"
+_CLASSIFY_MINUTES = 4          # the QQQ runner classifies a held day 4 minutes after the close
+
+
+def _past_close_label(syms) -> str:
+    """Before the runner's close + 4 min pass on the contracts' expiry day the day isn't
+    classified yet (the PM's wording); after it, it waits for the broker's booking."""
+    from datetime import timedelta
+
+    from app.broker.ledger import _close_on, _ET, _now, parse_occ_expiry
+    now = _now().astimezone(_ET)
+    for sym in syms:
+        exp = parse_occ_expiry(sym)
+        if exp == now.date() and now < datetime.combine(exp, _close_on(exp), _ET) + \
+                timedelta(minutes=_CLASSIFY_MINUTES):
+            return CLASSIFYING
+    return PAST_CLOSE
 
 
 def _in_expiry_window(sym: str) -> bool:
@@ -873,7 +890,7 @@ async def flatten_all() -> str:
                 and int((acct.get(k) or {}).get("qty") or 0) == v}
         if held:
             app_net = {k: v for k, v in app_net.items() if k not in held}
-            waiting += f"{PAST_CLOSE}: {_fmt(held)} (past the close, nothing sent); "
+            waiting += f"{_past_close_label(held)}: {_fmt(held)} (past the close, nothing sent); "
         if not app_net:
             return f"{waiting}No open positions."
         logger.warning("[FLATTEN-PAPER] would close %s — ENABLE_LIVE_ORDERS off",
@@ -1016,7 +1033,7 @@ async def flatten_all() -> str:
 
     remaining = {k: v for k, v in remaining.items() if k not in awaiting and k not in expired}
     if expired:
-        note += f"{PAST_CLOSE}: {_fmt(expired)} (past the close, nothing sent); "
+        note += f"{_past_close_label(expired)}: {_fmt(expired)} (past the close, nothing sent); "
     for sym, left in settle_left.items():     # worthless long wings: not a failure
         if remaining.get(sym, 0) > 0:
             remaining = {k: v for k, v in remaining.items() if k != sym}
@@ -1025,8 +1042,10 @@ async def flatten_all() -> str:
     if remaining or failures:
         parts = []
         if remaining:
+            lot = (" - the delivered QQQ share lot is still open until that sale fills"
+                   if "QQQ" in remaining else "")
             parts.append(f"still open: {_fmt(remaining)} "
-                         f"(orders may be queued until market open)")
+                         f"(orders may be queued until market open){lot}")
         if failures:
             parts.append(f"failures: {', '.join(failures)}")
         raise RuntimeError(f"Flatten incomplete: {note}closed {len(closed)}/{len(app_net)} "
