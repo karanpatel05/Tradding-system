@@ -238,7 +238,15 @@ async def list_all() -> dict:
     from app.services.strategy_directory import totals
 
     out, today = await _summaries()
-    return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out)}
+    try:      # ADR-0022 §10: the app-wide banner while delivered QQQ shares stay open
+        from app.strategies.qqq_credit_spread import expiry as qqq_expiry
+        shares = await qqq_expiry.delivered_shares()
+        note = qqq_expiry.XSP_BUYING_POWER_NOTE if shares else None
+    except Exception:  # noqa: BLE001 - the list must never fail on the banner
+        logger.exception("QQQ delivered-shares read failed")
+        shares, note = [], None
+    return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out),
+            "delivered_shares": shares, "xsp_buying_power_note": note}
 
 
 @router.get("/directory")

@@ -42,7 +42,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     description = (
         "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
-        "closed flat at 15:50 (no model, no intraday exit). Orders go to the Alpaca PAPER "
+        "held to expiry (ADR-0022: no close order, no model, no intraday exit). Orders go "
+        "to the Alpaca PAPER "
         "account only; Tastytrade is used for market data."
     )
     rules = [
@@ -56,13 +57,18 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "records it as missed.",
         "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
         "divided by $1,000 per spread, with no contract cap.",
-        "Hold to the 15:50 close: no stop, no profit target, no model exit.",
+        "Hold to expiry: no close order, no stop, no profit target, no model exit. A pin "
+        "day (QQQ near or between the strikes at the close) may deliver shares - alerted, "
+        "never traded by the app.",
     ]
     entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
     exit_logic = (
-        "Flat exit only: at 15:50 ET (12:50 half days) the whole spread is closed, walking "
-        "the limit from mid to marketable, aiming to be flat by 15:55 ET (12:55 half days). "
-        "No model and no earlier exit."
+        "Held to expiry (ADR-0022): no close order. From 15:44 ET (12:44 half days) the "
+        "runner only watches - Alpaca's own near-close liquidation is booked at its "
+        "prices - and at 16:04 (13:04) the day is classified from the 15:59 close: "
+        "expired worthless, max loss, or a pin (shares possible). The broker's expiry "
+        "booking confirms it the next morning. The old 15:50 close returns with "
+        "QQQ_SPREAD_HOLD_TO_EXPIRY=false (after a restart)."
     )
     selection_criteria = "Fixed underlying: QQQ."
     backtest_note = ("The daily QQQ backtest uses historical option prices with zero modeled spread "
@@ -229,6 +235,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         plan = L.session_plan(day, p.final_close_seconds, p.close_deadline_seconds)
         if plan is None:
             return []
+        if p.hold_to_expiry:
+            return [{"kind": "entry", "label": "Sell the first-hour spread",
+                     "at": plan.entry.isoformat()},
+                    {"kind": "expiry", "label": "Holds to expiry", "at": plan.close.isoformat()}]
         return [{"kind": "entry", "label": "Sell the first-hour spread", "at": plan.entry.isoformat()},
                 {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat()},
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
@@ -416,7 +426,8 @@ def _held_fields(data: dict, status: str) -> dict:
     held = (data or {}).get("held_to_expiry")
     if not held or status not in HELD_VISIBLE:
         return {}
-    out = {"held_expected_pnl": held.get("expected_pnl"),
+    out = {"held_kind": held.get("kind") or "itm",          # pre-ADR-0022 notes: max loss
+           "held_expected_pnl": held.get("expected_pnl"),
            "held_settles": held.get("settles"),
            "held_settles_on": held.get("settles_on"),
            "held_reason": held.get("reason")}

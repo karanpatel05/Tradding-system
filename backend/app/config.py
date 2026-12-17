@@ -126,7 +126,8 @@ class Settings(BaseSettings):
     qqq_spread_live_dir: str = str(Path.home() / "live_system_maintenance" / "live")
     # In-app run (orders to Alpaca PAPER only, Tastytrade for data). Mirrors the
     # external runner's defaults (live_strategy.py parse_args), minus its model exit:
-    # the in-app strategy always holds to the 15:50 flat close.
+    # with hold_to_expiry (ADR-0022, the default) the in-app strategy holds every spread
+    # through its expiry; false restores the 15:50 / 15:55 close (after a restart).
     qqq_spread_max_contracts: int = 1            # fixed size for tests/replays only; live sizes come from the fund snapshot
     qqq_spread_min_credit: float = 0.02          # per share; below this, stand down
     qqq_spread_reprice_seconds: float = 15.0
@@ -134,6 +135,8 @@ class Settings(BaseSettings):
     qqq_spread_final_close_seconds: int = 600    # 15:50 ET sweep
     qqq_spread_close_deadline_seconds: int = 300  # aim flat by 15:55 ET
     qqq_spread_improve_cents: int = 1            # first entry order: natural + this, below the mid; 0 = off
+    qqq_spread_hold_to_expiry: bool = True       # ADR-0022: no 15:50 close; false = the old close
+    qqq_spread_pin_band: float = 0.15            # ADR-0022: a strike within this of the 15:59 close = pin
 
     # --- 0DTE iron fly: XSP (xsp_iron_fly). IronFlyParams.for_xsp always holds XSP to cash
     # settlement with the 1.5x ask stop and never closes a stop with a market order. (The

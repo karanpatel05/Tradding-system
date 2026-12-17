@@ -236,11 +236,12 @@ def test_scheduled_events_follow_each_runner_and_half_days():
     def times(events):
         return {e["kind"]: datetime.fromisoformat(e["at"]).astimezone(ET).strftime("%H:%M") for e in events}
 
-    assert times(get_strategy(QQQ).schedule(DAY)) == {"entry": "10:30", "exit": "15:50", "deadline": "15:55"}
+    # QQQ holds to expiry by default (ADR-0022): no 15:50/15:55 close in the schedule.
+    assert times(get_strategy(QQQ).schedule(DAY)) == {"entry": "10:30", "expiry": "16:00"}
     spy = get_strategy(SPY).schedule(DAY)
     assert times(spy) == {"entry": "09:45", "exit": "16:00"} and not spy[0]["skipped"]
     half_day = date(2026, 11, 27)
-    assert times(get_strategy(QQQ).schedule(half_day))["exit"] == "12:50"
+    assert times(get_strategy(QQQ).schedule(half_day))["expiry"] == "13:00"
     assert not get_strategy(SPY).schedule(half_day)[0]["skipped"]    # ADR-0018: 195 >= 60
     assert get_strategy(QQQ).schedule(date(2026, 11, 26)) == []       # Thanksgiving
 
