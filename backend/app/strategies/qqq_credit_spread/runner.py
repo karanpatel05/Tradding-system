@@ -64,6 +64,8 @@ HOLD_REASONS = {
     "pin": "held to expiry: pin - QQQ closed between or near the strikes; shares may be "
            "delivered tomorrow and need manual booking/attention",
     "one_leg": "short leg closed by Alpaca; long left to expire, booked by the reconciler",
+    "one_leg_itm": "short leg closed by Alpaca; the long is in the money at the close and may "
+                   "be exercised into shares - they need manual booking/attention",
 }
 TERMINAL = TERMINAL_UNFILLED | {"filled"}
 # The worker loop's floor: no pass of run_forever is shorter than this, whatever path a
@@ -2293,8 +2295,20 @@ class QqqSpreadRunner:
                               f"check the Alpaca paper account")
         if (sess and sess["status"] in HOLDING and self.p.hold_to_expiry
                 and not sess["data"].get("after_close_alerted")):
+            try:
+                done = await self._classify_hold(plan, sess)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a read failed: retry, never an error
+                if (self.clock.now() - (plan.close + timedelta(minutes=4))) < timedelta(hours=2):
+                    logger.warning("QQQ 16:04 classification read failed: %r", exc)
+                    await self._hold_transient(plan, exc)
+                    return False
+                done = False          # two hours of failures: the error path alerts
+            await self._watch_recovered()
             sess["data"]["after_close_alerted"] = True
-            if await self._classify_hold(plan, sess):
+            if done:
+                await self.store.save(sess)
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)
@@ -2345,13 +2359,32 @@ class QqqSpreadRunner:
                 # the reconciler (H5).
                 await self._book_broker_liquidation(sess, s, l, ledger_open=min(sq, lq))
         except TRANSIENT_ERRORS as exc:
-            await self._watch_transient(plan, exc)
+            await self._hold_transient(plan, exc)
             return
         await self._watch_recovered()
         if sess["status"] in HOLDING:
             await self._sleep_until(min(plan.close + timedelta(minutes=4),
                                         self.clock.now() + timedelta(
                                             seconds=self.p.reprice_seconds)))
+
+    async def _hold_transient(self, plan: L.SessionPlan, exc: Exception | None) -> None:
+        """A failed Alpaca read while holding (the watch, or the 16:04 step): back off and
+        retry quietly; one alert only after WATCH_ALERT_AFTER of failures - never at once
+        at the bell, as no close order is waiting on it (H2)."""
+        now = self.clock.now()
+        if self._watch_fail_since is None:
+            self._watch_fail_since, self._watch_fails = now, 0
+        self._watch_fails += 1
+        delay = WATCH_BACKOFF[min(self._watch_fails, len(WATCH_BACKOFF)) - 1]
+        down = (now - self._watch_fail_since).total_seconds()
+        await self._log(f"QQQ hold watch: Alpaca read failed ({type(exc).__name__ if exc else 'unknown'}); "
+                        f"retry {self._watch_fails} in {delay:.0f} s", level="info")
+        if not self._watch_alerted and down >= WATCH_ALERT_AFTER:
+            self._watch_alerted = True
+            await self._alert(f"QQQ cannot reach Alpaca for {down / 60:.1f} min while holding "
+                              f"the spread to expiry: Alpaca's liquidation booking and the "
+                              f"16:04 classification wait for it - check the Alpaca paper account")
+        await self.clock.sleep(delay)
 
     async def _close_price_at(self, plan: L.SessionPlan) -> tuple[float | None, str]:
         """QQQ at the regular-session close: the close of the minute bar that starts a
@@ -2403,8 +2436,10 @@ class QqqSpreadRunner:
         close: book it. True when booked."""
         try:
             fills = await self.broker.broker_expiration_fills({s, l})
-        except Exception:  # noqa: BLE001 - unreadable: not a late close we can book
-            return False
+        except ValueError:
+            # A fill without a price: _book_broker_liquidation alerts and leaves it for
+            # booking by hand (never a provisional figure over a real liquidation).
+            return await self._book_broker_liquidation(sess, s, l, ledger_open=0)
         since = plan.close - WATCH_LEAD
         recent = False
         for f in (fills or {}).values():
@@ -2422,15 +2457,11 @@ class QqqSpreadRunner:
         data = sess["data"]
         want = int(data.get("open_qty") or 0)
         s, l = self._syms(sess)
-        try:
-            ledger = tuple(await self.broker.leg_quantities(s, l))
+        ledger = tuple(await self.broker.leg_quantities(s, l))      # a failure: retried
+        account = tuple(await self.broker.account_leg_quantities(s, l))
+        if want > 0 and ledger == (want, want) and account == (0, 0):
+            await self.clock.sleep(FLAT_CONFIRM_DELAY)      # flat: confirm it twice
             account = tuple(await self.broker.account_leg_quantities(s, l))
-            if want > 0 and ledger == (want, want) and account == (0, 0):
-                await self.clock.sleep(FLAT_CONFIRM_DELAY)      # flat: confirm it twice
-                account = tuple(await self.broker.account_leg_quantities(s, l))
-        except Exception:  # noqa: BLE001 - unknown state: the error path alerts
-            logger.exception("QQQ after-close leg read failed")
-            return False
         price, source = await self._close_price_at(plan)
         if want > 0 and ledger == (0, want) and account in ((0, want), (0, 0)):
             return await self._one_leg_left(plan, sess, price, source)        # H5
@@ -2438,7 +2469,11 @@ class QqqSpreadRunner:
             return False
         if account == (0, 0):
             if await self._late_broker_close(plan, sess, s, l):               # H11
-                return True
+                if sess["status"] not in HOLDING:
+                    return True
+                want = int(data.get("open_qty") or 0)   # partly booked: classify the rest
+                if want <= 0:
+                    return True
         elif account != (want, want):
             return False                                                      # H12
         kind = self._hold_kind(sess, price)
@@ -2446,8 +2481,7 @@ class QqqSpreadRunner:
         nxt = L.next_session_day(plan.day)
         data["held_to_expiry"] = {
             "at": self.clock.now().isoformat(), "kind": kind, "reason": HOLD_REASONS[kind],
-            "expected_pnl": (round(figure - (data["provisional_pnl"].get("base") or 0.0), 2)
-                             if figure is not None else None),
+            "expected_pnl": figure,                     # = the provisional figure
             "close_price": price, "price_source": source,
             "settles": ("awaiting broker exercise/assignment" if kind != "otm"
                         else "awaiting the broker's expiry booking"),
@@ -2481,10 +2515,11 @@ class QqqSpreadRunner:
         shares = self._long_itm(sess, price)
         data["held_to_expiry"] = {
             "at": self.clock.now().isoformat(), "kind": "pin" if shares else "one_leg",
-            "reason": HOLD_REASONS["one_leg"], "expected_pnl": None, "close_price": price,
+            "reason": HOLD_REASONS["one_leg_itm" if shares else "one_leg"],
+            "expected_pnl": None, "close_price": price,
             "price_source": source, "settles": "the reconciler books both legs",
             "settles_on": nxt.isoformat() if nxt else None}
-        sess["status"], sess["reason"] = EXPIRY_PENDING, HOLD_REASONS["one_leg"]
+        sess["status"], sess["reason"] = EXPIRY_PENDING, data["held_to_expiry"]["reason"]
         await self.store.save(sess)
         px = f"{price:.2f}" if price is not None else "unknown"
         if shares:

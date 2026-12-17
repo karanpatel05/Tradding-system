@@ -441,3 +441,107 @@ async def test_h18_no_notice_when_flat_and_a_failing_strategy_adds_nothing(real_
         raise RuntimeError("db down")
     monkeypatch.setattr(QqqCreditSpreadStrategy, "notices", boom)
     assert (await routes.list_all())["notices"] == []
+
+
+# --- the adversarial review of 7002b81 ---------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [1, 3])
+async def test_rev_a_read_failure_at_16_04_is_retried_never_an_error(fails):
+    """One (or a few) failed Alpaca reads at the 16:04 step: retried with a back-off and
+    classified once they read - never 'still open after the close' (H2, H6)."""
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, PLAN.close + timedelta(minutes=4), max_steps=4000)
+    broker.transient_fails = fails
+    sess = await _to_close(r, clock)
+    assert sess["status"] == "expiry_pending" and sess["data"]["held_to_expiry"]["kind"] == "otm"
+    assert not any("still open after the close" in m for m in r.alerts)
+    assert not any("cannot reach Alpaca" in m for m in r.alerts)
+
+
+@pytest.mark.asyncio
+async def test_rev_a_one_read_blip_after_the_bell_stays_quiet():
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, at(16, 1), max_steps=4000)
+    broker.transient_fails = 1
+    sess = await _to_close(r, clock)
+    assert sess["status"] == "expiry_pending"
+    assert not any("cannot reach Alpaca" in m for m in r.alerts)
+
+
+@pytest.mark.asyncio
+async def test_rev_a_a_long_outage_while_holding_alerts_once_with_hold_wording():
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, at(15, 50), max_steps=4000)
+    broker.transient_fails = 10**6
+    await run_until(r, clock, at(15, 58), max_steps=4000)
+    new = [m for m in r.alerts if "cannot reach Alpaca" in m]
+    assert len(new) == 1 and "holding" in new[0] and "close is unconfirmed" not in new[0]
+
+
+@pytest.mark.asyncio
+async def test_rev_a_a_partial_late_broker_close_classifies_the_rest():
+    """§10D with qty 2: the account is flat, Alpaca's fills explain 1 lot - it is booked,
+    and the remaining lot is still classified (never left 'open' overnight)."""
+    clock, feed, broker, r = await _held(qty=2)
+    await run_until(r, clock, at(16, 1), max_steps=4000)
+    broker.account = (0, 0)
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:58:00Z", "order_ids": ["liq"]},
+        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:58:00Z", "order_ids": ["liq"]}}
+    sess = await _to_close(r, clock)
+    assert sess["data"]["broker_liquidation"]["qty"] == 1
+    assert sess["status"] == "expiry_pending" and sess["data"]["open_qty"] == 1
+    assert sess["data"]["held_to_expiry"]["kind"] == "otm"
+
+
+@pytest.mark.asyncio
+async def test_rev_a_unreadable_liquidation_fills_are_retried_not_ignored():
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, at(16, 1), max_steps=4000)
+    broker.account = (0, 0)
+    real = broker.broker_expiration_fills
+    calls = {"n": 0}
+
+    async def flaky(symbols):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectTimeout("activities timed out")
+        return await real(symbols)
+    broker.broker_expiration_fills = flaky
+    broker.broker_fills = {
+        SHORT: {"qty": 1, "price": 0.14, "filled_at": "2026-11-23T20:58:00Z", "order_ids": ["liq"]},
+        LONG: {"qty": -1, "price": 0.06, "filled_at": "2026-11-23T20:58:00Z", "order_ids": ["liq"]}}
+    sess = await _to_close(r, clock)
+    assert calls["n"] >= 2
+    assert sess["status"] == "closed" and sess["data"]["broker_liquidation"]["qty"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rev_a_expected_pnl_is_the_provisional_figure_on_a_partial_day():
+    clock, feed, broker, r = await _held(qty=2)
+    await run_until(r, clock, at(15, 46), max_steps=4000)
+    broker.liquidate(qty=1, short_px=0.14, long_px=0.06, remaining=1)
+    sess = await _to_close(r, clock)
+    assert sess["data"]["held_to_expiry"]["expected_pnl"] == pytest.approx(sess["realized_pnl"])
+
+
+@pytest.mark.asyncio
+async def test_rev_a_a_one_leg_day_with_an_itm_long_says_so_in_its_reason():
+    clock, feed, broker, r = await _held(px=ITM)
+    await run_until(r, clock, at(15, 46), max_steps=4000)
+    broker.net = {SHORT: 0, LONG: 1}
+    sess = await _to_close(r, clock)
+    assert sess["data"]["held_to_expiry"]["kind"] == "pin"
+    assert "may be exercised into shares" in sess["reason"]
+
+
+def test_rev_a_the_schedule_and_the_card_follow_the_setting():
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    on = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=True))
+    off = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=False))
+    assert [(x["kind"], x["label"]) for x in on.schedule(DAY)] == [
+        ("entry", "Sell the first-hour spread"), ("exit", "Holds to expiry")]
+    assert [x["kind"] for x in off.schedule(DAY)] == ["entry", "exit", "deadline"]
+    assert "held to expiry" in on.description and "15:50" in off.description
+    assert on.exit_logic.startswith("Held to expiry at 16:00") and "15:50" in off.exit_logic

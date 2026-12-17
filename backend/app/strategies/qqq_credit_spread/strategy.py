@@ -40,13 +40,13 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
 
-    description = (
+    _description_hold = (
         "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
         "held to expiry (ADR-0022: no close order, no model, no intraday exit). Orders go "
         "to the Alpaca PAPER "
         "account only; Tastytrade is used for market data."
     )
-    rules = [
+    _rules_hold = [
         "QQQ only, one $1-wide spread, same-day expiry.",
         "Green first hour (9:30-10:29 ET) sells a put spread; red sells a call spread; "
         "flat first-hour candles are skipped.",
@@ -62,14 +62,50 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "never traded by the app.",
     ]
     entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
-    exit_logic = (
-        "Held to expiry (ADR-0022): no close order. From 15:44 ET (12:44 half days) the "
-        "runner only watches - Alpaca's own near-close liquidation is booked at its "
-        "prices - and at 16:04 (13:04) the day is classified from the 15:59 close: "
-        "expired worthless, max loss, or a pin (shares possible). The broker's expiry "
-        "booking confirms it the next morning. The old 15:50 close returns with "
+    _exit_logic_hold = (
+        "Held to expiry at 16:00 ET (13:00 half days; ADR-0022): no close order. From 15:44 "
+        "ET the runner only watches - Alpaca's own near-close liquidation is booked at its "
+        "prices - and at 16:04 the day is classified from the 15:59 close: expired "
+        "worthless, max loss, or a pin (shares possible). The broker's expiry booking "
+        "confirms it the next morning. The old 15:50 close returns with "
         "QQQ_SPREAD_HOLD_TO_EXPIRY=false (after a restart)."
     )
+    _description_close = (
+        "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
+        "closed flat at 15:50 (no model, no intraday exit). Orders go to the Alpaca PAPER "
+        "account only; Tastytrade is used for market data."
+    )
+    _rules_close = [
+        "QQQ only, one $1-wide spread, same-day expiry.",
+        "Green first hour (9:30-10:29 ET) sells a put spread; red sells a call spread; "
+        "flat first-hour candles are skipped.",
+        "Short strike = first-hour close rounded away from spot; long leg $1 further out.",
+        "Limit credit at the live option mid, re-priced every 15 s, cancelled if unfilled "
+        "10 minutes after 10:30. Minimum credit 0.02.",
+        "An action fires only within 10 minutes of its scheduled time; a late start "
+        "records it as missed.",
+        "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
+        "divided by $1,000 per spread, with no contract cap.",
+        "Hold to the 15:50 close: no stop, no profit target, no model exit.",
+    ]
+    _exit_logic_close = (
+        "Flat exit only: at 15:50 ET (12:50 half days) the whole spread is closed, walking "
+        "the limit from mid to marketable, aiming to be flat by 15:55 ET (12:55 half days). "
+        "No model and no earlier exit."
+    )
+
+    @property
+    def description(self) -> str:       # the card follows the setting (ADR-0022 §6)
+        return self._description_hold if self.params.hold_to_expiry else self._description_close
+
+    @property
+    def rules(self) -> list[str]:
+        return self._rules_hold if self.params.hold_to_expiry else self._rules_close
+
+    @property
+    def exit_logic(self) -> str:
+        return self._exit_logic_hold if self.params.hold_to_expiry else self._exit_logic_close
+
     selection_criteria = "Fixed underlying: QQQ."
     backtest_note = ("The daily QQQ backtest uses historical option prices with zero modeled spread "
                      "cost and shows Alpaca broker commissions and estimated fees separately.")
@@ -251,7 +287,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         if p.hold_to_expiry:
             return [{"kind": "entry", "label": "Sell the first-hour spread",
                      "at": plan.entry.isoformat()},
-                    {"kind": "expiry", "label": "Holds to expiry", "at": plan.close.isoformat()}]
+                    {"kind": "exit", "label": "Holds to expiry", "at": plan.close.isoformat()}]
         return [{"kind": "entry", "label": "Sell the first-hour spread", "at": plan.entry.isoformat()},
                 {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat()},
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]

@@ -412,7 +412,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
             result["data"]["provisional_pnl"] = {
                 **provisional, "status": "confirmed" if change == 0 else "adjusted",
                 "actual": realized, "adjustment": change, "booked_at": now.isoformat()}
-            result["reason"] += (" (matches the provisional max loss)" if change == 0 else
+            result["reason"] += (" (matches the provisional figure)" if change == 0 else
                                  f" (provisional ${float(provisional['pnl']):+,.2f} adjusted "
                                  f"by ${change:+,.2f})")
     try:
