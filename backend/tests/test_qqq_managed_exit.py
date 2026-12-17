@@ -553,7 +553,7 @@ async def test_b2_an_unresolvable_ref_keeps_the_day_entering_until_the_ledger_re
     await run_until(r, clock, PLAN.entry + timedelta(seconds=40), max_steps=400)
     sess = await store.get_session(KEY, DAY)
     assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
-    assert any("cancel NOT confirmed" in m for m in r.alerts)
+    assert any("state UNKNOWN" in m for m in r.alerts)
     # S7: while the ref can't be resolved the day is never settled (o1 may rest).
     assert sess["status"] == "entering" and await store.has_unfinished(KEY) is True
     broker.lookup_fails = False                             # Alpaca answers again
@@ -692,7 +692,7 @@ async def test_s5_a_replacement_lookup_error_alerts_with_the_ref_and_stays_enter
     sess = await store.get_session(KEY, DAY)
     assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
     assert sess["data"]["entry_order"]["unresolved_ref"] == "r2"
-    alert = next(m for m in r.alerts if "cancel NOT confirmed" in m)
+    alert = next(m for m in r.alerts if "state UNKNOWN" in m)
     assert "client ref r2" in alert and "None" not in alert
     assert sess["status"] == "entering"                    # unresolved: never settled
     broker.lookup_fails = False
@@ -732,7 +732,7 @@ async def test_the_final_close_alert_fires_once_while_the_cancel_stays_unconfirm
     r = make(clock, feed, broker, entry_price="natural")
     await run_until(r, clock, datetime.combine(DAY, time(15, 58), PLAN.entry.tzinfo),
                     max_steps=2000)
-    loud = [m for m in r.alerts if "STILL not confirmed" in m]
+    loud = [m for m in r.alerts if "STILL unresolved" in m]
     assert (await store.get_session(KEY, DAY))["status"] == "entering" and len(loud) == 1
 
 
@@ -752,7 +752,9 @@ async def test_s6_h1_an_unpaused_deadline_lookup_error_keeps_the_entry_entering(
     assert sess["status"] == "entering"
     assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
     assert sess["data"]["entry_order"]["unresolved_ref"] == "r1"        # first-send path
-    assert broker.orders[broker.lost]["status"] == "new"               # still resting
+    # Recovery cancels every KNOWN order first (the listing has o1), but with the ref
+    # unresolved and nothing held it still never settles the day.
+    assert broker.orders[broker.lost]["status"] == "canceled"
     broker.lookup_fails = False
     await run_until(r, clock, at_1501 + timedelta(minutes=2), max_steps=400)
     assert broker.lost in broker.cancels and broker.orders[broker.lost]["status"] == "canceled"
@@ -868,3 +870,98 @@ async def test_s8c_the_manage_only_loop_never_spins():
         await asyncio.wait_for(r.run_forever(manage_only=True), timeout=0.3)
     elapsed = (clock.now() - start).total_seconds()
     assert len(steps) >= 2 and elapsed >= len(steps) - 2           # >= ~1 s of clock per pass
+
+
+# --- CODE REVIEWER on 0aea3a9: H5, H3-error and the after-close nit -------------------------
+@pytest.mark.asyncio
+async def test_h5_a_filled_entry_with_an_unresolvable_ref_settles_open_and_is_closed():
+    """H5: o1 landed AND filled (reply lost); same-ref resends 429 and the lookup fails.
+    Recovery sees the ledger holding the FULL quantity - nothing more can fill - so it
+    settles the day open, and the 15:50 close runs (not stuck 'entering' to an error)."""
+    clock, feed, broker, r = _loss_day(lose=1, then_429=10**6)
+    broker.lookup_fails = True
+    real = broker.submit_spread
+
+    async def submit(s, l, qty, price, opening, **kw):
+        out = await real(s, l, qty, price, opening, **kw)
+        lost = broker.orders.get(broker.lost) if broker.lost else None
+        if lost and lost["status"] == "new":                      # it filled at Alpaca
+            lost.update(status="filled", filled_qty=str(lost["qty"]),
+                        filled_avg_price=str(lost["price"]),
+                        legs=[{"symbol": lost["s"], "filled_avg_price": "0.44"},
+                              {"symbol": lost["l"], "filled_avg_price": "0.22"}])
+            broker.net[lost["s"]] -= lost["qty"]
+            broker.net[lost["l"]] += lost["qty"]
+        return out
+    broker.submit_spread = submit
+    await run_until(r, clock, PLAN.close + timedelta(minutes=3), max_steps=4000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["entry_order"]["status"] == "cancel_unconfirmed"
+    assert sess["status"] == "closed"                     # settled open, then closed 15:50
+    assert any(not o["opening"] for o in broker.submits)
+
+
+@pytest.mark.asyncio
+async def test_an_unresolved_entry_holding_nothing_at_the_close_is_skipped_quietly():
+    """The ref never resolves (lookup fails all day) and nothing is held: at 16:04 the
+    day ends skipped, not 'error, still open after the close'."""
+    clock, feed, broker, r = _loss_day(lose=1, then_429=10**6)
+    broker.lookup_fails = True
+    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=4000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "unresolved" in sess["reason"]
+    assert not any("still open after the close" in m for m in r.alerts)
+
+
+class _LostCloseBroker(FakeBroker):
+    """The FIRST closing submit lands (rests unfilled) but its reply is lost (ref c1);
+    same-ref resends 429; order_by_ref fails until ``lookup_ok``."""
+    lookup_ok = False
+
+    async def submit_spread(self, s, l, qty, price, opening, **kw):
+        ref = kw.get("ref")
+        if not opening and ref == "c1":
+            return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
+        out = await super().submit_spread(s, l, qty, price, opening)
+        if not opening and not getattr(self, "lost_close", None) and out.get("transmitted"):
+            self.lost_close = out["order_id"]
+            return {"transmitted": False, "unknown_state": True, "ref": "c1",
+                    "detail": "Alpaca HTTP 502; order state unknown"}
+        return out
+
+    async def order_by_ref(self, ref):
+        if not self.lookup_ok:
+            return "error", None
+        return ("found", dict(self.orders[self.lost_close])) if ref == "c1" else ("missing", None)
+
+
+@pytest.mark.asyncio
+async def test_h3_error_a_lost_close_with_a_failed_lookup_is_never_doubled():
+    """H3-error: the 15:50 close landed (reply lost), its resends 429 and the lookup
+    fails: an UNKNOWN close, not a rejection - no second close is sent while it may
+    rest; once Alpaca answers, it is cancelled (confirmed) and the close proceeds."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = _LostCloseBroker(feed)
+    broker.hold_closes = True
+    r = make(clock, feed, broker, entry_price="natural")
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    real_fill = broker._maybe_fill
+
+    def no_close_fill(o):                    # the lost close rests (never fills)
+        if not o["opening"] and o["id"] == getattr(broker, "lost_close", None):
+            return
+        return real_fill(o)
+    broker._maybe_fill = no_close_fill
+    await run_until(r, clock, PLAN.close_deadline + timedelta(minutes=2), max_steps=4000)
+    sess = await store.get_session(KEY, DAY)
+    closes = [o for o in broker.submits if not o["opening"] and not o.get("rejected")]
+    assert len(closes) == 1                                   # never a second close
+    assert sess["data"].get("close_unresolved_ref") == "c1"
+    assert any("state UNKNOWN" in m for m in r.alerts)
+    broker.lookup_ok = True                                    # Alpaca answers again
+    await run_until(r, clock, PLAN.close - timedelta(seconds=10), max_steps=4000)
+    assert broker.lost_close in broker.cancels
+    sess = await store.get_session(KEY, DAY)
+    assert "close_unresolved_ref" not in sess["data"]
