@@ -228,8 +228,9 @@ day naming the held lot**, and enters as usual.
 - **Kill switch with assigned QQQ shares (F; the user, via the PM, 2026-12-17):** the kill
   switch **does** sell delivered QQQ shares at market. This is the only exception to "the
   app never trades shares", and only when the user presses Kill. The sale is an app-tagged
-  order, so the app books it: the share `TradeRecord` closes at the fill price, and the
-  session moves from `shares_open` to `settled` with the options' and the shares' P&L.
+  order, so the app books it as a stock fill with `source="kill_switch"`: the share
+  `TradeRecord` closes at the fill price, and the session moves from `shares_open` to
+  `settled` with the options' and the shares' P&L.
 - **Kill-switch gaps found while planning the build** (BACKEND fixes them in the shared kill
   code; they must merge with or before the hold-to-expiry build, which turns hold on by
   default):
