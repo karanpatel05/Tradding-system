@@ -276,7 +276,8 @@ class QqqSpreadRunner:
         if plan is not None and plan.day != self._close_day:
             self._new_close_day(plan.day)
         if plan is None or now >= plan.close + timedelta(minutes=5):
-            await self._after_close(plan)
+            if await self._after_close(plan) is False:
+                return            # its entry check failed: retried after a back-off
             if not self._manage_only:
                 await self._sleep_until(self._next_morning(now))
             return
@@ -340,6 +341,26 @@ class QqqSpreadRunner:
                                             self._u_next.get(str(plan.day), now)))
                 return
             await self._sleep_until(plan.final_close)
+            return
+        blocked = data.get("close_blocked")
+        if (isinstance(blocked, dict) and str(blocked.get("id")) in self._entry_ids(sess)
+                and not any(str(m.get("id")) == str(blocked.get("id"))
+                            for m in data.get("unsettled") or [])):
+            # An entry order the entry side has already settled (and folded): it is no
+            # close - drop the block so _close never re-reads it as one.
+            data.pop("close_blocked", None)
+            await self.store.save(sess)
+            blocked = None
+        if isinstance(blocked, dict) and str(blocked.get("id")) in self._entry_ids(sess):
+            # main's _close is blocked by an ENTRY order (C11, the I7 exception). The
+            # entry side owns it: the close path must not run until the entry re-check
+            # has settled it (a fill landing between the two would read as a close
+            # fill). Pin alerts and the 16:04 check still run.
+            if now >= plan.close + timedelta(minutes=4):
+                await self._after_close(plan)
+                return
+            await self._check_pin_risk(plan, sess, now)
+            await self.clock.sleep(self.p.reprice_seconds)
             return
         if not (data.get("final_close") or {}).get("done"):
             await self.do_final_close(plan, sess)    # retried after an error until it ran
@@ -809,11 +830,21 @@ class QqqSpreadRunner:
         response shape - the close path never books an entry fill as a close fill."""
         if not hasattr(self.broker, "entry_ids"):
             return
+        from app.broker import alpaca_client as ac
+        self.broker.entry_ids = self._entry_ids(sess)
+        # A lost-reply entry whose id isn't known yet: matched by its client_order_id.
+        self.broker.entry_coids = {ac.tag(m["ref"]) for m in
+                                   ((sess or {}).get("data") or {}).get("unsettled") or []
+                                   if m.get("ref")}
+
+    @staticmethod
+    def _entry_ids(sess: dict | None) -> set[str]:
+        """This day's ENTRY order ids: in U, recorded by the entry, or read as fills."""
         data = (sess or {}).get("data") or {}
         ids = {str(m["id"]) for m in data.get("unsettled") or [] if m.get("id")}
         ids |= {str(i) for i in (data.get("entry_order") or {}).get("order_ids") or []}
         ids |= {str(f["id"]) for f in data.get("entry_late_fills") or []}
-        self.broker.entry_ids = ids
+        return ids
 
     async def _track(self, sess: dict, m: dict) -> None:
         """Persist an entry order the moment it may exist (a transmitted id, or a ref
@@ -1498,7 +1529,10 @@ class QqqSpreadRunner:
                 if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                     continue                     # cancel unconfirmed: never send a second order
                 remaining -= record(final)
-                if track is not None:            # confirmed terminal: out of U now
+                if track is not None and not filled_qty(final):
+                    # Confirmed terminal and unfilled: out of U now. One with a fill
+                    # stays, so a stop before _work_order returns still books it at
+                    # its own price (recovery re-reads it).
                     await track({"id": oid, "gone": True})
                 if remaining <= 0 or order_status(final) == "filled":
                     return done("filled")
@@ -2206,7 +2240,7 @@ class QqqSpreadRunner:
                     await self._alert(f"QQQ spread {plan.day}: the after-close entry check "
                                       f"cannot reach Alpaca - check the account")
                 await self.clock.sleep(self.p.reprice_seconds)
-                return
+                return False
         if sess and self._unsettled(sess) and not sess["data"].get("u_close_alerted"):
             sess["data"]["u_close_alerted"] = True              # I7 at 16:00
             await self.store.save(sess)
