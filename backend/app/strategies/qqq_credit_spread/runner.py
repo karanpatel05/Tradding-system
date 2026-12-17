@@ -861,6 +861,9 @@ class QqqSpreadRunner:
                             return ({"transmitted": False, "unknown_state": True, "ref": ref,
                                      "detail": f"order ref {ref} state unknown at the "
                                      f"deadline (lookup failed)"}, price, info)
+                    if state == "missing":
+                        # Confirmed: nothing landed under this ref - no longer unknown.
+                        return ({**sent, "unknown_state": False}, price, info)
                 return sent, price, info
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
