@@ -81,6 +81,17 @@ async def recent_sessions(key: str, limit: int = 10) -> list[dict]:
         return [_to_dict(r) for r in rows]
 
 
+async def has_unfinished(key: str) -> bool:
+    """A session still in flight on any day - entering (an entry order may be resting),
+    open or closing: a Pause/Stop keeps the worker managing it (managed_exit). A
+    "pending" day (nothing sent, incl. a saved entry wait) and finished or after-close
+    days (error, expiry_pending: the expiry reconciler books them) are not."""
+    async with session_scope() as s:
+        return (await s.scalar(select(QqqSpreadSession.id).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status.in_(("entering", "open", "closing"))).limit(1))) is not None
+
+
 async def unresolved_before(key: str, d: date) -> list[dict]:
     """Earlier days still marked as holding (or entering) a position."""
     async with session_scope() as s:

@@ -112,8 +112,12 @@ FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
 class QqqSpreadRunner:
     def __init__(self, key: str, params: QqqSpreadParams, feed, broker, clock, *,
                  store, alert_fn, log_fn,
-                 entry_guard_fn=None, fund_fn=None) -> None:
+                 entry_guard_fn=None, fund_fn=None, entries_paused_fn=None) -> None:
         self.key, self.p = key, params
+        # Pause/Stop with a session in flight (managed_exit): no NEW entry; the session
+        # in flight is managed to its end. None = never paused (tests and replays).
+        self.entries_paused_fn = entries_paused_fn
+        self._manage_only = False
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
         self.fund_fn = fund_fn
@@ -176,11 +180,25 @@ class QqqSpreadRunner:
         return sig["short_symbol"], sig["long_symbol"]
 
     # ------------------------------------------------------------------ main loop
-    async def run_forever(self) -> None:
-        await self._log(f"QQQ spread worker started ({self.broker.name})")
+    async def _entries_paused(self) -> bool:
+        return self.entries_paused_fn is not None and await self.entries_paused_fn()
+
+    async def run_forever(self, *, manage_only: bool = False) -> None:
+        """The worker loop. ``manage_only`` (manage_existing) or a Pause/Stop seen while
+        running: no new entry; the session in flight is managed to its end, then the
+        loop returns."""
+        await self._log(f"QQQ spread worker started ({self.broker.name})"
+                        + (" - managing the session in flight only" if manage_only else ""))
+        self._manage_only = manage_only
         started = False
         while True:
             try:
+                if self._manage_only or await self._entries_paused():
+                    self._manage_only = True
+                    if not await self.store.has_unfinished(self.key):
+                        await self._log("QQQ spread worker finished the session in flight; "
+                                        "stopping (entries paused)")
+                        return
                 if not started:
                     await self.startup()
                     started = True
@@ -208,7 +226,8 @@ class QqqSpreadRunner:
             self._new_close_day(plan.day)
         if plan is None or now >= plan.close + timedelta(minutes=5):
             await self._after_close(plan)
-            await self._sleep_until(self._next_morning(now))
+            if not self._manage_only:
+                await self._sleep_until(self._next_morning(now))
             return
         sess = await self.store.get_session(self.key, plan.day)
         status = sess["status"] if sess else "pending"
@@ -218,6 +237,12 @@ class QqqSpreadRunner:
             await self._resolve_interrupted_entry(sess)
             return
         if status == "pending":
+            if self._manage_only or await self._entries_paused():
+                # Pause/Stop: never a new entry. run_forever returns here (nothing in
+                # flight); a bare step loop (tests) rests to the end of the day.
+                if not self._manage_only:
+                    await self._sleep_until(plan.close + timedelta(minutes=5))
+                return
             if now < plan.entry:
                 prime_at = plan.entry - timedelta(seconds=PRIME_LEAD)
                 if now < prime_at:
@@ -231,7 +256,8 @@ class QqqSpreadRunner:
             await self.do_entry(plan, sess)
             return
         if status not in HOLDING:
-            await self._sleep_until(plan.close + timedelta(minutes=5))   # day done
+            if not self._manage_only:
+                await self._sleep_until(plan.close + timedelta(minutes=5))   # day done
             return
         data = sess["data"]
         if now < plan.final_close:                   # hold to the 15:50 flat exit
@@ -837,6 +863,15 @@ class QqqSpreadRunner:
                 if st in TERMINAL_UNFILLED:
                     record(o)
                     return done(f"order_{st}", str((o or {}).get("status")))
+                if opening and await self._entries_paused():
+                    # Pause/Stop during the entry (managed exit, like XSP's chase): no
+                    # more re-pricing. Cancel the resting order (confirmed) and keep what
+                    # filled; the caller books and manages it, or skips the day if none.
+                    final = await self.broker.cancel_confirmed(oid)
+                    record(final)
+                    if order_status(final) == "filled" or sum(n for n, _, _ in fills) >= qty:
+                        return done("filled")
+                    return done("paused", "entries paused by Pause/Stop")
                 if self.clock.now() >= deadline:
                     if not cancel_at_deadline:
                         return done("working_at_deadline", working=oid)

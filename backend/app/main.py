@@ -176,8 +176,8 @@ async def _resume_active_workers() -> None:
             st = await session.get(StrategyState, strat.key)
             if st and (strat.archived and st.status in ("active", "scanning", "paused", "exiting")
                        or strat.managed_exit and st.status == "exiting"):
-                from app.strategies.iron_fly import store
-                pending = await store.has_unfinished(strat.key)
+                # Each managed-exit strategy's own store (the iron fly, QQQ).
+                pending = await strat.has_unfinished_session()
                 st.status = "exiting" if pending else "stopped"
                 await session.commit()
                 if pending and not engine_manager.is_running(strat.key):
