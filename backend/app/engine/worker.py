@@ -203,6 +203,11 @@ async def close_open_trades(reason: str = "kill_switch", *,
     OCC symbol is in this set are left OPEN, because Alpaca still holds them (their
     marketable-limit close didn't fill); None = the broker couldn't be read, so every
     transmitted guarded option leg stays open.
+
+    A transmitted option leg whose last session is over (``ledger.option_past_close``:
+    a QQQ spread held to expiry, from its close on) also stays OPEN: the kill switch
+    sent nothing for it, and the expiry reconciler books it from the broker's
+    activities, which needs the open leg records (ADR-0022).
     """
     from sqlalchemy import select
 
@@ -211,12 +216,16 @@ async def close_open_trades(reason: str = "kill_switch", *,
         rows = (await session.execute(
             select(TradeRecord).where(TradeRecord.status == "open")
         )).scalars().all()
+        from app.broker.ledger import option_past_close
         from app.broker.orders import is_guarded_option
         kept = 0
         for tr in rows:
             if tr.transmitted and is_guarded_option(tr.symbol or "") and (
                     keep_index_symbols is None
                     or tr.symbol.replace(" ", "") in keep_index_symbols):
+                kept += 1
+                continue
+            if tr.transmitted and option_past_close(tr.symbol or ""):
                 kept += 1
                 continue
             tr.status = "closed"
@@ -226,7 +235,8 @@ async def close_open_trades(reason: str = "kill_switch", *,
         logger.warning("Kill switch closed %d open trade record(s) [%s]", n, reason)
     if kept:
         logger.error("Kill switch left %d option leg record(s) OPEN: still held at "
-                     "Alpaca or unreadable [%s]", kept, reason)
+                     "Alpaca, unreadable, or past the close awaiting expiry booking [%s]",
+                     kept, reason)
     return n
 
 

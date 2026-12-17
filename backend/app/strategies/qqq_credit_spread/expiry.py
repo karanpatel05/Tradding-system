@@ -94,13 +94,16 @@ async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
     OPASN/OPEXC/OPEXP activities this reconciler books from, so an account that is
     FLAT in exactly this quantity is the expected gap, not a mismatch (callers check
     flatness and the exact quantity; this only names the symbols). Only sessions
-    awaiting expiry evidence (expiry_pending, or error with the after-close reason),
-    from their expiry close until 09:30 ET on the next session day: after that a gap is
+    awaiting expiry evidence (expiry_pending, error with the after-close reason, or a row
+    still holding past its close), from their expiry close until 09:30 ET on the next session day: after that a gap is
     a real mismatch again. The ledger still holds the legs; nothing is retired here."""
     now = now or _now()
     out: dict[str, int] = {}
     for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
-        if sess["status"] not in AWAITING_STATUSES or (
+        # A row still "open"/"closing"/"entering" past its close is held to expiry too
+        # (ADR-0022): a kill between 16:00 and the runner's 16:04 pass stops the worker
+        # before it moves the row to expiry_pending.
+        if sess["status"] not in AWAITING_STATUSES + HOLDING or (
                 sess["status"] == "error" and sess.get("reason") != AFTER_CLOSE_REASON):
             continue
         close, until = _close(sess["session_date"]), _awaiting_deadline(sess["session_date"])
