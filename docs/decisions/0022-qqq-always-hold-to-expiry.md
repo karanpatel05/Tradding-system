@@ -1,0 +1,122 @@
+# ADR-0022: QQQ always holds the spread to expiry (no 15:50 close)
+
+Status: **Proposed** (design only; nothing built). QQQ LIVE builds it after #154 merges (same
+runner file). · Date: 2026-12-16 · Source: the user's decision, relayed by the PM: "Always
+hold to expiry", chosen over "close only on pin risk" after the PM's pin-risk warning ·
+Supersedes: the QQQ close of ADR-0010's final rule (the 15:50 mid close and the 15:55 last
+resort). Entries (ADR-0016, ADR-0017, ADR-0021) are unchanged.
+
+## Context
+
+Today an open QQQ spread is closed from 15:50 at the fresh mid, capped at the $1.00 width,
+with a takeable-debit last resort from 15:55 (12:50 / 12:55 on half days). A spread still
+open after the close goes through the 16:04 after-close step: held to expiry with a
+provisional max loss when both legs are in the money (#131, #152), otherwise an error and an
+alert. The next morning the expiry reconciler books Alpaca's evidence (#56, #129, #133).
+
+The user has chosen to stop closing and let every spread expire.
+
+## Decision
+
+### 1. No close orders on the normal path
+
+- The 15:50 mid close and the 15:55 last resort are not run. No close order is sent on a
+  normal day; the spread is held through the 16:00 expiry.
+- Emergency exits are unchanged and stay marketable: the kill switch (`flatten_all`) and
+  any flatten still close the spread at once.
+- Alpaca's own near-close liquidation is accepted (section 3).
+
+### 2. Every held day ends through the after-close step (16:04 ET, 13:04 on a half day)
+
+The runner classifies the day from the real state, as #152 does: the app ledger and the
+Alpaca account must both hold the session's full open quantity on each leg; otherwise the
+existing "still open after the close" / broker-close paths run. **The moneyness must use the
+QQQ 16:00 closing price** (the price OCC exercises against), not the post-close spot the
+runner reads at 16:04 today (`_both_itm` reads `feed.spot()`); a strike within a few cents of
+the close is the pin case below whatever the after-hours print says.
+
+| At 16:00 | Expected at the broker | Status at 16:04 | Provisional P&L | Next morning (expiry reconciler) |
+| --- | --- | --- | --- | --- |
+| **Both legs OTM** | both expire worthless (OPEXP) | `expiry_pending`, reason "held to expiry: both legs out of the money" | **+credit × open qty × 100, less the entry fees already booked**, plus any partial closes; no settlement fees | `settled`, provisional `confirmed` (or `adjusted` if the evidence differs) |
+| **Both legs ITM** | short assigned, long exercised: shares net to zero; the loss is the full width | `expiry_pending` (#152, unchanged) | the max loss: (credit − width) × open qty × 100, less estimated settlement fees, plus partial closes (#131) | `settled`, provisional `confirmed` or `adjusted` |
+| **Between the strikes (pin)** | the short is assigned, the long expires: **~100 × qty shares** short (calls) or long (puts) overnight | `expiry_pending`, reason "pin: short leg in the money, shares expected", **no provisional figure**, and a clear alert at 16:04 | none | `shares_open`, realized `None`, an alert to close the shares by hand (they are never sold automatically) |
+
+- **#133 (awaiting booking)** keeps all three cases quiet between Alpaca flattening the
+  options and posting the activities (until 09:30 ET the next session day): no false
+  `reconciliation_failed`, no drift warning, nothing sent by the kill switch.
+- **The reconciler's eligibility** already covers `expiry_pending`; the new reasons must be
+  added so each case is booked once and only once.
+- **Views:** the provisional figure shows in session P&L, Live P&L "Today", the Strategies
+  Today and net totals, the calendar and the journal (#132), marked provisional until the
+  morning booking replaces it.
+
+### 3. Alpaca's 15:45 auto-liquidation
+
+Alpaca closes near-the-money expiring options from about 15:45 ET at market when the account
+can't carry the assignment. On this paper account (about $110k) a QQQ spread of ~65 lots
+would mean ~6,500 shares (~$4M notional) on assignment, so **most pin days, and many
+both-ITM days, will be liquidated by Alpaca before 16:00**. Those days are booked as today
+(#52, #56): the runner books Alpaca's fills as a broker close at Alpaca's prices; a one-leg
+close (Alpaca closes only the short) books the closed leg at its fill and leaves the long to
+expire through the normal evidence. At 16:04 the ledger no longer holds the full spread, so
+the day is not classified as held. The user accepts this; TRADING MONITOR keeps logging each
+day in the shared `qqq-liquidation-vs-mid.md`.
+
+### 4. Pause, Stop and the kill switch with an open spread
+
+Built on #154 (QQQ becomes `managed_exit`, like XSP):
+
+- **Pause or Stop** with a spread open: the strategy goes to `exiting` and the worker keeps
+  running in manage-only mode **until the 16:04 classification**, sending no close order;
+  then it stops. With nothing in flight it stops at once; a resting entry order is
+  cancelled as #154 defines.
+- **Kill switch:** unchanged. It cancels the worker and the app's orders and flattens the
+  spread at once (marketable). A kill after 16:00 sends nothing for legs awaiting expiry
+  booking (#133).
+- **Restart** with a spread open: the runner resumes holding and does the 16:04 step; after
+  16:04 the existing stale-session and reconciler paths apply.
+
+### 5. Wording
+
+- Strategy card and panel: "Holds to expiry" in place of "Closes 15:50"; after 16:04 one of
+  "Expired worthless (provisional)", "Max loss at expiry (provisional)" or "Pin: shares
+  expected tomorrow" (with the alert). The 15:55 held-to-expiry notice from #130 becomes the
+  normal state, not a warning.
+- Overview and Strategies totals: the provisional marker as today (#132).
+- README: the QQQ "15:50 close" bullet becomes "Held to expiry", with this section's table;
+  the architecture overview §4.2 the same.
+
+### 6. Keep the old close behind a setting (recommended)
+
+`QQQ_HOLD_TO_EXPIRY=true` (default). Setting it to `false` restores the 15:50 / 15:55 close
+without a code change. **Recommended**: the close path exists and is tested, and the user
+can revert in one settings change (and a restart) if pin days prove costly. The cost is two
+paths to keep tested; the test suite runs the runner's day both ways.
+
+## Open questions for the user (via the PM)
+
+1. **The shares after a pin day.** They are never sold automatically today; someone must
+   close them by hand on the next morning. Should the app close delivered shares at the next
+   open (a new rule), or stay hands-off?
+2. **The next day's entry while shares are held.** Nothing in the QQQ runner checks
+   `shares_open` before the next entry. Should QQQ skip (or alert) while shares from a pin
+   day are still held?
+
+## Consequences
+
+- Better P&L on days the spread ends OTM (no debit paid to close); the full width lost on
+  both-ITM days (as the 15:55 last resort already often did); share risk overnight on pin
+  days that Alpaca doesn't liquidate.
+- Fewer orders and no 15:50–15:59 close traffic.
+- The P&L of a day is provisional from 16:04 until the morning booking.
+- Paper fills of Alpaca's 15:45 liquidation are at market; their cost is part of the
+  accepted outcome.
+
+## Where in the code (planned)
+
+`qqq_credit_spread/params.py` and `config.py` (`hold_to_expiry`), `runner.py` (skip
+`do_final_close` / the last resort when holding; `_after_close` classification for all three
+cases, moneyness from the 16:00 close; the provisional +credit booking), `store.py`
+(provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
+panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
+open spread, and the 15:45 liquidation day.
