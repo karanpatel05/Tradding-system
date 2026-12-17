@@ -48,6 +48,10 @@ STUB_STEP = 1.0
 # 10:29 priming: how long before the entry it starts, and the margin it must leave.
 PRIME_LEAD = 60.0
 PRIME_MARGIN = 2.0
+# Entry orders whose state isn't known terminal (data.unsettled, "U"): re-checked at
+# most this often on an open day (cancel by id/ref, fold a late fill), until 16:00.
+U_RETRY = 30.0
+TERMINAL = TERMINAL_UNFILLED | {"filled"}
 
 
 def _stub_gap(price: dict, gap: float) -> bool:
@@ -118,7 +122,7 @@ class QqqSpreadRunner:
         # in flight is managed to its end. None = never paused (tests and replays).
         self.entries_paused_fn = entries_paused_fn
         self._manage_only = False
-        self._fold_tried: dict[str, datetime] = {}           # entry refs: last resolve try
+        self._u_next: dict[str, datetime] = {}           # day -> next U re-check (open)
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
@@ -235,7 +239,7 @@ class QqqSpreadRunner:
             await self._resolve_stale(old)
         sess = await self.store.get_session(self.key, today)
         if sess and sess["status"] == "entering":
-            await self._resolve_interrupted_entry(sess)
+            await self._reconcile_entry(sess)
 
     async def step(self) -> None:
         now = self.clock.now()
@@ -250,16 +254,17 @@ class QqqSpreadRunner:
         sess = await self.store.get_session(self.key, plan.day)
         status = sess["status"] if sess else "pending"
         if status == "entering":
-            # do_entry runs within one step; meeting it here means that step failed
-            # after the session row was written. Trust the broker, never re-enter.
-            await self._resolve_interrupted_entry(sess)
+            # An entry order whose state isn't settled (a lost reply, an unconfirmed
+            # cancel), or a step that failed after the row was written: reconcile from
+            # the ledger and the unsettled orders - never re-enter.
+            await self._reconcile_entry(sess)
             return
         if status == "pending":
             if self._manage_only or await self._entries_paused():
                 # Pause/Stop: never a new entry. A wait saved before the pause (no order
                 # sent) is closed as skipped, so a later Start never resumes it and
-                # enters late (like the fly's "waiting" row). run_forever returns here
-                # (nothing in flight); a bare step loop (tests) rests to the end of day.
+                # enters late. run_forever returns here (nothing in flight); a bare
+                # step loop (tests) rests to the end of the day.
                 if sess and sess["data"].get("entry_waiting") and not sess["data"].get("entry_order"):
                     await self._finish(sess, "skipped", "strategy paused during the entry "
                                                         "wait (no order was sent)")
@@ -278,15 +283,27 @@ class QqqSpreadRunner:
                 return
             await self.do_entry(plan, sess)
             return
+        if self._unsettled(sess) and now < plan.close:
+            # E16 (entry side): an entry order still unsettled on an open or later day.
+            # Re-check it (cancel by id/ref, fold a late fill) at most every U_RETRY s,
+            # until 16:00. Never touches a close order.
+            if now >= self._u_next.get(str(plan.day), now):
+                self._u_next[str(plan.day)] = now + timedelta(seconds=U_RETRY)
+                await self._reconcile_entry(sess, plan)
+            status = sess["status"]
         if status not in HOLDING:
             if not self._manage_only:
-                await self._sleep_until(plan.close + timedelta(minutes=5))   # day done
+                await self._sleep_until(min(plan.close + timedelta(minutes=5),
+                                            now + timedelta(seconds=U_RETRY))
+                                        if self._unsettled(sess)
+                                        else plan.close + timedelta(minutes=5))   # day done
             return
-        if status in ("open", "closing") and (sess["data"].get("entry_order") or {}).get(
-                "unresolved_ref"):
-            await self._fold_unresolved_entry(sess)        # settled open, ref unresolved
         data = sess["data"]
         if now < plan.final_close:                   # hold to the 15:50 flat exit
+            if self._unsettled(sess):                # wake for the next U re-check
+                await self._sleep_until(min(plan.final_close,
+                                            self._u_next.get(str(plan.day), now)))
+                return
             await self._sleep_until(plan.final_close)
             return
         if not (data.get("final_close") or {}).get("done"):
@@ -522,11 +539,12 @@ class QqqSpreadRunner:
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
         # below the signal's natural are accepted.
-        if await self._entries_paused():
+        if self._manage_only or await self._entries_paused():
             await self._finish(sess, "skipped", "strategy paused before the entry "
                                                 "(no order was sent)")
             return
         sess["status"] = "entering"
+        data["unsettled"] = []
         await self.store.save(sess)              # durable BEFORE the order
         side = "put" if signal.right == "P" else "call"
         await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
@@ -551,22 +569,28 @@ class QqqSpreadRunner:
         decided = datetime.fromisoformat(first["decided_at"]).timestamp()
         with latency.decided(f"qqq_entry/{plan.day.isoformat()}", at=decided):
             work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
-                                          reprice, cancel_at_deadline=True)
+                                          reprice, cancel_at_deadline=True,
+                                          track=lambda m: self._track(sess, m))
         data["entry_order"] = work
-        if work.get("status") == "cancel_unconfirmed":
-            # The entry order's cancel isn't confirmed: it may still fill. Keep the day
-            # "entering" (unfinished: the worker stays) - the next step re-cancels and
-            # settles from the ledger only once the cancel is confirmed.
-            await self.store.save(sess)
-            which = (work.get("working_order_id")
-                     or f"with client ref {work.get('unresolved_ref')}")
-            what = ("state UNKNOWN" if work.get("unresolved_ref") and not
-                    work.get("working_order_id") else "cancel NOT confirmed")
-            await self._alert(f"QQQ entry order {which} {what} "
-                              f"({work.get('detail')}); the day stays entering "
-                              f"and the worker keeps managing it")
-            return
+        # _work_order confirmed every order it sent terminal, except the one it hands
+        # back unsettled (an unconfirmed cancel, or a ref whose state is unknown).
+        data["unsettled"] = ([{"id": work.get("working_order_id"),
+                               "ref": work.get("unresolved_ref"), "side": "entry",
+                               "state": work.get("detail") or work.get("status")}]
+                             if work.get("working_order_id") or work.get("unresolved_ref")
+                             else [])
         await self._note_improvement(data, first, work, qty)
+        if data["unsettled"]:
+            await self.store.save(sess)
+            m = data["unsettled"][0]
+            which = m["id"] or f"with client ref {m['ref']}"
+            what = "state UNKNOWN" if not m["id"] else "cancel NOT confirmed"
+            data["u_alerted"] = True
+            await self._alert(f"QQQ entry order {which} {what} ({work.get('detail')}): it "
+                              f"may still fill; the worker keeps cancelling it and manages "
+                              f"what the account holds")
+            await self._reconcile_entry(sess, plan)
+            return
         await self._settle_entry(sess, work)
 
     def _improve_first(self, first: dict) -> dict:
@@ -671,10 +695,22 @@ class QqqSpreadRunner:
             await self._alert(f"QQQ entry left unmatched legs: short {sq}, long {lq} "
                               f"(Alpaca paper) - check the account", {"short": sq, "long": lq})
         if qty < 1:
+            if self._ever_filled(data, work) or sq or lq:
+                # Traded, now flat (the kill switch, Alpaca's liquidation): never a
+                # quiet skip (R11).
+                await self._traded_flat(sess, s, l, work)
+                return
             detail = work.get("detail") or ""
             await self._finish(sess, "skipped", f"entry_unfilled ({work.get('status')}"
                                                 f"{': ' + detail if detail else ''})")
             return
+        await self._open_position(sess, work, qty)
+
+    async def _open_position(self, sess: dict, work: dict, qty: int) -> None:
+        """Book ``qty`` spreads open at the work's fill prices (the limit stands in when
+        Alpaca gave none)."""
+        data = sess["data"]
+        s, l = self._syms(sess)
         legs = work.get("leg_prices") or {}
         net = work.get("fill_price")
         if net is None:
@@ -694,33 +730,190 @@ class QqqSpreadRunner:
         await self._log(f"QQQ entry FILLED: {qty} x {s}/{l} @ {net:.2f} credit (Alpaca paper)",
                         category="trade", data={"order": work})
 
-    async def _fold_unresolved_entry(self, sess: dict) -> None:
-        """A day settled open while its entry ref was unresolved: keep resolving it (at
-        most once a minute). Found -> cancel it (confirmed) and fold any fill beyond what
-        is booked into the leg records at its fill prices; missing -> nothing more can
-        come; error -> try again later."""
+    # ------------------------------------------------------------------ entry recovery
+    # Two state variables (ARCHITECT's state machine, #154-core): ``held`` = the app
+    # ledger's quantity (read before any decision, I2) and ``U`` = data.unsettled, the
+    # entry orders sent whose state isn't known terminal. An order leaves U only on a
+    # confirmed terminal status or a confirmed "missing" lookup (I1).
+    @staticmethod
+    def _unsettled(sess: dict | None) -> list[dict]:
+        return list(((sess or {}).get("data") or {}).get("unsettled") or [])
+
+    @staticmethod
+    def _u_names(sess: dict) -> str:
+        return ", ".join(m.get("id") or f"ref {m.get('ref')}"
+                         for m in sess["data"].get("unsettled") or [])
+
+    async def _track(self, sess: dict, m: dict) -> None:
+        """Persist an entry order the moment it may exist (a transmitted id, or a ref
+        whose reply was lost), so a kill or crash mid-send never loses it (P5)."""
+        u = sess["data"].setdefault("unsettled", [])
+        ref = m.get("ref")
+        hit = next((x for x in u if (m.get("id") and x.get("id") == m.get("id"))
+                    or (ref and x.get("ref") == ref)), None)
+        if m.get("gone"):
+            if hit is not None:
+                u.remove(hit)
+        elif hit is not None:
+            hit.update({k: v for k, v in m.items() if v is not None})
+        else:
+            u.append({"id": m.get("id"), "ref": ref, "side": "entry",
+                      "state": m.get("state")})
+        await self.store.save(sess)
+
+    @staticmethod
+    def _ever_filled(data: dict, work: dict | None = None) -> bool:
+        return bool((work or {}).get("filled") or (data.get("entry_order") or {}).get("filled")
+                    or data.get("entry_late_fills") or data.get("entry_ever_held"))
+
+    @staticmethod
+    def _entry_work(data: dict, status: str, detail: str) -> dict:
+        """The entry's fills so far - the entry order's own record plus every fill read
+        from an unsettled order since - as one work dict, so a settle books the fills
+        at their OWN prices (I8), not at the limit."""
+        parts = []
+        eo = data.get("entry_order") or {}
+        if eo.get("filled"):
+            parts.append((int(eo["filled"]), eo.get("fill_price"), eo.get("leg_prices") or {}))
+        for f in data.get("entry_late_fills") or []:
+            parts.append((int(f["n"]), f.get("px"), f.get("legs") or {}))
+        out = {"status": status, "detail": detail, "filled": sum(n for n, _, _ in parts),
+               "fill_price": None, "leg_prices": {}}
+        priced = [(n, px) for n, px, _ in parts if px is not None]
+        if priced:
+            out["fill_price"] = round(sum(n * px for n, px in priced)
+                                      / sum(n for n, _ in priced), 4)
+        num: dict[str, float] = {}
+        den: dict[str, int] = {}
+        for n, _, lp in parts:
+            for sym, px in lp.items():
+                num[sym] = num.get(sym, 0.0) + n * px
+                den[sym] = den.get(sym, 0) + n
+        out["leg_prices"] = {sym: round(num[sym] / den[sym], 4) for sym in num}
+        return out
+
+    async def _settle_unsettled(self, sess: dict, *, adopt: bool) -> None:
+        """Refresh U from the open-orders listing (a ref matched by its tagged
+        client_order_id; on an entering day any listed order on these legs is the
+        entry's), then cancel-confirm every member: terminal -> out of U, its fills
+        kept; a ref looked up first (missing -> out; error -> stays). Saved."""
+        from app.broker import alpaca_client as ac
         data = sess["data"]
-        ref = (data.get("entry_order") or {}).get("unresolved_ref")
-        if not ref:
-            return
-        now = self.clock.now()
-        last = self._fold_tried.get(ref)
-        if last is not None and (now - last).total_seconds() < 60:
-            return
-        self._fold_tried[ref] = now
         s, l = self._syms(sess)
-        state, o = await self._find_by_ref(ref, await self.broker.working_orders({s, l}))
-        if state == "error":
-            return
-        if state == "found":
-            final = await self.broker.cancel_confirmed(str(o["id"]))
-            if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
+        u = data.setdefault("unsettled", [])
+        eo = data.get("entry_order") or {}
+        for key in ("working_order_id", "unresolved_ref"):        # rows saved before U
+            v = eo.get(key)
+            if v and not any(m.get("id" if key == "working_order_id" else "ref") == v
+                             for m in u):
+                u.append({"id": v if key == "working_order_id" else None,
+                          "ref": v if key == "unresolved_ref" else None,
+                          "side": "entry", "state": eo.get("status")})
+        for o in await self.broker.working_orders({s, l}):
+            oid, coid = str(o.get("id")), o.get("client_order_id")
+            hit = next((m for m in u if m.get("id") == oid
+                        or (m.get("ref") and coid == ac.tag(m["ref"]))), None)
+            if hit is not None:
+                hit.update(id=oid, state="resting")
+            elif adopt:
+                u.append({"id": oid, "ref": None, "side": "entry", "state": "resting"})
+        fills = data.setdefault("entry_late_fills", [])
+
+        def seen(o: dict | None, oid: str) -> None:
+            """Keep the latest fill read of each order (cumulative), whatever its
+            state, so a settle books it at its own prices (I8)."""
+            n = filled_qty(o)
+            f = next((x for x in fills if x["id"] == oid), None)
+            if n > 0 and (f is None or n > f["n"]):
+                if f is None:
+                    fills.append(f := {"id": oid})
+                f.update(n=n, px=net_fill_price(o, True), legs=leg_fill_prices(o))
+        for m in list(u):
+            if not m.get("id"):
+                state, o = await self.broker.order_by_ref(m["ref"])
+                if state == "missing":
+                    u.remove(m)                  # confirmed: it never landed
+                    continue
+                if state != "found" or not (o or {}).get("id"):
+                    m["state"] = "unknown"       # error: stays in U (I1)
+                    continue
+                m["id"] = str(o["id"])
+            final = await self.broker.cancel_confirmed(m["id"])
+            seen(final, m["id"])
+            if final is None or order_status(final) not in TERMINAL:
+                m["state"] = "cancel_unconfirmed"
+                continue
+            u.remove(m)
+        for key in ("working_order_id", "unresolved_ref"):
+            eo.pop(key, None)                    # U holds them now
+        if not fills:
+            data.pop("entry_late_fills", None)
+        await self.store.save(sess)
+
+    async def _reconcile_entry(self, sess: dict, plan: L.SessionPlan | None = None) -> None:
+        """One pass of the entry state machine (rows E1-E16, R1-R11).
+
+        entering: held > 0 -> open for what the ledger holds (I5), U kept and re-checked
+        each U_RETRY; held = 0 and U empty -> skipped (or R11 if anything ever filled);
+        held = 0 and U non-empty -> stay entering, back off, alert once.
+        open or later (E14/E16): U re-checked; a late fill grows the open position
+        (folded at its own prices) until the 15:50 close starts; after that it is
+        alerted (the follow-up close is the ADR-0022 build)."""
+        entering = sess["status"] == "entering"
+        await self._settle_unsettled(sess, adopt=entering)
+        data = sess["data"]
+        s, l = self._syms(sess)
+        sq, lq = await self.broker.leg_quantities(s, l)          # I2: the ledger first
+        held = min(sq, lq)
+        u = data.get("unsettled") or []
+        if entering:
+            if held >= 1:
+                eo = data.get("entry_order") or {}
+                await self._settle_entry(sess, self._entry_work(
+                    data, eo.get("status") or "interrupted", eo.get("detail") or "restart"))
+                data["entry_folded"] = {f["id"]: f["n"]
+                                        for f in data.get("entry_late_fills") or []}
+                await self.store.save(sess)
+                if u and not data.get("u_alerted"):
+                    data["u_alerted"] = True
+                    await self.store.save(sess)
+                    await self._alert(f"QQQ entry order(s) {self._u_names(sess)} still "
+                                      f"unresolved: settled the {held} spread(s) held as "
+                                      f"open; the worker keeps cancelling the rest")
                 return
-            sq, lq = await self.broker.leg_quantities(s, l)
-            extra = min(sq, lq) - int(data.get("open_qty") or 0)
-            if extra > 0:
-                legs = leg_fill_prices(final)
-                net = net_fill_price(final, True) or data.get("limit_credit") or 0.0
+            if u:
+                if sq or lq:
+                    data["entry_ever_held"] = True
+                    await self.store.save(sess)
+                why = (f"QQQ entry order(s) {self._u_names(sess)} not settled yet "
+                       f"(cancel unconfirmed or state unknown); retrying before settling")
+                if not data.get("u_alerted"):
+                    data["u_alerted"] = True
+                    await self.store.save(sess)
+                    await self._alert(f"{why} - the day stays entering")
+                await self._entering_retry(sess, why)
+                return
+            eo = data.get("entry_order") or {}
+            await self._log("QQQ entry reconciled with Alpaca (every entry order settled)",
+                            level="warning")
+            await self._settle_entry(sess, self._entry_work(
+                data, eo.get("status") or "interrupted", eo.get("detail") or "restart"))
+            return
+        # An open (or later) day with entry fills not yet in the position: fold them.
+        folded = dict(data.get("entry_folded") or {})
+        new = [{**f, "n": f["n"] - folded.get(f["id"], 0)}
+               for f in data.get("entry_late_fills") or [] if f["n"] > folded.get(f["id"], 0)]
+        extra = held - int(data.get("open_qty") or 0)
+        if new:
+            data["entry_folded"] = {**folded, **{f["id"]: f["n"] + folded.get(f["id"], 0)
+                                                 for f in new}}
+            fold_ok = (sess["status"] == "open"
+                       and not (data.get("final_close") or {}).get("done")
+                       and not data.get("closes"))
+            if extra > 0 and fold_ok:
+                w = self._entry_work({"entry_late_fills": new}, "late", "")
+                net = w["fill_price"] if w["fill_price"] is not None else data.get("limit_credit") or 0.0
+                legs = w["leg_prices"]
                 spx = legs.get(s, net)
                 lpx = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
                 await self.store.add_to_open_legs(data.get("trade_ids") or {}, extra, spx, lpx)
@@ -730,24 +923,36 @@ class QqqSpreadRunner:
                 data["open_qty"] = old + extra
                 data["entry_quantity"] = int(data.get("entry_quantity") or 0) + extra
                 self._book_fill_fees(data, extra)
-                await self._alert(f"QQQ entry ref {ref} resolved: {extra} more spreads had "
-                                  f"filled @ {net:.2f}; folded into the open position",
-                                  info=True)
-        data["entry_order"].pop("unresolved_ref", None)
-        await self.store.save(sess)
+                await self.store.save(sess)
+                await self._alert(f"QQQ entry: {extra} more spread(s) filled late @ "
+                                  f"{net:.2f}; folded into the open position", info=True)
+            elif extra > 0:
+                await self.store.save(sess)
+                await self._alert(f"QQQ entry order filled {extra} more spread(s) after the "
+                                  f"close began: they are NOT in the booked position - "
+                                  f"check the Alpaca paper account")
+            else:
+                await self.store.save(sess)
+        plan = plan or self.plan(sess["session_date"])
+        if (u and plan is not None and self.clock.now() >= plan.final_close
+                and not data.get("u_final_alerted")):
+            data["u_final_alerted"] = True                       # I7 at the close
+            await self.store.save(sess)
+            await self._alert(f"QQQ entry order(s) {self._u_names(sess)} still unresolved "
+                              f"at {plan.final_close:%H:%M}: a late fill would not be "
+                              f"closed - check the Alpaca paper account")
 
     async def _entering_retry(self, sess: dict, why: str) -> None:
         """An entering day that can't be settled yet (an order may still rest or fill):
-        log, alert once if the final close has come (no close can run until it
-        resolves), wait and let the next step retry. The log is written when the reason
-        changes or at most once a minute (not every retry)."""
+        log (when the reason changes, or once a minute), alert once if the final close
+        has come, and back off before the next step retries (I10)."""
         now = self.clock.now()
         last_why, last_at = self._retry_logged
         if why != last_why or last_at is None or (now - last_at).total_seconds() >= 60:
             self._retry_logged = (why, now)
             await self._log(why, level="warning")
         plan = self.plan(sess["session_date"])
-        if (plan and self.clock.now() >= plan.final_close
+        if (plan and now >= plan.final_close
                 and not sess["data"].get("entering_at_close_alerted")):
             sess["data"]["entering_at_close_alerted"] = True
             await self.store.save(sess)
@@ -756,61 +961,60 @@ class QqqSpreadRunner:
                               f"Alpaca account")
         await self.clock.sleep(self.p.reprice_seconds)
 
-    async def _resolve_interrupted_entry(self, sess: dict) -> None:
-        """A restart found the day mid-entry: cancel the resting opening order, then
-        trust the broker's fills."""
-        s, l = self._syms(sess)
-        data = sess["data"]
-        ids = [o["id"] for o in await self.broker.working_orders({s, l})]
-        saved_order = data.get("entry_order") or {}
-        saved = saved_order.get("working_order_id")
-        if saved and saved not in ids:
-            ids.append(saved)                  # the order a cancel_unconfirmed left behind
-        # 1) Every KNOWN order first, whatever the ref lookup does later.
-        for oid in ids:
-            final = await self.broker.cancel_confirmed(oid)
-            if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
-                # Not confirmed: it may still fill. Stay "entering" and retry later;
-                # never settle (and skip) a day whose order may yet fill.
-                await self._entering_retry(sess, f"QQQ entry order {oid} cancel not "
-                                                 f"confirmed yet; retrying before settling")
+    async def _traded_flat(self, sess: dict, s: str, l: str, work: dict) -> None:
+        """R10/R11: the entry filled, and the ledger is flat now. Alpaca's own
+        liquidation is booked as a broker close at its prices (#51); anything else is
+        an error with an alert - never a quiet skip (I6)."""
+        n = int(work.get("filled") or 0)
+        try:
+            fills = await self.broker.broker_expiration_fills({s, l})
+        except Exception:  # noqa: BLE001 - unknown: the error path below
+            fills = {}
+        fs, fl = fills.get(s), fills.get(l)
+        if n >= 1 and fs and fl and fs.get("qty", 0) > 0 and fl.get("qty", 0) < 0:
+            await self._open_position(sess, work, n)
+            if await self._book_broker_liquidation(sess, s, l, ledger_open=0):
                 return
-        # 2) A submit whose reply was lost and never resolved: look it up. Found -> cancel
-        # it; missing -> it never landed; lookup failed -> settle only if the ledger
-        # already holds the FULL quantity (nothing more can fill), else stay entering.
-        ref = saved_order.get("unresolved_ref")
-        if ref:
-            state, o = await self._find_by_ref(ref, [])
-            if state == "found":
-                final = await self.broker.cancel_confirmed(str(o["id"]))
-                if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
-                    await self._entering_retry(sess, f"QQQ entry order {o['id']} (ref {ref}) "
-                                                     f"cancel not confirmed yet; retrying")
-                    return
-                saved_order.pop("unresolved_ref", None)
-            elif state == "missing":
-                saved_order.pop("unresolved_ref", None)
-            else:
-                # Lookup failed. Contracts the ledger already holds are real exposure:
-                # settle them OPEN now (managed: the 15:50 close, the pin checks, the
-                # booking), keep the ref and fold any later fill in once it resolves.
-                # Nothing held -> stay entering and retry.
-                sq, lq = await self.broker.leg_quantities(s, l)
-                if min(sq, lq) <= 0:
-                    if sq or lq:
-                        data["entry_ever_held"] = True
-                    await self._entering_retry(sess, f"QQQ entry order ref {ref} state "
-                                                     f"unknown (lookup failed); retrying "
-                                                     f"before settling")
-                    return
-                want = int(data.get("quantity") or 0)
-                if min(sq, lq) < want:
-                    await self._alert(f"QQQ entry ref {ref} still unresolved: settling the "
-                                      f"{min(sq, lq)} of {want} spreads already held as "
-                                      f"open; a later fill is folded in once it resolves")
-        await self._log("QQQ entry was interrupted by a restart; working order cancelled, "
-                        "reconciling with Alpaca", level="warning")
-        await self._settle_entry(sess, {"status": "interrupted", "detail": "restart"})
+        sess["status"] = "error"
+        sess["reason"] = (f"entry filled ({n or 'some'} spread(s)) and the account is flat "
+                          f"now - P&L unknown, book it by hand")
+        await self.store.save(sess)
+        await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
+
+    async def _entering_after_close(self, sess: dict) -> None:
+        """R9/R9b/R12: an entering day after the close (or on a later start). Every DAY
+        order is terminal: look up each unsettled order (by id or ref) and the ledger.
+        Held -> open (the after-close checks follow); a fill found -> R10/R11; lookups
+        still failing -> error + alert; else skipped."""
+        data = sess["data"]
+        s, l = self._syms(sess)
+        await self._settle_unsettled(sess, adopt=True)
+        sq, lq = await self.broker.leg_quantities(s, l)
+        eo = data.get("entry_order") or {}
+        work = self._entry_work(data, eo.get("status") or "interrupted",
+                                eo.get("detail") or "unresolved at the close")
+        if min(sq, lq) >= 1:
+            await self._settle_entry(sess, work)
+            return
+        if data.get("unsettled"):
+            sess["status"] = "error"
+            sess["reason"] = (f"entry order(s) {self._u_names(sess)} state unknown after "
+                              f"the close (lookups failed) - check the Alpaca account")
+            await self.store.save(sess)
+            await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
+            return
+        if self._ever_filled(data, work) or sq or lq:
+            await self._traded_flat(sess, s, l, work)
+            return
+        try:
+            broker = await self.broker.broker_expiration_fills({s, l})
+        except Exception:  # noqa: BLE001 - unknown: never a quiet skip
+            broker = None
+        if broker is None or (broker.get(s) or broker.get(l)):
+            await self._traded_flat(sess, s, l, work)
+            return
+        await self._finish(sess, "skipped", "entry_unfilled (its order state was "
+                                            "unresolved; nothing held at the close)")
 
     # ------------------------------------------------------------------ order work
     def _entry_deadline(self, plan: L.SessionPlan) -> datetime:
@@ -875,7 +1079,8 @@ class QqqSpreadRunner:
                 "decided_at": self.clock.now().isoformat()}
 
     async def _send(self, s: str, l: str, qty: int, price: float, info: dict, opening: bool,
-                    deadline: datetime, reprice, attempt: int) -> tuple[dict, float, dict]:
+                    deadline: datetime, reprice, attempt: int, *,
+                    track=None) -> tuple[dict, float, dict]:
         """Submit one spread order, riding out what isn't a real rejection, until the
         deadline (ADR-0010: "a 429 is never an order outcome"):
         - a 429 (refused, nothing landed): back off, re-price at the fresh mid, resend;
@@ -886,24 +1091,13 @@ class QqqSpreadRunner:
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
         while True:
-            if opening and await self._entries_paused():
-                # Pause/Stop: never transmit a NEW opening order - neither the first, a
-                # 429/unknown-state resend nor a re-price replacement. But an earlier
-                # submit whose reply was lost (``ref``) may have LANDED: resolve it first.
-                # Found -> hand it back as transmitted, so the caller's paused
-                # cancel-confirm handles it; missing -> nothing landed; lookup failed ->
-                # unknown (the caller keeps the day "entering" and alerts).
-                if ref is not None:
-                    state, o = await self.broker.order_by_ref(ref)
-                    if state == "found" and (o or {}).get("id"):
-                        return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
-                                 "resolved": True}, price, info)
-                    if state != "missing":
-                        return ({"transmitted": False, "paused": True, "unknown_state": True,
-                                 "ref": ref, "detail": f"entries paused; order ref {ref} "
-                                 f"state unknown (lookup failed)"}, price, info)
-                return ({"transmitted": False, "paused": True,
-                         "detail": "entries paused by Pause/Stop"}, price, info)
+            if opening and (self._manage_only or await self._entries_paused()):
+                # Pause/Stop (E15): never transmit a NEW opening order - neither the
+                # first, a resend nor a re-price replacement. An earlier submit whose
+                # reply was lost (``ref``) may have landed: resolve it first.
+                return await self._resolve_opening_ref(
+                    ref, {"transmitted": False, "paused": True,
+                          "detail": "entries paused by Pause/Stop"}, price, info)
             kw = {"ref": ref} if ref is not None else {}
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
                                        natural_at_send=info.get("natural"),
@@ -913,19 +1107,28 @@ class QqqSpreadRunner:
                 return sent, price, info
             detail = str(sent.get("detail") or "")
             if sent.get("unknown_state") and sent.get("ref"):
+                if opening and track is not None and sent["ref"] != ref:
+                    await track({"ref": sent["ref"], "state": "unknown"})   # durable now
                 ref = sent["ref"]
-            elif sent.get("http_status") == 429:
-                # Refused (nothing new landed) - but a 429 on a SAME-REF resend says
-                # nothing about the earlier submit, which may have landed: keep ``ref``,
-                # so the next try resolves it rather than sending a second order.
-                pass
-            elif detail.startswith("earlier submit for ref"):
-                ref = None                       # the earlier one ended unfilled
+            elif opening and sent.get("http_status") == 429:
+                pass       # a 429 on a SAME-REF resend says nothing about the earlier
+                           # submit, which may have landed: keep ``ref`` (I8)
+            elif sent.get("http_status") == 429 or detail.startswith("earlier submit for ref"):
+                if opening and track is not None and ref is not None:
+                    await track({"ref": ref, "gone": True})   # ended unfilled: settled
+                ref = None                       # refused, or the earlier one ended unfilled
+            elif opening and ref is not None:
+                # E8b: the resend was rejected (blocked, observer, 4xx) - no evidence
+                # about the earlier submit: resolve it, never drop it.
+                return await self._resolve_opening_ref(ref, sent, price, info, track=track)
             else:
                 return sent, price, info         # a real rejection: as before
             backoff = SEND_BACKOFF[min(wait, len(SEND_BACKOFF) - 1)]
             wait += 1
             if self.clock.now() + timedelta(seconds=backoff) >= deadline:
+                if opening and ref is not None:
+                    return await self._resolve_opening_ref(ref, sent, price, info,
+                                                           track=track, at_deadline=True)
                 if ref is not None:
                     state, o = await self.broker.order_by_ref(ref)
                     if state == "found" and (o or {}).get("id"):
@@ -935,15 +1138,6 @@ class QqqSpreadRunner:
                         await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit "
                                           f"may have landed and the lookup failed - check "
                                           f"the Alpaca paper account for it")
-                        # An order that may have landed is never abandoned: an entry
-                        # stays "entering" (cancel_unconfirmed); a close is re-checked
-                        # (the ref resolved or cancelled) before another close is sent.
-                        return ({"transmitted": False, "unknown_state": True, "ref": ref,
-                                 "detail": f"order ref {ref} state unknown at the "
-                                 f"deadline (lookup failed)"}, price, info)
-                    if state == "missing":
-                        # Confirmed: nothing landed under this ref - no longer unknown.
-                        return ({**sent, "unknown_state": False}, price, info)
                 return sent, price, info
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
@@ -952,6 +1146,32 @@ class QqqSpreadRunner:
                 new, new_info = _pricing(await reprice(attempt))
                 if new is not None:
                     price, info = new, new_info
+
+    async def _resolve_opening_ref(self, ref: str | None, sent: dict, price: float,
+                                   info: dict, *, track=None,
+                                   at_deadline: bool = False) -> tuple[dict, float, dict]:
+        """An opening submit that won't be sent again while ``ref`` (an earlier submit
+        whose reply was lost) is unresolved. Found -> hand it back as transmitted (the
+        caller manages and cancels it); missing -> confirmed nothing landed (``sent``
+        stands); error -> unknown_state with the ref (it stays unsettled: I1)."""
+        if ref is None:
+            return sent, price, info
+        state, o = await self.broker.order_by_ref(ref)
+        if state == "found" and (o or {}).get("id"):
+            return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
+                     "resolved": True}, price, info)
+        if state == "missing":
+            if track is not None:
+                await track({"ref": ref, "gone": True})
+            return {**sent, "unknown_state": False}, price, info
+        if at_deadline:
+            await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit may have "
+                              f"landed and the lookup failed - check the Alpaca paper "
+                              f"account for it")
+        return ({"transmitted": False, "unknown_state": True, "ref": ref,
+                 "paused": bool(sent.get("paused")),
+                 "detail": f"order ref {ref} state unknown (lookup failed; "
+                           f"{sent.get('detail') or 'no reply'})"}, price, info)
 
     async def _poll_order(self, oid: str, window: float, fast: bool = True) -> dict | None:
         """Read the order on ``poll_steps`` (fast, then slower) until it is filled or
@@ -975,7 +1195,8 @@ class QqqSpreadRunner:
                 return o
 
     async def _work_order(self, s: str, l: str, qty: int, price, opening: bool,
-                          deadline: datetime, reprice, *, cancel_at_deadline: bool) -> dict:
+                          deadline: datetime, reprice, *, cancel_at_deadline: bool,
+                          track=None) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
         (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent.
 
@@ -1022,22 +1243,25 @@ class QqqSpreadRunner:
             return out
 
         remaining = qty
+        track = track if opening else None
         sent, price, info = await self._send(s, l, remaining, price, info, opening, deadline,
-                                             reprice, 0)
+                                             reprice, 0, track=track)
         out["last_limit"] = round(price, 2)
         if not sent.get("transmitted"):
-            if sent.get("unknown_state") and sent.get("ref"):
-                out["unresolved_ref"] = sent.get("ref")
-                return done("cancel_unconfirmed" if opening else "unknown_state",
-                            sent.get("detail", ""))
-            return done("paused" if sent.get("paused") else "rejected",
-                        sent.get("detail", "not transmitted"))
+            if opening and sent.get("unknown_state") and sent.get("ref"):
+                out["unresolved_ref"] = sent["ref"]
+                return done("cancel_unconfirmed", sent.get("detail", ""))
+            if opening and sent.get("paused"):
+                return done("paused", sent.get("detail", ""))
+            return done("rejected", sent.get("detail", "not transmitted"))
         oid = sent["order_id"]
         out["order_ids"].append(oid)
         attempt = 0
         replaced_at = self.clock.now()
         sent_try(attempt, oid, info)
         try:
+            if track is not None:      # inside the try: a stop here still cancels it
+                await track({"id": oid, "ref": sent.get("ref"), "state": "resting"})
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
                 span = (self.p.quick_seconds if attempt < self.p.quick_tries
@@ -1051,12 +1275,11 @@ class QqqSpreadRunner:
                 if st in TERMINAL_UNFILLED:
                     record(o)
                     return done(f"order_{st}", str((o or {}).get("status")))
-                if opening and await self._entries_paused():
-                    # Pause/Stop during the entry (managed exit, like XSP's chase): no
-                    # more re-pricing. Cancel the resting order (confirmed) and keep what
-                    # filled; the caller books and manages it, or skips the day if none.
+                if opening and (self._manage_only or await self._entries_paused()):
+                    # Pause/Stop during the entry: no more re-pricing. Cancel the resting
+                    # order (confirmed) and keep what filled (E9/E10).
                     final = await self.broker.cancel_confirmed(oid)
-                    if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
+                    if final is None or order_status(final) not in TERMINAL:
                         return done("cancel_unconfirmed", order_status(final) if final
                                     else "unknown", working=oid)
                     record(final)
@@ -1067,10 +1290,9 @@ class QqqSpreadRunner:
                     if not cancel_at_deadline:
                         return done("working_at_deadline", working=oid)
                     final = await self.broker.cancel_confirmed(oid)
-                    if opening and (final is None or order_status(final)
-                                    not in TERMINAL_UNFILLED | {"filled"}):
+                    if opening and (final is None or order_status(final) not in TERMINAL):
                         return done("cancel_unconfirmed", order_status(final) if final
-                                    else "unknown", working=oid)
+                                    else "unknown", working=oid)       # E12
                     record(final)
                     if order_status(final) == "filled" or sum(n for n, _, _ in fills) >= qty:
                         return done("filled")
@@ -1094,17 +1316,19 @@ class QqqSpreadRunner:
                 price = new
                 out["last_limit"] = round(price, 2)
                 sent, price, info = await self._send(s, l, remaining, price, info, opening,
-                                                     deadline, reprice, attempt)
+                                                     deadline, reprice, attempt, track=track)
                 out["last_limit"] = round(price, 2)
                 if not sent.get("transmitted"):
-                    if sent.get("unknown_state") and sent.get("ref"):
-                        out["unresolved_ref"] = sent.get("ref")
-                        return done("cancel_unconfirmed" if opening else "unknown_state",
-                                    sent.get("detail", ""))
-                    return done("paused" if sent.get("paused") else "rejected_on_reprice",
-                                sent.get("detail", ""))
+                    if opening and sent.get("unknown_state") and sent.get("ref"):
+                        out["unresolved_ref"] = sent["ref"]
+                        return done("cancel_unconfirmed", sent.get("detail", ""))
+                    if opening and sent.get("paused"):
+                        return done("paused", sent.get("detail", ""))
+                    return done("rejected_on_reprice", sent.get("detail", ""))
                 oid = sent["order_id"]
                 out["order_ids"].append(oid)
+                if track is not None:
+                    await track({"id": oid, "ref": sent.get("ref"), "state": "resting"})
                 replaced_at = self.clock.now()
                 sent_try(attempt, oid, info)
         except BaseException:
@@ -1123,7 +1347,7 @@ class QqqSpreadRunner:
         # Marked done only once the close actually ran; an exception retries it.
         sess["data"]["final_close"] = {"done": True, "status": result, "at": started}
         await self.store.save(sess)
-        if sess["status"] in HOLDING and result not in ("capped", "backoff", "unknown"):
+        if sess["status"] in HOLDING and result not in ("capped", "backoff"):
             if str(result).startswith("rejected"):
                 last = (sess["data"].get("closes") or [{}])[-1]
                 await self._alert(f"QQQ spread close REJECTED by Alpaca at "
@@ -1146,33 +1370,7 @@ class QqqSpreadRunner:
             return "capped"
         if self._close_retry_at is not None and self.clock.now() < self._close_retry_at:
             return "backoff"
-        listing = await self.broker.working_orders({s, l})
-        ref = data.get("close_unresolved_ref")
-        if ref:
-            # An earlier close whose state is unknown: resolve it FIRST - by its client id
-            # in the working-order listing, else by a lookup - and cancel NOTHING while it
-            # stays unknown (a listed close may be that very order: cancelling it would
-            # leave no close working).
-            state, o = await self._find_by_ref(ref, listing)
-            if state == "found":
-                final = await self.broker.cancel_confirmed(str(o["id"]))
-                if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
-                    return await self._close_unknown(sess)
-                if filled_qty(final) > 0:
-                    # It (partly) filled: book that close at ITS fill prices first.
-                    data.pop("close_unresolved_ref", None)
-                    result = await self._settle_close(
-                        sess, {"fill_price": net_fill_price(final, False),
-                               "leg_prices": leg_fill_prices(final),
-                               "last_limit": (data.get("closes") or [{}])[-1].get("last_limit")},
-                        "final")
-                    if sess["status"] not in HOLDING:
-                        return result
-                listing = [x for x in listing if str(x.get("id")) != str(o["id"])]
-            elif state != "missing":
-                return await self._close_unknown(sess)
-            data.pop("close_unresolved_ref", None)
-        for o in listing:                                         # never two closes at once
+        for o in await self.broker.working_orders({s, l}):     # never two closes at once
             await self.broker.cancel_confirmed(o["id"])
         lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
         if 0 < min(lsq, llq) < int(data.get("open_qty") or 0):
@@ -1240,42 +1438,10 @@ class QqqSpreadRunner:
             work = await self._work_order(s, l, qty, first, False, deadline, limit,
                                           cancel_at_deadline=cancel_at_deadline)
         data.setdefault("closes", []).append({"stage": label, **work})
-        if work.get("status") == "unknown_state":
-            # A close that may have landed (its reply lost, the lookup failed): not a
-            # rejection. Saved, so the next attempt resolves or cancels it first. A fill
-            # the earlier order (a re-price) already got is booked at its own price.
-            data["close_unresolved_ref"] = work.get("unresolved_ref")
-            if work.get("filled"):
-                await self._settle_close(sess, work, label)
-            await self.store.save(sess)
-            await self._alert(f"QQQ close order (ref {work.get('unresolved_ref')}) state "
-                              f"UNKNOWN: it is resolved before any other close is sent")
-            return "unknown"
         if str(work.get("status", "")).startswith("rejected"):
             if await self._rejected_close(sess, work, s, l):
                 return "closed_outside"
         return await self._settle_close(sess, work, label)
-
-    async def _find_by_ref(self, ref: str, listing: list[dict]) -> tuple[str, dict | None]:
-        """An order by its client ref: from the working-order listing (its tagged
-        client_order_id), else order_by_ref. ("found", order) / ("missing", None) /
-        ("error", None) - an error is never "missing"."""
-        from app.broker import alpaca_client as ac
-        tagged = ac.tag(ref)
-        match = next((o for o in listing if o.get("client_order_id") == tagged), None)
-        if match is not None:
-            return "found", match
-        state, o = await self.broker.order_by_ref(ref)
-        if state == "found" and not (o or {}).get("id"):
-            return "error", None
-        return state, o
-
-    async def _close_unknown(self, sess: dict) -> str:
-        """A close whose state is still unknown: never a second close. Save (keeps the
-        last-resort marker), back off at the watcher's cadence, report "unknown"."""
-        await self.store.save(sess)
-        await self.clock.sleep(self.p.reprice_seconds)
-        return "unknown"
 
     async def _rejected_close(self, sess: dict, work: dict, s: str, l: str) -> bool:
         """A close Alpaca refused. "position intent mismatch ... inferred *_to_open"
@@ -1717,39 +1883,18 @@ class QqqSpreadRunner:
         if plan is None:
             return
         sess = await self.store.get_session(self.key, plan.day)
+        if sess and sess["status"] == "entering":
+            # R9/R9b: every DAY order is terminal now. Settle from the lookups and the
+            # ledger; a day that held contracts goes on to the checks below.
+            await self._entering_after_close(sess)
+        if sess and self._unsettled(sess) and not sess["data"].get("u_close_alerted"):
+            sess["data"]["u_close_alerted"] = True              # I7 at 16:00
+            await self.store.save(sess)
+            await self._alert(f"QQQ spread {sess['session_date']}: entry order(s) "
+                              f"{self._u_names(sess)} still unresolved after the close - "
+                              f"check the Alpaca paper account")
         if sess and sess["status"] in HOLDING and not sess["data"].get("after_close_alerted"):
             sess["data"]["after_close_alerted"] = True
-            if sess["status"] == "entering":
-                # An entry left unresolved (a cancel or a lost reply) that holds nothing
-                # at the close: every DAY order has expired, so nothing can fill now.
-                # Not an open position - no "still open after the close" alarm.
-                try:
-                    sq, lq = await self.broker.leg_quantities(*self._syms(sess))
-                except Exception:  # noqa: BLE001 - unknown: keep the old alert path
-                    sq = lq = None
-                if sq == 0 and lq == 0:
-                    # Quiet only if nothing was EVER held: a fill later taken out (Alpaca's
-                    # 15:45 liquidation, the kill switch) is a traded day, not a skip.
-                    data = sess["data"]
-                    ever = bool((data.get("entry_order") or {}).get("filled")
-                                or data.get("entry_ever_held"))
-                    if not ever:
-                        try:
-                            ever = bool(await self.broker.broker_expiration_fills(
-                                set(self._syms(sess))))
-                        except Exception:  # noqa: BLE001 - unknown: never a quiet skip
-                            ever = True
-                    if not ever:
-                        await self._finish(sess, "skipped", "entry_unfilled (its order state "
-                                                            "was unresolved; nothing held at "
-                                                            "the close)")
-                        return
-                    sess["status"] = "error"
-                    sess["reason"] = ("entry unresolved; contracts were held during the day "
-                                      "and are flat now - P&L unknown, check the account")
-                    await self.store.save(sess)
-                    await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
-                    return
             # Decided by the state at 16:04 (legs open at the broker, both ITM), not by
             # the 15:55 note alone: a day re-priced at 15:55 is noted here.
             held = (await self._note_held_to_expiry(plan, sess, at_close=True)
@@ -1820,6 +1965,12 @@ class QqqSpreadRunner:
             old["status"], old["reason"] = "failed", "interrupted before any order"
             await self.store.save(old)
             return
+        if old["status"] == "entering":
+            # R12: an entry left unsettled on an earlier day goes through R9b (look up
+            # its unsettled orders and the fills), never a quiet "closed".
+            await self._entering_after_close(old)
+            if old["status"] == "entering" or old["status"] not in HOLDING:
+                return
         if sq == 0 and lq == 0:
             if await self._book_broker_liquidation(old, s, l):
                 return
