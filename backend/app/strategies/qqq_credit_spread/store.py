@@ -116,6 +116,21 @@ async def open_leg_trades(key: str, short_occ: str, long_occ: str, qty: int,
     return ids
 
 
+async def add_to_open_legs(trade_ids: dict, extra: int, short_px: float, long_px: float) -> None:
+    """A later fill of the day's entry (an order whose reply was lost, resolved after the
+    day settled open): add ``extra`` contracts to each OPEN leg record at the blended
+    entry price, so the records match what the account holds."""
+    async with session_scope() as s:
+        for side, tid in (trade_ids or {}).items():
+            tr = await s.get(TradeRecord, tid)
+            if tr is None or tr.status != "open" or extra <= 0:
+                continue
+            px = short_px if side == "sell" else long_px
+            held = float(tr.quantity or 0)
+            tr.entry_price = round(((tr.entry_price or 0) * held + px * extra) / (held + extra), 4)
+            tr.quantity = held + extra
+
+
 def blended_exit(side: str, entry: float, qty: float, pnl: float) -> float:
     """The single exit price that books ``pnl`` on ``qty`` contracts opened at ``entry``:
     the quantity-weighted average of every tranche's exit (broker and app fills)."""

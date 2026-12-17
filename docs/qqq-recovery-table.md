@@ -42,14 +42,28 @@ client ref. "Lookup" is `order_by_ref` on that ref. Each row is one parametrized
 | R5 | confirmed | found, filled | full | The day settles `open` and is closed at 15:50. |
 | R6 | confirmed | missing | 0 | It never landed: the day settles `skipped`. |
 | R7 | confirmed | **error** | **full** | Nothing more can fill: the day settles `open` and is closed at 15:50. |
-| R8 | confirmed | **error** | not full | Stay `entering`, retry. One alert at the final close. |
-| R9 | – (16:04) | – | 0 | `skipped` (unresolved, nothing held). No "still open after the close" alarm. |
+| R8 | confirmed | **error** | 0 | Stay `entering`, retry. The journal is written at most once a minute. One alert, only from the final close. |
+| R8b | confirmed | **error** | **partial** (1 of 2) | The held contracts are real exposure: settle them `open` (alert "1 of 2 … settled"). Keep `unresolved_ref`; they get the 15:50 close, the pin checks and the booking. |
+| R8c | – (`open`, ref kept) | later found, filled 2 | 2 | At most once a minute: cancel (confirmed), then fold the extra spread into the open leg records at its fill prices (`open_qty`/`entry_quantity` 2). Clear the ref. |
+| R10 | confirmed | found, cancel **unconfirmed** | – | Stay `entering` (it may still fill). Never settle. |
+| R9 | – (16:04 via the watcher, 16:05 via `step`) | – | 0 | **Only if nothing was ever held** (no fill on the entry order, never seen in the ledger, no Alpaca liquidation fill): `skipped`. Otherwise `error` plus an alert "held during the day and flat now, P&L unknown". |
 
 ## Close: a close submit whose reply was lost (no `paused` for closes)
 
 | Row | Reply | Lookup | Required action |
 | --- | --- | --- | --- |
-| C1 | lost | found, filled | Handed back; the close is booked and the day is `closed`. One close order. |
+| C1 | lost | found, filled | Handed back; the close is booked and the day is `closed`. One close order. Found filled later, in `_close`'s ref check: booked at **its** fill prices (`net_fill_price` / `leg_fill_prices`), never an unpriced "already flat". |
 | C2 | lost | found, resting | Handed back and managed like any resting close (working at the deadline, then the last resort replaces it). **Never two close orders resting at once.** |
-| C3 | lost | missing | Nothing landed: rejected, and the close is re-attempted, so the day is closed. Never two resting. |
-| C4 | lost | **error** | `unknown_state`: `close_unresolved_ref` saved, a "state UNKNOWN" alert, and **no second close** while it is unknown. Each later attempt resolves it first, backing off `reprice_seconds`. |
+| C3 | lost | missing | Nothing landed: rejected, and the close is re-attempted, so the day is closed. Never two resting. (Rejection rules apply: the 429s that preceded "missing" count toward `CLOSE_MAX_REJECTS`, and the alert reads "REJECTED".) |
+| C4 | lost | **error** | `unknown_state`: `close_unresolved_ref` saved (with the last-resort marker), a "state UNKNOWN" alert, and **no second close** while it is unknown. Each later attempt resolves it first, backing off `reprice_seconds` (lookups at the watcher's cadence). `do_final_close` does not add "left working" for an unknown close. A fill an earlier re-price already got is booked at its own price. |
+| C5 | lost, the close **rests and is listed** | **error** | The ref is resolved **first**, by the tagged `client_order_id` in the working-order listing: found, so it is cancelled (confirmed) and the next close is sent. With no match, **nothing is cancelled** while it stays unknown; a close keeps working and no new close is sent. |
+| C2b | lost | found, cancel **unconfirmed** | No new close until the cancel is confirmed. |
+| C6 | a re-price replacement close, reply lost | error | `unknown_state` (never `rejected_on_reprice`), with `unresolved_ref`. |
+
+## Pause, kill and restart while a ref is unresolved
+
+| Row | Event | Required action |
+| --- | --- | --- |
+| P1 | Pause/Stop with `close_unresolved_ref` set | The day is `open`/`closing`, so it is unfinished: the worker keeps managing (#154). Pause never blocks or cancels a close; the ref is resolved before any new close. |
+| P2 | Kill switch | `kill_all` cancels the worker; `flatten_all` cancels the app's open orders, the unresolved close included, and flattens at market. A ref left over is cleared by the next start's ref check (`missing`/`found`). |
+| P3 | Restart with `close_unresolved_ref` or `entry_order.unresolved_ref` saved | The refs persist in `data`: the next `_close` resolves the close ref first; recovery (R rows) or the fold (R8c) resolves the entry ref. |
