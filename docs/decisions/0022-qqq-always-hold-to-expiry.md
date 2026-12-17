@@ -93,6 +93,27 @@ without a code change. **Recommended**: the close path exists and is tested, and
 can revert in one settings change (and a restart) if pin days prove costly. The cost is two
 paths to keep tested; the test suite runs the runner's day both ways.
 
+### 7. The backtest follows the same rule (BACKEND, backtest code only)
+
+The user asked for the QQQ backtest to match. Each replayed day holds the spread to the 16:00
+close and settles at that day's **16:00 QQQ close**:
+
+- **both legs OTM:** the credit is kept;
+- **both legs ITM:** the max loss, (width − credit);
+- **between the strikes (a pin day):** valued at **intrinsic at the 16:00 close**: the short
+  leg's intrinsic value (QQQ close − strike for calls, strike − close for puts) against
+  the credit, as if the assigned shares were closed at the 16:00 price. These days are
+  **flagged** in the CSV and report.
+
+Fees stay as the backtest already models them. The old 15:50-close series is kept alongside
+for comparison.
+
+**Where live and backtest can differ (documented, not modelled):**
+- **Pin days:** live shares are held overnight and closed the next session, so the real P&L
+  includes the overnight move; the backtest's intrinsic value assumes a 16:00 exit.
+- **Alpaca's 15:45 liquidation** (section 3) closes many near-money live days at market
+  before 16:00; the backtest doesn't model it.
+
 ## Open questions for the user (via the PM)
 
 1. **The shares after a pin day.** They are never sold automatically today; someone must
@@ -119,4 +140,6 @@ paths to keep tested; the test suite runs the runner's day both ways.
 cases, moneyness from the 16:00 close; the provisional +credit booking), `store.py`
 (provisional credit), `expiry.py` (eligibility for the new reasons); the frontend card and
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
-open spread, and the 15:45 liquidation day.
+open spread, and the 15:45 liquidation day. The backtest (BACKEND): the QQQ replay and
+report builder (`scripts/refresh_qqq_backtest.py`, `services/qqq_backtest_report.py`),
+with the 16:00 settlement, the pin flag and the kept 15:50-close comparison series.
