@@ -342,3 +342,16 @@ test("strategy notices drive the app-wide banner, red for warnings, gone when em
   assert.equal(list[1].text, "Settlement pending");
   assert.equal(strategyNotices({ notices: [{ text: "x", level: "loud" }] })[0].level, "info");
 });
+
+test("a strategy held to expiry shows its expiry, not an exit, on the session rail", () => {
+  const entry = { kind: "entry", label: "Sell the first-hour spread", at: "2026-12-17T10:30:00-05:00" };
+  // PR A's final shape: kind "exit", label "Holds to expiry", at the close.
+  assert.deepEqual(scheduledMinutes([entry, { kind: "exit", label: "Holds to expiry", at: "2026-12-17T16:00:00-05:00" }]),
+    { entry: 630, exit: 960, exitLabel: "Expiry" });
+  // The iron fly's "Hold to expiration" reads the same way.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Hold to expiration", at: "2026-12-17T16:00:00-05:00" }]).exitLabel, "Expiry");
+  // Fallback: an "expiry" item when there is no exit.
+  assert.equal(scheduledMinutes([entry, { kind: "expiry", at: "2026-12-17T16:00:00-05:00" }]).exitLabel, "Expiry");
+  // A timed exit keeps the default label.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Flat exit", at: "2026-12-17T15:50:00-05:00" }]).exitLabel, undefined);
+});
