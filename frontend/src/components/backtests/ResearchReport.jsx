@@ -32,7 +32,7 @@ function SessionDates({ dates, description }) {
 
 export function DailyReportDetails({ report }) {
   const { performance, cost_model: costModel, sessions, missing_dates: missingDates, skipped_dates: skippedDates = [],
-    unresolved_dates: unresolvedDates = [], intrinsic_exits: intrinsicExits = 0 } = report;
+    unresolved_dates: unresolvedDates = [], intrinsic_exits: intrinsicExits = 0, pin_dates: pinDates = [] } = report;
   const partial = unresolvedDates.length > 0;
   const curve = useMemo(() => {
     // The daily export records six decimals. Sum at its precision for the equity curve.
@@ -56,6 +56,7 @@ export function DailyReportDetails({ report }) {
         <SessionDates dates={missingDates} description="with missing data" />
         <SessionDates dates={skippedDates} description="skipped under the trading rules" />
         <SessionDates dates={unresolvedDates} description="with unresolved exits" />
+        <SessionDates dates={pinDates} description="were pin days: held, assigned at the 16:00 close" />
         {intrinsicExits > 0 && <p className="research-method">
           {intrinsicExits} {intrinsicExits === 1 ? "spread used a modeled intrinsic-value exit" : "spreads used modeled intrinsic-value exits"}.
         </p>}
