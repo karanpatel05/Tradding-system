@@ -1,7 +1,9 @@
 <!-- #154-core implements the entry and recovery rows below (E1-E16 entry side, E8b,
-R1-R12) and leaves the close path byte-identical to main. Tests: one case per row in
-backend/tests/test_qqq_recovery_table.py (ids = row ids; "p" = the variant with a partial
-fill). The C and K rows are the ADR-0022 build. Source: ARCHITECT's final note, 2026-12-17. -->
+R1-R12, R9c, R11b) and leaves the close path identical to main (d6c8e12, after #159).
+Tests: one case per row in backend/tests/test_qqq_recovery_table.py (ids = row ids; "p" =
+the variant with a partial fill). The C and K rows, and the full I7 (a close for what is
+held while an entry cancel is unconfirmed), are the ADR-0022 build. Source: ARCHITECT's
+final note, 2026-12-17. -->
 
 # QQQ order recovery: one state machine (ARCHITECT, 2026-12-16, for #154) — FINAL
 
@@ -30,8 +32,9 @@ So the machine has two state variables, not one status per path.
   status (filled, cancelled, expired, rejected) or a confirmed "missing" lookup (404 on its
   ref). A lost reply, a lookup **error** or an unconfirmed cancel keeps it in `U`. Persisted
   in the session row (`data.unsettled`), each entry with its side (`entry` / `close`) and its
-  last known state, **as soon as the order's state is first unknown** (for example during
-  `_send`'s backoff), so a kill or crash never loses it. **`U` is also refreshed from the open-orders listing:** a listed order
+  last known state. **An order's ref is saved in `U` before its POST** (the order-store
+  intent ref, `broker.new_ref`), so a stop, kill or crash during the POST or `_send`'s
+  backoff never loses it (P5). **`U` is also refreshed from the open-orders listing:** a listed order
   whose `client_order_id` matches a ref in `U` resolves that ref (state resting, its id now
   known), even while the ref lookup itself errors. (Scope: **#154-core** for entry orders;
   the ADR-0022 build applies the same refresh to close orders.)
@@ -66,18 +69,35 @@ So the machine has two state variables, not one status per path.
   broker-originated fill is booked as a broker close (#51). Never "already flat" with no P&L.
 
 - **I7. No entry order left in `U` at a close or at 16:00 without an alert.** (#154-core: the
-  cancel-confirm and the alert, entry side; the ADR-0022 build: the follow-up close.) Before the
+  cancel-confirm and the alert, entry side; the ADR-0022 build: the follow-up close.)
+  **#154-core exception (decided 2026-12-17, ARCHITECT):** after #159, `main`'s `_close`
+  cancels every listed order on the legs and blocks the close (`close_blocked`) while any
+  cancel is unconfirmed (C11). So in #154-core an entry order in `U` whose cancel is still
+  unconfirmed at 15:50 blocks the 15:50 close: the held spread goes to expiry, with
+  `close_blocked` and I7 alerts. That is accepted (rare: a cancel stuck for 50+ minutes; the
+  outcome is the user's chosen hold-to-expiry rule; it keeps `_close` byte-identical). The
+  ADR-0022 build implements I7 in full (close for `held`, the entry side owning entry
+  orders in `U`). Before the
   first close is sent, every entry order in `U` is cancel-confirmed. If one can't be
   confirmed, the close is sent for `held` and the entry order is re-checked at each close
   step; a fill that grows `held` after a close was sent or filled gets a follow-up close for
-  the extra, and an alert (E16).
+  the extra, and an alert (E16). The **step loop** runs the entry re-check immediately
+  **before** it calls `do_final_close` (entry-side code; the close functions themselves are
+  untouched, no exception to the byte-identical rule), so the close never sends one quantity
+  and books another. A manage-only
+  (paused) worker keeps running until the after-close check has run, while any entry order
+  is in `U`.
 
 - **I8 (from QQQ LIVE's rounds).** Never two opening orders in a day; a found-filled order is
   booked at its **own** fill prices; a day that traded and is now flat with no booked
-  close fills is `error` + an alert (part of I6).
+  close fills is `error` + an alert (part of I6). Each tranche is booked at **its own price**,
+  backed out per order from Alpaca's cumulative averages, not the order's running average;
+  a spread booked at the limit (no fill read yet) is re-priced once its fill is read; new
+  fills grow the position at their own prices.
 - **I9.** Pause never blocks or cancels a close.
 - **I10.** Every retry backs off (no tight loop), and each condition alerts once (the final-
-  close alert once per day).
+  close alert once per day). A broker outage during the open day's re-check logs, then alerts
+  once after 3 minutes; one alert per unknown ref at the deadline and after the close.
 
 The `P` rows in QQQ LIVE's table (Pause / Kill / restart) keep their ids and belong to
 **#154-core**, except a Kill with a close in `U` (K1, the ADR-0022 build).
@@ -126,6 +146,8 @@ alert per session per issue.
 | R9b (new) | `U` non-empty | each ref and the day's activities looked up | 0, after the close | a fill found → R10; none → `skipped`; lookups still erroring → `error` + alert, never `skipped` (I6) |
 | **R10** (new; should-fix) | – | – | partial, **then liquidated by Alpaca** | book Alpaca's fills as a broker close (#51): `closed` with P&L; never `skipped` |
 | **R11** (adversarial review) | – | a found or known order shows fills | 0 (killed, or liquidated while `entering`) | the fills (`filled_qty`, `entry_order.filled`) are carried into the settle: anything ever filled with `held=0` → R10 (broker close, booked) or `error` + alert; never a quiet `skipped` (I6, I8) |
+| R11b (QQQ LIVE's re-check) | – | part of the fills were liquidated by Alpaca, the rest closed elsewhere | 0 | book Alpaca's part (R10) and mark the day `error` + alert for the rest; never "closed, already flat" with part of the P&L |
+| R9c (accepted departure) | a ref still unreadable after the close | Alpaca liquidation fills exist | 0 | `error` + alert, not an R10 booking: the entry's own prices can't be read, so a booking would be a guess (safe under I6) |
 | **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6) |
 
 ### Close (hold=false, the 15:50/15:55 path; and any close the runner sends): scope **ADR-0022 build** (#154-core leaves the close path as on `main`)

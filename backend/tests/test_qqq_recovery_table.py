@@ -277,18 +277,26 @@ async def test_e14_e16_a_late_fill_is_folded_and_the_close_sends_the_ledger():
 
 
 @pytest.mark.asyncio
-async def test_e16_an_entry_order_never_confirmed_is_alerted_at_1550_and_1600():
-    """E16/I7: the cancel never confirms. The worker keeps retrying it until 16:00, and
-    alerts once at 15:50 and once after the close; the close sends what is held."""
+async def test_e16_an_entry_order_never_confirmed_holds_the_day_to_expiry():
+    """E16 with the #154-core exception to I7 (ARCHITECT, 2026-12-17): the entry cancel
+    never confirms. main's _close (#159, C11) sends no close while a listed order's
+    cancel is unconfirmed, so the held spread goes to expiry with the close_blocked
+    alert; the entry side keeps retrying the cancel until 16:00, the I7 alerts fire
+    once each, and the 16:04 path classifies the day. (The full I7 - a close for what
+    is held - is the ADR-0022 build.)"""
     clock, feed, broker, r = _day({"sticky": True}, qty=2)
     broker.on_submit = lambda n: n == 1 and _fill(broker, broker.orders["o1"], 1)
+    await run_until(r, clock, PLAN.final_close, max_steps=12000)
+    n_1550 = broker.cancels.count("o1")
+    await run_until(r, clock, PLAN.close - timedelta(seconds=1), max_steps=12000)
+    assert broker.cancels.count("o1") - n_1550 >= 10              # still retried to 16:00
     await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=12000)
     sess = await _invariants(r, broker, "E16")
+    assert not [o for o in broker.submits if not o["opening"]]     # no close sent
+    assert len([m for m in r.alerts if "is not confirmed" in m]) == 1   # close_blocked
     assert len([m for m in r.alerts if "still unresolved at 15:50" in m]) == 1
     assert len([m for m in r.alerts if "still unresolved after the close" in m]) == 1
-    closes = [o for o in broker.submits if not o["opening"]]
-    assert closes and closes[0]["qty"] == 1
-    assert sess["status"] == "closed"
+    assert sess["status"] == "error" and "still open after the close" in sess["reason"]
 
 
 # --- E15: paused, an opening send is due -------------------------------------------------
@@ -396,7 +404,13 @@ async def test_recovery_of_an_entering_day(row):
         assert [m["ref"] for m in sess["data"]["unsettled"]] == ["r1"]
     if want == "entering":
         assert any("not settled" in m for m in r.alerts)
-    if want == "open":                                         # managed to the close
+    if want == "open" and row == "R2p":
+        # The #154-core exception to I7: the entry cancel stays unconfirmed, so main's
+        # _close (C11) sends no close; the 16:04 path classifies the held day.
+        await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=8000)
+        assert not [o for o in broker.submits if not o["opening"]]
+        assert (await store.get_session(KEY, DAY))["status"] == "error"
+    elif want == "open":                                       # managed to the close
         await run_until(r, clock, PLAN.close + timedelta(minutes=1), max_steps=8000)
         assert (await store.get_session(KEY, DAY))["status"] == "closed"
 
@@ -699,11 +713,13 @@ async def test_e16_an_outage_during_the_recheck_alerts_once():
 
 @pytest.mark.asyncio
 async def test_e16_a_paused_worker_keeps_rechecking_until_the_after_close_alert():
-    """E16/I7 with Pause: the manage-only worker does not return at the 15:50 close
-    while an entry order is in U; it returns after the 16:05 check, which alerts."""
+    """E16/I7 with Pause: the manage-only worker does not return at 15:50 while an entry
+    order is in U; it returns only after the after-close check, which alerts (here the
+    day is held: the #154-core exception to I7, see the test above)."""
     clock, feed, broker, r = _e12p()
     await run_until(r, clock, AT_1501, max_steps=4000)
     await asyncio.wait_for(r.run_forever(manage_only=True), 120)
-    assert clock.now() >= PLAN.close + timedelta(minutes=5)
+    assert clock.now() >= PLAN.close + timedelta(minutes=4)
+    assert (await store.get_session(KEY, DAY))["status"] not in ("open", "closing")
     assert any("still unresolved after the close" in m for m in r.alerts)
     assert any("still unresolved at 15:50" in m for m in r.alerts)
