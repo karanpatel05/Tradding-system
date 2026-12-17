@@ -82,7 +82,6 @@ export function HeldNotice({ row, compact = false }) {
             : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
       </div>
       {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
-      {h.kind === "pin" && !h.settled && <p className="strat-held-reason">A pin day can leave QQQ shares in the account after assignment; a red banner shows if it does.</p>}
       {!h.settled && <p className="strat-held-when">Settles {day ? `next morning (${day})` : "next morning"} · {h.settles}</p>}
     </div>
   );
