@@ -58,13 +58,21 @@ The kill switch is untouched in A.
 | H19 | entering, after the close | the after-close check still failing past midnight (CODE REVIEWER) | the next day's start or step retries it; never stuck `entering` | settled by R9 / R9b |
 | H20 | – | tests only (CODE REVIEWER's D03, D04, D06) | pin them | – |
 
+## The kill switch on a held day (PM, 2026-12-17; BACKEND ships the code with or before A)
+
+| Row | Before | Event | Required action | After |
+| --- | --- | --- | --- | --- |
+| KH1 | open, 15:44–16:00 | Kill | `flatten_all` closes the spread at market (unchanged; ADR §10E) | the existing kill path |
+| KH2 | open, 16:00–16:04 (expired, not yet classified) | Kill | BACKEND: `flatten_all` defers today's expired 0DTE QQQ legs (sends nothing for them) | the runner's 16:04 step classifies the day as H6–H12 |
+| KH3 | `expiry_pending` (after 16:04, before the morning booking) | Kill | BACKEND: `close_open_trades` never closes these legs unpriced; they stay open for the reconciler | booked the next morning as H6–H8 |
+| KH4 | `shares_open` | Kill | **the user's decision:** Kill sells the delivered shares at market (the one exception to "never trades shares"). The app books that tagged sale against the lot: PR C writes `stock_fills` with `source: "kill_switch"`; the ledger already counts the tagged sale, so it never subtracts it twice | `settled` (PR C) |
+
 ## Out of A (flagged to the PM)
 
 - **Kill switch after 16:00 on a held day:** ARCHITECT says this must merge with or before A, because A turns hold on by default; it is routed to the PM for BACKEND. `flatten_all` doesn't defer while the row is still
   `open` (16:00–16:04). Also, `close_open_trades` closes the leg records of an
   `expiry_pending` day unpriced, so the reconciler can't book that day. Both are shared kill
   code that BACKEND owns.
-- **Kill with `shares_open`:** `flatten_all` sells the delivered shares, which conflicts with
-  §8's "the app never trades shares". This is for PR C or a decision.
+- **Kill with `shares_open`:** decided (KH4): the kill sells the shares; PR C books the sale.
 - **A missed 16:04 classified on the next start:** this stays on the existing stale path
   (an error plus an alarm).
