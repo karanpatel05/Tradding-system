@@ -94,7 +94,7 @@ def _activities(monkeypatch, rows, calls=None):
             calls.append((types, after, until))
         out = []
         for r in rows:
-            eff = _date.fromisoformat(r["date"]) + _td(days=1)
+            eff = _date.fromisoformat(r["date"]) + _td(days=r.get("_eff", 1))
             if (after is None or after < eff) and (until is None or eff <= until):
                 out.append(r)
         return out
@@ -576,3 +576,98 @@ async def test_a_rerun_of_complete_keeps_the_trued_up_status(monkeypatch):
     await r._complete(t, t["settlement_price"])
     assert (await store.get_session(KEY, D))["reconciliation"]["settlement"]["status"] \
         == "adjusted"
+
+
+# --- CODE REVIEWER #165 round 2 (tests only) -------------------------------------------
+@pytest.mark.asyncio
+async def test_cash_on_an_out_of_the_money_leg_is_ambiguous(monkeypatch):
+    """N06: an OPCSH on the short put, which is out of the money at Alpaca's value."""
+    s, clock, feed, alp = await _settled_itm_day()
+    sp_sym = occ_unpadded(occ(_leg(s, "short_put")))
+    rows = _rows(s, 602.28)
+    rows.append({"id": "x::sp:c", "activity_type": "OPCSH", "date": D.isoformat(),
+                 "net_amount": "-5", "symbol": sp_sym, "status": "executed",
+                 "description": "exercise ((XSP_px=602.28)-(strike=600))*(mult=100)*(qty=1)"})
+    t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
+    st = t["reconciliation"]["settlement"]
+    assert st["status"] == "ambiguous" and "out of the money" in st["why"]
+
+
+@pytest.mark.asyncio
+async def test_opexp_on_an_in_the_money_leg_is_ambiguous(monkeypatch):
+    """N07: Alpaca's value comes from the short call's OPCSH; the long 610 call is in the
+    money at it (611 run, stops off) but posted only as expired."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 611.0))
+    alp = await _bound_fake(clock, feed)
+    s = await _runner(clock, feed, alp, replace(PA, stop_mult=100.0)).run_session(D)
+    lc = _leg(s, "long_call")
+    lc_sym = occ_unpadded(occ(lc))
+    rows = [r for r in _rows(s, 610.98) if r["symbol"] != lc_sym]
+    rows.append({"id": "x::lc:x", "activity_type": "OPEXP", "date": D.isoformat(),
+                 "net_amount": "0", "symbol": lc_sym, "qty": "-1", "status": "executed"})
+    t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
+    st = t["reconciliation"]["settlement"]
+    assert st["status"] == "ambiguous" and "expired at Alpaca but is in the money" in st["why"]
+
+
+@pytest.mark.asyncio
+async def test_cash_one_cent_off_is_ambiguous(monkeypatch):
+    """N04: the tolerance is half a cent: one cent off is not accepted."""
+    s, clock, feed, alp = await _settled_itm_day()
+    q = sum(int(f["qty"]) for f in s["fills"] if f["kind"] == "settle"
+            and f["role"] == "short_call")
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28, cash_for=-2.28 * 100 * q - 0.01),
+                       clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "ambiguous"
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_scans_30_days_or_back_to_since(monkeypatch):
+    """N19-N21: a provisional day 40 days old is outside the default 30-day scan, and
+    inside it once SINCE reaches back to it."""
+    from datetime import timedelta
+    s, clock, feed, alp = await _settled_itm_day()
+    later = D + timedelta(days=40)
+    calls = []
+    await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp, today=later, calls=calls)
+    assert calls == []
+    await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp, today=later, calls=calls,
+                params=replace(PA, settlement_trueup_since=D))
+    assert len(calls) == 1
+    assert (await store.get_session(KEY, D))["reconciliation"]["settlement"]["status"] \
+        == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_a_day_29_days_old_is_inside_the_default_scan(monkeypatch):
+    from datetime import timedelta
+    s, clock, feed, alp = await _settled_itm_day()
+    calls = []
+    await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp,
+                today=D + timedelta(days=29), calls=calls)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_alert_starts_two_days_after_the_session(monkeypatch):
+    """N15/N16: nothing posted one day on -> no alert; two days on -> one alert."""
+    from datetime import timedelta
+    s, clock, feed, alp = await _settled_itm_day()
+    alerts = []
+    await _pass(monkeypatch, s, [], clock, feed, alp, today=D + timedelta(days=1),
+                alerts=alerts)
+    assert not [k for k, _ in alerts if k.endswith("_settlement")]
+    await _pass(monkeypatch, s, [], clock, feed, alp, today=D + timedelta(days=2),
+                alerts=alerts)
+    assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1
+
+
+@pytest.mark.asyncio
+async def test_rows_alpaca_returns_only_for_a_later_query_day_are_found(monkeypatch):
+    """M03: over a weekend Alpaca can return a session's rows only for a query date
+    three days later (modelled as _eff=3): the read window must reach d+4."""
+    s, clock, feed, alp = await _settled_itm_day()
+    rows = [dict(r, _eff=3) for r in _rows(s, 602.28)]
+    t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
