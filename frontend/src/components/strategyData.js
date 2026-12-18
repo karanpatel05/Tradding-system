@@ -65,8 +65,11 @@ export function scheduledMinutes(scheduled) {
   const entry = scheduled.find((e) => e.kind === "entry" && !e.skipped);
   // A strategy held to expiry (ADR-0022) has an "expiry" item at the close instead of an exit.
   const exit = scheduled.find((e) => e.kind === "exit") || scheduled.find((e) => e.kind === "expiry");
-  // Held to expiry: QQQ's "Holds to expiry" / the iron fly's "Hold to expiration" exits.
-  const toExpiry = exit && (exit.kind === "expiry" || /\bhold.*expir/i.test(exit.label || ""));
+  // Held to expiry: the server's hold_to_expiry flag on the exit item. Older servers
+  // without the flag fall back to the label ("Holds to expiry" / "Hold to expiration").
+  const toExpiry = exit && (exit.hold_to_expiry === true
+    || (exit.hold_to_expiry === undefined
+      && (exit.kind === "expiry" || /\bhold.*expir/i.test(exit.label || ""))));
   return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null,
     ...(toExpiry ? { exitLabel: "Expiry" } : {}) };
 }

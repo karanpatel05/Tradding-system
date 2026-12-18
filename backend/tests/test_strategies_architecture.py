@@ -246,6 +246,33 @@ def test_scheduled_events_follow_each_runner_and_half_days():
     assert get_strategy(QQQ).schedule(date(2026, 11, 26)) == []       # Thanksgiving
 
 
+def test_every_exit_item_says_whether_it_holds_to_expiry():
+    """Clients read ``hold_to_expiry`` on exit items, never the label (base.schedule)."""
+    from dataclasses import replace
+
+    from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    from app.strategies.registry import list_strategies
+
+    def exits(strat):
+        return [e for e in strat.schedule(DAY) if e["kind"] == "exit"]
+
+    for strat in list_strategies():                   # every registered timetable
+        for e in exits(strat):
+            assert isinstance(e.get("hold_to_expiry"), bool), (strat.key, e)
+    # Held to expiry: QQQ by default (ADR-0022) and the XSP fly to its cash settlement.
+    assert [e["hold_to_expiry"] for e in exits(get_strategy(QQQ))] == [True]
+    assert [e["hold_to_expiry"] for e in exits(get_strategy(SPY))] == [True]
+    # Closed by an order: QQQ's flat exit and a fly flattened before settlement.
+    qqq_close = QqqCreditSpreadStrategy(params=replace(QqqSpreadParams.from_settings(), hold_to_expiry=False))
+    assert [(e["label"], e["hold_to_expiry"]) for e in exits(qqq_close)] == [("Flat exit", False)]
+    fly = get_strategy(SPY)
+    fly_flatten = XspIronFlyStrategy(replace(fly.params, close_before_settlement=True))
+    assert [(e["label"], e["hold_to_expiry"]) for e in exits(fly_flatten)] == [
+        ("Flatten before settlement", False)]
+
+
 # --- performance sources -----------------------------------------------------------
 def test_paper_sessions_and_backtests_stay_apart_and_labelled(client):
     async def settled():

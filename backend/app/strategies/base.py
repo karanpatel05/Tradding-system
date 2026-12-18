@@ -118,7 +118,10 @@ class BaseStrategy(ABC):
 
     def schedule(self, day) -> list[dict]:
         """Scheduled actions for ``day`` as ``{kind, label, at}`` (ET ISO times), or
-        an empty list when the strategy has no fixed timetable or the market is shut."""
+        an empty list when the strategy has no fixed timetable or the market is shut.
+        Every ``kind: "exit"`` item also carries ``hold_to_expiry: bool``: true when the
+        position is held to expiration at ``at`` (no closing order), false when it is
+        closed by an order then. Clients read this flag, never the label text."""
         return []
 
     async def notices(self) -> list[dict]:

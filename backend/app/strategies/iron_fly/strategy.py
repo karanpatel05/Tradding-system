@@ -143,9 +143,11 @@ class IronFlyStrategy(BaseStrategy):
                    "skipped": (close - entry).total_seconds() / 60 < p.min_minutes_to_close}]
         if p.close_before_settlement:
             flatten = close - timedelta(minutes=p.flatten_minutes_before_close)
-            events.append({"kind": "exit", "label": "Flatten before settlement", "at": flatten.isoformat()})
+            events.append({"kind": "exit", "label": "Flatten before settlement", "at": flatten.isoformat(),
+                           "hold_to_expiry": False})
         else:
-            events.append({"kind": "exit", "label": "Hold to expiration", "at": close.isoformat()})
+            events.append({"kind": "exit", "label": "Hold to expiration", "at": close.isoformat(),
+                           "hold_to_expiry": True})
         return events
 
     async def has_unfinished_session(self) -> bool:
