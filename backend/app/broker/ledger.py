@@ -321,6 +321,30 @@ def _close_on(d: date) -> time:
         return _REGULAR_CLOSE
 
 
+def parse_occ_expiry(symbol: str) -> date | None:
+    """The expiry date of an OCC option symbol, or None for anything else."""
+    m = _OCC.match(occ_unpadded(symbol or ""))
+    if not m:
+        return None
+    yy, mm, dd = (int(g) for g in m.groups()[1:])
+    try:
+        return date(2000 + yy, mm, dd)
+    except ValueError:
+        return None
+
+
+def option_past_close(symbol: str, now: datetime | None = None) -> bool:
+    """True for ANY option (cash- or physically settled) whose last trading session is
+    over: expiry before today (ET), or today with that day's close passed. It can no
+    longer be traded: the kill switch sends nothing for it, and its leg records stay open
+    for the expiry reconciler (ADR-0022: QQQ holds every spread to expiry). Stocks: False."""
+    exp = parse_occ_expiry(symbol)
+    if exp is None:
+        return False
+    now_et = (now or _now()).astimezone(_ET)
+    return exp < now_et.date() or (exp == now_et.date() and now_et.time() >= _close_on(exp))
+
+
 def option_expired(symbol: str, now: datetime | None = None) -> bool:
     """True for a CASH-SETTLED index option (``CASH_SETTLED_ROOTS``) past expiry: the
     expiry date is before today (ET), or it is today and that day's close has passed.

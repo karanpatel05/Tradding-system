@@ -44,9 +44,10 @@ HOLDING = ("entering", "open", "closing")
 # next-day true-up (strategy_fee_actuals) carries whatever Alpaca actually charged.
 FEE_PER_CONTRACT = QqqSpreadParams.fees_per_contract
 INTERVAL = 300.0
-# The ledger counts delivered shares from the evidence, so only a tagged close nets them out.
-CLOSE_SHARES = ("close them with the kill switch or a tagged app order; an untagged close "
-                "in the Alpaca UI leaves the app ledger out of step")
+# The ledger counts delivered shares from the evidence: the kill switch's tagged sale (booked
+# by book_kill_share_sales) or Alpaca's own liquidation (ADR-0022 section 8) nets them out.
+CLOSE_SHARES = ("Kill sells them at market and books the sale; Alpaca may also liquidate "
+                "them. A sale by hand in the Alpaca UI is not booked; resolve it manually")
 
 _alerted: set[tuple[int, str]] = set()
 
@@ -94,13 +95,16 @@ async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
     OPASN/OPEXC/OPEXP activities this reconciler books from, so an account that is
     FLAT in exactly this quantity is the expected gap, not a mismatch (callers check
     flatness and the exact quantity; this only names the symbols). Only sessions
-    awaiting expiry evidence (expiry_pending, or error with the after-close reason),
-    from their expiry close until 09:30 ET on the next session day: after that a gap is
+    awaiting expiry evidence (expiry_pending, error with the after-close reason, or a row
+    still holding past its close), from their expiry close until 09:30 ET on the next session day: after that a gap is
     a real mismatch again. The ledger still holds the legs; nothing is retired here."""
     now = now or _now()
     out: dict[str, int] = {}
     for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
-        if sess["status"] not in AWAITING_STATUSES or (
+        # A row still "open"/"closing"/"entering" past its close is held to expiry too
+        # (ADR-0022): a kill between 16:00 and the runner's 16:04 pass stops the worker
+        # before it moves the row to expiry_pending.
+        if sess["status"] not in AWAITING_STATUSES + HOLDING or (
                 sess["status"] == "error" and sess.get("reason") != AFTER_CLOSE_REASON):
             continue
         close, until = _close(sess["session_date"]), _awaiting_deadline(sess["session_date"])
@@ -433,6 +437,83 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     return row
 
 
+# --- the kill switch's sale of delivered shares (ADR-0022 sections 8 and 10) ----------
+_FINAL_ORDER = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
+
+
+def _kill_share_orders(orders: list[dict], lot_side: str, after: datetime) -> list[dict]:
+    """The app's tagged QQQ stock orders after ``after`` on the side that reduces the lot
+    (a long lot is sold, a short lot bought back). The app trades shares only from the
+    kill switch, so these are its orders."""
+    reduce = "sell" if lot_side == "buy" else "buy"
+    out = []
+    for o in orders:
+        if (o.get("symbol") != "QQQ" or o.get("order_class") == "mleg"
+                or o.get("side") != reduce):
+            continue
+        at = o.get("submitted_at") or o.get("created_at") or o.get("filled_at")
+        if not at or datetime.fromisoformat(at.replace("Z", "+00:00")) <= after:
+            continue
+        out.append(o)
+    return out
+
+
+async def book_kill_share_sales(now: datetime | None = None) -> None:
+    """Book the kill switch's market sale (or buy-to-cover) of a ``shares_open`` day's
+    delivered lot, from its tagged order fills (``store.book_share_close``, source
+    "kill_switch"). Exact quantity only: while an order is still working it waits; a
+    final sale short of the lot (partial, queued then canceled, rejected) or beyond it
+    alerts once with the shares left and books nothing. Read-only at the broker."""
+    now = now or datetime.now(timezone.utc)
+    from app.broker import ledger
+    async with store.session_scope() as db:
+        from sqlalchemy import select
+        from app.db.models import QqqSpreadSession, TradeRecord
+        rows = (await db.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == KEY,
+            QqqSpreadSession.status == "shares_open"))).scalars().all()
+        sessions = [store._to_dict(r) for r in rows]
+        lots = {s["id"]: await db.get(TradeRecord, ((s["data"] or {}).get("expiry") or {})
+                                      .get("stock_trade_id")) for s in sessions}
+    if not sessions:
+        return
+    orders = await ledger.app_orders("all")
+    for sess in sessions:
+        lot = lots[sess["id"]]
+        if lot is None or lot.status != "open":
+            continue
+        proof = sess["data"].get("expiry") or {}
+        booked = proof.get("booked_at")
+        after = (datetime.fromisoformat(booked) if booked else _close(sess["session_date"]))
+        if after is None:
+            continue
+        matched = _kill_share_orders(orders, lot.side, after)
+        if not matched:
+            continue
+        need = int(lot.quantity or 0)
+        filled = sum(int(float(o.get("filled_qty") or 0)) for o in matched)
+        working = any(o.get("status") not in _FINAL_ORDER for o in matched)
+        if filled == need:
+            fills = [{"order_id": o["id"], "activity_id": None,
+                      "quantity": int(float(o["filled_qty"])),
+                      "price": float(o["filled_avg_price"]), "time": o["filled_at"],
+                      "origin": o.get("origin"), "broker_reason": o.get("broker_reason")}
+                     for o in matched if float(o.get("filled_qty") or 0) > 0]
+            try:
+                row, done = await store.book_share_close(sess["id"], fills, "kill_switch", now)
+            except ValueError as exc:
+                await _alert_once(sess, f"kill switch share sale not booked: {exc}")
+                continue
+            if done:
+                await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
+        elif filled > need:
+            await _alert_once(sess, f"kill switch traded {filled} QQQ shares against a "
+                                    f"{need}-share lot; nothing booked")
+        elif not working:
+            await _alert_once(sess, f"kill switch sold {filled} of {need} delivered QQQ "
+                                    f"shares; {need - filled} still open")
+
+
 async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
     """One pass over every past QQQ session that may hold expired legs."""
     now = now or datetime.now(timezone.utc)
@@ -443,6 +524,10 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
             await reconcile_qqq_expiry(sess, now=now)
         except Exception:  # noqa: BLE001 - one session must not block the others
             logger.exception("QQQ expiry reconciliation failed for %s", sess["session_date"])
+    try:        # a kill switch's share sale that wasn't booked at the kill (retry)
+        await book_kill_share_sales(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ kill-switch share-sale booking failed")
     try:
         await alert_open_shares(now)
     except Exception:  # noqa: BLE001
