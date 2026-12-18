@@ -89,6 +89,9 @@ class IronFlyParams:
     # Either 0 = the natural rule from the first order.
     entry_walk_fraction: float = 0.5
     entry_walk_seconds: float = 15.0
+    # Settlement true-up (user 2026-12-18): days settled before the true-up existed are
+    # trued up only from this date (None: only days the runner marked provisional).
+    settlement_trueup_since: date | None = None
     rate_limit_backoff_seconds: float = 2.0 # after a 429 on a resend
     entry_legged_attempts: int = 7          # marketable tries per leg (no-combo executors)
     # Completing an unpaired entry leg in-process (user 2026-12-08): completion_mid_tries
@@ -265,6 +268,8 @@ class IronFlyParams:
             recenter_cooldown_seconds=s.xsp_fly_recenter_cooldown_seconds,
             entry_walk_fraction=s.xsp_fly_entry_walk_fraction,
             entry_walk_seconds=s.xsp_fly_entry_walk_seconds,
+            settlement_trueup_since=(date.fromisoformat(s.xsp_fly_settlement_trueup_since)
+                                     if s.xsp_fly_settlement_trueup_since else None),
             entry_grace_seconds=s.xsp_fly_entry_grace_seconds,
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,

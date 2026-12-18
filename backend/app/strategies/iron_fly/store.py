@@ -239,6 +239,23 @@ async def close_leg_trade(trade_id: int | None, exit_price: float, pnl: float,
         tr.return_pct = round(pnl / cost, 6) if cost else None
 
 
+async def adjust_closed_legs(session: dict, updates: list[tuple]) -> None:
+    """Save the session and re-price its CLOSED leg TradeRecords (trade_id, exit_price,
+    pnl) in one transaction: the settlement true-up to Alpaca's official cash."""
+    async with session_scope() as s:
+        _write_session(await s.get(IronFlySession, session["id"]), session)
+        for trade_id, exit_price, pnl in updates:
+            if trade_id is None:
+                continue
+            tr = await s.get(TradeRecord, trade_id)
+            if tr is None or tr.status != "closed":
+                continue
+            tr.exit_price = exit_price
+            tr.pnl = round(pnl, 2)
+            cost = (tr.entry_price or 0) * (tr.quantity or 0) * 100
+            tr.return_pct = round(pnl / cost, 6) if cost else None
+
+
 async def trade_states(trade_ids: list[int]) -> dict[int, dict]:
     if not trade_ids:
         return {}

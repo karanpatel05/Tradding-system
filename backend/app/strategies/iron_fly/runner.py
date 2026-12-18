@@ -15,6 +15,7 @@ injected, so the whole day runs in tests on simulated time.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from app.strategies.iron_fly import store
 from app.strategies.iron_fly.params import IronFlyParams
 
 logger = logging.getLogger("trading.iron_fly")
+_SETTLE_PX = re.compile(r"XSP_px=([0-9]+(?:\.[0-9]+)?)")
 ET = ZoneInfo("America/New_York")
 
 OPEN_STATES = ("open", "stopping")
@@ -454,6 +456,146 @@ class IronFlyRunner:
     async def recover_stale(self, today: date) -> None:
         for s in await store.unfinished_before(self.key, today):
             await self._recover_stale_cash(s)
+        await self._true_up_settlements(today)
+
+    # ------------------------------------------------------------ settlement true-up
+    def _settlement_pending(self, s: dict, today: date) -> bool:
+        """A settled Alpaca-paper day before today whose cash settlement is still the
+        app's provisional booking. Days settled before the true-up existed count from
+        settlement_trueup_since (unset: only days marked provisional)."""
+        if s.get("status") != "settled" or s.get("mode") != "alpaca_paper":
+            return False
+        if s["session_date"] >= today:
+            return False
+        st = (s.get("reconciliation") or {}).get("settlement")
+        if st is not None:
+            return st.get("status") == "provisional"
+        since = self.p.settlement_trueup_since
+        return since is not None and s["session_date"] >= since and any(
+            f.get("kind") == "settle" for f in s.get("fills") or [])
+
+    async def _true_up_settlements(self, today: date) -> None:
+        for s in await store.recent_sessions(self.key, 15):
+            if self._settlement_pending(s, today):
+                try:
+                    await self._true_up_settlement(s)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - retried on the next pass
+                    logger.warning("%s settlement true-up failed for %s", self.p.ticker,
+                                   s.get("session_date"), exc_info=True)
+
+    async def _true_up_settlement(self, s: dict) -> None:
+        """User decision 2026-12-18: an XSP day booked at the app's 16:01 index read is
+        trued up to Alpaca's official cash settlement once it posts (next morning):
+        OPCSH rows carry the official value (``XSP_px=…`` in their description) and the
+        cash; OTM legs get OPEXP. Every surviving leg is re-booked at intrinsic against
+        Alpaca's value (leg exit and P&L, its TradeRecord, the session's settlement price
+        and realized P&L), with an audit in reconciliation.settlement. Read-only at the
+        broker; idempotent; nothing posted yet = stays provisional, retried next pass."""
+        from app.broker.activities import account_activities
+        from app.broker.alpaca_client import occ_unpadded
+        from app.strategies.iron_fly.alpaca_executor import occ as occ_of
+        d = s["session_date"]
+        rec = dict(s.get("reconciliation") or {})
+        st = dict(rec.get("settlement") or {"app_px": s.get("settlement_price"),
+                                            "status": "provisional"})
+        app_px = float(st.get("app_px") if st.get("app_px") is not None
+                       else s["settlement_price"])
+        settle = [f for f in s.get("fills") or [] if f.get("kind") == "settle"]
+        legs = {l["role"]: l for l in s["legs"]}
+        syms = {occ_unpadded(occ_of(legs[f["role"]])): f["role"] for f in settle}
+        # The activities' date is the trade date; Alpaca's date query is off by a day,
+        # so read a window and filter on each row's own date.
+        rows = await account_activities(("OPCSH", "OPEXP", "OPEXC", "OPASN"),
+                                        after=d - timedelta(days=1),
+                                        until=d + timedelta(days=4))
+        rows = [r for r in rows if str(r.get("date") or "") == d.isoformat()
+                and occ_unpadded(r.get("symbol") or "") in syms]
+        pxs: set[float] = set()
+        for r in rows:
+            if r.get("activity_type") != "OPCSH":
+                continue
+            m = _SETTLE_PX.search(str(r.get("description") or ""))
+            if not m:
+                return await self._settlement_note(s, rec, st, "ambiguous",
+                                                   f"OPCSH {r.get('id')} has no XSP_px")
+            pxs.add(round(float(m.group(1)), 4))
+        seen = {occ_unpadded(r.get("symbol") or "") for r in rows}
+        if not pxs:
+            if not set(syms) <= seen:
+                return                       # not posted yet: retried next pass
+            itm = [f["role"] for f in settle if float(f["price"]) > 0]
+            if itm:                          # we booked cash Alpaca never paid
+                return await self._settlement_note(
+                    s, rec, st, "mismatch",
+                    f"booked {', '.join(itm)} in the money at {app_px:g} but Alpaca "
+                    "posted no cash settlement")
+            st.update(status="confirmed", broker_px=None, adjustment=0.0,
+                      at=_iso(self.clock.now()))
+            rec["settlement"] = st
+            s["reconciliation"] = rec
+            await store.save(s)
+            return
+        if len(pxs) > 1:
+            return await self._settlement_note(s, rec, st, "ambiguous",
+                                               f"OPCSH values disagree: {sorted(pxs)}")
+        bpx = pxs.pop()
+        # Cross-check each OPCSH's cash against intrinsic at Alpaca's value.
+        for r in rows:
+            if r.get("activity_type") != "OPCSH":
+                continue
+            role = syms[occ_unpadded(r["symbol"])]
+            leg = legs[role]
+            q = sum(int(f["qty"]) for f in settle if f["role"] == role)
+            want = round(L.intrinsic(leg["right"], leg["strike"], bpx) * q * self.p.multiplier, 2)
+            got = abs(float(r.get("net_amount") or 0))
+            if abs(got - want) > 0.01:
+                return await self._settlement_note(
+                    s, rec, st, "ambiguous",
+                    f"OPCSH cash {got:.2f} for {role} != intrinsic {want:.2f} at {bpx:g}")
+        updates, total = [], 0.0
+        for f in settle:
+            leg = legs[f["role"]]
+            old, new = float(f["price"]), L.intrinsic(leg["right"], leg["strike"], bpx)
+            if abs(new - old) < 1e-9:
+                continue
+            q = int(f["qty"])
+            xq = int(leg.get("exit_qty") or 0)
+            f["price"] = new
+            leg["exit_price"] = (float(leg["exit_price"]) * xq + (new - old) * q) / xq
+            before = float(leg.get("pnl") or 0)
+            gross = L.leg_gross_pnl(leg["action"], leg["entry_price"], leg["exit_price"],
+                                    int(leg["qty"]), self.p.multiplier)
+            leg["pnl"] = round(gross - float(leg.get("fees") or 0), 2)
+            total += leg["pnl"] - before
+            updates.append((leg.get("trade_id"), leg["exit_price"], leg["pnl"]))
+        total = round(total, 2)
+        if updates:
+            s["realized_pnl"] = round(float(s.get("realized_pnl") or 0) + total, 2)
+        s["settlement_price"] = bpx
+        st.update(status="adjusted" if updates else "confirmed", broker_px=bpx,
+                  adjustment=total, at=_iso(self.clock.now()))
+        rec["settlement"] = st
+        s["reconciliation"] = rec
+        await store.adjust_closed_legs(s, updates)
+        if updates:
+            await self._log(
+                f"{d}: settlement trued up to Alpaca's official XSP {bpx:g} (booked at "
+                f"{app_px:g}): P&L {total:+,.2f}; realized now {s['realized_pnl']:+,.2f}",
+                level="warning", category="action", data=st)
+
+    async def _settlement_note(self, s: dict, rec: dict, st: dict, status: str,
+                               why: str) -> None:
+        """Can't true up from what Alpaca posted: keep the booking, say why, once."""
+        if st.get("status") == status and st.get("why") == why:
+            return
+        st.update(status=status, why=why, at=_iso(self.clock.now()))
+        rec["settlement"] = st
+        s["reconciliation"] = rec
+        await store.save(s)
+        await self._log(f"{s['session_date']}: settlement not trued up: {why}; booking "
+                        "kept, needs a human", level="error", category="action", data=st)
 
     async def _recover_stale_cash(self, s: dict) -> None:
         """XSP: book an unsettled earlier day from the index settlement value."""
@@ -2929,7 +3071,13 @@ class IronFlyRunner:
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
         prior = s.get("reconciliation") or {}
         s["reconciliation"] = reconcile_session(s, states) | {
-            k: prior[k] for k in ("fund", "recenters", "entry_waiting") if prior.get(k)}
+            k: prior[k] for k in ("fund", "recenters", "entry_waiting", "settlement")
+            if prior.get(k)}
+        if px is not None and s.get("mode") == "alpaca_paper" and any(
+                f.get("kind") == "settle" for f in s.get("fills") or []):
+            # Booked at the app's own index read; trued up to Alpaca's official cash
+            # (OPCSH) the next day (_true_up_settlement).
+            s["reconciliation"]["settlement"] = {"app_px": px, "status": "provisional"}
         if hasattr(self.ex, "check_positions") and s.get("mode") == "alpaca_paper":
             # Cash settlement is not an order: Alpaca still shows the settled legs until
             # it posts the settlement (~21:00 ET; visible the next day on paper), so the
