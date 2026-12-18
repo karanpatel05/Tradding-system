@@ -30,8 +30,7 @@ describe the system as it runs now.*
   handoff on `codex/pm-handoff-2026-12-04`, pending its review and CI.
 - Pending user decisions include the QQQ option B proposal (start staged closing
   at 15:40 ET, with 15:50 as the backstop), and eventual merge, deployment and live
-  repair approvals. QQQ holds every spread to expiry (ADR-0022, #161); the 15:50/15:55
-  close with its $1.00 cap returns only with `QQQ_SPREAD_HOLD_TO_EXPIRY=false`.
+  repair approvals. QQQ currently uses the 15:50/15:55 schedule and $1.00 close cap.
 - On hold are ADR-0008 phase 2b and the concurrent Tastytrade-session rerun.
   The rerun did **not** run in its Mon 2026-12-07 17:15 ET slot: the team was
   paused and the PM disabled the kickoff. Status: on hold, to be rescheduled with
@@ -322,7 +321,7 @@ paper account**; Tastytrade supplies market data only. Code:
 `backend/app/strategies/qqq_credit_spread/`. Its entry and close rules are a port of the
 external runner (`~/live_system_maintenance/live`, `com.karan.spreadlive`), checked for
 parity against that runner's own functions (`backend/tests/test_qqq_spread_logic.py`).
-Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-0022).
+Unlike the runner it has **no ML model**: every spread is held to the 15:50 close.
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
@@ -351,33 +350,15 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
     first starts after 10:40 is marked missed; a saved wait resumed after a restart is
     exempt.
   - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
-- **Held to expiry (ADR-0022, the default).** No model, stop, target or close order.
-  - From 15:44 ET (12:44 on a half day) the runner only watches: Alpaca's own near-close
-    liquidation (from about 15:45, when the account can't carry the assignment) is booked
-    at Alpaca's fill prices as it happens, and the 15:55 / 15:59 pin alerts still run.
-  - At 16:04 (13:04) the day is classified from the **15:59 minute close** (spot only as
-    a logged fallback, after the bar has been retried until 16:10):
-
-    | At the close | Status | Provisional P&L |
-    | --- | --- | --- |
-    | both legs out of the money | `expiry_pending`, kind `otm` | +credit, less the expiry fees |
-    | both legs in the money | `expiry_pending`, kind `itm` | the max loss |
-    | between the strikes, or within `QQQ_SPREAD_PIN_BAND` (0.15) of one | `expiry_pending`, kind `pin` | none; a red dashboard banner and an alert: shares may be delivered |
-
-    A short leg closed by Alpaca alone is a normal outcome (`one_leg`), unless the long
-    is in the money. The morning reconciler confirms or adjusts each figure.
-  - Delivered shares are never traded by the app, except by the kill switch, which sells
-    and books them. Each session morning an alert repeats while they stay open.
-  - `QQQ_SPREAD_HOLD_TO_EXPIRY=false` (after a restart) restores the old 15:50 close below.
-- **15:50 close (only with the hold setting off).** From 15:50 the close rests at the
-  **fresh mid** debit, rounded down and never above the $1.00 width, with the same 1 s /
-  1¢ / 3 s rhythm. From 15:55 the user's last resort takes over: the takeable debit,
-  still capped at $1.00, to remove pin risk. Half days: 12:50 / 12:55.
+- **15:50 close.** No model, stop or target. From 15:50 the close rests at the **fresh mid**
+  debit, rounded down and never above the $1.00 width, with the same 1 s / 1¢ / 3 s
+  rhythm. From 15:55 the user's last resort takes over: the takeable debit, still capped at
+  $1.00, to remove pin risk. Half days: 12:50 / 12:55.
   - **Alpaca's 15:45 liquidation:** Alpaca itself closes near-the-money expiring spreads
     from 15:45 ET when the account can't carry the assignment, often before 15:50. The
     user accepted this; the app books it at Alpaca's fill prices (see the architecture
     overview §5.1).
-- **Held after a close (setting off; #129, #131, #132, #133, #152).** At 16:04 ET (13:04 on a half day) the
+- **Held to expiry (#129, #131, #132, #133, #152).** At 16:04 ET (13:04 on a half day) the
   runner decides from the real state, however the last close limit was priced: if the app
   ledger **and** Alpaca both still hold the session's full open quantity on each leg, and
   both legs are in the money, the day is `expiry_pending` ("held to expiry").
