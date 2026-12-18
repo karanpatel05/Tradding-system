@@ -116,3 +116,40 @@ def _no_live_spot(monkeypatch):
     async def unknown(root):
         return None
     monkeypatch.setattr(strategy_positions, "_spot", unknown)
+
+
+@pytest.fixture(autouse=True)
+def _no_unscripted_account_activities(request, monkeypatch):
+    """XSP / iron fly tests never read the real Alpaca account activities (the shared
+    paper account): the settlement true-up's read is replaced by a recorder, and a test
+    that reaches it without scripting it (monkeypatching account_activities itself, or
+    using the ``scripted_no_activities`` fixture) FAILS at teardown."""
+    name = request.module.__name__
+    if "fly" not in name and "xsp" not in name:
+        yield
+        return
+    from app.broker import activities
+    calls = []
+
+    async def unscripted(*args, **kwargs):
+        calls.append((args, kwargs))
+        return []
+    monkeypatch.setattr(activities, "account_activities", unscripted)
+    yield
+    if calls:
+        pytest.fail(f"{request.node.nodeid}: read Alpaca account activities without "
+                    f"scripting them ({len(calls)} call(s))", pytrace=False)
+
+
+@pytest.fixture
+def scripted_no_activities(monkeypatch):
+    """Script Alpaca's account activities as empty (nothing posted): the settlement
+    true-up stays provisional."""
+    from app.broker import activities
+    calls = []
+
+    async def none(*args, **kwargs):
+        calls.append((args, kwargs))
+        return []
+    monkeypatch.setattr(activities, "account_activities", none)
+    return calls

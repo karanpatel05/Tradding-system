@@ -293,6 +293,13 @@ async def assert_booked(s):
 
 
 # --- full days ---------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _settlement_activities(scripted_no_activities):
+    """The next-day settlement true-up's Alpaca read is scripted as "nothing posted"
+    here (tests/test_xsp_settlement_trueup.py covers it)."""
+    return scripted_no_activities
+
 @pytest.mark.asyncio
 async def test_quiet_day_holds_to_expiry_and_books_the_credit(monkeypatch):
     clock = SimClock(at(D, 9, 0))

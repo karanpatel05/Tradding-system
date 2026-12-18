@@ -170,6 +170,9 @@ class Settings(BaseSettings):
     # 15 s (either 0 = price at the natural from the first order).
     xsp_fly_entry_walk_fraction: float = 0.5
     xsp_fly_entry_walk_seconds: float = 15.0
+    # Settlement true-up (user 2026-12-18): also true up days settled before it existed,
+    # from this ISO date ("" = only days the runner marked provisional).
+    xsp_fly_settlement_trueup_since: str = ""
     xsp_fly_entry_grace_seconds: float = 120.0
     # ADR-0012: the measured actual (alpaca-fees-2026-12-08.md, 12-07 paper FEE rows), the
     # same-day estimate; the next-day reconciler books Alpaca's real fees beside it.
