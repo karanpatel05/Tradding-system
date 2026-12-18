@@ -55,10 +55,13 @@ export function NetCredit({ s }) {
 
 // The reason without the parts the notice already says (its title, and the settle line).
 const heldReasonText = (h) => {
-  let t = h.reason.replace(/^held to expiry at max loss:\s*/i, "");
+  let t = h.reason.replace(/^held to expiry( at max loss| \(pin day\)| \(expires worthless\))?:\s*/i, "");
   if (!h.settled && h.settles) t = t.replace(new RegExp(`[;,.]?\\s*${h.settles.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\s*$`, "i"), "");
   return t.charAt(0).toUpperCase() + t.slice(1);
 };
+
+// The held-to-expiry outcome in words (ADR-0022 held_kind).
+const HELD_TITLE = { otm: "expires worthless", itm: "max loss", pin: "pin day", one_leg: "short leg closed, long expires" };
 
 // A spread knowingly held to expiry at max loss: a calm, expected state, not an error.
 // Shows the reason, the expected P&L at expiry and when it settles.
@@ -71,10 +74,12 @@ export function HeldNotice({ row, compact = false }) {
   return (
     <div className={"strat-held" + (h.settled ? " settled" : "")} role="status">
       <div className="strat-held-head">
-        <b>{h.settled ? "Settled at expiry — max loss" : "Held to expiry — max loss"}</b>
+        <b>{(h.settled ? "Settled at expiry — " : "Held to expiry — ") + HELD_TITLE[h.kind]}</b>
         {booked
           ? <span className="strat-held-pnl booked">Booked as today's P&amp;L (provisional)</span>
-          : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
+          : h.expectedPnl == null
+            ? <span className="strat-held-pnl booked">{h.kind === "one_leg" ? "No provisional figure; books at expiry" : "Outcome known once the broker reports assignment"}</span>
+            : <span className={"strat-held-pnl " + tone(h.expectedPnl)}>{h.settled ? "" : "Expected "}{signedUsd(h.expectedPnl)}</span>}
       </div>
       {!compact && h.reason && <p className="strat-held-reason">{heldReasonText(h)}</p>}
       {!h.settled && <p className="strat-held-when">Settles {day ? `next morning (${day})` : "next morning"} · {h.settles}</p>}

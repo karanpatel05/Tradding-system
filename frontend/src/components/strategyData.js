@@ -63,8 +63,12 @@ export function etMinutes(iso) {
 export function scheduledMinutes(scheduled) {
   if (!Array.isArray(scheduled) || !scheduled.length) return null;
   const entry = scheduled.find((e) => e.kind === "entry" && !e.skipped);
-  const exit = scheduled.find((e) => e.kind === "exit");
-  return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null };
+  // A strategy held to expiry (ADR-0022) has an "expiry" item at the close instead of an exit.
+  const exit = scheduled.find((e) => e.kind === "exit") || scheduled.find((e) => e.kind === "expiry");
+  // Held to expiry: QQQ's "Holds to expiry" / the iron fly's "Hold to expiration" exits.
+  const toExpiry = exit && (exit.kind === "expiry" || /\bhold.*expir/i.test(exit.label || ""));
+  return { entry: entry ? etMinutes(entry.at) : null, exit: exit ? etMinutes(exit.at) : null,
+    ...(toExpiry ? { exitLabel: "Expiry" } : {}) };
 }
 
 const legText = (leg) => `${humanize(leg.side)} ${text(leg.quantity)} ${text(leg.symbol)} @ ${text(leg.entry_price)}`;
@@ -296,9 +300,16 @@ export function riskFigures(risk) {
 // awaiting-expiry state (XSP) and keeps its own wording. `settled` once the next
 // morning's reconciler has booked it.
 export function heldToExpiry(row) {
-  if (!row || !Number.isFinite(row.held_expected_pnl)) return null;
+  if (!row) return null;
+  // ADR-0022: held_kind "otm" (expires worthless, +credit), "itm" (max loss) or "pin"
+  // (between the strikes, or moneyness unknown: no figure until the broker reports).
+  // Older rows carry only held_expected_pnl and were always max-loss days.
+  const kind = ["otm", "itm", "pin", "one_leg"].includes(row.held_kind) ? row.held_kind
+    : Number.isFinite(row.held_expected_pnl) ? "itm" : null;
+  if (!kind) return null;
   return {
-    expectedPnl: row.held_expected_pnl,
+    kind,
+    expectedPnl: Number.isFinite(row.held_expected_pnl) ? row.held_expected_pnl : null,
     settles: row.held_settles || "awaiting broker exercise/assignment",
     settlesOn: row.held_settles_on || null,
     reason: row.held_reason || row.reason || null,
@@ -310,4 +321,20 @@ export function heldToExpiry(row) {
 export function sessionDayLabel(iso) {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
   return new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+}
+
+// Strategy notices for the app-wide banner, from the /api/strategies list's
+// strategy-neutral `notices` ([{strategy_key, kind, level "warn" | "info", text, data}]).
+// E.g. QQQ shares left open after a pin day (kind "delivered_shares", level "warn"), whose
+// text already includes the XSP buying-power note. Empty list when there is nothing to show.
+export function strategyNotices(directory) {
+  return (directory?.notices || [])
+    .filter((n) => n && typeof n.text === "string" && n.text.trim())
+    .map((n, i) => ({
+      key: `${n.strategy_key || "app"}:${n.kind || "notice"}:${i}`,
+      level: n.level === "warn" ? "warn" : "info",
+      text: n.text.trim(),
+      strategyKey: n.strategy_key || null,
+      kind: n.kind || null,
+    }));
 }

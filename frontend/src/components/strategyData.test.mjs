@@ -20,6 +20,7 @@ import {
   positionText,
   scheduledMinutes,
   sessionDayLabel,
+  strategyNotices,
   settlementPending,
   strategyStatus,
   todayPnl,
@@ -302,4 +303,55 @@ test("a provisionally booked max loss is today's P&L, marked, never added to the
   assert.equal(isProvisional({ status: "expiry_pending" }), false);
   // A provisional flag without a figure (shares delivered: realized null) isn't counted.
   assert.equal(todayPnl({ realized_pnl: null, unrealized_pnl: 0, pnl_status: "provisional", expiry_unconfirmed: true }).provisional, false);
+});
+
+test("hold-to-expiry outcome kinds (ADR-0022): otm, itm and pin", () => {
+  const otm = heldToExpiry({ status: "expiry_pending", held_kind: "otm", held_expected_pnl: 2079, pnl_status: "provisional" });
+  assert.equal(otm.kind, "otm");
+  assert.equal(otm.expectedPnl, 2079);
+  const itm = heldToExpiry({ status: "expiry_pending", held_kind: "itm", held_expected_pnl: -4226 });
+  assert.equal(itm.kind, "itm");
+  // A pin day has no figure until the broker reports assignment, but is still held.
+  const pin = heldToExpiry({ status: "expiry_pending", held_kind: "pin", held_expected_pnl: null, held_reason: "pin day" });
+  assert.equal(pin.kind, "pin");
+  assert.equal(pin.expectedPnl, null);
+  // Older rows (before held_kind) were always max-loss days.
+  assert.equal(heldToExpiry({ held_expected_pnl: -4226 }).kind, "itm");
+  // Alpaca closed the short leg; the long expires OTM: held, no provisional figure.
+  const oneLeg = heldToExpiry({ status: "expiry_pending", held_kind: "one_leg", held_expected_pnl: null });
+  assert.equal(oneLeg.kind, "one_leg");
+  assert.equal(oneLeg.expectedPnl, null);
+  assert.equal(heldToExpiry({ held_kind: "unknown" }), null);
+  assert.equal(heldToExpiry({ status: "expiry_pending" }), null);
+});
+
+test("strategy notices drive the app-wide banner, red for warnings, gone when empty", () => {
+  assert.deepEqual(strategyNotices(null), []);
+  assert.deepEqual(strategyNotices({ notices: [] }), []);
+  const list = strategyNotices({ notices: [
+    { strategy_key: "qqq_credit_spread", kind: "delivered_shares", level: "warn",
+      text: "QQQ shares open: short 6,300 since Dec 16. They can reduce XSP's buying power.", data: { lots: [] } },
+    { strategy_key: "xsp_iron_fly", kind: "note", level: "info", text: "  Settlement pending  " },
+    { strategy_key: "x", kind: "empty", level: "warn", text: "" },
+  ] });
+  assert.equal(list.length, 2);
+  assert.equal(list[0].level, "warn");
+  assert.equal(list[0].key, "qqq_credit_spread:delivered_shares:0");
+  assert.match(list[0].text, /XSP's buying power/);
+  assert.equal(list[1].level, "info");
+  assert.equal(list[1].text, "Settlement pending");
+  assert.equal(strategyNotices({ notices: [{ text: "x", level: "loud" }] })[0].level, "info");
+});
+
+test("a strategy held to expiry shows its expiry, not an exit, on the session rail", () => {
+  const entry = { kind: "entry", label: "Sell the first-hour spread", at: "2026-12-17T10:30:00-05:00" };
+  // PR A's final shape: kind "exit", label "Holds to expiry", at the close.
+  assert.deepEqual(scheduledMinutes([entry, { kind: "exit", label: "Holds to expiry", at: "2026-12-17T16:00:00-05:00" }]),
+    { entry: 630, exit: 960, exitLabel: "Expiry" });
+  // The iron fly's "Hold to expiration" reads the same way.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Hold to expiration", at: "2026-12-17T16:00:00-05:00" }]).exitLabel, "Expiry");
+  // Fallback: an "expiry" item when there is no exit.
+  assert.equal(scheduledMinutes([entry, { kind: "expiry", at: "2026-12-17T16:00:00-05:00" }]).exitLabel, "Expiry");
+  // A timed exit keeps the default label.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Flat exit", at: "2026-12-17T15:50:00-05:00" }]).exitLabel, undefined);
 });

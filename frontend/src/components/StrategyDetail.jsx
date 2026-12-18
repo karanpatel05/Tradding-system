@@ -26,7 +26,7 @@ const timeOf = (iso) =>
 const dayLabel = (iso) => (iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "—");
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 const SESSION_TONE = { closed: "", open: "live", entering: "live", missed: "warn", skipped: "", failed: "bad", rejected: "bad", abandoned: "bad", interrupted: "bad",
-  error: "bad", expiry_pending: "warn", settled: "" };
+  error: "bad", expiry_pending: "warn", settled: "", shares_open: "bad" };
 // A session's outcome word: a QQQ day held to expiry reads as such, not as "Expiry pending".
 const outcomeLabel = (row) => {
   const h = heldToExpiry(row);
@@ -148,7 +148,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
   };
   const overview = view === "overview";
   const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
-  const { entry, exit } = scheduleOf(ov, detail.session?.scheduled);
+  const { entry, exit, exitLabel } = scheduleOf(ov, detail.session?.scheduled);
   const today = nyToday();
   const todaySession = sessions?.find((x) => x.session_date === today);
   const emptyPosition = settlementPending(awaitingSettlement, detail, todaySession) ? "Awaiting settlement" : "Flat";
@@ -206,7 +206,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 <h2>Today</h2>
                 <span className="sd-card-meta">{dayLabel(today)}</span>
               </div>
-              <SessionRail entry={entry} exit={exit} />
+              <SessionRail entry={entry} exit={exit} exitLabel={exitLabel} />
               <dl className="sd-facts">
                 <div><dt>Phase</dt><dd>{humanize(detail.phase || detail.status)}</dd></div>
                 <div><dt>Trades today</dt><dd>{fmt(detail.trades_today)}</dd></div>
