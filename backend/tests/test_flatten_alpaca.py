@@ -155,7 +155,7 @@ async def test_flatten_account_position_differs_sends_nothing_for_symbol(monkeyp
 async def test_flatten_closes_short_option_with_buy_to_close(monkeypatch):
     await init_db()
     _gate_on(monkeypatch)
-    occ = "QQQ260807C00725000"
+    occ = "QQQ280807C00725000"
     b = Broker(orders=[_filled("o1", "tsys-o1", occ, "sell", 2)],
                positions=[_pos(occ, -3, "us_option")])
     _mock(monkeypatch, b)
@@ -172,7 +172,7 @@ async def test_flatten_closes_short_legs_before_long_legs(monkeypatch):
     """A vertical: buy back the short leg before selling the long one."""
     await init_db()
     _gate_on(monkeypatch)
-    long_leg, short_leg = "QQQ260807C00700000", "QQQ260807C00725000"
+    long_leg, short_leg = "QQQ280807C00700000", "QQQ280807C00725000"
     b = Broker(orders=[_filled("o1", "tsys-o1", long_leg, "buy", 1),
                        _filled("o2", "tsys-o2", short_leg, "sell", 1)],
                positions=[_pos(long_leg, 1, "us_option"), _pos(short_leg, -1, "us_option")])

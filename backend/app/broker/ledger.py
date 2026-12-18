@@ -321,6 +321,30 @@ def _close_on(d: date) -> time:
         return _REGULAR_CLOSE
 
 
+def parse_occ_expiry(symbol: str) -> date | None:
+    """The expiry date of an OCC option symbol, or None for anything else."""
+    m = _OCC.match(occ_unpadded(symbol or ""))
+    if not m:
+        return None
+    yy, mm, dd = (int(g) for g in m.groups()[1:])
+    try:
+        return date(2000 + yy, mm, dd)
+    except ValueError:
+        return None
+
+
+def option_past_close(symbol: str, now: datetime | None = None) -> bool:
+    """True for ANY option (cash- or physically settled) whose last trading session is
+    over: expiry before today (ET), or today with that day's close passed. It can no
+    longer be traded: the kill switch sends nothing for it, and its leg records stay open
+    for the expiry reconciler (ADR-0022: QQQ holds every spread to expiry). Stocks: False."""
+    exp = parse_occ_expiry(symbol)
+    if exp is None:
+        return False
+    now_et = (now or _now()).astimezone(_ET)
+    return exp < now_et.date() or (exp == now_et.date() and now_et.time() >= _close_on(exp))
+
+
 def option_expired(symbol: str, now: datetime | None = None) -> bool:
     """True for a CASH-SETTLED index option (``CASH_SETTLED_ROOTS``) past expiry: the
     expiry date is before today (ET), or it is today and that day's close has passed.
@@ -545,7 +569,8 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
 
 
 async def app_net_positions(*, include_expired: bool = False,
-                            now: datetime | None = None) -> dict[str, int]:
+                            now: datetime | None = None,
+                            apply_broker_closes: bool = True) -> dict[str, int]:
     """App-owned net quantity per symbol from its tagged order fills. Options past
     expiry are dropped unless ``include_expired`` (used to check a day's own fills
     after the close)."""
@@ -574,7 +599,10 @@ async def app_net_positions(*, include_expired: bool = False,
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
             _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
-    if broker_closes:
+    # apply_broker_closes=False: what the app's own fills leave held, before Alpaca's
+    # expiration risk closes retire legs (the kill keeps those legs' records open for the
+    # expiry reconciler, which books the liquidation from them).
+    if broker_closes and apply_broker_closes:
         _apply_broker_closes(net, broker_closes, _tagged_fill_events(tagged))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}

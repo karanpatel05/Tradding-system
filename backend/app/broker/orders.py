@@ -812,6 +812,62 @@ async def transmitted_open_trades() -> dict[str, int]:
     return out          # any transmitted open row counts, even if it nets to zero
 
 
+PAST_CLOSE = "held to expiry, left for the broker's expiry booking"
+# The kill stops the QQQ worker; the kill handler schedules the day's 16:04 classification
+# once (QQQ LIVE, #161), so the evening still gets its pin alert and provisional P&L.
+CLASSIFYING = "deferred: awaiting the 16:04 classification"
+_CLASSIFY_MINUTES = 4          # the QQQ runner classifies a held day 4 minutes after the close
+
+
+_QUEUED = {"new", "accepted", "pending_new", "accepted_for_bidding", "held", "partially_filled"}
+
+
+async def _stock_order_states(stock_orders: dict[str, str], remaining: dict) -> str:
+    """The real state of each share close still open: queued for the next open, or
+    rejected/canceled (the delivered QQQ lot then stays open)."""
+    out = []
+    for sym, oid in stock_orders.items():
+        if sym not in remaining:
+            continue
+        try:
+            o = await ac.request("GET", f"/v2/orders/{oid}") or {}
+            status = o.get("status") or "unknown"
+        except Exception:  # noqa: BLE001 - the report must still be written
+            status = "unknown"
+        what = ("working until it fills" if status == "partially_filled"
+                else "queued until it fills (out of hours: the next open)" if status in _QUEUED
+                else "order state unknown; orders may be queued until market open"
+                if status == "unknown" else f"order {status}")
+        out.append(f"{sym} close {what}; the delivered share lot is still open" if sym == "QQQ"
+                   else f"{sym} close {what}")
+    return "; ".join(out)
+
+
+def _past_close_label(syms) -> str:
+    """Before the close + 4 min classification on the contracts' expiry day the day isn't
+    classified yet; after it, it waits for the broker's booking."""
+    from datetime import timedelta
+
+    from app.broker.ledger import _close_on, _ET, _now, parse_occ_expiry
+    now = _now().astimezone(_ET)
+    for sym in syms:
+        exp = parse_occ_expiry(sym)
+        if exp == now.date() and now < datetime.combine(exp, _close_on(exp), _ET) + \
+                timedelta(minutes=_CLASSIFY_MINUTES):
+            return CLASSIFYING
+    return PAST_CLOSE
+
+
+def _in_expiry_window(sym: str) -> bool:
+    """An option past its last close, before 09:30 ET on the next session day: the
+    window in which a held-to-expiry leg is expected to sit unbooked (ADR-0022)."""
+    from app.broker.ledger import _now, parse_occ_expiry
+    from app.strategies.qqq_credit_spread.expiry import _awaiting_deadline
+    exp = parse_occ_expiry(sym)
+    until = _awaiting_deadline(exp) if exp else None
+    return until is not None and _now() < until
+
+
 async def flatten_all() -> str:
     """Kill-switch flatten of what the APP opened on the shared paper account.
 
@@ -826,7 +882,7 @@ async def flatten_all() -> str:
     the app sent orders, the broker may still hold them, and it raises (not flat).
     Raises RuntimeError("Flatten incomplete: ...") when anything app-owned remains or the
     configured broker cannot be read, so the kill switch never reports flat on a guess."""
-    from app.broker.ledger import account_positions, app_net_positions
+    from app.broker.ledger import account_positions, app_net_positions, option_past_close
     if (blocked := _observer_blocked()) is not None:
         # Not flat as far as this process can tell: the trading backend owns the orders.
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
@@ -855,6 +911,13 @@ async def flatten_all() -> str:
         app_net = {k: v for k, v in app_net.items() if k not in awaiting}
         waiting = f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); " \
             if awaiting else ""
+        # As the live branch: the account holds at least the app's quantity, same side.
+        held = {k: v for k, v in app_net.items()
+                if option_past_close(k) and _in_expiry_window(k)
+                and int((acct.get(k) or {}).get("qty") or 0) * v >= v * v}
+        if held:
+            app_net = {k: v for k, v in app_net.items() if k not in held}
+            waiting += f"{_past_close_label(held)}: {_fmt(held)} (past the close, nothing sent); "
         if not app_net:
             return f"{waiting}No open positions."
         logger.warning("[FLATTEN-PAPER] would close %s — ENABLE_LIVE_ORDERS off",
@@ -886,6 +949,8 @@ async def flatten_all() -> str:
     if awaiting:
         app_net = {k: v for k, v in app_net.items() if k not in awaiting}
         note += f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); "
+    expired: dict[str, int] = {}             # held to expiry, inside the booking window
+    stock_orders: dict[str, str] = {}        # share closes sent: symbol -> order id
 
     from app.engine.order_store import record_intent
     closed: list[str] = []
@@ -912,6 +977,16 @@ async def flatten_all() -> str:
             failures.append(f"{sym} x{abs(app_qty)} (account position differs: {acct_qty})")
             continue
         qty = min(abs(app_qty), abs(acct_qty))
+        if option_past_close(sym):
+            # The contract's last session is over: it can't be traded and expires at the
+            # broker. Never send an order. In the expiry window that is expected (a QQQ
+            # spread held to expiry, from 16:00 until its booking); after it, fail closed.
+            if _in_expiry_window(sym) and qty == abs(app_qty):
+                expired[sym] = app_qty
+            else:
+                failures.append(f"{sym} x{abs(app_qty)} (past the close, not booked by the "
+                                f"broker's expiry activities; nothing sent)")
+            continue
         if qty < abs(app_qty):
             failures.append(f"{sym}: account holds {abs(acct_qty)} of the app's "
                             f"{abs(app_qty)}")
@@ -933,6 +1008,8 @@ async def flatten_all() -> str:
         if out["transmitted"]:
             logger.warning("[FLATTEN-LIVE] %s %s x%d (ref %s)", side.upper(), sym, qty, ref)
             closed.append(f"{sym} x{qty}")
+            if not option and out.get("order_id"):
+                stock_orders[sym] = out["order_id"]
         else:
             failures.append(f"{sym} x{qty} ({out.get('detail')})")
 
@@ -976,14 +1053,17 @@ async def flatten_all() -> str:
                 remaining, poll_error = await app_net_positions(), None
             except _LOOKUP_ERRORS as exc:
                 poll_error = exc        # keep the last known `remaining`
-            unsettled = {k for k in remaining if k not in settle_left and k not in awaiting}
+            unsettled = {k for k in remaining
+                         if k not in settle_left and k not in awaiting and k not in expired}
             if (poll_error is None and not unsettled) or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(_FLATTEN_STEP)
         if poll_error is not None:
             failures.append(f"position check failed ({poll_error})")
 
-    remaining = {k: v for k, v in remaining.items() if k not in awaiting}
+    remaining = {k: v for k, v in remaining.items() if k not in awaiting and k not in expired}
+    if expired:
+        note += f"{_past_close_label(expired)}: {_fmt(expired)} (past the close, nothing sent); "
     for sym, left in settle_left.items():     # worthless long wings: not a failure
         if remaining.get(sym, 0) > 0:
             remaining = {k: v for k, v in remaining.items() if k != sym}
@@ -992,12 +1072,13 @@ async def flatten_all() -> str:
     if remaining or failures:
         parts = []
         if remaining:
+            states = await _stock_order_states(stock_orders, remaining)
             parts.append(f"still open: {_fmt(remaining)} "
-                         f"(orders may be queued until market open)")
+                         f"({states or 'orders may be queued until market open'})")
         if failures:
             parts.append(f"failures: {', '.join(failures)}")
         raise RuntimeError(f"Flatten incomplete: {note}closed {len(closed)}/{len(app_net)} "
                            f"[{', '.join(closed) or 'none'}]; {'; '.join(parts)}")
-    if not app_net:
+    if not app_net or (not closed and app_net.keys() <= expired.keys()):
         return f"{note}No open positions."
     return f"{note}Flattened {len(closed)} position(s): {', '.join(closed)}"

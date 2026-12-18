@@ -230,8 +230,7 @@ async def test_pin_case_keeps_delivered_shares_in_the_ledger_and_alerts_once(bro
     net, issues, discrepancies = await _clean_recovery(AFTER_DEC2)
     assert issues == [] and discrepancies == []
     assert [m for _, m in broker["alerts"]] == [
-        "Delivered -100 QQQ shares from the 2026-12-02 spread; close them with the kill switch "
-        "or a tagged app order; an untagged close in the Alpaca UI leaves the app ledger out of step"]
+        f"Delivered -100 QQQ shares from the 2026-12-02 spread; {expiry.CLOSE_SHARES}"]
     assert broker["writes"] == []                                # never auto-sold
 
 
