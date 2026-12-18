@@ -813,10 +813,9 @@ async def transmitted_open_trades() -> dict[str, int]:
 
 
 PAST_CLOSE = "held to expiry, left for the broker's expiry booking"
-# The kill stops the QQQ worker, so its 16:04 classification doesn't run after a kill: the
-# day stays as it is until the expiry reconciler books it from the broker's activities.
-CLASSIFYING = ("deferred: held to expiry; the kill stopped the 16:04 classification, so the "
-               "broker's expiry booking settles the day")
+# The kill stops the QQQ worker; the kill handler schedules the day's 16:04 classification
+# once (QQQ LIVE, #161), so the evening still gets its pin alert and provisional P&L.
+CLASSIFYING = "deferred: awaiting the 16:04 classification"
 _CLASSIFY_MINUTES = 4          # the QQQ runner classifies a held day 4 minutes after the close
 
 
@@ -844,9 +843,8 @@ async def _stock_order_states(stock_orders: dict[str, str], remaining: dict) -> 
 
 
 def _past_close_label(syms) -> str:
-    """Before the runner's close + 4 min pass on the contracts' expiry day the day isn't
-    classified yet (and the kill stops the worker that would); after it, it waits for the
-    broker's booking."""
+    """Before the close + 4 min classification on the contracts' expiry day the day isn't
+    classified yet; after it, it waits for the broker's booking."""
     from datetime import timedelta
 
     from app.broker.ledger import _close_on, _ET, _now, parse_occ_expiry
