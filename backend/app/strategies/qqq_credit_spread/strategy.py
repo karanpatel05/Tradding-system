@@ -311,7 +311,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     async def risk_view(self) -> dict | None:
         """The spread's real risk state: it has no halt flag and no daily-loss stop (its
-        loss is capped by the spread itself and it closes at 15:50); today's booked P&L,
+        loss is capped by the spread itself; it is held to expiry, or closed at 15:50 with the
+        hold setting off); today's booked P&L,
         the fund it sizes from, and today's max loss once entered."""
         from app.services import fund_allocation as fa
         from app.services.strategy_risk import own_risk
@@ -332,8 +333,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             halted=False, halt_reason=None,
             realized_today=realized if realized is not None else 0.0,
             daily_loss_limit=None,
-            daily_loss_rule="none: the loss is capped by the spread (width minus credit) and "
-                            "it closes by 15:55 ET",
+            daily_loss_rule=("none: the loss is capped by the spread (width minus credit) and "
+                             + ("it is held to expiry (a pin day may deliver shares)"
+                                if self.params.hold_to_expiry else "it closes by 15:55 ET")),
             max_risk=max_loss,
             max_risk_rule=f"today's spread max loss at entry ((${L.WIDTH:.2f} width minus "
                           "the filled credit) x 100 x spreads)",

@@ -545,3 +545,18 @@ def test_rev_a_the_schedule_and_the_card_follow_the_setting():
     assert [x["kind"] for x in off.schedule(DAY)] == ["entry", "exit", "deadline"]
     assert "held to expiry" in on.description and "15:50" in off.description
     assert on.exit_logic.startswith("Held to expiry at 16:00") and "15:50" in off.exit_logic
+
+
+@pytest.mark.asyncio
+async def test_rev_a_the_risk_rule_follows_the_setting(monkeypatch):
+    from app.services import fund_allocation as fa
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+
+    async def preview(key, day):
+        return {"amount": 10000.0, "basis": "test", "percent": 10, "equity": 100000.0}
+    monkeypatch.setattr(fa, "preview_sizing", preview)
+    on = await QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=True)).risk_view()
+    off = await QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=False)).risk_view()
+    assert "held to expiry" in on["daily_loss_rule"] and "15:55" not in on["daily_loss_rule"]
+    assert "15:55" in off["daily_loss_rule"]
