@@ -157,7 +157,7 @@ class QqqSpreadRunner:
         self._after_close_logged: dict[str, datetime] = {}
         self._stale_checked: date | None = None          # earlier days re-checked for
         self._stale_retry_at: datetime | None = None
-        self._classify_fail_since: datetime | None = None
+        self._classify_fail_since: dict[str, datetime] = {}  # day -> first failed read
         self._one_shot = False                # classify_once: never sleep to retry
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
@@ -2317,14 +2317,14 @@ class QqqSpreadRunner:
                     await self.clock.sleep(self.p.reprice_seconds)   # the 15:59 bar may come
                 return False
             except Exception as exc:  # noqa: BLE001 - a read failed: retry, never an error
-                since = self._classify_fail_since = self._classify_fail_since or self.clock.now()
+                since = self._classify_fail_since.setdefault(str(plan.day), self.clock.now())
                 if self.clock.now() - since < timedelta(hours=2):
                     logger.warning("QQQ 16:04 classification read failed: %r", exc)
                     if not self._one_shot:
                         await self._hold_transient(plan, exc)
                     return False
                 done = False          # two hours of failures: the error path alerts
-            self._classify_fail_since = None
+            self._classify_fail_since.pop(str(plan.day), None)
             await self._watch_recovered()
             sess["data"]["after_close_alerted"] = True
             if done:
@@ -2445,9 +2445,6 @@ class QqqSpreadRunner:
             spot = await self.feed.spot()
         except Exception:  # noqa: BLE001
             spot = None
-        await self._log(f"QQQ: no {start:%H:%M} bar at the after-close check; "
-                        f"{'using spot ' + format(spot, '.2f') if spot is not None else 'no spot either'}",
-                        level="warning")
         return (float(spot), "spot (fallback)") if spot is not None else (None, "none")
 
     def _hold_kind(self, sess: dict, price: float | None) -> str:
@@ -2518,6 +2515,11 @@ class QqqSpreadRunner:
         if (source != f"the {plan.close - timedelta(minutes=1):%H:%M} close"
                 and self.clock.now() < plan.close + timedelta(minutes=4) + BAR_RETRY):
             raise _RetryLater()                 # retry the bar before any fallback
+        if source != f"the {plan.close - timedelta(minutes=1):%H:%M} close":
+            await self._log(f"QQQ: no {plan.close - timedelta(minutes=1):%H:%M} bar at the "
+                            f"after-close check; "
+                            f"{'using spot ' + format(price, '.2f') if price is not None else 'no spot either'}",
+                            level="warning")
         if want > 0 and ledger == (0, want) and account in ((0, want), (0, 0)):
             return await self._one_leg_left(plan, sess, price, source)        # H5
         if want <= 0 or ledger != (want, want):

@@ -846,11 +846,233 @@ async def test_kh2_a_kill_at_16_02_still_classifies_the_day_that_evening(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", [timedelta(minutes=-5), timedelta(minutes=5)])
-async def test_kh2_a_kill_outside_the_window_schedules_nothing(when):
+async def test_kh2_before_the_bell_or_with_hold_off_nothing_runs():
     from app.strategies.qqq_credit_spread.params import QqqSpreadParams
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
     strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=True))
-    assert await strat.classify_after_kill(PLAN.close + when) is None
+    assert await strat.classify_after_kill(PLAN.close - timedelta(minutes=1)) is None
     off = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=False))
     assert await off.classify_after_kill(PLAN.close + timedelta(minutes=2)) is None
+
+
+# --- KH2 through the kill endpoint (CODE REVIEWER on b8aa497) ------------------------------
+def _patch_kill(monkeypatch, *, kill_seconds=0.0, clock=None):
+    from app.routers import dashboard
+    from app.strategies.qqq_credit_spread import expiry
+
+    class Report:
+        fully_flat = flatten_ok = True
+        flatten_error = None
+
+        def to_dict(self):
+            return {"fully_flat": True}
+
+    async def kill_all(flatten=None):
+        if clock is not None:
+            clock.t += timedelta(seconds=kill_seconds)          # a slow kill_all
+        return Report()
+
+    async def none(*a, **k):
+        return None
+
+    async def held(**k):
+        return {}
+
+    async def closed(**k):
+        return 0
+    monkeypatch.setattr(dashboard.engine_manager, "kill_all", kill_all)
+    monkeypatch.setattr(dashboard, "_end_entry_waits", none)
+    monkeypatch.setattr(dashboard, "_index_legs_still_held", held)
+    monkeypatch.setattr(dashboard, "_mark_strategies_stopped", lambda: none())
+    monkeypatch.setattr(dashboard, "close_open_trades", closed)
+    monkeypatch.setattr(expiry, "book_kill_share_sales", none)
+    return dashboard
+
+
+async def _kill_setup(monkeypatch, px, pressed, *, hold=True):
+    from app.strategies import registry
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    clock, feed, broker, r = await _held(px=px)
+    clock.t = pressed
+    runners = []
+
+    def build():
+        rr = make(clock, feed, broker, hold_to_expiry=True)
+        runners.append(rr)
+        return rr
+    strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=hold))
+    strat.key = KEY
+    monkeypatch.setattr(strat, "build_runner", build)
+    monkeypatch.setitem(registry._STRATEGIES, "qqq_credit_spread", strat)
+
+    async def fake_sleep(seconds):
+        clock.t += timedelta(seconds=seconds)
+        await asyncio.sleep(0)
+    strat._kill_sleep = fake_sleep
+    return clock, feed, broker, strat, runners
+
+
+async def _drain(strat):
+    t = strat._kill_classify_task
+    if t is not None:
+        await asyncio.wait_for(t, 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressed,kill_s,runs", [
+    (PLAN.close, 0, True),                                  # 16:00:00
+    (PLAN.close + timedelta(minutes=2), 0, True),           # 16:02
+    (PLAN.close + timedelta(minutes=3, seconds=55), 8, True),   # a slow kill_all past 16:04
+    (PLAN.close + timedelta(minutes=5), 0, True),           # worker still retrying the bar
+    (PLAN.close - timedelta(minutes=1), 0, False),          # 15:59: the kill flattens (KH1)
+])
+async def test_kh2_the_kill_endpoint_classifies_a_held_day(monkeypatch, pressed, kill_s, runs):
+    clock, feed, broker, strat, runners = await _kill_setup(monkeypatch, BETWEEN, pressed)
+    dash = _patch_kill(monkeypatch, kill_seconds=kill_s, clock=clock)
+    monkeypatch.setattr(dash, "_now_et", lambda: pressed)
+    n = len(broker.submits)
+    await dash.kill_switch()
+    await _drain(strat)
+    sess = await store.get_session(KEY, DAY)
+    assert len(broker.submits) == n                                 # no orders
+    if runs:
+        assert sess["status"] == "expiry_pending" and sess["data"]["held_to_expiry"]["kind"] == "pin"
+        assert sum("PIN at the close" in m for rr in runners for m in rr.alerts) == 1
+        assert [x["session_date"] for x in await store.held_pin_sessions(KEY)] == [DAY]
+    else:
+        assert runners == [] and sess["status"] == "open"
+
+
+@pytest.mark.asyncio
+async def test_kh2_nothing_runs_for_a_day_already_classified_or_with_hold_off(monkeypatch):
+    clock, feed, broker, strat, runners = await _kill_setup(
+        monkeypatch, OTM, PLAN.close + timedelta(minutes=2), hold=False)
+    dash = _patch_kill(monkeypatch)
+    monkeypatch.setattr(dash, "_now_et", lambda: PLAN.close + timedelta(minutes=2))
+    await dash.kill_switch()
+    assert strat._kill_classify_task is None
+    strat._params = type(strat.params)(hold_to_expiry=True)
+    sess = await store.get_session(KEY, DAY)
+    sess["data"]["after_close_alerted"] = True
+    await store.save(sess)
+    await dash.kill_switch()
+    assert strat._kill_classify_task is None and runners == []
+
+
+@pytest.mark.asyncio
+async def test_kh2_a_second_kill_reuses_the_one_in_flight(monkeypatch):
+    pressed = PLAN.close + timedelta(minutes=2)
+    clock, feed, broker, strat, runners = await _kill_setup(monkeypatch, OTM, pressed)
+    dash = _patch_kill(monkeypatch)
+    monkeypatch.setattr(dash, "_now_et", lambda: pressed)
+    await dash.kill_switch()
+    first = strat._kill_classify_task
+    await dash.kill_switch()
+    assert strat._kill_classify_task is first
+    await _drain(strat)
+    sess = await store.get_session(KEY, DAY)
+    assert len(runners) == 1 and sess["realized_pnl"] == pytest.approx(25.0)
+    assert sum("held to expiry" in m for rr in runners for m in rr.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_kh2_a_failure_inside_the_one_shot_is_alerted(monkeypatch):
+    sent = []
+
+    async def capture(kind, msg, data=None):
+        sent.append(msg)
+    monkeypatch.setattr("app.services.alerts.send_alert", capture)
+    pressed = PLAN.close + timedelta(minutes=2)
+    clock, feed, broker, strat, runners = await _kill_setup(monkeypatch, OTM, pressed)
+
+    async def boom(day=None):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(strat, "classify_held_day", boom)
+    dash = _patch_kill(monkeypatch)
+    monkeypatch.setattr(dash, "_now_et", lambda: pressed)
+    await dash.kill_switch()
+    await _drain(strat)
+    assert any("classification after the kill switch failed" in m for m in sent)
+
+
+@pytest.mark.asyncio
+async def test_kh2_giving_up_after_the_retries_alerts(monkeypatch):
+    sent = []
+
+    async def capture(kind, msg, data=None):
+        sent.append(msg)
+    monkeypatch.setattr("app.services.alerts.send_alert", capture)
+    pressed = PLAN.close + timedelta(minutes=2)
+    clock, feed, broker, strat, runners = await _kill_setup(monkeypatch, OTM, pressed)
+    broker.transient_fails = 10**6                                 # Alpaca down
+    dash = _patch_kill(monkeypatch)
+    monkeypatch.setattr(dash, "_now_et", lambda: pressed)
+    await dash.kill_switch()
+    await _drain(strat)
+    assert (await store.get_session(KEY, DAY))["status"] == "open"
+    assert any("could not finish" in m for m in sent)
+
+
+# --- the rest of CODE REVIEWER's list on b8aa497 -------------------------------------------
+@pytest.mark.asyncio
+async def test_rev_c6_the_two_hour_cap_runs_from_the_first_failure_per_day():
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, PLAN.close + timedelta(minutes=4), max_steps=4000)
+    broker.transient_fails = 10**6
+    await run_until(r, clock, PLAN.close + timedelta(hours=1), max_steps=8000)
+    assert (await store.get_session(KEY, DAY))["status"] == "open"       # still retrying
+    await run_until(r, clock, PLAN.close + timedelta(hours=2, minutes=10), max_steps=20000)
+    assert (await store.get_session(KEY, DAY))["status"] == "error"      # 2 h of failures
+
+
+@pytest.mark.asyncio
+async def test_rev_c6_a_late_restart_gets_its_own_two_hours():
+    clock, feed, broker, r = await _held()
+    clock.t = PLAN.close + timedelta(hours=3)                    # restart at 19:00
+    broker.transient_fails = 3
+    r2 = make(clock, feed, broker, hold_to_expiry=True)
+    for _ in range(10):
+        await r2.step()
+    assert (await store.get_session(KEY, DAY))["status"] == "expiry_pending"
+
+
+@pytest.mark.asyncio
+async def test_rev_c7_held_pin_sessions_filters():
+    for d, status, shares, key in [(date(2026, 11, 16), "expiry_pending", 100, KEY),
+                                   (date(2026, 11, 17), "expiry_pending", 0, KEY),
+                                   (date(2026, 11, 18), "settled", 100, KEY),
+                                   (date(2026, 11, 19), "expiry_pending", 100, "other_key")]:
+        sess = await store.create_session(key, d, status=status)
+        sess["data"]["held_to_expiry"] = {"kind": "pin", "expected_shares": shares}
+        await store.save(sess)
+    try:
+        assert [x["session_date"] for x in await store.held_pin_sessions(KEY)] == [date(2026, 11, 16)]
+    finally:
+        from sqlalchemy import delete
+        from app.db.base import session_scope
+        from app.db.models import QqqSpreadSession
+        async with session_scope() as s:
+            await s.execute(delete(QqqSpreadSession).where(
+                QqqSpreadSession.strategy_key == "other_key"))
+
+
+@pytest.mark.asyncio
+async def test_rev_c7_a_one_leg_itm_long_expects_short_shares_on_a_put():
+    clock, feed, broker, r = await _held(px=ITM, qty=2)
+    await run_until(r, clock, at(15, 46), max_steps=4000)
+    broker.net = {SHORT: 0, LONG: 2}
+    sess = await _to_close(r, clock)
+    assert sess["data"]["held_to_expiry"]["expected_shares"] == -200
+
+
+@pytest.mark.asyncio
+async def test_rev_c_the_bar_retry_is_quiet():
+    clock, feed, broker, r = await _held()
+    cut = int((PLAN.close - timedelta(minutes=1)).timestamp() * 1000)
+    feed.bars = [b for b in feed.bars if b["time"] != cut]
+    await run_until(r, clock, PLAN.close + timedelta(minutes=9), max_steps=8000)
+    assert not [j for j in r.journal if "no 15:59 bar" in j]               # spot not used yet
+    assert not [m for m in r.alerts if "cannot reach" in m]
+    await run_until(r, clock, PLAN.close + timedelta(minutes=12), max_steps=8000)
+    assert len([j for j in r.journal if "no 15:59 bar" in j]) == 1
