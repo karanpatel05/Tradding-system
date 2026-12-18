@@ -465,7 +465,7 @@ def _kill_share_orders(orders: list[dict], reduce: str, after: datetime) -> list
     return [o for _, o in sorted(out, key=lambda x: x[0])]
 
 
-async def _share_close_state() -> tuple[list[dict], dict, dict[str, int]]:
+async def _share_close_state(source: str = "kill_switch") -> tuple[list[dict], dict, dict[str, int]]:
     """The shares_open sessions (oldest first), their open lots by session id, and the
     share quantity of each order already booked against an earlier lot."""
     from sqlalchemy import select
@@ -481,7 +481,7 @@ async def _share_close_state() -> tuple[list[dict], dict, dict[str, int]]:
             proof = (r.data or {}).get("expiry") or {}
             if r.status == "settled":
                 for f in proof.get("stock_fills") or []:
-                    if f.get("source") == "kill_switch":
+                    if f.get("source") == source:
                         used[f["order_id"]] = used.get(f["order_id"], 0) + int(f["quantity"])
                 continue
             lot = await db.get(TradeRecord, proof.get("stock_trade_id"))
@@ -565,6 +565,139 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
                                         f"delivered lots; not booked")
 
 
+# --- Alpaca's forced liquidation of delivered shares (ADR-0022 §8, PR C) ---------------
+# docs/qqq-share-liquidation-table.md, rows S1-S12. Books ONLY orders Alpaca itself
+# placed (origin "broker"); a sale by hand is never booked (the user's decision).
+LIQ_FEED_ALERT_AFTER = 1800           # s: an unreadable order/position feed alerts after
+_liq_feed_fail_since: datetime | None = None
+
+
+def _final(o: dict) -> bool:
+    return (o.get("status") or "") in _FINAL_ORDER
+
+
+def _reducing_stock_orders(orders: list[dict], reduce: str, after: datetime) -> list[dict]:
+    """Untagged single-leg QQQ stock orders on the reducing side submitted after
+    ``after``, oldest first (``ledger.broker_share_orders`` returns untagged ones)."""
+    out = []
+    for o in orders:
+        if (o.get("symbol") != "QQQ" or o.get("order_class") == "mleg"
+                or (o.get("asset_class") or "us_equity") != "us_equity" or o.get("side") != reduce):
+            continue
+        at = _ts(o.get("submitted_at") or o.get("created_at"))
+        if at is not None and at > after:
+            out.append((at, o))
+    return [o for _, o in sorted(out, key=lambda x: x[0])]
+
+
+async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
+    """Book Alpaca's forced liquidation of ``shares_open`` days' delivered lots (S1):
+    broker-origin orders on the reducing side after each lot's expiry close, summing
+    exactly to the lots (oldest first), every order final, and the account's QQQ
+    position then equal to the app ledger's expectation without those lots. Anything
+    else books nothing: a partial or excess sale and an account mismatch alert once
+    (S2, S3, S5), a sale without the broker marker alerts once and is never booked (S4),
+    a working order waits (S8), an unreadable feed retries quietly and alerts after
+    30 minutes (S6). Read-only at the broker."""
+    global _liq_feed_fail_since
+    now = now or datetime.now(timezone.utc)
+    sessions, lots, used = await _share_close_state("alpaca_liquidation")
+    if not sessions:
+        _liq_feed_fail_since = None
+        return
+    if len({lots[s["id"]]["side"] for s in sessions}) > 1:
+        for sess in sessions:                                                    # S11
+            await _alert_once(sess, "long and short delivered QQQ lots offset each other; "
+                                    "Alpaca's liquidation can't be matched - close by hand")
+        return
+    reduce = "sell" if lots[sessions[0]["id"]]["side"] == "buy" else "buy"
+    starts = {s["id"]: _close(s["session_date"]) for s in sessions}
+    if any(v is None for v in starts.values()):
+        return
+    from app.broker import ledger
+    try:
+        orders = await ledger.broker_share_orders(min(starts.values()))
+        positions = await ledger.account_positions()
+        app_net = await ledger.app_net_positions()
+    except Exception as exc:  # noqa: BLE001 - S6: retry quietly, alert once if it lasts
+        logger.warning("QQQ share-liquidation read failed: %r", exc)
+        _liq_feed_fail_since = _liq_feed_fail_since or now
+        if (now - _liq_feed_fail_since).total_seconds() >= LIQ_FEED_ALERT_AFTER:
+            await _alert_once(sessions[0], "Alpaca's orders or positions can't be read, so a "
+                                           "liquidation of the delivered shares can't be "
+                                           "booked; retrying")
+        return
+    _liq_feed_fail_since = None
+    pool = _reducing_stock_orders(orders, reduce, min(starts.values()))
+    broker = [o for o in pool if o.get("origin") == "broker"]
+    other = [o for o in pool if o.get("origin") != "broker"
+             and int(float(o.get("filled_qty") or 0)) > 0]
+    if any(not _final(o) for o in broker):
+        return                                                                    # S8
+    left = {o["id"]: int(float(o.get("filled_qty") or 0)) - used.get(o["id"], 0) for o in broker}
+    matched: list[tuple[dict, list[dict]]] = []
+    for sess in sessions:
+        need, fills, start = lots[sess["id"]]["quantity"], [], starts[sess["id"]]
+        after_close = [o for o in broker if _ts(o.get("submitted_at") or o.get("created_at")) > start]
+        for o in after_close:
+            take = min(left[o["id"]], need - sum(f["quantity"] for f in fills))
+            if take <= 0:
+                continue
+            price, when = o.get("filled_avg_price"), _order_time(o)
+            if price in (None, "") or not when:
+                await _alert_once(sess, f"Alpaca liquidation order {o['id']} has fills but no "
+                                        f"price or time; not booked")
+                fills = []
+                break
+            fills.append({"order_id": o["id"], "activity_id": None, "quantity": take,
+                          "price": float(price), "time": when, "origin": o.get("origin"),
+                          "broker_reason": o.get("broker_reason")})
+            left[o["id"]] -= take
+        got = sum(f["quantity"] for f in fills)
+        if got == need and fills:
+            matched.append((sess, fills))
+        elif after_close:
+            await _alert_once(sess, f"Alpaca liquidated {got} of {need} delivered QQQ shares; "
+                                    f"not booked - {need - got} still open")                 # S2
+        if not fills and any(_ts(o.get("submitted_at") or o.get("created_at")) > start
+                             for o in other):                                                 # S4
+            n = sum(int(float(o.get("filled_qty") or 0)) for o in other)
+            await _alert_once(sess, f"{n} QQQ shares were sold outside the app (no Alpaca "
+                                    f"liquidation marker); not booked - book it by hand")
+    extra = sum(v for v in left.values() if v > 0)
+    if extra:                                                                      # S3
+        await _alert_once(sessions[-1], f"Alpaca liquidated {extra} QQQ shares beyond the "
+                                        f"delivered lots; not booked")
+        return
+    if not matched:
+        return
+    signed = sum((1 if lots[s["id"]]["side"] == "buy" else -1) * lots[s["id"]]["quantity"]
+                 for s, _ in matched)
+    account_qqq = int((positions.get("QQQ") or {}).get("qty") or 0)
+    if account_qqq != int(app_net.get("QQQ", 0)) - signed:                          # S5
+        for sess, _ in matched:
+            await _alert_once(sess, f"Alpaca's liquidation matches the lot, but the account "
+                                    f"holds {account_qqq:+d} QQQ against the app's "
+                                    f"{int(app_net.get('QQQ', 0)) - signed:+d}; not booked")
+        return
+    for sess, fills in matched:                                                    # S1
+        try:
+            row, done = await store.book_share_close(sess["id"], fills, "alpaca_liquidation", now)
+        except Exception as exc:  # noqa: BLE001 - one lot must not block the others
+            logger.exception("QQQ Alpaca share-liquidation booking failed for %s",
+                             sess["session_date"])
+            await _alert_once(sess, f"Alpaca's share liquidation not booked: {exc}")
+            continue
+        if done:
+            await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
+            try:
+                from app.services.alerts import send_alert
+                await send_alert("qqq_spread", f"QQQ spread {sess['session_date']}: "
+                                 f"{row['reason']}", None)
+            except Exception:  # noqa: BLE001
+                logger.exception("QQQ share-liquidation alert failed")
+
+
 async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
     """One pass over every past QQQ session that may hold expired legs."""
     now = now or datetime.now(timezone.utc)
@@ -579,6 +712,10 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
         await book_kill_share_sales(now)
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill-switch share-sale booking failed")
+    try:        # ADR-0022 §8: Alpaca's own forced sale of delivered shares (PR C)
+        await book_alpaca_share_liquidations(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ Alpaca share-liquidation booking failed")
     try:
         await alert_open_shares(now)
     except Exception:  # noqa: BLE001
