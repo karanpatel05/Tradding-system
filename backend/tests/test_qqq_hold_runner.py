@@ -815,3 +815,42 @@ async def test_kh2_the_strategy_entry_point(monkeypatch):
     monkeypatch.setattr(strat, "build_runner", lambda: make(clock, feed, broker,
                                                             hold_to_expiry=True))
     assert await strat.classify_held_day(DAY) == "expiry_pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("px,kind", [(BETWEEN, "pin"), (OTM, "otm")])
+async def test_kh2_a_kill_at_16_02_still_classifies_the_day_that_evening(monkeypatch, px, kind):
+    """KH2 end to end: the kill switch stops the worker at 16:02; the kill handler's
+    scheduled one-shot classifies the day at 16:04 - a pin alert and the banner source
+    (expected shares) on a pin day, a provisional figure on an OTM day."""
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    clock, feed, broker, r = await _held(px=px)
+    clock.t = PLAN.close + timedelta(minutes=2)                     # the kill, 16:02
+    runner = make(clock, feed, broker, hold_to_expiry=True)
+    strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=True))
+    strat.key = KEY
+    monkeypatch.setattr(strat, "build_runner", lambda: runner)
+
+    async def fake_sleep(seconds):
+        clock.t += timedelta(seconds=seconds)
+    res = await strat.classify_after_kill(clock.now(), sleep=fake_sleep)
+    sess = await store.get_session(KEY, DAY)
+    assert res == "expiry_pending" and sess["data"]["held_to_expiry"]["kind"] == kind
+    assert clock.now() <= PLAN.close + timedelta(minutes=5)          # that evening, at once
+    if kind == "pin":
+        assert any("PIN at the close" in m for m in runner.alerts)
+        assert [x["session_date"] for x in await store.held_pin_sessions(KEY)] == [DAY]
+    else:
+        assert sess["realized_pnl"] == pytest.approx(25.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", [timedelta(minutes=-5), timedelta(minutes=5)])
+async def test_kh2_a_kill_outside_the_window_schedules_nothing(when):
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    strat = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=True))
+    assert await strat.classify_after_kill(PLAN.close + when) is None
+    off = QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=False))
+    assert await off.classify_after_kill(PLAN.close + timedelta(minutes=2)) is None

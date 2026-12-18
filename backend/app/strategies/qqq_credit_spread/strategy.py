@@ -14,6 +14,8 @@ files or touches its LaunchAgent; its lock and process line are only READ.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import subprocess
 import time
@@ -21,6 +23,8 @@ from pathlib import Path
 
 from app.strategies.base import BaseStrategy, Candidate
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+
+logger = logging.getLogger("trading.qqq_spread")
 
 
 
@@ -168,6 +172,46 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         again on "retry"."""
         from app.services.strategy_summary import today_et
         return await self.build_runner().classify_once(day or today_et())
+
+    KILL_CLASSIFY_RETRIES = 40                 # x 15 s: about 10 minutes
+
+    async def classify_after_kill(self, now=None, *, sleep=None) -> str | None:
+        """KH2: the kill switch pressed between the bell and 16:04 stopped the worker
+        before its 16:04 classification. Wait to 16:04:05, then classify the day once,
+        calling again every 15 s while it says "retry" (about 10 minutes). None when
+        the kill was outside that window or the hold setting is off."""
+        from datetime import datetime, timedelta
+        from app.strategies.qqq_credit_spread import logic as L
+        sleep = sleep or asyncio.sleep
+        now = now or datetime.now(L.ET)
+        plan = L.session_plan(now.astimezone(L.ET).date())
+        if (not self.params.hold_to_expiry or plan is None
+                or not plan.close <= now < plan.close + timedelta(minutes=4)):
+            return None
+        await sleep((plan.close + timedelta(minutes=4, seconds=5) - now).total_seconds())
+        res = None
+        for _ in range(self.KILL_CLASSIFY_RETRIES):
+            res = await self.classify_held_day(plan.day)
+            if res not in ("retry", "too_early"):
+                return res
+            await sleep(15)
+        logger.warning("QQQ 16:04 classification after the kill still %s; the next start "
+                       "classifies the day", res)
+        return res
+
+    def schedule_kill_classification(self):
+        """Fire-and-forget classify_after_kill from the kill handler (None outside the
+        bell-to-16:04 window: nothing is scheduled)."""
+        from datetime import datetime, timedelta
+        from app.strategies.qqq_credit_spread import logic as L
+        now = datetime.now(L.ET)
+        plan = L.session_plan(now.date())
+        if (not self.params.hold_to_expiry or plan is None
+                or not plan.close <= now < plan.close + timedelta(minutes=4)):
+            return None
+        task = asyncio.get_running_loop().create_task(self.classify_after_kill(now))
+        self._kill_classify_task = task                # keep a reference while it runs
+        return task
 
     def build_runner(self):
         from app.services.alerts import send_alert

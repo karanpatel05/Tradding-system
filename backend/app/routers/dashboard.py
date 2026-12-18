@@ -136,6 +136,15 @@ async def kill_switch() -> dict:
         await book_kill_share_sales()
     except Exception:  # noqa: BLE001 - booking must never break the kill switch
         logger.exception("QQQ kill-switch share-sale booking failed; the expiry pass retries")
+    try:
+        # ADR-0022 KH2: a kill between the bell and 16:04 stopped the QQQ worker before
+        # its 16:04 classification: schedule that one call for this evening.
+        from app.strategies.registry import get_strategy
+        qqq = get_strategy("qqq_credit_spread")
+        if qqq is not None:
+            qqq.schedule_kill_classification()
+    except Exception:  # noqa: BLE001 - never break the kill switch
+        logger.exception("QQQ 16:04 classification after the kill could not be scheduled")
     result = report.to_dict()
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
     result["strategies_stopped"] = await _mark_strategies_stopped()
