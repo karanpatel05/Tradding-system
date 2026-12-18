@@ -204,8 +204,8 @@ async def close_open_trades(reason: str = "kill_switch", *,
     marketable-limit close didn't fill); None = the broker couldn't be read, so every
     transmitted guarded option leg stays open.
 
-    A transmitted option leg whose last session is over (``ledger.option_past_close``:
-    a QQQ spread held to expiry, from its close on) also stays OPEN: the kill switch
+    A transmitted PHYSICALLY settled option leg whose last session is over
+    (``ledger.option_past_close``: a QQQ spread held to expiry, from its close on) also stays OPEN: the kill switch
     sent nothing for it, and the expiry reconciler books it from the broker's
     activities, which needs the open leg records (ADR-0022).
 
@@ -226,7 +226,7 @@ async def close_open_trades(reason: str = "kill_switch", *,
         held_lots = {((data or {}).get("expiry") or {}).get("stock_trade_id")
                      for data in (await session.execute(select(QqqSpreadSession.data).where(
                          QqqSpreadSession.status == "shares_open"))).scalars()}
-        from app.broker.ledger import option_past_close
+        from app.broker.ledger import option_expired, option_past_close
         from app.broker.orders import is_guarded_option
         kept = 0
         for tr in rows:
@@ -235,7 +235,11 @@ async def close_open_trades(reason: str = "kill_switch", *,
                     or tr.symbol.replace(" ", "") in keep_index_symbols):
                 kept += 1
                 continue
-            if (tr.transmitted and option_past_close(tr.symbol or "")) or tr.id in held_lots:
+            sym = tr.symbol or ""
+            # Physically settled only (option_expired = a cash-settled index leg past its
+            # close, which its own runner books at the settlement value, e.g. XSP).
+            if (tr.transmitted and option_past_close(sym) and not option_expired(sym)) \
+                    or tr.id in held_lots:
                 kept += 1
                 continue
             tr.status = "closed"

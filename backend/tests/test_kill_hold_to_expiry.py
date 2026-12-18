@@ -284,3 +284,15 @@ async def test_the_kill_endpoint_books_the_share_sale_before_the_ledger_close(mo
     monkeypatch.setattr(expiry, "book_kill_share_sales", booked)
     await dashboard.kill_switch()
     assert calls == ["book", "close"]
+
+
+@pytest.mark.asyncio
+async def test_a_cash_settled_leg_past_its_close_is_still_closed_by_the_kill(broker, monkeypatch):  # noqa: F811
+    """XSP's runner books its own settlement value: only physically settled legs stay open."""
+    from app.db import base
+    from app.db.models import TradeRecord
+    _at(monkeypatch, AFTER_DEC2)
+    async with base.session_scope() as db:
+        db.add(TradeRecord(strategy_key="xsp_iron_fly", symbol="XSP261202C00680000", side="sell",
+                           quantity=1.0, entry_price=1.0, status="open", transmitted=True))
+    assert await close_open_trades() == 1
