@@ -112,6 +112,7 @@ async def reconcile_day(day: date, owners: fa.FillOwners, *,
                   "(shared account); left unattributed", day, stray)
 
     out: dict[str, dict] = {}
+    changed: dict[str, dict] = {}            # only these are logged as booked
     async with session_scope() as s:
         stored = set((await s.execute(select(StrategyFeeActual.strategy_key).where(
             StrategyFeeActual.day == day))).scalars().all())
@@ -135,6 +136,8 @@ async def reconcile_day(day: date, owners: fa.FillOwners, *,
             merged = {fid: v for fid, v in (row.fee_ids or {}).items() if fid not in alloc}
             merged.update(shares)
             status = _status(row.status if row.id else None, complete, day, today)
+            before = ((row.status, row.actual, row.estimated, row.fee_ids or {})
+                      if row.id else None)
             row.fee_ids = merged
             row.actual = round(float(sum(Decimal(str(v["amount"])) for v in merged.values())), 2)
             row.estimated = estimated
@@ -142,8 +145,12 @@ async def reconcile_day(day: date, owners: fa.FillOwners, *,
                 row.booked_at = stamp
             row.status = status
             out[key] = {"estimated": row.estimated, "actual": row.actual, "status": status}
-    if out:
-        logger.info("Fees %s booked: %s", day, out)
+            if before != (row.status, row.actual, row.estimated, merged):
+                changed[key] = out[key]
+    # Days stay open to late fee rows for a few days, so most passes re-read an unchanged
+    # day: log only what changed (a new row, a status, an amount or a fee row).
+    if changed:
+        logger.info("Fees %s booked: %s", day, changed)
     return out
 
 
