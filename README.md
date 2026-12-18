@@ -397,7 +397,9 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
       button);
     - between 16:00 and 16:04 it sends nothing for the just-expired legs and reports
       "deferred: awaiting the 16:04 classification", then "held to expiry, left for the
-      broker's expiry booking"; the legs stay open for the morning booking;
+      broker's expiry booking"; the legs stay open for the morning booking. Because the kill
+      stops the QQQ worker, it schedules a **one-shot 16:04 classification**, so the pin
+      alert, the banner and the provisional P&L still appear that evening;
     - with delivered shares open, it **closes the app's own lot at market** (sell if long,
       buy to cover if short; never other QQQ on the account; a regular-hours market DAY
       order, with no extended-hours trading) and books the sale; once settled the banner
