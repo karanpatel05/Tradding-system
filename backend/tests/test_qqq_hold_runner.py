@@ -163,10 +163,31 @@ async def test_h10_a_missing_15_59_bar_falls_back_to_spot_then_to_a_pin(spot, ki
     cut = int((PLAN.close - timedelta(minutes=1)).timestamp() * 1000)
     feed.bars = [b for b in feed.bars if b["time"] != cut]
     feed.spot_price = spot
-    sess = await _to_close(r, clock)
+    sess = await _to_close(r, clock)                     # 16:06: still retrying the bar
+    assert sess["status"] == "open" and not sess["data"].get("after_close_alerted")
+    await run_until(r, clock, PLAN.close + timedelta(minutes=12), max_steps=8000)
+    sess = await store.get_session(KEY, DAY)
     held = sess["data"]["held_to_expiry"]
     assert held["kind"] == kind and held["price_source"] == source
     assert any("no 15:59 bar" in j for j in r.journal)
+    if spot is None:
+        assert "moneyness unknown" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_h10_a_late_15_59_bar_is_used_not_spot():
+    """CODE REVIEWER #2: the bar read retries; a bar that arrives at 16:06 decides
+    (an ITM day is never classified from an after-hours spot as OTM)."""
+    clock, feed, broker, r = await _held(px=ITM)
+    cut = int((PLAN.close - timedelta(minutes=1)).timestamp() * 1000)
+    bar = next(b for b in feed.bars if b["time"] == cut)
+    feed.bars = [b for b in feed.bars if b["time"] != cut]
+    feed.spot_price = OTM                                  # after hours: misleading
+    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=8000)
+    feed.bars.append(bar)
+    await run_until(r, clock, PLAN.close + timedelta(minutes=12), max_steps=8000)
+    held = (await store.get_session(KEY, DAY))["data"]["held_to_expiry"]
+    assert held["kind"] == "itm" and held["price_source"] == "the 15:59 close"
 
 
 # H11, H12 ---------------------------------------------------------------------------------
@@ -560,3 +581,194 @@ async def test_rev_a_the_risk_rule_follows_the_setting(monkeypatch):
     off = await QqqCreditSpreadStrategy(params=QqqSpreadParams(hold_to_expiry=False)).risk_view()
     assert "held to expiry" in on["daily_loss_rule"] and "15:55" not in on["daily_loss_rule"]
     assert "15:55" in off["daily_loss_rule"]
+
+
+# --- CODE REVIEWER on #161 (8776035) -------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("qty,liquidated", [(1, 1), (2, 1)])
+async def test_rev_b1_a_liquidation_the_watch_missed_is_booked_at_16_04(qty, liquidated):
+    """#1: the worker is down 15:40-16:30 while Alpaca liquidates (the ledger already
+    counts it): the 16:30 step books it at Alpaca's prices - closed, or the rest
+    classified - never 'still open after the close'."""
+    clock, feed, broker, r = await _held(qty=qty)
+    await run_until(r, clock, at(15, 40), max_steps=4000)
+    broker.liquidate(qty=liquidated, short_px=0.14, long_px=0.06, remaining=qty - liquidated)
+    clock.t = PLAN.close + timedelta(minutes=30)
+    r2 = make(clock, feed, broker, max_contracts=qty, hold_to_expiry=True)
+    await r2.startup()
+    await r2.step()
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["broker_liquidation"]["qty"] == liquidated
+    assert sess["status"] == ("closed" if qty == liquidated else "expiry_pending")
+    assert not any("still open after the close" in m for m in r2.alerts)
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_h15_a_half_day_end_to_end(monkeypatch):
+    """#7 (H15): a 13:00 half day - watch from 12:44, the 12:59 bar, classified at 13:04,
+    no close order."""
+    from collections import defaultdict
+    half = date(2026, 11, 27)
+    plan = L.session_plan(half)
+    clock = FakeClock(plan.entry + timedelta(seconds=5))
+    bars, px, t = [], 648.40, plan.open
+    while t < plan.close:
+        nxt = px + 2.2 / 59 if t < plan.entry else 652.0
+        bars.append({"time": int(t.timestamp() * 1000), "open": px, "high": max(px, nxt) + .05,
+                     "low": min(px, nxt) - .05, "close": nxt, "volume": 50_000.0})
+        px, t = nxt, t + timedelta(minutes=1)
+
+    class AnyFeed(FakeFeed):
+        async def option_quotes(self, occs, expiry, max_age=30):
+            q = [{"bid": .44, "ask": .48, "mid": .46}, {"bid": .20, "ask": .22, "mid": .21}]
+            return {o: dict(q[i % 2]) for i, o in enumerate(occs)}
+    feed = AnyFeed(clock, bars)
+
+    class ByStrike(dict):                       # the half day's own option symbols
+        def __missing__(self, occ):
+            return ({"bid": .44, "ask": .48, "mid": .46} if "00650000" in occ
+                    else {"bid": .20, "ask": .22, "mid": .21})
+    feed.quotes = ByStrike()
+    broker = FakeBroker(feed)
+    broker.net = defaultdict(int)
+    r = make(clock, feed, broker, hold_to_expiry=True)
+    await run_until(r, clock, plan.entry + timedelta(minutes=11), max_steps=4000)
+    sess = await store.get_session(KEY, half)
+    assert sess["status"] == "open"
+    await r.step()
+    assert datetime.combine(half, time(12, 44), ET) <= clock.now() < datetime.combine(half, time(12, 45), ET)
+    await run_until(r, clock, plan.close + timedelta(minutes=6), max_steps=8000)
+    sess = await store.get_session(KEY, half)
+    assert sess["status"] == "expiry_pending"
+    assert sess["data"]["held_to_expiry"]["price_source"] == "the 12:59 close"
+    assert not [o for o in broker.submits if not o["opening"]]
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_h13_pause_through_the_strategy_ends_stopped(monkeypatch):
+    """#7 (H13): Pause -> 'exiting' -> manage_existing holds to the classification and
+    the strategy ends 'stopped', with no close order."""
+    from app.db.base import session_scope
+    from app.db.models import StrategyState
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    clock, feed, broker, r = await _held()
+    async with session_scope() as s:
+        row = await s.get(StrategyState, KEY)
+        if row is None:
+            s.add(StrategyState(key=KEY, name="QQQ", status="exiting"))
+        else:
+            row.status = "exiting"
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    monkeypatch.setattr(strat, "build_runner", lambda: r)
+    await asyncio.wait_for(strat.manage_existing(), 60)
+    async with session_scope() as s:
+        assert (await s.get(StrategyState, KEY)).status == "stopped"
+    assert (await store.get_session(KEY, DAY))["status"] == "expiry_pending"
+    assert _closes(broker) == []
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_m16_a_late_liquidation_fill_without_a_price_goes_to_booking_by_hand():
+    clock, feed, broker, r = await _held()
+    await run_until(r, clock, at(16, 1), max_steps=4000)
+    broker.account = (0, 0)
+    broker.broker_fills = ValueError("fill without a price")
+    sess = await _to_close(r, clock)
+    assert sess["status"] == "error" and "by hand" in sess["reason"]
+    assert "provisional_pnl" not in sess["data"]
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_m12_the_exact_15_59_bar_is_used_even_if_a_16_00_bar_comes_back():
+    """The real candle read is end-inclusive: a 16:00 bar may come back too; only the
+    bar that STARTS at 15:59 decides."""
+    class Inclusive(FakeFeed):
+        async def minute_bars(self, start, end):
+            lo, hi = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+            now = int(self.clock.now().timestamp() * 1000)
+            return [b for b in self.bars if lo <= b["time"] <= hi and b["time"] + 60_000 <= now]
+    clock, feed, broker, r = await _held(px=ITM)
+    feed.__class__ = Inclusive
+    close = int(PLAN.close.timestamp() * 1000)
+    feed.bars.append({"time": close, "open": OTM, "high": OTM, "low": OTM, "close": OTM,
+                      "volume": 1.0})
+    sess = await _to_close(r, clock)
+    assert sess["data"]["held_to_expiry"]["kind"] == "itm"
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_m08_m10_the_long_leg_moneyness_for_puts_and_calls():
+    clock, feed, broker, r = await _held()
+    sess = await store.get_session(KEY, DAY)                    # puts: long 649
+    assert r._long_itm(sess, 648.0) and r._long_itm(sess, 649.10)      # ITM / within the band
+    assert not r._long_itm(sess, 649.20)
+    assert r._long_itm(sess, None)                              # unknown: assume exercised
+    sess["data"]["signal"].update(right="C", short_strike=650.0, long_strike=651.0)
+    assert r._long_itm(sess, 652.0) and r._long_itm(sess, 650.90)
+    assert not r._long_itm(sess, 650.80)
+    k = r._hold_kind
+    assert k(sess, 649.0) == "otm" and k(sess, 652.0) == "itm" and k(sess, 650.5) == "pin"
+    assert k(sess, 649.85) == "pin" and k(sess, 649.84) == "otm" and k(sess, 651.16) == "itm"
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_m35_a_failing_shares_read_never_blocks_the_entry(monkeypatch):
+    async def boom(key):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(store, "shares_open_sessions", boom)
+    clock, feed, broker, r = await _held()
+    assert [o for o in broker.submits if o["opening"]]
+
+
+@pytest.mark.asyncio
+async def test_rev_b7_m40_m43_the_morning_alert_from_09_00_via_the_reconciler_pass(
+        monkeypatch, real_key_rows):
+    sent = []
+
+    async def capture(kind, msg, data=None):
+        sent.append(msg)
+    monkeypatch.setattr("app.services.alerts.send_alert", capture)
+    await _shares_open_day(key=qexpiry.KEY)
+    day = date(2026, 11, 24)
+    await qexpiry.reconcile_pending_qqq_expiries(now=datetime.combine(day, time(8, 59), ET))
+    assert sent == []
+    await qexpiry.reconcile_pending_qqq_expiries(now=datetime.combine(day, time(9, 0), ET))
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_rev_b3_the_banner_shows_a_pin_day_from_16_04(real_key_rows):
+    """#3: a pin day is expiry_pending until the morning booking - the banner already
+    says shares may be delivered (puts: +100 x qty)."""
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    sess = await store.create_session(qexpiry.KEY, date(2026, 11, 20), status="expiry_pending")
+    sess["data"].update(signal={"right": "P"}, held_to_expiry={"kind": "pin",
+                                                               "expected_shares": 200})
+    await store.save(sess)
+    lots = await qexpiry.delivered_shares()
+    assert lots[0]["quantity"] == 200 and lots[0]["expected"] is True
+    notice = await QqqCreditSpreadStrategy().notices()
+    assert "may be delivered" in notice[0]["text"] and "XSP" in notice[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_rev_b3_a_pin_day_records_its_expected_shares():
+    clock, feed, broker, r = await _held(px=BETWEEN, qty=2)
+    sess = await _to_close(r, clock)
+    assert sess["data"]["held_to_expiry"]["expected_shares"] == 200      # puts: long shares
+
+
+@pytest.mark.asyncio
+async def test_rev_b5_a_failing_earlier_day_recheck_backs_off(monkeypatch):
+    calls = {"n": 0}
+
+    async def boom(key, d):
+        calls["n"] += 1
+        raise RuntimeError("db down")
+    clock, feed, broker, r = await _held()
+    monkeypatch.setattr(store, "unresolved_before", boom)
+    r._stale_checked = None
+    for _ in range(40):
+        await r.step()
+    assert calls["n"] <= 3

@@ -22,7 +22,8 @@ The kill switch is untouched in A.
   is a pin when the close is strictly between the strikes, or within the band of either strike.
   The live 15:55 and 15:59 pin-risk alerts stay strictly-between on spot, unchanged.
 - **Status:** every held kind ends in `expiry_pending`, with `data.held_to_expiry.kind` ∈
-  {`otm`, `itm`, `pin`}.
+  {`otm`, `itm`, `pin`, `one_leg`} (`one_leg`: H5, a short leg Alpaca closed alone with the
+  long out of the money).
   - The provisional figure comes from one store function: OTM exits at 0 for both legs, ITM at
     the width for the short leg and 0 for the long.
   - Fees match the reconciler's worthless-expiry fees, so the morning result is `confirmed`

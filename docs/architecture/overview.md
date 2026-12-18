@@ -51,7 +51,7 @@ Live strategies, both on the Alpaca paper account:
 | Key | Strategy | Package | Settlement |
 | --- | --- | --- | --- |
 | `xsp_iron_fly` | XSP 0DTE iron fly (the live fly) | `backend/app/strategies/iron_fly/` | Cash-settled index (European, PM-settled) |
-| `qqq_credit_spread` | QQQ first-hour $1 credit spread | `backend/app/strategies/qqq_credit_spread/` | Physically settled ETF; closed flat at 15:50 |
+| `qqq_credit_spread` | QQQ first-hour $1 credit spread | `backend/app/strategies/qqq_credit_spread/` | Physically settled ETF; held to expiry (ADR-0022) |
 
 These two are the only strategies in `strategies/`. The legacy research strategies
 (`breakout`, `daily_anomaly`, `ema_crossover`, `ema_scalper`, `mean_reversion`, `rr_test`),
@@ -262,9 +262,15 @@ open legs.
   - Quotes are primed at 10:29 (#109).
   - A runner that first starts after 10:40 marks the day missed (a resumed wait is
     exempt).
-- **15:50 close:** the fresh mid every second, never above the $1.00 width. From 15:55
-  it switches to the takeable debit, still capped at $1.00 (the user's last resort). On
-  half days these times are 12:50 and 12:55.
+- **Held to expiry (ADR-0022, the default):** no close order. A watch-only pass from
+  15:44 ET books Alpaca's own liquidation and keeps the pin alerts; at 16:04 the day is
+  classified from the 15:59 minute close (`otm` +credit, `itm` max loss, `pin` no figure
+  and a banner) as `expiry_pending`, confirmed by the morning reconciler. Half days:
+  12:44 and 13:04.
+- **15:50 close (only with `QQQ_SPREAD_HOLD_TO_EXPIRY=false`):** the fresh mid every
+  second, never above the $1.00 width. From 15:55 it switches to the takeable debit,
+  still capped at $1.00 (the user's last resort). On half days these times are 12:50
+  and 12:55.
 - **Fees:** a $0.04 per contract per fill estimate is booked in the leg rows; the next
   day's real fees go into `strategy_fee_actuals` (ADR-0012).
 - The session row (`qqq_spread_sessions`) is written before any order. Every open or
@@ -313,7 +319,7 @@ From 15:45 ET on expiration day, Alpaca itself closes near-the-money expiring op
 broad-based ETFs when the account can't carry the assignment. It sends an untagged
 market order with `origin: "broker"` and `broker_reason: "options_expiration"`. On
 2026-12-03 it closed the app's 51 QQQ spreads this way. That happens before the QQQ
-runner's 15:50 flat exit.
+runner's 16:04 classification (or, with the hold setting off, its 15:50 close).
 
 - **Ledger (#52, `broker/ledger.py`).** `_order_history` collects these broker closes
   in the same paging pass as the tagged orders. `app_net_positions()` applies them last:

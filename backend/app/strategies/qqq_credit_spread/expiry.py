@@ -427,7 +427,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
         if shares:
-            msg = f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}"
+            msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
+                   f"{XSP_BUYING_POWER_NOTE}")
             await _journal(msg, level="error")
             try:
                 from app.services.alerts import send_alert
@@ -556,6 +557,16 @@ async def delivered_shares() -> list[dict]:
             day = str(sess["session_date"])
             out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
                         "strategy_key": KEY, "message": _lot_message(n, day)})
+    for sess in await store.held_pin_sessions(KEY):
+        # A pin day before the broker's booking: shares MAY be delivered (the evening
+        # that matters for the next morning's XSP entry).
+        n = int(sess["data"]["held_to_expiry"]["expected_shares"])
+        day = str(sess["session_date"])
+        out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
+                    "strategy_key": KEY, "expected": True,
+                    "message": (f"{n:+d} QQQ shares may be delivered from the {day} pin day "
+                                f"(the broker books it the next morning). "
+                                f"{XSP_BUYING_POWER_NOTE}")})
     return out
 
 

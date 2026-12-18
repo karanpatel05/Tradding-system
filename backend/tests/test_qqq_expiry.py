@@ -230,7 +230,8 @@ async def test_pin_case_keeps_delivered_shares_in_the_ledger_and_alerts_once(bro
     net, issues, discrepancies = await _clean_recovery(AFTER_DEC2)
     assert issues == [] and discrepancies == []
     assert [m for _, m in broker["alerts"]] == [
-        f"Delivered -100 QQQ shares from the 2026-12-02 spread; {expiry.CLOSE_SHARES}"]
+        f"Delivered -100 QQQ shares from the 2026-12-02 spread; {expiry.CLOSE_SHARES}"
+        + ". " + expiry.XSP_BUYING_POWER_NOTE]
     assert broker["writes"] == []                                # never auto-sold
 
 

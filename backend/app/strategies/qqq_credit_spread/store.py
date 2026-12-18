@@ -101,6 +101,18 @@ async def shares_open_sessions(key: str) -> list[dict]:
         return [_to_dict(r) for r in rows]
 
 
+async def held_pin_sessions(key: str) -> list[dict]:
+    """Days held to expiry as a pin (ADR-0022): shares may be delivered, the broker's
+    booking is still to come (expiry_pending with an expected share delivery)."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status == "expiry_pending"))).scalars().all()
+        out = [_to_dict(r) for r in rows]
+    return [x for x in out
+            if int(((x["data"] or {}).get("held_to_expiry") or {}).get("expected_shares") or 0)]
+
+
 async def unresolved_before(key: str, d: date) -> list[dict]:
     """Earlier days still marked as holding (or entering) a position."""
     async with session_scope() as s:
