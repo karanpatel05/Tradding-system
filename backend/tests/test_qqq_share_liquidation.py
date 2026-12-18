@@ -70,7 +70,7 @@ async def test_s2_a_partial_liquidation_alerts_once_and_books_nothing(broker, mo
     for _ in range(2):
         await expiry.book_alpaca_share_liquidations(KILL_AT)
     assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert len(alerts(broker, "Alpaca liquidated 60 of 100")) == 1
+    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
 
 
 @pytest.mark.asyncio
@@ -257,3 +257,62 @@ async def test_s12_a_quantity_already_booked_is_never_reused(broker, monkeypatch
     assert b["status"] == "settled"
     assert [(f["order_id"], f["quantity"]) for f in b["data"]["expiry"]["stock_fills"]] == [("a", 100)]
     assert not alerts(broker, "beyond the delivered lots")
+
+
+@pytest.mark.asyncio
+async def test_s2_a_partial_today_and_the_rest_tomorrow_books_once_alerts_once(
+        broker, monkeypatch, untagged):  # noqa: F811
+    """ARCHITECT: S2 isn't terminal - Alpaca sells 60 today, 40 tomorrow in another
+    order: one partial alert, then booked once."""
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 60, 665.0))
+    broker["positions"][0]["qty"] = "-40"
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(hours=1))
+    untagged.append(liq("a2", "buy", 40, 667.0, qty=40, submitted="2026-12-04T14:31:00Z"))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1))
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1, minutes=5))
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled"
+    assert [(f["order_id"], f["quantity"]) for f in row["data"]["expiry"]["stock_fills"]] == [
+        ("a1", 60), ("a2", 40)]
+    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
+    assert len(alerts(broker, "liquidated by Alpaca")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lot_closed_partly_by_alpaca_and_partly_by_the_kill_is_never_booked(
+        broker, monkeypatch, untagged):  # noqa: F811
+    """ARCHITECT: Alpaca sells 60, then Kill buys back the other 40 (tagged): neither
+    matcher sees the whole lot - each alerts once, nothing is booked (a human books it)."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 60, 665.0))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=40)
+    flat(broker)
+    for _ in range(2):
+        await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
+    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
+    assert len([m for _, m in broker["alerts"] if "kill switch" in m and "40 of 100" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_untagged_share_orders_are_kept_whole_once(broker, monkeypatch, untagged, tmp_path):  # noqa: F811
+    """ARCHITECT/PM: the broker marker is an assumption until a real sample is seen - every
+    untagged QQQ share order after a delivery is kept whole (the raw order JSON), once:
+    on the session row and in the evidence file."""
+    import json
+    await pin_day(broker, monkeypatch)
+    monkeypatch.setattr(expiry, "_seen_share_orders", set())
+    monkeypatch.setattr(expiry, "_evidence_path", lambda: tmp_path / "evidence.jsonl")
+    order = liq("a1", "buy", 60)
+    order["extra_field_alpaca_may_send"] = {"nested": True}
+    untagged.append(order)
+    for _ in range(2):
+        await expiry.book_alpaca_share_liquidations(KILL_AT)
+    lines = (tmp_path / "evidence.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["order"] == order        # whole, once
+    row = await store.get_session(KEY, DEC2)
+    assert row["data"]["expiry"]["untagged_share_orders"] == [order]

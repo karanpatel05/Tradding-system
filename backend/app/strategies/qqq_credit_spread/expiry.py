@@ -570,6 +570,45 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
 # placed (origin "broker"); a sale by hand is never booked (the user's decision).
 LIQ_FEED_ALERT_AFTER = 1800           # s: an unreadable order/position feed alerts after
 _liq_feed_fail_since: datetime | None = None
+# The broker marker (origin "broker") is an assumption until a real forced stock
+# liquidation is seen. Every untagged QQQ share order after a delivery is kept WHOLE
+# (Alpaca's raw order JSON, as the order listing returns it) once: on the session row
+# (data.expiry.untagged_share_orders), in a JSON-lines evidence file and in the log.
+EVIDENCE_FILE = "qqq-forced-share-liquidation.jsonl"
+_seen_share_orders: set[str] = set()
+
+
+def _evidence_path():
+    from pathlib import Path
+    from app.config import get_settings
+    return Path(get_settings().history_cache_dir) / EVIDENCE_FILE
+
+
+async def _keep_share_order_evidence(sessions: list[dict], orders: list[dict]) -> None:
+    import json
+    for o in orders:
+        oid = str(o.get("id"))
+        if oid in _seen_share_orders:
+            continue
+        _seen_share_orders.add(oid)
+        logger.warning("QQQ untagged share order after a delivery (marker evidence): %s",
+                       json.dumps(o, default=str, sort_keys=True))
+        try:
+            path = _evidence_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a") as fh:
+                fh.write(json.dumps({"seen_at": datetime.now(timezone.utc).isoformat(),
+                                     "order": o}, default=str, sort_keys=True) + "\n")
+        except Exception:  # noqa: BLE001 - evidence must never block the booking
+            logger.exception("QQQ share-order evidence file not written")
+        for sess in sessions:                     # on each open lot's row, once per order
+            fresh = await store.get_session(KEY, sess["session_date"])
+            if fresh is None or fresh["status"] != "shares_open":
+                continue
+            kept = fresh["data"].setdefault("expiry", {}).setdefault("untagged_share_orders", [])
+            if not any(str(x.get("id")) == oid for x in kept):
+                kept.append(deepcopy(o))
+                await store.save(fresh)
 
 
 def _final(o: dict) -> bool:
@@ -629,6 +668,7 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         return
     _liq_feed_fail_since = None
     pool = _reducing_stock_orders(orders, reduce, min(starts.values()))
+    await _keep_share_order_evidence(sessions, pool)
     broker = [o for o in pool if o.get("origin") == "broker"]
     other = [o for o in pool if o.get("origin") != "broker"
              and int(float(o.get("filled_qty") or 0)) > 0]
@@ -657,8 +697,11 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         if got == need and fills:
             matched.append((sess, fills))
         elif after_close:
-            await _alert_once(sess, f"Alpaca liquidated {got} of {need} delivered QQQ shares; "
-                                    f"not booked - {need - got} still open")                 # S2
+            # S2: not terminal - Alpaca may sell the rest later (in more orders, even on a
+            # later day); re-checked every pass and booked once it adds up. One alert.
+            await _alert_once(sess, "Alpaca has liquidated only part of the delivered QQQ "
+                                    "shares so far; booked once the whole lot is sold, or "
+                                    "book it by hand")
         if not fills and any(_ts(o.get("submitted_at") or o.get("created_at")) > start
                              for o in other):                                                 # S4
             n = sum(int(float(o.get("filled_qty") or 0)) for o in other)
