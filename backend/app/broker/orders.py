@@ -834,7 +834,8 @@ async def _stock_order_states(stock_orders: dict[str, str], remaining: dict) -> 
             status = o.get("status") or "unknown"
         except Exception:  # noqa: BLE001 - the report must still be written
             status = "unknown"
-        what = ("queued until it fills (out of hours: the next open)" if status in _QUEUED
+        what = ("working until it fills" if status == "partially_filled"
+                else "queued until it fills (out of hours: the next open)" if status in _QUEUED
                 else "order state unknown; orders may be queued until market open"
                 if status == "unknown" else f"order {status}")
         out.append(f"{sym} close {what}; the delivered share lot is still open" if sym == "QQQ"

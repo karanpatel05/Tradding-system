@@ -548,7 +548,9 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
                     left[f["order_id"]] -= f["quantity"]
                 if done:
                     await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
-            elif pool and not working:
+            elif not working and any(
+                    start is not None and _ts(o.get("submitted_at") or o.get("created_at")) > start
+                    for o in pool):                  # only a lot a kill order came after
                 verb = "sold" if reduce == "sell" else "bought back"
                 await _alert_once(sess, f"kill switch order(s) {states}: {verb} {got} of {need} "
                                         f"delivered QQQ shares; {need - got} still open")
