@@ -379,9 +379,11 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         if p.hold_to_expiry:
             return [{"kind": "entry", "label": "Sell the first-hour spread",
                      "at": plan.entry.isoformat()},
-                    {"kind": "exit", "label": "Holds to expiry", "at": plan.close.isoformat()}]
+                    {"kind": "exit", "label": "Holds to expiry", "at": plan.close.isoformat(),
+                     "hold_to_expiry": True}]
         return [{"kind": "entry", "label": "Sell the first-hour spread", "at": plan.entry.isoformat()},
-                {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat()},
+                {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat(),
+                 "hold_to_expiry": False},
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
 
     async def sizing(self, state) -> dict | None:
