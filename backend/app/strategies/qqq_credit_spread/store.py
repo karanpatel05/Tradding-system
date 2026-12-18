@@ -92,6 +92,27 @@ async def has_unfinished(key: str) -> bool:
             QqqSpreadSession.status.in_(("entering", "open", "closing"))).limit(1))) is not None
 
 
+async def shares_open_sessions(key: str) -> list[dict]:
+    """Days whose expiry delivered QQQ shares that are still open (ADR-0022 §9, §10)."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status == "shares_open"))).scalars().all()
+        return [_to_dict(r) for r in rows]
+
+
+async def held_pin_sessions(key: str) -> list[dict]:
+    """Days held to expiry as a pin (ADR-0022): shares may be delivered, the broker's
+    booking is still to come (expiry_pending with an expected share delivery)."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == key,
+            QqqSpreadSession.status == "expiry_pending"))).scalars().all()
+        out = [_to_dict(r) for r in rows]
+    return [x for x in out
+            if int(((x["data"] or {}).get("held_to_expiry") or {}).get("expected_shares") or 0)]
+
+
 async def unresolved_before(key: str, d: date) -> list[dict]:
     """Earlier days still marked as holding (or entering) a position."""
     async with session_scope() as s:
@@ -262,16 +283,23 @@ async def close_leg_trades_unpriced(trade_ids: dict, now: datetime) -> None:
 
 # --- provisional max loss while held to expiry ---------------------------------------
 PROVISIONAL_REASON = "max loss, awaiting broker exercise/assignment"
+PROVISIONAL_REASONS = {"itm": PROVISIONAL_REASON,
+                       "otm": "expired worthless, awaiting the broker's expiry booking"}
 
 
 async def provisional_max_loss(trade_ids: dict, originals: dict | None, width: float,
                                fee_per_contract: float) -> float | None:
-    """What the expiry reconciler books for the open legs of a spread held to expiry
-    with both legs ITM, if the broker exercises and assigns them as expected: the spread
-    worth its full ``width`` (carried on the short leg, the long at 0, as
-    ``expiry._settlement`` values paired deliveries), net of each row's settlement fee
-    estimate (``row_fee``, no new fill). Leg records stay open. None unless both legs
-    are open."""
+    """The max loss of a spread held to expiry with both legs ITM (#131)."""
+    return await provisional_expiry(trade_ids, originals, width, fee_per_contract, "itm")
+
+
+async def provisional_expiry(trade_ids: dict, originals: dict | None, width: float,
+                             fee_per_contract: float, kind: str) -> float | None:
+    """ADR-0022: the provisional figure of a spread held through expiry. ``itm``: the
+    max loss (below); ``otm``: both legs expire worthless (exits 0), the credit kept.
+    The same settlement fee estimate either way, as the reconciler books an OPEXP."""
+    if kind not in ("itm", "otm"):
+        return None
     total = 0.0
     async with session_scope() as s:
         rows = {side: await s.get(TradeRecord, tid) for side, tid in (trade_ids or {}).items()}
@@ -282,7 +310,8 @@ async def provisional_max_loss(trade_ids: dict, originals: dict | None, width: f
             held = int(tr.quantity or 0)
             if held <= 0:
                 return None
-            sign, exit_px = (1, width) if side == "sell" else (-1, 0.0)
+            exit_px = width if (side == "sell" and kind == "itm") else 0.0
+            sign = 1 if side == "sell" else -1
             total += round(sign * ((tr.entry_price or 0) - exit_px) * held * 100, 2)
             total -= row_fee(fee_per_contract, held, tr.pnl is not None,
                              _original(originals, tr.id), final_fill=False)

@@ -102,6 +102,12 @@ async def account() -> dict:
         return {"account": {}, "note": "Account feed temporarily unavailable."}
 
 
+def _now_et():
+    from datetime import datetime
+    from app.strategies.qqq_credit_spread import logic as L
+    return datetime.now(L.ET)
+
+
 @router.post("/kill")
 async def kill_switch() -> dict:
     """Immediately cancel all strategy workers and flatten all positions.
@@ -109,6 +115,7 @@ async def kill_switch() -> dict:
     Idempotent and partial-failure-aware (see EngineManager.kill_all). Returns a
     structured report so the UI can show whether exposure actually reached zero.
     """
+    pressed_at = _now_et()                     # KH2 decides from when Kill was pressed
     report = await engine_manager.kill_all(flatten=flatten_all)
     # The workers are cancelled: end any saved entry wait now, before the ledger reads
     # below, so an error there can't leave a wait that a later Start would resume.
@@ -140,6 +147,15 @@ async def kill_switch() -> dict:
         await book_kill_share_sales()
     except Exception:  # noqa: BLE001 - booking must never break the kill switch
         logger.exception("QQQ kill-switch share-sale booking failed; the expiry pass retries")
+    try:
+        # ADR-0022 KH2: a kill between the bell and 16:04 stopped the QQQ worker before
+        # its 16:04 classification: schedule that one call for this evening.
+        from app.strategies.registry import get_strategy
+        qqq = get_strategy("qqq_credit_spread")
+        if qqq is not None:
+            await qqq.schedule_kill_classification(pressed_at)
+    except Exception:  # noqa: BLE001 - never break the kill switch
+        logger.exception("QQQ 16:04 classification after the kill could not be scheduled")
     result = report.to_dict()
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)

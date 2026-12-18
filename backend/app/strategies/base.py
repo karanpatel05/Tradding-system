@@ -121,6 +121,11 @@ class BaseStrategy(ABC):
         an empty list when the strategy has no fixed timetable or the market is shut."""
         return []
 
+    async def notices(self) -> list[dict]:
+        """App-wide banner notices from this strategy (DB reads only - the strategy
+        list polls them): [{strategy_key, kind, level, text, data}]. None by default."""
+        return []
+
     async def has_unfinished_session(self) -> bool:
         """True while a managed-exit strategy still holds a session to finish."""
         return False

@@ -125,7 +125,7 @@ async def test_the_reconciler_confirms_the_provisional_figure_without_double_cou
     assert out["status"] == "settled" and out["realized_pnl"] == -60.0    # not -120
     prov = out["data"]["provisional_pnl"]
     assert (prov["status"], prov["actual"], prov["adjustment"]) == ("confirmed", -60.0, 0.0)
-    assert out["reason"].endswith("(matches the provisional max loss)")
+    assert out["reason"].endswith("(matches the provisional figure)")
     # The journal now carries the closed legs on the same day, and no provisional entry.
     cal = await journal.get_calendar(DEC2, DEC2)
     assert cal[0]["realized_pnl"] == -60.0 and "pnl_status" not in cal[0]

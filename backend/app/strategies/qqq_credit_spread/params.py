@@ -12,6 +12,10 @@ class QqqSpreadParams:
     grace_minutes: int = 10
     final_close_seconds: int = 600
     close_deadline_seconds: int = 300
+    # ADR-0022: hold every spread to expiry (no 15:50 close). False here so tests and
+    # replays keep the old close by default; production reads the setting (True).
+    hold_to_expiry: bool = False
+    pin_band: float = 0.15          # a strike within this of the 15:59 close = a pin day
     # Order-status reads inside each reprice window (ADR-0010 step 2): one read after
     # each delay, the last delay repeating until the window ends. Request budget: while
     # one QQQ order works, 4 reads in its first ~1 s then 1 per second - about 18 per
@@ -64,7 +68,9 @@ class QqqSpreadParams:
                    grace_minutes=s.qqq_spread_grace_minutes,
                    final_close_seconds=s.qqq_spread_final_close_seconds,
                    close_deadline_seconds=s.qqq_spread_close_deadline_seconds,
-                   improve_cents=s.qqq_spread_improve_cents)
+                   improve_cents=s.qqq_spread_improve_cents,
+                   hold_to_expiry=bool(s.qqq_spread_hold_to_expiry),
+                   pin_band=float(s.qqq_spread_pin_band))
 
     def validate(self) -> list[str]:
         errs = []
@@ -97,6 +103,8 @@ class QqqSpreadParams:
             errs.append("poll_steps must each be between 0.1 s and reprice_seconds")
         if not 0 < self.close_deadline_seconds < self.final_close_seconds:
             errs.append("need 0 < close_deadline_seconds < final_close_seconds")
+        if not 0 <= self.pin_band <= 1:
+            errs.append("pin_band must be between 0 and 1")
         if self.final_close_seconds >= 3600:
             errs.append("final_close_seconds must be < 3600")
         return errs

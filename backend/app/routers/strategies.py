@@ -238,7 +238,22 @@ async def list_all() -> dict:
     from app.services.strategy_directory import totals
 
     out, today = await _summaries()
-    return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out)}
+    return {"strategies": out, "session_date": today.isoformat(), "totals": totals(out),
+            "notices": await _notices()}
+
+
+async def _notices() -> list[dict]:
+    """App-wide banner notices, collected from each ready strategy (``notices()``,
+    DB reads only). A strategy whose read fails adds nothing; the list never fails."""
+    found: list[dict] = []
+    for strat in list_strategies():
+        if not getattr(strat, "ready", False):
+            continue
+        try:
+            found.extend(await strat.notices() or [])
+        except Exception:  # noqa: BLE001
+            logger.exception("notices read failed for %s", strat.key)
+    return found
 
 
 @router.get("/directory")

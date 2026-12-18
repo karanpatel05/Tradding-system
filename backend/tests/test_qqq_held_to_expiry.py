@@ -117,7 +117,7 @@ async def test_the_strategies_summary_session_block_carries_the_held_fields():
     strat = QqqCreditSpreadStrategy()
     strat.key = KEY
     held = await strategy_directory.held_of(strat, DAY)
-    assert held == {"held_expected_pnl": -75.0,
+    assert held == {"held_kind": "itm", "held_expected_pnl": -75.0,
                     "held_settles": "awaiting broker exercise/assignment",
                     "held_settles_on": (DAY + timedelta(days=1)).isoformat(),
                     "held_reason": sess["reason"],

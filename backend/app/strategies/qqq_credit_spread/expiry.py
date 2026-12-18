@@ -416,7 +416,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
             result["data"]["provisional_pnl"] = {
                 **provisional, "status": "confirmed" if change == 0 else "adjusted",
                 "actual": realized, "adjustment": change, "booked_at": now.isoformat()}
-            result["reason"] += (" (matches the provisional max loss)" if change == 0 else
+            result["reason"] += (" (matches the provisional figure)" if change == 0 else
                                  f" (provisional ${float(provisional['pnl']):+,.2f} adjusted "
                                  f"by ${change:+,.2f})")
     try:
@@ -427,7 +427,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
         if shares:
-            msg = f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}"
+            msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
+                   f"{XSP_BUYING_POWER_NOTE}")
             await _journal(msg, level="error")
             try:
                 from app.services.alerts import send_alert
@@ -578,6 +579,70 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
         await book_kill_share_sales(now)
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill-switch share-sale booking failed")
+    try:
+        await alert_open_shares(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ open-shares morning alert failed")
+
+
+# --- delivered shares still open (ADR-0022 §9, §10) -----------------------------------
+SHARES_ALERT_FROM = (9, 0)            # ET, each session day
+XSP_BUYING_POWER_NOTE = ("Open QQQ shares can reduce the account's buying power and may "
+                         "block the XSP entry on the same Alpaca account.")
+
+
+def _lot_message(n: int, day) -> str:
+    return (f"{n:+d} QQQ shares delivered by the {day} spread are still open: "
+            f"the kill switch sells and books them; any other sale (Alpaca's or by hand) is not booked automatically yet - book it by hand. "
+            f"{XSP_BUYING_POWER_NOTE}")
+
+
+async def delivered_shares() -> list[dict]:
+    """The dashboard banner's source: QQQ share lots delivered at an expiry and still
+    open (a ``shares_open`` session), signed (short < 0). [] when flat."""
+    out = []
+    for sess in await store.shares_open_sessions(KEY):
+        n = int(((sess["data"].get("expiry") or {}).get("shares")) or 0)
+        if n:
+            day = str(sess["session_date"])
+            out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
+                        "strategy_key": KEY, "message": _lot_message(n, day)})
+    for sess in await store.held_pin_sessions(KEY):
+        # A pin day before the broker's booking: shares MAY be delivered (the evening
+        # that matters for the next morning's XSP entry).
+        n = int(sess["data"]["held_to_expiry"]["expected_shares"])
+        day = str(sess["session_date"])
+        out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
+                    "strategy_key": KEY, "expected": True,
+                    "message": (f"{n:+d} QQQ shares may be delivered from the {day} pin day "
+                                f"(the broker books it the next morning). "
+                                f"{XSP_BUYING_POWER_NOTE}")})
+    return out
+
+
+async def alert_open_shares(now: datetime) -> None:
+    """§10A: one alert per open lot each session morning (from 09:00 ET), persisted on
+    the row so restarts and the 300 s loop never repeat it the same day."""
+    et = now.astimezone(L.ET)
+    if L.session_plan(et.date()) is None or (et.hour, et.minute) < SHARES_ALERT_FROM:
+        return
+    today = et.date().isoformat()
+    for sess in await store.shares_open_sessions(KEY):
+        exp = sess["data"].get("expiry") or {}
+        n = int(exp.get("shares") or 0)
+        if not n or sess["data"].get("shares_alert_day") == today:
+            continue
+        try:       # booked (and alerted) this same session day: that alert counts
+            booked = datetime.fromisoformat(str(exp.get("booked_at")))
+            if booked.astimezone(L.ET).date().isoformat() == today:
+                continue
+        except (TypeError, ValueError):
+            pass
+        sess["data"]["shares_alert_day"] = today
+        await store.save(sess)
+        from app.services.alerts import send_alert
+        await send_alert("qqq_spread", _lot_message(n, sess["session_date"]),
+                         {"shares": n, "session_date": str(sess["session_date"])})
 
 
 async def monitor_qqq_expiries(interval: float = INTERVAL) -> None:

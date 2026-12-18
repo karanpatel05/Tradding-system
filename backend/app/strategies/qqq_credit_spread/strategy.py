@@ -14,6 +14,8 @@ files or touches its LaunchAgent; its lock and process line are only READ.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import subprocess
 import time
@@ -21,6 +23,8 @@ from pathlib import Path
 
 from app.strategies.base import BaseStrategy, Candidate
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+
+logger = logging.getLogger("trading.qqq_spread")
 
 
 
@@ -40,12 +44,42 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
 
-    description = (
+    _description_hold = (
+        "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
+        "held to expiry (ADR-0022: no close order, no model, no intraday exit). Orders go "
+        "to the Alpaca PAPER "
+        "account only; Tastytrade is used for market data."
+    )
+    _rules_hold = [
+        "QQQ only, one $1-wide spread, same-day expiry.",
+        "Green first hour (9:30-10:29 ET) sells a put spread; red sells a call spread; "
+        "flat first-hour candles are skipped.",
+        "Short strike = first-hour close rounded away from spot; long leg $1 further out.",
+        "Limit credit at the live option mid, re-priced every 15 s, cancelled if unfilled "
+        "10 minutes after 10:30. Minimum credit 0.02.",
+        "An action fires only within 10 minutes of its scheduled time; a late start "
+        "records it as missed.",
+        "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
+        "divided by $1,000 per spread, with no contract cap.",
+        "Hold to expiry: no close order, no stop, no profit target, no model exit. A pin "
+        "day (QQQ near or between the strikes at the close) may deliver shares - alerted, "
+        "never traded by the app.",
+    ]
+    entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
+    _exit_logic_hold = (
+        "Held to expiry at 16:00 ET (13:00 half days; ADR-0022): no close order. From 15:44 "
+        "ET the runner only watches - Alpaca's own near-close liquidation is booked at its "
+        "prices - and at 16:04 the day is classified from the 15:59 close: expired "
+        "worthless, max loss, or a pin (shares possible). The broker's expiry booking "
+        "confirms it the next morning. The old 15:50 close returns with "
+        "QQQ_SPREAD_HOLD_TO_EXPIRY=false (after a restart)."
+    )
+    _description_close = (
         "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
         "closed flat at 15:50 (no model, no intraday exit). Orders go to the Alpaca PAPER "
         "account only; Tastytrade is used for market data."
     )
-    rules = [
+    _rules_close = [
         "QQQ only, one $1-wide spread, same-day expiry.",
         "Green first hour (9:30-10:29 ET) sells a put spread; red sells a call spread; "
         "flat first-hour candles are skipped.",
@@ -58,12 +92,24 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "divided by $1,000 per spread, with no contract cap.",
         "Hold to the 15:50 close: no stop, no profit target, no model exit.",
     ]
-    entry_logic = "10:30 ET: read the completed first hour and sell the spread against it."
-    exit_logic = (
+    _exit_logic_close = (
         "Flat exit only: at 15:50 ET (12:50 half days) the whole spread is closed, walking "
         "the limit from mid to marketable, aiming to be flat by 15:55 ET (12:55 half days). "
         "No model and no earlier exit."
     )
+
+    @property
+    def description(self) -> str:       # the card follows the setting (ADR-0022 §6)
+        return self._description_hold if self.params.hold_to_expiry else self._description_close
+
+    @property
+    def rules(self) -> list[str]:
+        return self._rules_hold if self.params.hold_to_expiry else self._rules_close
+
+    @property
+    def exit_logic(self) -> str:
+        return self._exit_logic_hold if self.params.hold_to_expiry else self._exit_logic_close
+
     selection_criteria = "Fixed underlying: QQQ."
     backtest_note = ("The daily QQQ backtest uses historical option prices with zero modeled spread "
                      "cost and shows Alpaca broker commissions and estimated fees separately.")
@@ -120,6 +166,85 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         """Extra checks before each new entry (the runner calls this at 10:30)."""
         return self._daemon_paper_copy()
 
+    async def classify_held_day(self, day=None) -> str:
+        """ADR-0022 KH2: the 16:04 classification as one call (the kill switch pressed
+        16:00-16:04 stops the worker). See runner.classify_once for the results; call
+        again on "retry"."""
+        from app.services.strategy_summary import today_et
+        return await self.build_runner().classify_once(day or today_et())
+
+    KILL_CLASSIFY_RETRIES = 40                 # x 15 s: about 10 minutes
+    _kill_classify_task = None                 # the one-shot in flight (one at a time)
+    _kill_sleep = staticmethod(asyncio.sleep)  # tests replace it
+
+    async def classify_after_kill(self, now=None, *, sleep=None, day=None) -> str | None:
+        """KH2: a kill after the bell stopped the worker before its 16:04
+        classification. Wait to 16:04:05 if it is earlier, then classify the day,
+        calling again every 15 s while it says "retry" (about 10 minutes); alert if it
+        still can't. None with the hold setting off or before the bell. Note: in memory
+        only - a restart before it runs leaves the day to the next start's stale path."""
+        from datetime import datetime, timedelta
+        from app.strategies.qqq_credit_spread import logic as L
+        sleep = sleep or self._kill_sleep
+        now = now or datetime.now(L.ET)
+        plan = L.session_plan(day or now.astimezone(L.ET).date())
+        if not self.params.hold_to_expiry or plan is None or now < plan.close:
+            return None
+        target = plan.close + timedelta(minutes=4, seconds=5)
+        if now < target:
+            await sleep((target - now).total_seconds())
+        res = None
+        for _ in range(self.KILL_CLASSIFY_RETRIES):
+            res = await self.classify_held_day(plan.day)
+            if res not in ("retry", "too_early"):
+                return res
+            await sleep(15)
+        from app.services.alerts import send_alert
+        await send_alert("qqq_spread", f"QQQ spread {plan.day}: the 16:04 classification "
+                         f"after the kill switch could not finish (Alpaca unreachable, "
+                         f"still {res!r}); the day stays open - check the Alpaca paper "
+                         f"account and start the QQQ worker to classify it", None)
+        return res
+
+    async def _classify_after_kill_guarded(self, now, day) -> str | None:
+        try:
+            return await self.classify_after_kill(now, day=day)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - never silent
+            logger.exception("QQQ 16:04 classification after the kill failed")
+            from app.services.alerts import send_alert
+            await send_alert("qqq_spread", f"QQQ spread {day}: the 16:04 classification "
+                             f"after the kill switch failed ({type(exc).__name__}: {exc}) - "
+                             f"check the day", None)
+            return None
+
+    async def schedule_kill_classification(self, pressed_at=None):
+        """Fire-and-forget classification from the kill handler, decided by the day's
+        state, not a clock window: hold on, after the bell, today's row still holding
+        and not yet classified. One at a time: a second kill reuses the one in flight.
+        None when nothing needs it."""
+        from datetime import datetime
+        from app.strategies.qqq_credit_spread import logic as L
+        from app.strategies.qqq_credit_spread import store
+        if not self.params.hold_to_expiry:
+            return None
+        task = self._kill_classify_task
+        if task is not None and not task.done():
+            return task
+        now = pressed_at or datetime.now(L.ET)
+        plan = L.session_plan(now.astimezone(L.ET).date())
+        if plan is None or now < plan.close:
+            return None                       # before the bell the kill flattens (KH1)
+        sess = await store.get_session(self.key, plan.day)
+        if (not sess or sess["status"] not in ("entering", "open", "closing")
+                or (sess.get("data") or {}).get("after_close_alerted")):
+            return None
+        task = asyncio.get_running_loop().create_task(
+            self._classify_after_kill_guarded(now, plan.day))
+        self._kill_classify_task = task                # keep a reference while it runs
+        return task
+
     def build_runner(self):
         from app.services.alerts import send_alert
         from app.services.journal import log_event
@@ -142,6 +267,28 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         await self._finish_pause()
 
     # --- managed exit (the user, 2026-12-16: "Manage until close"; XSP's semantics) ----
+    async def notices(self) -> list[dict]:
+        """ADR-0022 §10: the red banner while QQQ shares delivered by a pin day stay
+        open, and from 16:04 on a pin day before the broker's booking (DB only)."""
+        from app.strategies.qqq_credit_spread import expiry
+        lots = await expiry.delivered_shares()
+        if not lots:
+            return []
+        def what(xs):
+            return ", ".join(f"{x['quantity']:+d} QQQ ({x['session_date']})" for x in xs)
+        held = [x for x in lots if not x.get("expected")]
+        coming = [x for x in lots if x.get("expected")]
+        parts = []
+        if held:
+            parts.append(f"Open QQQ shares from a pin day: {what(held)}. Kill sells and books "
+                         f"them; any other sale is not booked automatically yet - book it by "
+                         f"hand.")
+        if coming:
+            parts.append(f"QQQ shares may be delivered tomorrow from a pin day: {what(coming)}.")
+        return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",
+                 "text": " ".join(parts + [expiry.XSP_BUYING_POWER_NOTE]),
+                 "data": {"lots": lots}}]
+
     async def has_unfinished_session(self) -> bool:
         from app.strategies.qqq_credit_spread import store
         return await store.has_unfinished(self.key)
@@ -229,6 +376,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         plan = L.session_plan(day, p.final_close_seconds, p.close_deadline_seconds)
         if plan is None:
             return []
+        if p.hold_to_expiry:
+            return [{"kind": "entry", "label": "Sell the first-hour spread",
+                     "at": plan.entry.isoformat()},
+                    {"kind": "exit", "label": "Holds to expiry", "at": plan.close.isoformat()}]
         return [{"kind": "entry", "label": "Sell the first-hour spread", "at": plan.entry.isoformat()},
                 {"kind": "exit", "label": "Flat exit", "at": plan.final_close.isoformat()},
                 {"kind": "deadline", "label": "Flat by", "at": plan.close_deadline.isoformat()}]
@@ -252,7 +403,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     async def risk_view(self) -> dict | None:
         """The spread's real risk state: it has no halt flag and no daily-loss stop (its
-        loss is capped by the spread itself and it closes at 15:50); today's booked P&L,
+        loss is capped by the spread itself; it is held to expiry, or closed at 15:50 with the
+        hold setting off); today's booked P&L,
         the fund it sizes from, and today's max loss once entered."""
         from app.services import fund_allocation as fa
         from app.services.strategy_risk import own_risk
@@ -273,8 +425,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             halted=False, halt_reason=None,
             realized_today=realized if realized is not None else 0.0,
             daily_loss_limit=None,
-            daily_loss_rule="none: the loss is capped by the spread (width minus credit) and "
-                            "it closes by 15:55 ET",
+            daily_loss_rule=("none: the loss is capped by the spread (width minus credit) and "
+                             + ("it is held to expiry (a pin day may deliver shares)"
+                                if self.params.hold_to_expiry else "it closes by 15:55 ET")),
             max_risk=max_loss,
             max_risk_rule=f"today's spread max loss at entry ((${L.WIDTH:.2f} width minus "
                           "the filled credit) x 100 x spreads)",
@@ -416,7 +569,8 @@ def _held_fields(data: dict, status: str) -> dict:
     held = (data or {}).get("held_to_expiry")
     if not held or status not in HELD_VISIBLE:
         return {}
-    out = {"held_expected_pnl": held.get("expected_pnl"),
+    out = {"held_kind": held.get("kind") or "itm",          # pre-ADR-0022 notes: max loss
+           "held_expected_pnl": held.get("expected_pnl"),
            "held_settles": held.get("settles"),
            "held_settles_on": held.get("settles_on"),
            "held_reason": held.get("reason")}
