@@ -33,10 +33,10 @@ switch sells and books it (#163). Alpaca's own forced sale is never booked.
 | Row | Before | Event | Action | After |
 | --- | --- | --- | --- | --- |
 | S1 | `shares_open`, lot L | Alpaca's broker-origin orders fill exactly L on the reducing side, after the close; the account is flat | `book_share_close(..., "alpaca_liquidation")`; one info alert | `settled`, realized = the legs + the shares; the ledger (BACKEND) nets the lot to 0; no banner or morning alert |
-| S2 | same | the broker fills come to **less** than L and every order is final | book nothing; alert once ("Alpaca sold N of L") | `shares_open` |
+| S2 | same | the broker fills give this lot **some but fewer** than L shares and every order is final | book nothing; alert once per amount sold ("Alpaca has liquidated N of the L"); not terminal: re-checked every pass, booked (S1) once the rest is sold. An order that gave this lot nothing (canceled unfilled, or used up by an older lot) is no partial sale | `shares_open` |
 | S3 | same | the broker fills come to **more** than L | book nothing; alert once | `shares_open` |
 | S4 | same | an **untagged sale without the broker marker** (by hand in the UI, or another tool), even of exactly L | **never booked** (the user's decision); alert once: "sold outside the app; book it by hand" | `shares_open` |
-| S5 | same | the broker fills match L, but the account's QQQ position doesn't match the app's expectation | book nothing; alert once | `shares_open` |
+| S5 | same | the broker fills match L, but the account's QQQ position doesn't match the app's expectation (the app's net, less the matched lots and what Alpaca already sold from partial lots, so a partial lot never blocks a whole one) | book nothing; alert once | `shares_open` |
 | S6 | same | the order feed or the positions can't be read | book nothing; retry quietly on the next 5-minute pass; alert once if it still fails after 30 minutes | `shares_open` |
 | S7 | same | a broker order **before** the lot's expiry close (an earlier day) | ignored | as S1–S6 |
 | S8 | same | a broker order is still working (`new` / `partially_filled`) | wait, with no alert | `shares_open`, then S1 or S2 |
