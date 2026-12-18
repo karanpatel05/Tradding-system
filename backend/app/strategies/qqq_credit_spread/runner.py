@@ -158,6 +158,7 @@ class QqqSpreadRunner:
         self._stale_checked: date | None = None          # earlier days re-checked for
         self._stale_retry_at: datetime | None = None
         self._classify_fail_since: datetime | None = None
+        self._one_shot = False                # classify_once: never sleep to retry
         self._retry_logged: tuple[str | None, datetime | None] = (None, None)
         # Daily fund snapshot sizing (date -> FundSizing | None). None keeps the fixed
         # max_contracts size (tests and replays).
@@ -2296,7 +2297,8 @@ class QqqSpreadRunner:
                     self._u_fail_alerted.add(day)
                     await self._alert(f"QQQ spread {plan.day}: the after-close entry check "
                                       f"cannot reach Alpaca - check the account")
-                await self.clock.sleep(self.p.reprice_seconds)
+                if not self._one_shot:
+                    await self.clock.sleep(self.p.reprice_seconds)
                 return False
         if sess and self._unsettled(sess) and not sess["data"].get("u_close_alerted"):
             sess["data"]["u_close_alerted"] = True              # I7 at 16:00
@@ -2311,13 +2313,15 @@ class QqqSpreadRunner:
             except asyncio.CancelledError:
                 raise
             except _RetryLater:
-                await self.clock.sleep(self.p.reprice_seconds)   # the 15:59 bar may come
+                if not self._one_shot:
+                    await self.clock.sleep(self.p.reprice_seconds)   # the 15:59 bar may come
                 return False
             except Exception as exc:  # noqa: BLE001 - a read failed: retry, never an error
                 since = self._classify_fail_since = self._classify_fail_since or self.clock.now()
                 if self.clock.now() - since < timedelta(hours=2):
                     logger.warning("QQQ 16:04 classification read failed: %r", exc)
-                    await self._hold_transient(plan, exc)
+                    if not self._one_shot:
+                        await self._hold_transient(plan, exc)
                     return False
                 done = False          # two hours of failures: the error path alerts
             self._classify_fail_since = None
@@ -2382,6 +2386,27 @@ class QqqSpreadRunner:
             await self._sleep_until(min(plan.close + timedelta(minutes=4),
                                         self.clock.now() + timedelta(
                                             seconds=self.p.reprice_seconds)))
+
+    async def classify_once(self, day: date) -> str:
+        """ADR-0022: the 16:04 classification as a single call, for a caller without a
+        running worker (the kill switch pressed 16:00-16:04 stops it). No retry sleeps:
+        returns "too_early" (before 16:04), "retry" (a read failed or the 15:59 bar isn't
+        there yet - call again later), "no_session", or the day's status afterwards
+        (e.g. "expiry_pending", "closed", "error"). Idempotent: a day already
+        classified is left as it is."""
+        plan = self.plan(day)
+        if plan is None:
+            return "no_session"
+        if self.clock.now() < plan.close + timedelta(minutes=4):
+            return "too_early"
+        self._one_shot = True
+        try:
+            if await self._after_close(plan) is False:
+                return "retry"
+        finally:
+            self._one_shot = False
+        sess = await self.store.get_session(self.key, plan.day)
+        return sess["status"] if sess else "no_session"
 
     async def _hold_transient(self, plan: L.SessionPlan, exc: Exception | None) -> None:
         """A failed Alpaca read while holding (the watch, or the 16:04 step): back off and

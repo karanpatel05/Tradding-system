@@ -162,6 +162,13 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         """Extra checks before each new entry (the runner calls this at 10:30)."""
         return self._daemon_paper_copy()
 
+    async def classify_held_day(self, day=None) -> str:
+        """ADR-0022 KH2: the 16:04 classification as one call (the kill switch pressed
+        16:00-16:04 stops the worker). See runner.classify_once for the results; call
+        again on "retry"."""
+        from app.services.strategy_summary import today_et
+        return await self.build_runner().classify_once(day or today_et())
+
     def build_runner(self):
         from app.services.alerts import send_alert
         from app.services.journal import log_event

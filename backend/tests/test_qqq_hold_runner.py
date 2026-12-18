@@ -772,3 +772,46 @@ async def test_rev_b5_a_failing_earlier_day_recheck_backs_off(monkeypatch):
     for _ in range(40):
         await r.step()
     assert calls["n"] <= 3
+
+
+# --- KH2: the one-shot 16:04 classification for the kill path ------------------------------
+@pytest.mark.asyncio
+async def test_kh2_classify_once_for_a_stopped_worker():
+    """The kill switch (16:00-16:04) stops the worker; BACKEND's kill path schedules one
+    call at 16:04. It never sleeps to retry: 'too_early', 'retry', then the status."""
+    clock, feed, broker, r = await _held()
+    clock.t = PLAN.close + timedelta(minutes=2)
+    r2 = make(clock, feed, broker, hold_to_expiry=True)
+    assert await r2.classify_once(DAY) == "too_early"
+    clock.t = PLAN.close + timedelta(minutes=4)
+    broker.transient_fails = 1
+    before = clock.now()
+    assert await r2.classify_once(DAY) == "retry"
+    assert clock.now() == before                                   # no retry sleep
+    assert await r2.classify_once(DAY) == "expiry_pending"
+    assert await r2.classify_once(DAY) == "expiry_pending"         # idempotent
+    assert len([m for m in r2.alerts if "held to expiry" in m]) == 1
+
+
+@pytest.mark.asyncio
+async def test_kh2_classify_once_waits_for_a_missing_15_59_bar():
+    clock, feed, broker, r = await _held()
+    cut = int((PLAN.close - timedelta(minutes=1)).timestamp() * 1000)
+    feed.bars = [b for b in feed.bars if b["time"] != cut]
+    clock.t = PLAN.close + timedelta(minutes=4, seconds=30)
+    r2 = make(clock, feed, broker, hold_to_expiry=True)
+    assert await r2.classify_once(DAY) == "retry"
+    clock.t = PLAN.close + timedelta(minutes=11)                  # past the bar retry
+    assert await r2.classify_once(DAY) == "expiry_pending"
+
+
+@pytest.mark.asyncio
+async def test_kh2_the_strategy_entry_point(monkeypatch):
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    clock, feed, broker, r = await _held()
+    clock.t = PLAN.close + timedelta(minutes=4)
+    strat = QqqCreditSpreadStrategy()
+    strat.key = KEY
+    monkeypatch.setattr(strat, "build_runner", lambda: make(clock, feed, broker,
+                                                            hold_to_expiry=True))
+    assert await strat.classify_held_day(DAY) == "expiry_pending"
