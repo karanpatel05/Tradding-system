@@ -561,3 +561,38 @@ def test_review_7_the_texts_say_alpacas_sale_is_booked():
     for mod in (expiry, runner, strategy):
         assert "not booked automatically yet" not in inspect.getsource(mod)
     assert "Alpaca's own liquidation is booked" in expiry._lot_message(-100, DEC2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [1, 2])
+async def test_review_m38_each_test_starts_with_no_seen_orders(broker, monkeypatch, untagged, run):  # noqa: F811
+    """The same order id in two tests: each keeps it as evidence on its own row (the
+    seen-order set never carries over from an earlier test)."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("same-id", "buy", 60))
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    row = await store.get_session(KEY, DEC2)
+    assert [o["id"] for o in row["data"]["expiry"]["untagged_share_orders"]] == ["same-id"]
+
+
+@pytest.mark.asyncio
+async def test_review_m40_an_unfilled_hand_order_is_no_hand_sale(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("h0", "buy", 0, status="canceled", origin="client"))
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+    assert not alerts(broker, "sold outside the app")
+
+
+@pytest.mark.asyncio
+async def test_review_m41_the_share_order_read_is_bounded_by_the_time(monkeypatch):
+    """ledger.broker_share_orders asks Alpaca only for orders after the lots' close."""
+    seen = {}
+
+    async def page(status, **kw):
+        seen.update(kw, status=status)
+        return [], None, None
+    monkeypatch.setattr(ledger, "_page_orders", page)
+    after = datetime(2026, 12, 2, 21, 0, tzinfo=timezone.utc)
+    assert await ledger.broker_share_orders(after) == []
+    assert seen == {"status": "all", "account_symbol": "QQQ", "after": after.isoformat()}

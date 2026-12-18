@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.broker.ledger import LedgerIncomplete
+from app.broker.ledger import LedgerIncomplete   # ledger imports this module only lazily (keep it so)
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord
 
