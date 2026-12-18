@@ -361,8 +361,10 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
   - **Alpaca's 15:45 liquidation:** Alpaca closes near-the-money expiring spreads from about
     15:45 ET when the account can't carry the assignment. The user accepted this; most pin
     days are expected to end this way, booked the same day as a broker close.
-  - **16:04 classification** (13:04 on a half day), from the **15:59 minute close** (spot is
-    only a logged fallback), when the app ledger and Alpaca both still hold the full spread.
+  - **16:04 classification** (13:04 on a half day), from the **15:59 minute close**, when the
+    app ledger and Alpaca both still hold the full spread. A missing bar is retried until
+    16:10, then spot is a logged fallback; with no price at all the day is a pin ("moneyness
+    unknown").
     Every kind becomes `expiry_pending` with a **provisional** P&L, marked provisional in the
     session P&L, Live P&L "Today", the Strategies totals, the calendar and the journal:
     - **both legs out of the money:** "Held to expiry — expires worthless": +credit, less
@@ -371,8 +373,9 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
     - **a pin day** (the close between the strikes, or within `QQQ_SPREAD_PIN_BAND`, $0.15,
       of one): "— pin day": no figure; shares are expected overnight;
     - **Alpaca closed only the short:** "— short leg closed, long expires": a normal
-      outcome, booked by the next morning's reconciler (a pin-style alert if the long is
-      in the money).
+      outcome, booked by the next morning's reconciler. If the remaining long is in the
+      money at the close, the day is classified as a **pin** instead, with an alert that
+      the long may be exercised into shares.
 
     If Alpaca has already dropped the contracts, any liquidation fills since 15:44 are
     booked as a late broker close; otherwise the day is held. A failed read at 16:04 is
@@ -383,9 +386,11 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
     already flat at Alpaca whose expiry activities haven't posted are "awaiting broker
     expiry booking": no false reconciliation alert.
   - **Delivered shares (a pin day Alpaca didn't liquidate):** the app never trades them
-    itself. While any are open, a **red banner** shows on every screen (it mentions they may
-    reduce buying power and block XSP's entry), an alert repeats each session morning, and
-    QQQ's next entry still goes ahead with one alert. Booking a broker liquidation of the
+    itself. From 16:04 on a pin day, and while any delivered shares are open, a **red
+    banner** shows on every screen ("shares may be delivered", then the open lot; it
+    mentions they may reduce buying power and block XSP's entry). The morning delivery
+    alert carries the same buying-power note and repeats each session morning, and QQQ's
+    next entry still goes ahead with one alert. Booking a broker liquidation of the
     shares comes in a later PR (ADR-0022's PR C).
   - **Kill switch on a held day:**
     - between 15:44 and 16:00 it flattens the spread at market at once (the emergency
