@@ -376,7 +376,8 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
 
     If Alpaca has already dropped the contracts, any liquidation fills since 15:44 are
     booked as a late broker close; otherwise the day is held. A failed read at 16:04 is
-    retried, never turned into an error; only a real ledger/account mismatch alerts.
+    retried (for up to 2 hours), never turned into an error; only a real ledger/account
+    mismatch alerts.
   - **The next morning** the expiry reconciler books Alpaca's actual outcome and marks the
     provisional figure confirmed or adjusted. Until 09:30 ET the next session day, legs
     already flat at Alpaca whose expiry activities haven't posted are "awaiting broker
@@ -393,9 +394,11 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
       "deferred: awaiting the 16:04 classification", then "held to expiry, left for the
       broker's expiry booking"; the legs stay open for the morning booking;
     - with delivered shares open, it **closes the app's own lot at market** (sell if long,
-      buy to cover if short; never other QQQ on the account; a regular-hours DAY order, so
-      before the open it waits for the open) and books the sale; once settled the banner
-      and alerts stop. A partial fill alerts with the quantity left.
+      buy to cover if short; never other QQQ on the account; a regular-hours market DAY
+      order, with no extended-hours trading) and books the sale; once settled the banner
+      and alerts stop. If the order can't fill yet (before the open it is queued or
+      rejected by Alpaca), the kill report says so and that the lot stays open; a partial
+      fill alerts with the quantity left.
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
   cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
   skips.
