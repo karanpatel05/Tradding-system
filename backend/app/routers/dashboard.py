@@ -117,7 +117,11 @@ async def kill_switch() -> dict:
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
     # positions, and the ledger row, standing.
-    held = await _index_legs_still_held(check_orders=not report.fully_flat)
+    ledger: dict = {}
+    held = await _index_legs_still_held(check_orders=not report.fully_flat, all_held=ledger)
+    # Every symbol still in the app ledger (None: unknown, or a stand-in that doesn't fill
+    # it): option legs held past the close stay open only while the ledger holds them.
+    ledger_held = ledger.get("symbols")
     # A late fill can first appear in this second ledger read. A physically
     # delivered SPY option still held by the app cannot be reported flat.
     if report.flatten_ok:
@@ -146,7 +150,8 @@ async def kill_switch() -> dict:
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("QQQ 16:04 classification after the kill could not be scheduled")
     result = report.to_dict()
-    result["trades_closed"] = await close_open_trades(keep_index_symbols=held)
+    result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
+                                                      ledger_held=ledger_held)
     result["strategies_stopped"] = await _mark_strategies_stopped()
     return result
 
@@ -171,12 +176,23 @@ async def _end_entry_waits() -> None:
                 logger.exception("journal write failed for %s", strat.key)
 
 
-async def _index_legs_still_held(*, check_orders: bool = False) -> set[str] | None:
+async def _index_legs_still_held(*, check_orders: bool = False,
+                                 all_held: dict | None = None) -> set[str] | None:
     """Guarded option legs still held by the app, including pending orders after a
-    partial kill. On an unreadable broker keep every transmitted guarded leg open."""
+    partial kill. On an unreadable broker keep every transmitted guarded leg open.
+    ``all_held``, when given, receives every held symbol (or None) under "symbols"."""
+    held = await _ledger_still_held(check_orders=check_orders)
+    if all_held is not None:
+        all_held["symbols"] = held
+    from app.broker.orders import is_guarded_option
+    return None if held is None else {sym for sym in held if is_guarded_option(sym)}
+
+
+async def _ledger_still_held(*, check_orders: bool = False) -> set[str] | None:
+    """Every symbol the app ledger still holds (or has a pending order for) after the
+    kill's flatten; None when it can't be read."""
     from app.broker import alpaca_client as ac
     from app.broker.ledger import app_net_positions, app_open_orders
-    from app.broker.orders import is_guarded_option
     if not ac.configured():
         return None
     try:
@@ -188,7 +204,7 @@ async def _index_legs_still_held(*, check_orders: bool = False) -> set[str] | No
                             for leg in [order, *(order.get("legs") or [])])
     except Exception:  # noqa: BLE001 - unreadable: keep them open
         return None
-    return {sym for sym in held if is_guarded_option(sym)}
+    return held
 
 
 async def _mark_strategies_stopped() -> list[str]:

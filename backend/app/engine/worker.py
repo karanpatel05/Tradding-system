@@ -184,7 +184,8 @@ async def _open_trade(strategy_key: str, symbol: str, side: str, qty: int,
 
 
 async def close_open_trades(reason: str = "kill_switch", *,
-                            keep_index_symbols: set[str] | None = frozenset()) -> int:
+                            keep_index_symbols: set[str] | None = frozenset(),
+                            ledger_held: set[str] | None = None) -> int:
     """Mark every open TradeRecord closed and return how many were closed.
 
     Used by the kill switch. The dashboard's Open Positions view reads open
@@ -205,9 +206,11 @@ async def close_open_trades(reason: str = "kill_switch", *,
     transmitted guarded option leg stays open.
 
     A transmitted PHYSICALLY settled option leg whose last session is over
-    (``ledger.option_past_close``: a QQQ spread held to expiry, from its close on) also stays OPEN: the kill switch
+    (``ledger.option_past_close``: a QQQ spread held to expiry, from its close on) that the
+    app ledger still holds (``ledger_held``; None = unknown, keep it) also stays OPEN: the kill switch
     sent nothing for it, and the expiry reconciler books it from the broker's
-    activities, which needs the open leg records (ADR-0022).
+    activities, which needs the open leg records (ADR-0022). A leg the kill closed in
+    full just before the close (no longer in the ledger) is closed as before.
 
     The delivered-share lot of a QQQ ``shares_open`` session (``data.expiry.stock_trade_id``)
     also stays OPEN: the kill switch sells those shares at market (the user's one exception
@@ -238,7 +241,8 @@ async def close_open_trades(reason: str = "kill_switch", *,
             sym = tr.symbol or ""
             # Physically settled only (option_expired = a cash-settled index leg past its
             # close, which its own runner books at the settlement value, e.g. XSP).
-            if (tr.transmitted and option_past_close(sym) and not option_expired(sym)) \
+            if (tr.transmitted and option_past_close(sym) and not option_expired(sym)
+                    and (ledger_held is None or sym.replace(" ", "") in ledger_held)) \
                     or tr.id in held_lots:
                 kept += 1
                 continue
