@@ -59,6 +59,15 @@ WATCH_LEAD = timedelta(minutes=16)
 BAR_RETRY = timedelta(minutes=6)
 
 
+_CLASSIFY_LOCKS: dict[int, asyncio.Lock] = {}
+
+
+def _classify_lock() -> asyncio.Lock:
+    """One lock per event loop (a module-level Lock would bind to the first loop)."""
+    loop = asyncio.get_running_loop()
+    return _CLASSIFY_LOCKS.setdefault(id(loop), asyncio.Lock())
+
+
 class _RetryLater(Exception):
     """The 16:04 step can't decide yet (no 15:59 bar): retry quietly."""
 HOLD_REASONS = {
@@ -2309,7 +2318,13 @@ class QqqSpreadRunner:
         if (sess and sess["status"] in HOLDING and self.p.hold_to_expiry
                 and not sess["data"].get("after_close_alerted")):
             try:
-                done = await self._classify_hold(plan, sess)
+                async with _classify_lock():
+                    # One classification at a time in this process: the kill's one-shot
+                    # and a restarted worker can both reach 16:04 (e.g. both waiting on
+                    # the 15:59 bar) - the second sees the first's result.
+                    if await self._taken_over(sess):
+                        return
+                    done = await self._classify_hold(plan, sess)
             except asyncio.CancelledError:
                 raise
             except _RetryLater:
@@ -2510,6 +2525,13 @@ class QqqSpreadRunner:
                 want = int(data.get("open_qty") or 0)
         elif want > 0 and ledger == (0, 0):
             if await self._book_broker_liquidation(sess, s, l, ledger_open=0):
+                return True
+            if account == (0, 0):
+                # Flat on both sides with no Alpaca liquidation found: closed outside the
+                # hold (e.g. the kill switch flattened it before the bell). As the stale
+                # path does - never a false "still open after the close".
+                await self._mark_flat(sess, "flat at Alpaca at the after-close check "
+                                            "(closed outside the hold, e.g. by the kill switch)")
                 return True
         price, source = await self._close_price_at(plan)
         if (source != f"the {plan.close - timedelta(minutes=1):%H:%M} close"

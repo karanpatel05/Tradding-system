@@ -1076,3 +1076,60 @@ async def test_rev_c_the_bar_retry_is_quiet():
     assert not [m for m in r.alerts if "cannot reach" in m]
     await run_until(r, clock, PLAN.close + timedelta(minutes=12), max_steps=8000)
     assert len([j for j in r.journal if "no 15:59 bar" in j]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,second", [
+    (PLAN.close - timedelta(minutes=1), PLAN.close + timedelta(minutes=2)),    # 15:59 -> 16:02
+    (datetime.combine(DAY, time(11, 0), ET), datetime.combine(DAY, time(17, 0), ET))])
+async def test_kh2_a_day_the_kill_already_flattened_is_closed_not_an_error(
+        monkeypatch, first, second):
+    """CODE REVIEWER on cd302d0: the first kill (before the bell) flattened the spread
+    but the row stays 'open'; a second kill after the bell runs the one-shot, which sees
+    the ledger and the account flat with no Alpaca fill: closed (flat), never a false
+    'still open after the close'."""
+    clock, feed, broker, strat, runners = await _kill_setup(monkeypatch, OTM, first)
+    dash = _patch_kill(monkeypatch)
+    inner = dash.engine_manager.kill_all
+    calls = {"n": 0}
+
+    async def kill_all(flatten=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            broker.net = {SHORT: 0, LONG: 0}            # flatten_all's tagged closes filled
+        return await inner(flatten=flatten)
+    monkeypatch.setattr(dash.engine_manager, "kill_all", kill_all)
+    monkeypatch.setattr(dash, "_now_et", lambda: first)
+    await dash.kill_switch()
+    assert strat._kill_classify_task is None
+    clock.t = second
+    monkeypatch.setattr(dash, "_now_et", lambda: second)
+    await dash.kill_switch()
+    await _drain(strat)
+    sess = await store.get_session(KEY, DAY)
+    alerts = [m for rr in runners for m in rr.alerts]
+    assert not any("still open after the close" in m for m in alerts)
+    assert sess["status"] == "closed" and "flat at Alpaca" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_kh2_a_kill_at_20_00_with_both_sides_flat_and_no_broker_fill():
+    clock, feed, broker, r = await _held()
+    broker.net = {SHORT: 0, LONG: 0}
+    clock.t = datetime.combine(DAY, time(20, 0), ET)
+    r2 = make(clock, feed, broker, hold_to_expiry=True)
+    assert await r2.classify_once(DAY) == "closed"
+    assert not any("still open after the close" in m for m in r2.alerts)
+
+
+@pytest.mark.asyncio
+async def test_kh2_the_one_shot_and_a_restarted_worker_classify_once():
+    """Both reach 16:04 together (both waiting on a late 15:59 bar): one classification,
+    one alert - the second sees the first's result."""
+    clock, feed, broker, r = await _held(px=BETWEEN)
+    clock.t = PLAN.close + timedelta(minutes=11)
+    a = make(clock, feed, broker, hold_to_expiry=True)
+    b = make(clock, feed, broker, hold_to_expiry=True)
+    await asyncio.gather(a.classify_once(DAY), b.classify_once(DAY))
+    assert sum("PIN at the close" in m for m in a.alerts + b.alerts) == 1
+    assert (await store.get_session(KEY, DAY))["status"] == "expiry_pending"
