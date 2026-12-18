@@ -419,24 +419,51 @@ async def expiry_versions(key: str) -> list:
             QqqSpreadSession.status.in_(EXPIRY_BOOKED)).order_by(QqqSpreadSession.id))).all())
 
 
-async def expiry_adjustments(key: str, days: set[date]) -> tuple[dict[str, int], int]:
+async def expiry_adjustments(key: str, days: set[date],
+                             tagged_ids: set[str] | None = None) -> tuple[dict[str, int], int]:
     """Signed option contracts retired by confirmed broker activities, and QQQ shares
     delivered, for sessions expiring on ``days``. Kept forever: the entry fills stay in
-    Alpaca's order history after the contracts expire."""
+    Alpaca's order history after the contracts expire.
+
+    A SETTLED day whose delivered shares Alpaca liquidated itself (ADR-0022 section 8,
+    ``data.expiry.stock_fills`` with source "alpaca_liquidation", booked by
+    ``store.book_share_close``) nets those shares back out: the sale is an untagged order
+    the app's fills never see. Kill-switch sales ("kill_switch") are tagged app orders the
+    ledger already nets, so they are never subtracted. Fails closed (LedgerIncomplete)
+    when the recorded sale is larger than the lot, or when a recorded liquidation order
+    is also in the app's tagged history (``tagged_ids``): it would count twice."""
+    from app.broker.ledger import LedgerIncomplete
     retired: dict[str, int] = {}
     shares = 0
     async with session_scope() as db:
-        rows = (await db.execute(select(QqqSpreadSession.data).where(
+        rows = (await db.execute(select(QqqSpreadSession.status, QqqSpreadSession.data).where(
             QqqSpreadSession.strategy_key == key,
-            QqqSpreadSession.session_date.in_(days)))).scalars().all()
-    for data in rows:
+            QqqSpreadSession.session_date.in_(days)))).all()
+    for status, data in rows:
         proof = (data or {}).get("expiry") or {}
         if proof.get("status") != "confirmed":
             continue
-        shares += int(proof["shares"])
+        lot = int(proof["shares"])
+        shares += lot
         for leg in proof["legs"].values():
             qty = int(leg["quantity"]) * (1 if leg["action"] == "BUY" else -1)
             retired[leg["symbol"]] = retired.get(leg["symbol"], 0) + qty
+        if status != "settled":
+            continue          # only a booked liquidation moves the ledger (QQQ LIVE writes
+            #                   stock_fills in the transaction that settles the day)
+        sold: dict[str, int] = {}
+        for f in proof.get("stock_fills") or []:
+            if f.get("source") != "alpaca_liquidation":
+                continue
+            oid = str(f.get("order_id") or "")
+            if tagged_ids and oid in tagged_ids:
+                raise LedgerIncomplete(f"QQQ liquidation order {oid} is also an app order")
+            sold[oid] = sold.get(oid, 0) + int(f["quantity"])     # one row per order and lot
+        total = sum(sold.values())
+        if total > abs(lot):
+            raise LedgerIncomplete(f"recorded QQQ liquidation ({total}) exceeds the "
+                                   f"delivered lot ({lot:+d})")
+        shares -= total if lot > 0 else -total
     return retired, shares
 
 

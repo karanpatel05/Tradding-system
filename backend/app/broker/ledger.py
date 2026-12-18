@@ -598,7 +598,8 @@ async def app_net_positions(*, include_expired: bool = False,
             _apply_expiry(net, "SPY", *await spy_expiry_adjustments(days["SPY"]))
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
-            _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
+            _apply_expiry(net, "QQQ", *await expiry_adjustments(
+                "qqq_credit_spread", days["QQQ"], tagged_ids={str(o.get("id")) for o in tagged}))
     # apply_broker_closes=False: what the app's own fills leave held, before Alpaca's
     # expiration risk closes retire legs (the kill keeps those legs' records open for the
     # expiry reconciler, which books the liquidation from them).
@@ -606,6 +607,20 @@ async def app_net_positions(*, include_expired: bool = False,
         _apply_broker_closes(net, broker_closes, _tagged_fill_events(tagged))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}
+
+
+async def broker_share_orders(after: datetime) -> list[dict]:
+    """Untagged single-leg QQQ stock orders submitted after ``after``, as Alpaca returns
+    them (id, side, qty, filled_qty, filled_avg_price, status, submitted_at, origin,
+    broker_reason, ...): the evidence for booking Alpaca's own liquidation of a pin day's
+    delivered shares (ADR-0022 section 8; ``qqq_credit_spread.expiry``). The app's tagged
+    orders (the kill switch's sale) are left out: the ledger already nets those.
+    Read-only; raises LedgerIncomplete on a partial history (callers fail closed)."""
+    orders, _, _ = await _page_orders("all", account_symbol="QQQ", after=after.isoformat())
+    return [o for o in orders
+            if not is_app_owned(o.get("client_order_id")) and o.get("symbol") == "QQQ"
+            and o.get("order_class") != "mleg"
+            and (o.get("asset_class") or "us_equity") == "us_equity"]
 
 
 async def account_positions() -> dict[str, dict]:
