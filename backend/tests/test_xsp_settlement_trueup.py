@@ -671,3 +671,25 @@ async def test_rows_alpaca_returns_only_for_a_later_query_day_are_found(monkeypa
     rows = [dict(r, _eff=3) for r in _rows(s, 602.28)]
     t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
     assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_alert_counts_trading_days_not_calendar_days(monkeypatch):
+    """A Wednesday-before-Thanksgiving session (2026-11-25): Thu is a holiday, Fri a
+    half day, then the weekend. Sunday is 4 calendar days on but only 1 trading day:
+    no alert; Monday is the 2nd trading day: one alert."""
+    from datetime import date as _date
+    day = _date(2026, 11, 25)
+    clock = SimClock(at(day, 9, 0))
+    feed = FakeFeed(clock, ramp(at(day, 15, 50), at(day, 16, 0), 600.0, 602.3))
+    alp = FakeAlpaca(feed)
+    s = await _runner(clock, feed, alp, PA).run_session(day)
+    assert s["reconciliation"]["settlement"]["status"] == "provisional"
+    alerts = []
+    _activities(monkeypatch, [])
+    for today in (_date(2026, 11, 29), _date(2026, 11, 30)):
+        clock.t = at(today, 8, 0)
+        await _runner(clock, feed, alp, PA, alerts=alerts).recover_stale(today)
+        if today.day == 29:
+            assert not [k for k, _ in alerts if k.endswith("_settlement")]
+    assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1

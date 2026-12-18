@@ -640,15 +640,21 @@ class IronFlyRunner:
     async def _settlement_wait(self, s: dict, rec: dict, st: dict, today: date | None,
                                why: str) -> None:
         """Not all of Alpaca's rows are posted yet: stay provisional, retried next pass;
-        alert once if still missing two days after the session."""
-        if today is None or (today - s["session_date"]).days < 2 or st.get("waiting"):
+        alert once if still missing two TRADING days after the session (a Friday
+        session is not overdue on Sunday)."""
+        if today is None or st.get("waiting"):
+            return
+        d0 = s["session_date"]
+        waited = sum(1 for i in range(1, (today - d0).days + 1)
+                     if cal.is_trading_day(d0 + timedelta(days=i)))
+        if waited < 2:
             return
         st["waiting"] = {"why": why, "alerted": today.isoformat()}
         rec["settlement"] = st
         s["reconciliation"] = rec
         await store.save(s)
         msg = (f"{s['session_date']}: settlement still not trued up after "
-               f"{(today - s['session_date']).days} days ({why}); booking kept")
+               f"{waited} trading days ({why}); booking kept")
         await self._log(msg, level="warning", category="action", data=st)
         await self._alert(f"{self._alert_prefix}_settlement", f"{self.p.ticker} fly: {msg}")
 
