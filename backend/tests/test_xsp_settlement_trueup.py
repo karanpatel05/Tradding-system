@@ -19,7 +19,7 @@ from app.db.models import TradeRecord
 from app.strategies.iron_fly import store
 from app.strategies.iron_fly.alpaca_executor import occ
 from tests import fly_fakes
-from tests.fly_fakes import stub_expiry
+from tests.fly_fakes import FakeAlpaca, stub_expiry
 from tests.test_iron_fly_alpaca import KEY, PA, _bound_fake, _clean, _runner
 from tests.test_iron_fly_sim import D, FakeFeed, SimClock, at, ramp
 
@@ -252,3 +252,47 @@ async def test_rows_dated_another_day_are_ignored(monkeypatch):
     await _runner(clock, feed, alp, PA).recover_stale(NEXT)
     st = (await store.get_session(KEY, D))["reconciliation"]["settlement"]
     assert st["status"] == "adjusted" and st["broker_px"] == 602.28
+
+
+@pytest.mark.asyncio
+async def test_the_2026_12_17_case_long_call_719_booked_719_68_alpaca_719_66_minus_24(
+        monkeypatch):
+    """12-17 exactly: body 709 (wings 719C / 699P) x12; XSP rallies, the short call is
+    stopped intraday, and at the bell the app reads 719.68: the long 719 call is booked
+    at 0.68 (12 x 100 x 0.68 = $816). Alpaca's OPCSH settled it at XSP_px 719.66 for
+    $792 (the verbatim row): the true-up books -$24, with the audit."""
+    clock = SimClock(at(D, 9, 0))
+    path = ramp(at(D, 10, 0), at(D, 15, 55), 709.0, 719.68)
+    feed = FakeFeed(clock, path)
+    alp = FakeAlpaca(feed)                 # strikes around 709 (not the 600 fixture)
+    s = await _runner(clock, feed, alp, PA, equity=60_000).run_session(D)
+    assert s["status"] == "settled" and s["body_strike"] == 709.0
+    lc = _leg(s, "long_call")
+    assert (lc["strike"], int(lc["qty"])) == (719.0, 12)
+    assert _leg(s, "short_call")["status"] == "stopped"
+    settle = [f for f in s["fills"] if f["kind"] == "settle" and f["role"] == "long_call"]
+    assert settle[0]["price"] == pytest.approx(0.68) and int(settle[0]["qty"]) == 12
+    before, before_leg = s["realized_pnl"], lc["pnl"]
+    sym = occ_unpadded(occ(lc))
+    rows = [
+        {"id": "20261217000000000::ea9e393f", "activity_type": "OPCSH", "date": D.isoformat(),
+         "created_at": "2026-12-18T02:01:26.957591Z", "net_amount": "792",
+         "description": "exercise ((XSP_px=719.66)-(strike=719))*(mult=100)*(qty=12)",
+         "symbol": sym, "cusip": sym, "status": "executed", "group_id": "g1",
+         "currency": "USD"},
+        {"id": "20261217000000000::9e2d6f94", "activity_type": "OPEXC", "date": D.isoformat(),
+         "net_amount": "0", "description": "Options Exercise", "symbol": sym,
+         "qty": "-12", "status": "executed", "group_id": "g1", "currency": "USD"},
+    ] + [r for r in _rows(s, 719.66) if r["activity_type"] == "OPEXP"]
+    _activities(monkeypatch, rows)
+    clock.t = at(NEXT, 8, 0)
+    await _runner(clock, feed, alp, PA).recover_stale(NEXT)
+    t = await store.get_session(KEY, D)
+    assert t["realized_pnl"] == pytest.approx(before - 24.0)
+    assert _leg(t, "long_call")["pnl"] == pytest.approx(before_leg - 24.0)
+    assert _leg(t, "long_call")["exit_price"] == pytest.approx(0.66)
+    assert t["settlement_price"] == pytest.approx(719.66)
+    st = t["reconciliation"]["settlement"]
+    assert st["status"] == "adjusted" and st["adjustment"] == pytest.approx(-24.0)
+    assert st["app_px"] == pytest.approx(719.68) and st["broker_px"] == 719.66 and st["at"]
+    assert (await _trade_pnls())[sym] == pytest.approx(before_leg - 24.0)
