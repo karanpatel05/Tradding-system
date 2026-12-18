@@ -336,7 +336,7 @@ test("strategy notices drive the app-wide banner, red for warnings, gone when em
   ] });
   assert.equal(list.length, 2);
   assert.equal(list[0].level, "warn");
-  assert.equal(list[0].key, "qqq_credit_spread:delivered_shares");
+  assert.equal(list[0].key, "qqq_credit_spread:delivered_shares:0");
   assert.match(list[0].text, /XSP's buying power/);
   assert.equal(list[1].level, "info");
   assert.equal(list[1].text, "Settlement pending");

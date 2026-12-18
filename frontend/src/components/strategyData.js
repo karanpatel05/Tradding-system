@@ -331,7 +331,7 @@ export function strategyNotices(directory) {
   return (directory?.notices || [])
     .filter((n) => n && typeof n.text === "string" && n.text.trim())
     .map((n, i) => ({
-      key: `${n.strategy_key || "app"}:${n.kind || i}`,
+      key: `${n.strategy_key || "app"}:${n.kind || "notice"}:${i}`,
       level: n.level === "warn" ? "warn" : "info",
       text: n.text.trim(),
       strategyKey: n.strategy_key || null,
