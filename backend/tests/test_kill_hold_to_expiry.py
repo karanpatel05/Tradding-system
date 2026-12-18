@@ -652,3 +652,69 @@ async def test_out_of_hours_share_close_reports_queued_or_rejected(monkeypatch, 
         await orders.flatten_all()
     assert len(b.posts) == 1 and b.posts[0]["time_in_force"] == "day"
     assert words in str(err.value)
+
+
+# --- CODE REVIEWER round 2 on 6970c68: Alpaca's 15:45 liquidation, then a kill ------
+from tests.test_qqq_expiry import AFTER_DEC1, DEC1, P660, P661  # noqa: E402
+from tests.test_qqq_short_only_liquidation import _broker_close, _fill, _sized  # noqa: E402
+
+KILL_1610_DEC1 = datetime(2026, 12, 1, 21, 10, tzinfo=timezone.utc)      # 16:10 ET on 12-01
+
+
+async def _kill_ledger_close(monkeypatch):
+    """The kill handler's ledger close: the held sets it builds, then close_open_trades."""
+    from app.routers import dashboard
+    ledger_box: dict = {}
+    held = await dashboard._index_legs_still_held(check_orders=True, all_held=ledger_box)
+    return await close_open_trades(keep_index_symbols=held, ledger_held=ledger_box.get("symbols"))
+
+
+@pytest.mark.asyncio
+async def test_kill_after_close_keeps_short_alpaca_liquidated_leg_for_reconciler(
+        broker, monkeypatch):  # noqa: F811
+    _at(monkeypatch, KILL_1610_DEC1)
+    sess = await _sized(broker, 1)
+    broker["orders"]["liq"] = _broker_close("liq", [(P661, "buy", 1, 0.30)])
+    assert await _kill_ledger_close(monkeypatch) == 0
+    assert [t.status for t in await _trades()] == ["open", "open"]
+    _at(monkeypatch, AFTER_DEC1)
+    broker["activities"] += [_fill("liq-fill", P661, "liq-0", "buy", 1),
+                             nta("OPEXP", P660, -1, "exp-long", DEC1)]
+    out = await expiry.reconcile_qqq_expiry(sess, now=AFTER_DEC1)
+    assert out["status"] == "settled" and out["realized_pnl"] == -5.0     # not -20
+
+
+@pytest.mark.asyncio
+async def test_kill_after_close_both_legs_liquidated_unbooked_kept(broker, monkeypatch):  # noqa: F811
+    _at(monkeypatch, KILL_1610_DEC1)
+    sess = await _sized(broker, 1)
+    sess["status"], sess["reason"] = "expiry_pending", "held to expiry"
+    await store.save(sess)
+    broker["orders"]["liq"] = _broker_close("liq", [(P660, "sell", 1, 0.06), (P661, "buy", 1, 0.14)])
+    assert await _kill_ledger_close(monkeypatch) == 0
+    _at(monkeypatch, AFTER_DEC1)
+    broker["activities"] += [_fill("liq-l", P660, "liq-0", "sell", 1),
+                             _fill("liq-s", P661, "liq-1", "buy", 1)]
+    out = await expiry.reconcile_qqq_expiry(await store.get_session(KEY, DEC1), now=AFTER_DEC1)
+    assert out["status"] == "settled" and out["realized_pnl"] == 17.0
+
+
+@pytest.mark.asyncio
+async def test_the_kills_own_closes_before_the_bell_still_close_the_records(broker, monkeypatch):  # noqa: F811
+    """The 15:59:58 case through the handler's held sets: the app's own tagged closes
+    filled, so the pre-liquidation ledger holds nothing and the records close."""
+    _at(monkeypatch, KILL_1610_DEC1)
+    sess = await _sized(broker, 1)
+    broker["orders"]["kill"] = _mleg("kill", P661, P660, 0.30, 0.05, opening=False)
+    assert await _kill_ledger_close(monkeypatch) == 2
+    assert sess["id"]
+
+
+@pytest.mark.asyncio
+async def test_a_lot_booked_after_the_last_kill_gets_no_shortfall_alert(broker, monkeypatch):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    old = kill_order("old", "buy", 0, status="canceled")
+    old["submitted_at"] = "2026-12-03T14:00:00Z"                   # before this lot's delivery
+    broker["orders"]["old"] = old
+    await expiry.book_kill_share_sales(KILL_AT)
+    assert not any("kill switch" in m for _, m in broker["alerts"])

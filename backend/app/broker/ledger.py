@@ -569,7 +569,8 @@ async def broker_expiration_fills(symbols: set[str]) -> dict[str, dict]:
 
 
 async def app_net_positions(*, include_expired: bool = False,
-                            now: datetime | None = None) -> dict[str, int]:
+                            now: datetime | None = None,
+                            apply_broker_closes: bool = True) -> dict[str, int]:
     """App-owned net quantity per symbol from its tagged order fills. Options past
     expiry are dropped unless ``include_expired`` (used to check a day's own fills
     after the close)."""
@@ -598,7 +599,10 @@ async def app_net_positions(*, include_expired: bool = False,
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
             _apply_expiry(net, "QQQ", *await expiry_adjustments("qqq_credit_spread", days["QQQ"]))
-    if broker_closes:
+    # apply_broker_closes=False: what the app's own fills leave held, before Alpaca's
+    # expiration risk closes retire legs (the kill keeps those legs' records open for the
+    # expiry reconciler, which books the liquidation from them).
+    if broker_closes and apply_broker_closes:
         _apply_broker_closes(net, broker_closes, _tagged_fill_events(tagged))
     return {k: int(round(v)) for k, v in net.items()
             if int(round(v)) != 0 and (include_expired or not option_expired(k, now))}

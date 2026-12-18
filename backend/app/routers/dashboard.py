@@ -174,12 +174,17 @@ async def _index_legs_still_held(*, check_orders: bool = False,
     ``all_held``, when given, receives every held symbol (or None) under "symbols"."""
     held = await _ledger_still_held(check_orders=check_orders)
     if all_held is not None:
-        all_held["symbols"] = held
+        # Before Alpaca's own expiration closes: a leg Alpaca liquidated at 15:45 stays
+        # "held" here, so its record stays open for the reconciler to book (ADR-0022 §3).
+        all_held["symbols"] = (await _ledger_still_held(check_orders=check_orders,
+                                                        apply_broker_closes=False)
+                               if held is not None else None)
     from app.broker.orders import is_guarded_option
     return None if held is None else {sym for sym in held if is_guarded_option(sym)}
 
 
-async def _ledger_still_held(*, check_orders: bool = False) -> set[str] | None:
+async def _ledger_still_held(*, check_orders: bool = False,
+                             apply_broker_closes: bool = True) -> set[str] | None:
     """Every symbol the app ledger still holds (or has a pending order for) after the
     kill's flatten; None when it can't be read."""
     from app.broker import alpaca_client as ac
@@ -187,7 +192,7 @@ async def _ledger_still_held(*, check_orders: bool = False) -> set[str] | None:
     if not ac.configured():
         return None
     try:
-        held = set(await app_net_positions())
+        held = set(await app_net_positions(apply_broker_closes=apply_broker_closes))
         if check_orders:
             pending, _ = await app_open_orders()
             for order in pending:
