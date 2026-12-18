@@ -252,7 +252,10 @@ day naming the held lot**, and enters as usual.
   - **16:00–16:04:** `flatten_all` must defer while the day's row is still `open` between the
     16:00 expiry and the 16:04 classification, and not try to close options that have just
     expired. The kill reports this to the user as "deferred: awaiting the 16:04
-    classification", so a deferred kill doesn't read as a failed one.
+    classification", so a deferred kill doesn't read as a failed one. Because the kill stops the QQQ
+    worker, the kill path schedules a single **one-shot 16:04 classification** (the PM's
+    decision, 2026-12-17), so the pin alert, the banner and the provisional P&L still appear
+    that evening.
   - **No unpriced closing of held legs:** `close_open_trades` must not close the leg records of
     an `expiry_pending` day with no price (pnl `None`). Today it would, after any kill between
     the close and the next morning, so the reconciler could no longer book that day. Such
