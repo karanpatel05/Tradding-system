@@ -321,7 +321,7 @@ paper account**; Tastytrade supplies market data only. Code:
 `backend/app/strategies/qqq_credit_spread/`. Its entry and close rules are a port of the
 external runner (`~/live_system_maintenance/live`, `com.karan.spreadlive`), checked for
 parity against that runner's own functions (`backend/tests/test_qqq_spread_logic.py`).
-Unlike the runner it has **no ML model**: every spread is held to the 15:50 close.
+Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-0022).
 
 - **10:30 ET entry.** Reads the completed first hour (Tastytrade 1-minute candles): green
   sells a $1 put spread, red a call spread, flat skips.
@@ -350,29 +350,52 @@ Unlike the runner it has **no ML model**: every spread is held to the 15:50 clos
     first starts after 10:40 is marked missed; a saved wait resumed after a restart is
     exempt.
   - At 10:29 the app primes the strikes' quotes and reads the two legs in parallel (#109).
-- **15:50 close.** No model, stop or target. From 15:50 the close rests at the **fresh mid**
-  debit, rounded down and never above the $1.00 width, with the same 1 s / 1¢ / 3 s
-  rhythm. From 15:55 the user's last resort takes over: the takeable debit, still capped at
-  $1.00, to remove pin risk. Half days: 12:50 / 12:55.
-  - **Alpaca's 15:45 liquidation:** Alpaca itself closes near-the-money expiring spreads
-    from 15:45 ET when the account can't carry the assignment, often before 15:50. The
-    user accepted this; the app books it at Alpaca's fill prices (see the architecture
-    overview §5.1).
-- **Held to expiry (#129, #131, #132, #133, #152).** At 16:04 ET (13:04 on a half day) the
-  runner decides from the real state, however the last close limit was priced: if the app
-  ledger **and** Alpaca both still hold the session's full open quantity on each leg, and
-  both legs are in the money, the day is `expiry_pending` ("held to expiry").
-  - Its max loss is booked as a **provisional** realized P&L: (credit − width) × open qty
-    × 100, less the estimated settlement fees, plus anything booked from partial closes.
-    It shows, marked provisional, in the session P&L, Live P&L "Today", the Strategies
-    Today and net totals, the calendar and the journal.
-  - The next morning the expiry reconciler books Alpaca's actual exercise/assignment and
-    records it as confirmed or adjusted, with no double count.
-  - Until 09:30 ET the next session day, legs already flat at Alpaca whose expiry
-    activities haven't posted are "awaiting broker expiry booking": no false
-    reconciliation alert, and the kill switch sends nothing for them.
-  - Anything else (a partial or mismatched leg, a failed read, only one leg in the money)
-    takes the old path: "still open after the close", with an alert.
+- **Held to expiry (ADR-0022; #161, #162, #163).** By default QQQ never sends a close order:
+  every spread is held through the 16:00 expiry. The setting `QQQ_SPREAD_HOLD_TO_EXPIRY`
+  (default `true`) set to `false` restores the old 15:50 mid close and 15:55 last resort; it
+  needs a restart, and restarts are barred 09:30–16:00 ET, so there is no same-day revert.
+  Hardening of that old close path comes in a later PR (ADR-0022's PR B).
+  - **Watch-only pass, 15:44–16:04** (12:44–13:04 on a half day). No orders. It books
+    Alpaca's own near-close liquidation at Alpaca's prices, and keeps the 15:55 / 15:59
+    pin-risk alerts. A failed read backs off quietly and alerts once after 3 minutes.
+  - **Alpaca's 15:45 liquidation:** Alpaca closes near-the-money expiring spreads from about
+    15:45 ET when the account can't carry the assignment. The user accepted this; most pin
+    days are expected to end this way, booked the same day as a broker close.
+  - **16:04 classification** (13:04 on a half day), from the **15:59 minute close** (spot is
+    only a logged fallback), when the app ledger and Alpaca both still hold the full spread.
+    Every kind becomes `expiry_pending` with a **provisional** P&L, marked provisional in the
+    session P&L, Live P&L "Today", the Strategies totals, the calendar and the journal:
+    - **both legs out of the money:** "Held to expiry — expires worthless": +credit, less
+      the fees the morning booking charges;
+    - **both legs in the money:** "— max loss": (credit − width) × qty × 100, less fees;
+    - **a pin day** (the close between the strikes, or within `QQQ_SPREAD_PIN_BAND`, $0.15,
+      of one): "— pin day": no figure; shares are expected overnight;
+    - **Alpaca closed only the short:** "— short leg closed, long expires": a normal
+      outcome, booked by the next morning's reconciler (a pin-style alert if the long is
+      in the money).
+
+    If Alpaca has already dropped the contracts, any liquidation fills since 15:44 are
+    booked as a late broker close; otherwise the day is held. A failed read at 16:04 is
+    retried, never turned into an error; only a real ledger/account mismatch alerts.
+  - **The next morning** the expiry reconciler books Alpaca's actual outcome and marks the
+    provisional figure confirmed or adjusted. Until 09:30 ET the next session day, legs
+    already flat at Alpaca whose expiry activities haven't posted are "awaiting broker
+    expiry booking": no false reconciliation alert.
+  - **Delivered shares (a pin day Alpaca didn't liquidate):** the app never trades them
+    itself. While any are open, a **red banner** shows on every screen (it mentions they may
+    reduce buying power and block XSP's entry), an alert repeats each session morning, and
+    QQQ's next entry still goes ahead with one alert. Booking a broker liquidation of the
+    shares comes in a later PR (ADR-0022's PR C).
+  - **Kill switch on a held day:**
+    - between 15:44 and 16:00 it flattens the spread at market at once (the emergency
+      button);
+    - between 16:00 and 16:04 it sends nothing for the just-expired legs and reports
+      "deferred: awaiting the 16:04 classification", then "held to expiry, left for the
+      broker's expiry booking"; the legs stay open for the morning booking;
+    - with delivered shares open, it **closes the app's own lot at market** (sell if long,
+      buy to cover if short; never other QQQ on the account; a regular-hours DAY order, so
+      before the open it waits for the open) and books the sale; once settled the banner
+      and alerts stop. A partial fill alerts with the quantity left.
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
   cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
   skips.
@@ -634,7 +657,7 @@ its code, its backtests and its daily refresh are gone from the app.
 - **The real gates** stay in the strategies:
   - XSP's halt flag and per-fly daily-loss limit;
   - the end-of-day unbooked-fill halt;
-  - QQQ's spread-width cap and its flat close.
+  - QQQ's spread-width cap (its loss is bounded by the $1 width when held to expiry).
 
 ## Order flow and speed (ADR-0014)
 
