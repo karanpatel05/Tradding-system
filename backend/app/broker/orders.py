@@ -813,13 +813,40 @@ async def transmitted_open_trades() -> dict[str, int]:
 
 
 PAST_CLOSE = "held to expiry, left for the broker's expiry booking"
-CLASSIFYING = "deferred: awaiting the 16:04 classification"
+# The kill stops the QQQ worker, so its 16:04 classification doesn't run after a kill: the
+# day stays as it is until the expiry reconciler books it from the broker's activities.
+CLASSIFYING = ("deferred: held to expiry; the kill stopped the 16:04 classification, so the "
+               "broker's expiry booking settles the day")
 _CLASSIFY_MINUTES = 4          # the QQQ runner classifies a held day 4 minutes after the close
+
+
+_QUEUED = {"new", "accepted", "pending_new", "accepted_for_bidding", "held", "partially_filled"}
+
+
+async def _stock_order_states(stock_orders: dict[str, str], remaining: dict) -> str:
+    """The real state of each share close still open: queued for the next open, or
+    rejected/canceled (the delivered QQQ lot then stays open)."""
+    out = []
+    for sym, oid in stock_orders.items():
+        if sym not in remaining:
+            continue
+        try:
+            o = await ac.request("GET", f"/v2/orders/{oid}") or {}
+            status = o.get("status") or "unknown"
+        except Exception:  # noqa: BLE001 - the report must still be written
+            status = "unknown"
+        what = ("queued until it fills (out of hours: the next open)" if status in _QUEUED
+                else "order state unknown; orders may be queued until market open"
+                if status == "unknown" else f"order {status}")
+        out.append(f"{sym} close {what}; the delivered share lot is still open" if sym == "QQQ"
+                   else f"{sym} close {what}")
+    return "; ".join(out)
 
 
 def _past_close_label(syms) -> str:
     """Before the runner's close + 4 min pass on the contracts' expiry day the day isn't
-    classified yet (the PM's wording); after it, it waits for the broker's booking."""
+    classified yet (and the kill stops the worker that would); after it, it waits for the
+    broker's booking."""
     from datetime import timedelta
 
     from app.broker.ledger import _close_on, _ET, _now, parse_occ_expiry
@@ -885,9 +912,10 @@ async def flatten_all() -> str:
         app_net = {k: v for k, v in app_net.items() if k not in awaiting}
         waiting = f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); " \
             if awaiting else ""
+        # As the live branch: the account holds at least the app's quantity, same side.
         held = {k: v for k, v in app_net.items()
                 if option_past_close(k) and _in_expiry_window(k)
-                and int((acct.get(k) or {}).get("qty") or 0) == v}
+                and int((acct.get(k) or {}).get("qty") or 0) * v >= v * v}
         if held:
             app_net = {k: v for k, v in app_net.items() if k not in held}
             waiting += f"{_past_close_label(held)}: {_fmt(held)} (past the close, nothing sent); "
@@ -923,6 +951,7 @@ async def flatten_all() -> str:
         app_net = {k: v for k, v in app_net.items() if k not in awaiting}
         note += f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); "
     expired: dict[str, int] = {}             # held to expiry, inside the booking window
+    stock_orders: dict[str, str] = {}        # share closes sent: symbol -> order id
 
     from app.engine.order_store import record_intent
     closed: list[str] = []
@@ -980,6 +1009,8 @@ async def flatten_all() -> str:
         if out["transmitted"]:
             logger.warning("[FLATTEN-LIVE] %s %s x%d (ref %s)", side.upper(), sym, qty, ref)
             closed.append(f"{sym} x{qty}")
+            if not option and out.get("order_id"):
+                stock_orders[sym] = out["order_id"]
         else:
             failures.append(f"{sym} x{qty} ({out.get('detail')})")
 
@@ -1042,10 +1073,9 @@ async def flatten_all() -> str:
     if remaining or failures:
         parts = []
         if remaining:
-            lot = (" - the delivered QQQ share lot is still open until that sale fills"
-                   if "QQQ" in remaining else "")
+            states = await _stock_order_states(stock_orders, remaining)
             parts.append(f"still open: {_fmt(remaining)} "
-                         f"(orders may be queued until market open){lot}")
+                         f"({states or 'orders may be queued until market open'})")
         if failures:
             parts.append(f"failures: {', '.join(failures)}")
         raise RuntimeError(f"Flatten incomplete: {note}closed {len(closed)}/{len(app_net)} "

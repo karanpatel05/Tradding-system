@@ -441,77 +441,125 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
 _FINAL_ORDER = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
 
 
-def _kill_share_orders(orders: list[dict], lot_side: str, after: datetime) -> list[dict]:
-    """The app's tagged QQQ stock orders after ``after`` on the side that reduces the lot
-    (a long lot is sold, a short lot bought back). The app trades shares only from the
-    kill switch, so these are its orders."""
-    reduce = "sell" if lot_side == "buy" else "buy"
+def _ts(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+def _order_time(o: dict) -> str | None:
+    """When the order traded: its fill time, else its last update (a partly filled order
+    canceled later has no filled_at), else its submission."""
+    return o.get("filled_at") or o.get("updated_at") or o.get("submitted_at") or o.get("created_at")
+
+
+def _kill_share_orders(orders: list[dict], reduce: str, after: datetime) -> list[dict]:
+    """The app's tagged single-leg QQQ stock orders submitted after ``after`` on the
+    reducing side, oldest first. The app trades shares only from the kill switch."""
     out = []
     for o in orders:
-        if (o.get("symbol") != "QQQ" or o.get("order_class") == "mleg"
-                or o.get("side") != reduce):
+        if o.get("symbol") != "QQQ" or o.get("order_class") == "mleg" or o.get("side") != reduce:
             continue
-        at = o.get("submitted_at") or o.get("created_at") or o.get("filled_at")
-        if not at or datetime.fromisoformat(at.replace("Z", "+00:00")) <= after:
-            continue
-        out.append(o)
-    return out
+        at = _ts(o.get("submitted_at") or o.get("created_at"))
+        if at is not None and at > after:
+            out.append((at, o))
+    return [o for _, o in sorted(out, key=lambda x: x[0])]
+
+
+async def _share_close_state() -> tuple[list[dict], dict, dict[str, int]]:
+    """The shares_open sessions (oldest first), their open lots by session id, and the
+    share quantity of each order already booked against an earlier lot."""
+    from sqlalchemy import select
+    from app.db.models import QqqSpreadSession, TradeRecord
+    async with store.session_scope() as db:
+        rows = (await db.execute(select(QqqSpreadSession).where(
+            QqqSpreadSession.strategy_key == KEY,
+            QqqSpreadSession.status.in_(("shares_open", "settled"))
+        ).order_by(QqqSpreadSession.session_date))).scalars().all()
+        used: dict[str, int] = {}
+        sessions, lots = [], {}
+        for r in rows:
+            proof = (r.data or {}).get("expiry") or {}
+            if r.status == "settled":
+                for f in proof.get("stock_fills") or []:
+                    if f.get("source") == "kill_switch":
+                        used[f["order_id"]] = used.get(f["order_id"], 0) + int(f["quantity"])
+                continue
+            lot = await db.get(TradeRecord, proof.get("stock_trade_id"))
+            if lot is not None and lot.status == "open" and lot.symbol == "QQQ":
+                sessions.append(store._to_dict(r))
+                lots[r.id] = {"side": lot.side, "quantity": int(lot.quantity or 0)}
+    return sessions, lots, used
 
 
 async def book_kill_share_sales(now: datetime | None = None) -> None:
-    """Book the kill switch's market sale (or buy-to-cover) of a ``shares_open`` day's
-    delivered lot, from its tagged order fills (``store.book_share_close``, source
-    "kill_switch"). Exact quantity only: while an order is still working it waits; a
-    final sale short of the lot (partial, queued then canceled, rejected) or beyond it
-    alerts once with the shares left and books nothing. Read-only at the broker."""
+    """Book the kill switch's market sale (or buy-to-cover) of ``shares_open`` days'
+    delivered lots from its tagged order fills (``store.book_share_close``, source
+    "kill_switch"). The kill sends ONE netted order for all the app's QQQ shares, so its
+    fills are allocated to the lots oldest first, each lot only from orders sent after its
+    delivery was booked, never reusing a quantity booked earlier. A lot filled exactly
+    books; while an order still works it waits; once every order is final, a lot short of
+    its shares (partial, canceled, rejected) alerts once with the state and shares left,
+    and leftover shares beyond all lots alert once. Long and short lots at the same time
+    offset in the ledger, so the kill sends nothing for them: alert, book nothing.
+    Read-only at the broker; any error alerts once for that session and moves on."""
     now = now or datetime.now(timezone.utc)
     from app.broker import ledger
-    async with store.session_scope() as db:
-        from sqlalchemy import select
-        from app.db.models import QqqSpreadSession, TradeRecord
-        rows = (await db.execute(select(QqqSpreadSession).where(
-            QqqSpreadSession.strategy_key == KEY,
-            QqqSpreadSession.status == "shares_open"))).scalars().all()
-        sessions = [store._to_dict(r) for r in rows]
-        lots = {s["id"]: await db.get(TradeRecord, ((s["data"] or {}).get("expiry") or {})
-                                      .get("stock_trade_id")) for s in sessions}
+    sessions, lots, used = await _share_close_state()
     if not sessions:
         return
+    if len({lots[s["id"]]["side"] for s in sessions}) > 1:
+        for sess in sessions:
+            await _alert_once(sess, "long and short delivered QQQ lots offset each other, so "
+                                    "the kill switch sends no order for them; close by hand")
+        return
+    reduce = "sell" if lots[sessions[0]["id"]]["side"] == "buy" else "buy"
     orders = await ledger.app_orders("all")
+
+    def after(sess):
+        booked = (sess["data"].get("expiry") or {}).get("booked_at")
+        return _ts(booked) if booked else _close(sess["session_date"])
+
+    starts = [a for a in (after(s) for s in sessions) if a is not None]
+    if not starts:
+        return
+    pool = _kill_share_orders(orders, reduce, min(starts))
+    left = {o["id"]: int(float(o.get("filled_qty") or 0)) - used.get(o["id"], 0) for o in pool}
+    working = [o for o in pool if o.get("status") not in _FINAL_ORDER]
+    states = ", ".join(sorted({o.get("status") or "unknown" for o in pool})) or "none"
     for sess in sessions:
-        lot = lots[sess["id"]]
-        if lot is None or lot.status != "open":
-            continue
-        proof = sess["data"].get("expiry") or {}
-        booked = proof.get("booked_at")
-        after = (datetime.fromisoformat(booked) if booked else _close(sess["session_date"]))
-        if after is None:
-            continue
-        matched = _kill_share_orders(orders, lot.side, after)
-        if not matched:
-            continue
-        need = int(lot.quantity or 0)
-        filled = sum(int(float(o.get("filled_qty") or 0)) for o in matched)
-        working = any(o.get("status") not in _FINAL_ORDER for o in matched)
-        if filled == need:
-            fills = [{"order_id": o["id"], "activity_id": None,
-                      "quantity": int(float(o["filled_qty"])),
-                      "price": float(o["filled_avg_price"]), "time": o["filled_at"],
-                      "origin": o.get("origin"), "broker_reason": o.get("broker_reason")}
-                     for o in matched if float(o.get("filled_qty") or 0) > 0]
-            try:
+        try:
+            need, fills, start = lots[sess["id"]]["quantity"], [], after(sess)
+            for o in pool:
+                if start is None or _ts(o.get("submitted_at") or o.get("created_at")) <= start:
+                    continue
+                take = min(left[o["id"]], need - sum(f["quantity"] for f in fills))
+                if take <= 0:
+                    continue
+                price, when = o.get("filled_avg_price"), _order_time(o)
+                if price in (None, "") or not when:
+                    raise ValueError(f"kill order {o['id']} has fills but no price or time")
+                fills.append({"order_id": o["id"], "activity_id": None, "quantity": take,
+                              "price": float(price), "time": when, "origin": o.get("origin"),
+                              "broker_reason": o.get("broker_reason")})
+            got = sum(f["quantity"] for f in fills)
+            if got == need:
                 row, done = await store.book_share_close(sess["id"], fills, "kill_switch", now)
-            except ValueError as exc:
-                await _alert_once(sess, f"kill switch share sale not booked: {exc}")
-                continue
-            if done:
-                await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
-        elif filled > need:
-            await _alert_once(sess, f"kill switch traded {filled} QQQ shares against a "
-                                    f"{need}-share lot; nothing booked")
-        elif not working:
-            await _alert_once(sess, f"kill switch sold {filled} of {need} delivered QQQ "
-                                    f"shares; {need - filled} still open")
+                for f in fills:
+                    left[f["order_id"]] -= f["quantity"]
+                if done:
+                    await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
+            elif pool and not working:
+                verb = "sold" if reduce == "sell" else "bought back"
+                await _alert_once(sess, f"kill switch order(s) {states}: {verb} {got} of {need} "
+                                        f"delivered QQQ shares; {need - got} still open")
+        except Exception as exc:  # noqa: BLE001 - one lot must not block the others
+            logger.exception("QQQ kill share-sale booking failed for %s", sess["session_date"])
+            await _alert_once(sess, f"kill switch share sale not booked: {exc}")
+    extra = sum(v for v in left.values() if v > 0)
+    settled = [(await store.get_session(KEY, s["session_date"]))["status"] == "settled"
+               for s in sessions] if extra and not working else []
+    if extra and not working and all(settled):
+        await _alert_once(sessions[-1], f"kill switch traded {extra} QQQ shares beyond the "
+                                        f"delivered lots; not booked")
 
 
 async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
