@@ -70,7 +70,7 @@ async def test_s2_a_partial_liquidation_alerts_once_and_books_nothing(broker, mo
     for _ in range(2):
         await expiry.book_alpaca_share_liquidations(KILL_AT)
     assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
+    assert len(alerts(broker, "delivered QQQ shares so far")) == 1
 
 
 @pytest.mark.asyncio
@@ -278,7 +278,7 @@ async def test_s2_a_partial_today_and_the_rest_tomorrow_books_once_alerts_once(
     assert row["status"] == "settled"
     assert [(f["order_id"], f["quantity"]) for f in row["data"]["expiry"]["stock_fills"]] == [
         ("a1", 60), ("a2", 40)]
-    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
+    assert len(alerts(broker, "delivered QQQ shares so far")) == 1
     assert len(alerts(broker, "liquidated by Alpaca")) == 1
 
 
@@ -294,7 +294,7 @@ async def test_a_lot_closed_partly_by_alpaca_and_partly_by_the_kill_is_never_boo
     for _ in range(2):
         await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
     assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert len(alerts(broker, "only part of the delivered QQQ shares")) == 1
+    assert len(alerts(broker, "delivered QQQ shares so far")) == 1
     assert len([m for _, m in broker["alerts"] if "kill switch" in m and "40 of 100" in m]) == 1
 
 
@@ -316,3 +316,49 @@ async def test_the_untagged_share_orders_are_kept_whole_once(broker, monkeypatch
     assert len(lines) == 1 and json.loads(lines[0])["order"] == order        # whole, once
     row = await store.get_session(KEY, DEC2)
     assert row["data"]["expiry"]["untagged_share_orders"] == [order]
+
+
+def test_no_test_writes_the_real_evidence_file(tmp_path):
+    """Review finding: the suite once appended its made-up broker orders to the live
+    evidence file (conftest's autouse fixture keeps every test off it)."""
+    from pathlib import Path
+
+    from app.config import get_settings
+    path = expiry._evidence_path()
+    assert path.parent == tmp_path
+    assert Path(get_settings().history_cache_dir).resolve() not in path.resolve().parents
+
+
+@pytest.mark.asyncio
+async def test_s2_an_order_that_sold_this_lot_nothing_is_no_partial(broker, monkeypatch, untagged):  # noqa: F811
+    """Review finding: a canceled, unfilled broker order is no partial sale - and must not
+    use up the once-only alert a real partial sale needs later."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("c1", "buy", 0, status="canceled"))
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert alerts(broker, "delivered QQQ shares so far") == []
+    untagged.append(liq("a1", "buy", 60, submitted="2026-12-03T15:00:00Z"))
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert [m for m in alerts(broker, "so far") if "60 of the 100" in m]
+    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+
+
+@pytest.mark.asyncio
+async def test_s5_a_partial_lot_never_blocks_a_whole_one(broker, monkeypatch, untagged):  # noqa: F811
+    """Review finding: the 12-02 lot is fully bought back, the 12-03 lot only 60 of 100.
+    The account (-40) is the app's -200 less both: 12-02 books, 12-03 waits."""
+    await pin_day(broker, monkeypatch)
+    day3 = await second_pin_day(broker, monkeypatch)
+    untagged += [liq("a", "buy", 100, 668.0, submitted="2026-12-04T14:31:00Z"),
+                 liq("b", "buy", 60, 669.0, qty=60, submitted="2026-12-04T14:35:00Z")]
+    broker["positions"] = [{"symbol": "QQQ", "qty": "-40", "side": "short",
+                            "asset_class": "us_equity"}]
+
+    async def two_lots():
+        return {"QQQ": -200}
+    monkeypatch.setattr(ledger, "app_net_positions", two_lots)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    a, b = await store.get_session(KEY, DEC2), await store.get_session(KEY, day3)
+    assert (a["status"], b["status"]) == ("settled", "shares_open")
+    assert alerts(broker, "the account holds") == []
+    assert [m for m in alerts(broker, "so far") if "60 of the 100" in m]

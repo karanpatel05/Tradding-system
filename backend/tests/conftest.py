@@ -23,6 +23,16 @@ def settings_writer(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_qqq_share_evidence(monkeypatch, tmp_path):
+    """QQQ's forced-liquidation evidence (backend/data_cache/qqq-forced-share-liquidation
+    .jsonl) is the only record that confirms Alpaca's broker marker: no test ever writes
+    its made-up orders there, and the seen-order set starts empty in every test."""
+    from app.strategies.qqq_credit_spread import expiry
+    monkeypatch.setattr(expiry, "_evidence_path", lambda: tmp_path / "qqq-share-evidence.jsonl")
+    monkeypatch.setattr(expiry, "_seen_share_orders", set())
+
+
+@pytest.fixture(autouse=True)
 def _reset_equity_preview_cache():
     """The sizing preview caches Alpaca equity for 30 s; never carry it between tests."""
     from app.services import fund_allocation

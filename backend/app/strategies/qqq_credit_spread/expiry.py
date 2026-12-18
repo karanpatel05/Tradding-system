@@ -676,6 +676,7 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         return                                                                    # S8
     left = {o["id"]: int(float(o.get("filled_qty") or 0)) - used.get(o["id"], 0) for o in broker}
     matched: list[tuple[dict, list[dict]]] = []
+    partial = 0          # signed shares Alpaca already sold from lots not yet whole (S2)
     for sess in sessions:
         need, fills, start = lots[sess["id"]]["quantity"], [], starts[sess["id"]]
         after_close = [o for o in broker if _ts(o.get("submitted_at") or o.get("created_at")) > start]
@@ -696,12 +697,15 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         got = sum(f["quantity"] for f in fills)
         if got == need and fills:
             matched.append((sess, fills))
-        elif after_close:
+        elif got:
             # S2: not terminal - Alpaca may sell the rest later (in more orders, even on a
-            # later day); re-checked every pass and booked once it adds up. One alert.
-            await _alert_once(sess, "Alpaca has liquidated only part of the delivered QQQ "
-                                    "shares so far; booked once the whole lot is sold, or "
-                                    "book it by hand")
+            # later day); re-checked every pass and booked once it adds up. One alert per
+            # amount sold; an order that gave this lot nothing (canceled unfilled, or used
+            # by an older lot) is no partial sale.
+            partial += (1 if lots[sess["id"]]["side"] == "buy" else -1) * got
+            await _alert_once(sess, f"Alpaca has liquidated {got} of the {need} delivered QQQ "
+                                    f"shares so far; booked once the whole lot is sold, or "
+                                    f"book it by hand")
         if not fills and any(_ts(o.get("submitted_at") or o.get("created_at")) > start
                              for o in other):                                                 # S4
             n = sum(int(float(o.get("filled_qty") or 0)) for o in other)
@@ -717,11 +721,14 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
     signed = sum((1 if lots[s["id"]]["side"] == "buy" else -1) * lots[s["id"]]["quantity"]
                  for s, _ in matched)
     account_qqq = int((positions.get("QQQ") or {}).get("qty") or 0)
-    if account_qqq != int(app_net.get("QQQ", 0)) - signed:                          # S5
+    # the ledger still counts every shares_open lot whole: take out the matched lots and
+    # what Alpaca already sold from partial ones, so a partial lot can't block a whole one
+    expect = int(app_net.get("QQQ", 0)) - signed - partial
+    if account_qqq != expect:                                                      # S5
         for sess, _ in matched:
             await _alert_once(sess, f"Alpaca's liquidation matches the lot, but the account "
                                     f"holds {account_qqq:+d} QQQ against the app's "
-                                    f"{int(app_net.get('QQQ', 0)) - signed:+d}; not booked")
+                                    f"{expect:+d}; not booked")
         return
     for sess, fills in matched:                                                    # S1
         try:
