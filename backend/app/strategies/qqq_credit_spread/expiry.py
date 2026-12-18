@@ -541,8 +541,8 @@ XSP_BUYING_POWER_NOTE = ("Open QQQ shares can reduce the account's buying power 
 
 
 def _lot_message(n: int, day) -> str:
-    return (f"{n:+d} QQQ shares delivered by the {day} spread are still open - they are "
-            f"not booked automatically yet; book/close them by hand. "
+    return (f"{n:+d} QQQ shares delivered by the {day} spread are still open: "
+            f"the kill switch sells and books them; any other sale (Alpaca's or by hand) is not booked automatically yet - book it by hand. "
             f"{XSP_BUYING_POWER_NOTE}")
 
 

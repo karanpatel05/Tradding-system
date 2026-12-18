@@ -193,8 +193,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return []
         what = ", ".join(f"{x['quantity']:+d} QQQ ({x['session_date']})" for x in lots)
         return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",
-                 "text": (f"Open QQQ shares from a pin day: {what}. Not booked automatically "
-                          f"yet - book/close them by hand. {expiry.XSP_BUYING_POWER_NOTE}"),
+                 "text": (f"Open QQQ shares from a pin day: {what}. Kill sells and books "
+                          f"them; any other sale is not booked automatically yet - book it by "
+                          f"hand. {expiry.XSP_BUYING_POWER_NOTE}"),
                  "data": {"lots": lots}}]
 
     async def has_unfinished_session(self) -> bool:
