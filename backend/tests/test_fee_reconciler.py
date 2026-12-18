@@ -209,3 +209,21 @@ def test_monitor_skips_passes_in_market_hours(monkeypatch):
         with pytest.raises(Stop):
             asyncio.run(fr.monitor_fees())
         assert len(calls) == expected
+
+
+
+def test_booked_is_logged_only_when_something_changes(db, alpaca, caplog):
+    """12-18: an unchanged day re-read every pass logged "Fees ... booked" each time."""
+    def booked():
+        return [r.getMessage() for r in caplog.records if " booked: " in r.getMessage()]
+    with caplog.at_level("INFO", logger=fr.logger.name):
+        asyncio.run(fr.reconcile_day(DAY, OWNERS, now=NEXT_MORNING))
+        assert len(booked()) == 1
+        for _ in range(3):                                   # unchanged re-reads
+            out = asyncio.run(fr.reconcile_day(DAY, OWNERS, now=NEXT_MORNING))
+        assert len(booked()) == 1 and set(out) == {"xsp_iron_fly", "qqq_credit_spread"}
+        late = {**FEES[-1], "id": "20261207000000000::late", "activity_sub_type": "OCC",
+                "net_amount": "-1.30"}
+        alpaca["fees"] = alpaca["fees"] + [late]               # a late row: one more line
+        asyncio.run(fr.reconcile_day(DAY, OWNERS, now=NEXT_MORNING))
+        assert len(booked()) == 2 and "qqq_credit_spread" in booked()[-1]
