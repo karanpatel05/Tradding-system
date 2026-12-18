@@ -44,6 +44,11 @@ switch sells and books it (#163). Alpaca's own forced sale is never booked.
 | S10 | two `shares_open` lots, same side | one broker order covers both | allocated oldest first; each lot books on its own exact match | both `settled` |
 | S11 | a long and a short lot at once | – | book nothing; alert once (they offset; as the kill path does) | `shares_open` |
 | S12 | `settled` by S1 | the next reconcile pass, or a restart | idempotent: never booked twice; `book_share_close`'s compare-and-set | unchanged |
+| S13 | `shares_open` | the kill switch sold part of the lot and Alpaca sold some too | book nothing (Alpaca's share is the lot less the kill's; any more is an S3 excess); alert once "closed partly by the kill switch and partly by Alpaca: book by hand" | `shares_open` |
+| S14 | `settled` (share close booked in the last 5 days) | a broker sale, or a kill switch sale, that no booking used comes after it: both sold the same shares (a double close) | book nothing; alert once | unchanged |
+| S15 | any | the ledger refuses a booked liquidation (more than the lot, or an order that is also the app's): every ledger caller fails closed | alert at once with the cause (not as an unreadable feed) | unchanged |
+
+Alerts are once per lot and kind (their numbers may move); S6 once per outage day. A hand sale (S4) on a lot is alerted whether or not Alpaca also sold part of it, counting only sales after that lot's close, and the lot is never booked.
 
 **Where it runs:** in `reconcile_pending_qqq_expiries` (every 5 minutes, and at startup
 recovery), next to `book_kill_share_sales`, and before `alert_open_shares`, so a booked lot

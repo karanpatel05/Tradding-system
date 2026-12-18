@@ -86,7 +86,7 @@ async def _settle_with(sess, fills):
 async def test_a_recorded_sale_beyond_the_lot_fails_closed(broker, monkeypatch):  # noqa: F811
     sess = await pin_day(broker, monkeypatch)
     await _settle_with(sess, [liq_fill(qty=150) | {"source": "alpaca_liquidation"}])
-    with pytest.raises(ledger.LedgerIncomplete, match="exceeds the delivered lot"):
+    with pytest.raises(store.ShareLiquidationLedgerError, match="exceeds the delivered lot"):
         await ledger.app_net_positions()
 
 
@@ -95,7 +95,7 @@ async def test_a_liquidation_order_that_is_also_an_app_order_fails_closed(broker
     sess = await pin_day(broker, monkeypatch)
     broker["orders"]["k"] = kill_order("k", "buy", 100)
     await _settle_with(sess, [liq_fill("k") | {"source": "alpaca_liquidation"}])
-    with pytest.raises(ledger.LedgerIncomplete, match="also an app order"):
+    with pytest.raises(store.ShareLiquidationLedgerError, match="also an app order"):
         await ledger.app_net_positions()
 
 

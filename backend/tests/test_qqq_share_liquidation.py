@@ -43,6 +43,25 @@ def alerts(state, word="QQQ"):
     return [m for _, m in state["alerts"] if word in m]
 
 
+def reconcile_alerts(state):
+    return alerts(state, "expiry needs reconciliation")
+
+
+async def assert_unbooked(day=DEC2, lot=-100):
+    """Fail closed means nothing moved: the day still shares_open with no share fills,
+    the delivered lot's record still open, the P&L as booked at delivery, and the
+    ledger still counting the whole lot."""
+    row = await store.get_session(KEY, day)
+    assert row["status"] == "shares_open"
+    assert not row["data"]["expiry"].get("stock_fills")
+    assert not row["data"]["expiry"].get("share_close")
+    rec = [t for t in await _trades() if t.id == row["data"]["expiry"]["stock_trade_id"]][0]
+    assert rec.status == "open" and rec.exit_price is None
+    _, shares = await store.expiry_adjustments(KEY, {day})
+    assert shares == lot
+    return row
+
+
 @pytest.mark.asyncio
 async def test_s1_alpacas_exact_liquidation_settles_the_day(broker, monkeypatch, untagged):  # noqa: F811
     await pin_day(broker, monkeypatch)
@@ -69,7 +88,7 @@ async def test_s2_a_partial_liquidation_alerts_once_and_books_nothing(broker, mo
     untagged.append(liq("a1", "buy", 60))
     for _ in range(2):
         await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    await assert_unbooked()
     assert len(alerts(broker, "delivered QQQ shares so far")) == 1
 
 
@@ -79,7 +98,7 @@ async def test_s3_an_excess_liquidation_alerts_and_books_nothing(broker, monkeyp
     untagged.append(liq("a1", "buy", 150, qty=150))
     flat(broker)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    await assert_unbooked()
     assert len(alerts(broker, "beyond the delivered lots")) == 1
 
 
@@ -92,7 +111,7 @@ async def test_s4_a_sale_without_the_broker_marker_is_never_booked(broker, monke
     flat(broker)
     for _ in range(2):
         await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    await assert_unbooked()
     assert len(alerts(broker, "sold outside the app")) == 1
 
 
@@ -102,7 +121,7 @@ async def test_s5_an_account_that_doesnt_match_books_nothing(broker, monkeypatch
     untagged.append(liq("a1", "buy", 100))
     broker["positions"][0]["qty"] = "-50"           # another tool's QQQ on the account
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    await assert_unbooked()
     assert len(alerts(broker, "the account holds")) == 1
 
 
@@ -121,7 +140,11 @@ async def test_s6_an_unreadable_feed_retries_quietly_then_alerts_once(broker, mo
     await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=31))
     await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=40))
     assert len(alerts(broker, "can't be read")) == 1
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
+    await assert_unbooked()
+    monkeypatch.setattr(expiry, "_liq_feed_fail_since", None)      # a new outage, next day
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1))
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1, minutes=31))
+    assert len(alerts(broker, "can't be read")) == 2
 
 
 @pytest.mark.asyncio
@@ -129,18 +152,20 @@ async def test_s7_an_order_before_the_expiry_close_is_ignored(broker, monkeypatc
     await pin_day(broker, monkeypatch)
     untagged.append(liq("old", "buy", 100, submitted="2026-12-02T20:30:00Z"))   # 15:30 ET 12-02
     flat(broker)
+    before = reconcile_alerts(broker)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert not alerts(broker, "Alpaca liquidated")
+    await assert_unbooked()
+    assert reconcile_alerts(broker) == before
 
 
 @pytest.mark.asyncio
 async def test_s8_a_working_order_waits_without_an_alert(broker, monkeypatch, untagged):  # noqa: F811
     await pin_day(broker, monkeypatch)
     untagged.append(liq("a1", "buy", 40, status="partially_filled"))
+    before = reconcile_alerts(broker)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert not alerts(broker, "Alpaca liquidated")
+    await assert_unbooked()
+    assert reconcile_alerts(broker) == before
     untagged[0].update(status="filled", filled_qty="100")
     flat(broker)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
@@ -156,6 +181,7 @@ async def test_s9_a_lot_the_kill_switch_already_booked_is_left_alone(broker, mon
     await expiry.book_alpaca_share_liquidations(KILL_AT)
     row = await store.get_session(KEY, DEC2)
     assert [f["source"] for f in row["data"]["expiry"]["stock_fills"]] == ["kill_switch"]
+    assert len(alerts(broker, "a double close")) == 1           # both bought the same 100
 
 
 @pytest.mark.asyncio
@@ -293,8 +319,9 @@ async def test_a_lot_closed_partly_by_alpaca_and_partly_by_the_kill_is_never_boo
     flat(broker)
     for _ in range(2):
         await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "shares_open"
-    assert len(alerts(broker, "delivered QQQ shares so far")) == 1
+    await assert_unbooked()
+    assert len(alerts(broker, "partly by the kill switch (40) and partly by Alpaca (60)")) == 1
+    assert not alerts(broker, "so far") and not alerts(broker, "beyond the delivered")
     assert len([m for _, m in broker["alerts"] if "kill switch" in m and "40 of 100" in m]) == 1
 
 
@@ -362,3 +389,175 @@ async def test_s5_a_partial_lot_never_blocks_a_whole_one(broker, monkeypatch, un
     assert (a["status"], b["status"]) == ("settled", "shares_open")
     assert alerts(broker, "the account holds") == []
     assert [m for m in alerts(broker, "so far") if "60 of the 100" in m]
+
+
+@pytest.mark.asyncio
+async def test_s6_a_recovered_feed_restarts_the_30_minutes(broker, monkeypatch, untagged):  # noqa: F811
+    """Two 20-minute outages with a good read between are not one 40-minute outage."""
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    monkeypatch.setattr(expiry, "_liq_feed_fail_since", None)
+    good = ledger.broker_share_orders
+
+    async def down(after):
+        raise ledger.LedgerIncomplete("orders unreadable")
+    monkeypatch.setattr(ledger, "broker_share_orders", down, raising=False)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=20))
+    monkeypatch.setattr(ledger, "broker_share_orders", good, raising=False)
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=25))
+    monkeypatch.setattr(ledger, "broker_share_orders", down, raising=False)
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=30))
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=50))
+    assert not alerts(broker, "can't be read")
+
+
+@pytest.mark.asyncio
+async def test_review_1_a_kill_and_alpaca_overshoot_books_nothing(broker, monkeypatch, untagged):  # noqa: F811
+    """CODE REVIEWER's blocker: the kill buys back 40 (then cancels), Alpaca buys 100 -
+    140 against a lot of 100, the account +40. Nothing books: the lot is mixed, and
+    Alpaca's 40 beyond the 60 the kill left alert as an excess."""
+    await pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, status="canceled")
+    untagged.append(liq("a1", "buy", 100, 665.0))
+    broker["positions"] = [{"symbol": "QQQ", "qty": "40", "side": "long", "asset_class": "us_equity"}]
+    for _ in range(2):
+        await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
+    await assert_unbooked()
+    assert len(alerts(broker, "Alpaca liquidated 40 QQQ shares beyond")) == 1
+    assert len(alerts(broker, "partly by the kill switch (40) and partly by Alpaca (60)")) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_2_alpaca_selling_again_after_its_booking_alerts(broker, monkeypatch, untagged):  # noqa: F811
+    """A second broker sale after the lot was booked closed is a double close."""
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    untagged.append(liq("a2", "buy", 100, submitted="2026-12-04T14:31:00Z"))
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1))
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1, minutes=5))
+    assert len(alerts(broker, "Alpaca liquidated 100 QQQ shares beyond")) == 1
+    assert "double close" in alerts(broker, "beyond")[0]
+    assert len((await store.get_session(KEY, DEC2))["data"]["expiry"]["stock_fills"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_2_a_kill_after_alpacas_booking_alerts(broker, monkeypatch, untagged):  # noqa: F811
+    """Alpaca's sale booked (S1); a kill switch sale of the same shares afterwards has
+    no open lot to book against: alert, never silent."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 100, 666.0)
+    await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
+    await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
+    assert len(alerts(broker, "kill switch traded 100 QQQ shares after the delivered lots")) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_2_an_old_closed_lot_is_no_longer_watched(broker, monkeypatch, untagged):  # noqa: F811
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    untagged.append(liq("a2", "buy", 100, submitted="2026-12-04T14:31:00Z"))
+    await expiry.book_alpaca_share_liquidations(
+        KILL_AT + timedelta(days=expiry.SETTLED_WATCH_DAYS, hours=1))
+    assert not alerts(broker, "beyond")
+
+
+@pytest.mark.asyncio
+async def test_review_3_a_hand_sale_beside_a_partial_never_promises_a_booking(
+        broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged += [liq("a1", "buy", 60), liq("h1", "buy", 40, qty=40, origin="client",
+                                             submitted="2026-12-03T14:40:00Z")]
+    flat(broker)
+    for _ in range(2):
+        await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+    assert len(alerts(broker, "40 QQQ shares were sold outside the app (no Alpaca "
+                              "liquidation marker), besides Alpaca's 60")) == 1
+    assert not alerts(broker, "so far")
+
+
+@pytest.mark.asyncio
+async def test_review_3_a_hand_sale_before_this_lots_close_isnt_counted(broker, monkeypatch, untagged):  # noqa: F811
+    """S4's count is the hand sales after THIS lot's close only."""
+    await pin_day(broker, monkeypatch)
+    day3 = await second_pin_day(broker, monkeypatch)
+    untagged += [liq("h1", "buy", 30, qty=30, origin="client", submitted="2026-12-03T14:40:00Z"),
+                 liq("h2", "buy", 20, qty=20, origin="client", submitted="2026-12-04T14:40:00Z")]
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    texts = alerts(broker, "sold outside the app")
+    assert any(m.startswith(f"QQQ spread {DEC2} ") and "50 QQQ shares" in m for m in texts)
+    assert any(m.startswith(f"QQQ spread {day3} ") and "20 QQQ shares" in m for m in texts)
+
+
+@pytest.mark.asyncio
+async def test_review_4_a_moving_account_alerts_once(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    for qty in ("-50", "-30", "-10"):
+        broker["positions"][0]["qty"] = qty
+        await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+    assert len(alerts(broker, "the account holds")) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_5_a_ledger_that_refuses_a_booking_alerts_at_once(broker, monkeypatch, untagged):  # noqa: F811
+    """Not a feed outage: the real cause, at once, and never the 30-minute retry text."""
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    monkeypatch.setattr(expiry, "_liq_feed_fail_since", None)
+
+    async def refuse(**kw):
+        raise store.ShareLiquidationLedgerError("recorded QQQ liquidation (150) of 2026-12-02 "
+                                                "exceeds the delivered lot (-100)", DEC2)
+    monkeypatch.setattr(ledger, "app_net_positions", refuse)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert len(alerts(broker, "the ledger refuses a booked QQQ share liquidation")) == 1
+    await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(minutes=45))
+    assert not alerts(broker, "can't be read")
+    assert len(alerts(broker, "the ledger refuses")) == 1
+    assert issubclass(store.ShareLiquidationLedgerError, ledger.LedgerIncomplete)
+
+
+@pytest.mark.asyncio
+async def test_review_6_an_order_without_a_price_is_never_booked(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    o = liq("a1", "buy", 100)
+    o["filled_avg_price"] = None
+    untagged.append(o)
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+    assert len(alerts(broker, "has fills but no price or time")) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_6_a_multi_leg_or_option_order_is_never_a_share_sale(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    m = liq("m1", "buy", 100)
+    m["order_class"] = "mleg"
+    o = liq("o1", "buy", 100)
+    o["asset_class"] = "us_option"
+    untagged += [m, o]
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+
+
+def test_review_7_the_texts_say_alpacas_sale_is_booked():
+    from app.strategies.qqq_credit_spread import runner, strategy
+    import inspect
+    for mod in (expiry, runner, strategy):
+        assert "not booked automatically yet" not in inspect.getsource(mod)
+    assert "Alpaca's own liquidation is booked" in expiry._lot_message(-100, DEC2)
