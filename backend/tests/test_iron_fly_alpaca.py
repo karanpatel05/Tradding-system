@@ -64,6 +64,13 @@ def ex_for(clock, feed, alp, **kw):
 
 
 # --- executor -------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _settlement_activities(scripted_no_activities):
+    """The next-day settlement true-up's Alpaca read is scripted as "nothing posted"
+    here (tests/test_xsp_settlement_trueup.py covers it)."""
+    return scripted_no_activities
+
 @pytest.mark.asyncio
 async def test_combo_sends_negative_credit_limit_and_returns_real_leg_fills():
     clock = SimClock(at(D, 9, 45))

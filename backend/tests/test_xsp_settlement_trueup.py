@@ -37,13 +37,13 @@ async def _db(monkeypatch):
     await _clean()
 
 
-async def _settled_itm_day():
+async def _settled_itm_day(equity: float = 5000.0):
     """A day whose short call settles in the money: XSP drifts to 602.30 into the bell
     (the app's 16:01 read), short call 600 -> intrinsic 2.30."""
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 602.3))
     alp = await _bound_fake(clock, feed)
-    s = await _runner(clock, feed, alp, PA).run_session(D)
+    s = await _runner(clock, feed, alp, PA, equity=equity).run_session(D)
     assert s["status"] == "settled" and s["settlement_price"] == pytest.approx(602.3)
     assert s["reconciliation"]["settlement"] == {"app_px": pytest.approx(602.3),
                                                  "status": "provisional"}
@@ -83,12 +83,21 @@ def _rows(s, px, *, cash_for=None, skip=()):
 
 
 def _activities(monkeypatch, rows, calls=None):
+    """Scripted Alpaca activities. Honours the query window like Alpaca does on paper:
+    a row whose ``date`` is D is only returned for a window covering D + 1 (the known
+    off-by-one), so a window that is too narrow finds nothing."""
+    from datetime import date as _date, timedelta as _td
     from app.broker import activities
 
     async def fake(types=("FILL", "FEE"), *, on=None, after=None, until=None):
         if calls is not None:
             calls.append((types, after, until))
-        return list(rows)
+        out = []
+        for r in rows:
+            eff = _date.fromisoformat(r["date"]) + _td(days=1)
+            if (after is None or after < eff) and (until is None or eff <= until):
+                out.append(r)
+        return out
     monkeypatch.setattr(activities, "account_activities", fake)
 
 
@@ -173,7 +182,7 @@ async def test_cash_that_does_not_match_its_xsp_px_is_flagged_not_booked(monkeyp
     await _runner(clock, feed, alp, PA).recover_stale(NEXT)
     t = await store.get_session(KEY, D)
     st = t["reconciliation"]["settlement"]
-    assert st["status"] == "ambiguous" and "!= intrinsic" in st["why"]
+    assert st["status"] == "ambiguous" and "!=" in st["why"] and "intrinsic" in st["why"]
     assert t["realized_pnl"] == pytest.approx(s["realized_pnl"])
 
 
@@ -296,3 +305,274 @@ async def test_the_2026_12_17_case_long_call_719_booked_719_68_alpaca_719_66_min
     assert st["status"] == "adjusted" and st["adjustment"] == pytest.approx(-24.0)
     assert st["app_px"] == pytest.approx(719.68) and st["broker_px"] == 719.66 and st["at"]
     assert (await _trade_pnls())[sym] == pytest.approx(before_leg - 24.0)
+
+
+# --- CODE REVIEWER #165 -----------------------------------------------------------------
+async def _pass(monkeypatch, s, rows, clock, feed, alp, *, params=PA, today=NEXT, alerts=None,
+                calls=None):
+    _activities(monkeypatch, rows, calls)
+    clock.t = at(today, 8, 0)
+    r = _runner(clock, feed, alp, params, **({"alerts": alerts} if alerts is not None else {}))
+    await r.recover_stale(today)
+    return await store.get_session(KEY, D), r
+
+
+@pytest.mark.asyncio
+async def test_one_legs_cash_alone_is_not_enough_every_settled_leg_must_post(monkeypatch):
+    """Blocking #2a: only the short call's OPCSH posted (the other legs' OPEXP not yet):
+    stays provisional, nothing booked."""
+    s, clock, feed, alp = await _settled_itm_day()
+    rows = [r for r in _rows(s, 602.28) if r["activity_type"] in ("OPCSH", "OPASN")]
+    t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "provisional"
+    assert t["realized_pnl"] == pytest.approx(s["realized_pnl"])
+
+
+@pytest.mark.asyncio
+async def test_wrong_sign_cash_is_ambiguous(monkeypatch):
+    """Blocking #2b: a credit where a debit is due (short call assigned) never passes."""
+    s, clock, feed, alp = await _settled_itm_day()
+    q = sum(int(f["qty"]) for f in s["fills"] if f["kind"] == "settle"
+            and f["role"] == "short_call")
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28, cash_for=2.28 * 100 * q),
+                       clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "ambiguous"
+
+
+@pytest.mark.asyncio
+async def test_a_duplicated_opcsh_is_ambiguous(monkeypatch):
+    """Blocking #2c: two OPCSH rows (different ids) each with the full cash."""
+    s, clock, feed, alp = await _settled_itm_day()
+    rows = _rows(s, 602.28)
+    dup = [dict(r, id=r["id"] + "-dup") for r in rows if r["activity_type"] == "OPCSH"]
+    t, _ = await _pass(monkeypatch, s, rows + dup, clock, feed, alp)
+    st = t["reconciliation"]["settlement"]
+    assert st["status"] == "ambiguous" and "cash" in st["why"]
+
+
+@pytest.mark.asyncio
+async def test_disagreeing_or_missing_xsp_px_is_ambiguous(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    rows = _rows(s, 602.28)
+    bad = [dict(r, description="exercise without the value") if r["activity_type"] == "OPCSH"
+           else r for r in rows]
+    t, _ = await _pass(monkeypatch, s, bad, clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "ambiguous"
+    assert "no XSP_px" in t["reconciliation"]["settlement"]["why"]
+
+
+@pytest.mark.asyncio
+async def test_two_values_disagree_is_ambiguous(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    rows = _rows(s, 602.28)
+    extra = [dict(r, id=r["id"] + "-2", net_amount="0",
+                  description=r["description"].replace("602.28", "602.27"))
+             for r in rows if r["activity_type"] == "OPCSH"]
+    t, _ = await _pass(monkeypatch, s, rows + extra, clock, feed, alp)
+    st = t["reconciliation"]["settlement"]
+    assert st["status"] == "ambiguous" and "disagree" in st["why"]
+
+
+@pytest.mark.asyncio
+async def test_cash_two_cents_off_is_ambiguous(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    q = sum(int(f["qty"]) for f in s["fills"] if f["kind"] == "settle"
+            and f["role"] == "short_call")
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28, cash_for=-2.28 * 100 * q - 0.02),
+                       clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "ambiguous"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_alerts_once_and_is_not_revisited(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    alerts, calls = [], []
+    rows = _rows(s, 602.28, cash_for=1.0)
+    await _pass(monkeypatch, s, rows, clock, feed, alp, alerts=alerts, calls=calls)
+    await _pass(monkeypatch, s, rows, clock, feed, alp, alerts=alerts, calls=calls)
+    assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1
+    assert len(calls) == 1                                     # a terminal day isn't read again
+
+
+@pytest.mark.asyncio
+async def test_the_trueup_only_reads_the_broker(monkeypatch):
+    """Pins GET-only: during the pass, any executor call that could send, replace or
+    cancel an order fails the test."""
+    s, clock, feed, alp = await _settled_itm_day()
+    _activities(monkeypatch, _rows(s, 602.28))
+    clock.t = at(NEXT, 8, 0)
+    r = _runner(clock, feed, alp, PA)
+    touched = []
+    for name in ("place", "finish", "cancel_all", "cancel_working_for", "place_stop",
+                 "combo", "submit"):
+        if hasattr(r.ex, name):
+            async def forbid(*a, _n=name, **k):
+                touched.append(_n)
+                raise AssertionError(f"true-up called ex.{_n}")
+            setattr(r.ex, name, forbid)
+    n_bodies = len(alp.bodies)
+    await r._true_up_settlements(NEXT)
+    t = await store.get_session(KEY, D)
+    assert touched == [] and len(alp.bodies) == n_bodies
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_two_itm_legs_wait_for_both_cash_rows(monkeypatch):
+    """XSP runs through the call wing with no stops: short 600C and long 610C both
+    settle in the money. Only the short's OPCSH has posted (the long's OPEXC is there,
+    its cash not yet): stays provisional; with both posted it adjusts."""
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 611.0))
+    alp = await _bound_fake(clock, feed)
+    s = await _runner(clock, feed, alp, replace(PA, stop_mult=100.0)).run_session(D)
+    roles = {f["role"] for f in s["fills"] if f["kind"] == "settle"}
+    assert {"short_call", "long_call"} <= roles
+    lc_sym = occ_unpadded(occ(_leg(s, "long_call")))
+    rows = _rows(s, 610.98)
+    partial = [r for r in rows if not (r["activity_type"] == "OPCSH" and r["symbol"] == lc_sym)]
+    t, _ = await _pass(monkeypatch, s, partial, clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "provisional"
+    t, _ = await _pass(monkeypatch, s, rows, clock, feed, alp)
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_an_adjusted_day_is_never_read_again(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    calls = []
+    rows = _rows(s, 602.28)
+    await _pass(monkeypatch, s, rows, clock, feed, alp, calls=calls)
+    await _pass(monkeypatch, s, rows, clock, feed, alp, calls=calls)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_settle_fill_and_trade_record_are_repriced(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp)
+    fill = next(f for f in t["fills"] if f["kind"] == "settle" and f["role"] == "short_call")
+    assert fill["price"] == pytest.approx(2.28)
+    sc = _leg(t, "short_call")
+    async with session_scope() as db:
+        tr = await db.get(TradeRecord, sc["trade_id"])
+    assert tr.exit_price == pytest.approx(sc["exit_price"])
+    cost = tr.entry_price * tr.quantity * 100
+    assert tr.return_pct == pytest.approx(round(sc["pnl"] / cost, 6))
+
+
+@pytest.mark.asyncio
+async def test_a_trade_record_that_is_not_closed_is_left_and_noted(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    sc = _leg(s, "short_call")
+    async with session_scope() as db:
+        tr = await db.get(TradeRecord, sc["trade_id"])
+        tr.status, old = "open", tr.pnl
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp)
+    async with session_scope() as db:
+        assert (await db.get(TradeRecord, sc["trade_id"])).pnl == old
+    assert t["reconciliation"]["settlement"]["trade_records_not_closed"] == [sc["trade_id"]]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_close_and_split_settle_fills_reweight_the_exit(monkeypatch):
+    """The short call had 1 contract bought back earlier at 1.50; the rest settled in two
+    fills. Its exit is re-weighted over all its exits, only the settled part moves."""
+    s, clock, feed, alp = await _settled_itm_day(equity=20_000)
+    sc = _leg(s, "short_call")
+    fill = next(f for f in s["fills"] if f["kind"] == "settle" and f["role"] == "short_call")
+    q = int(fill["qty"])
+    assert q >= 3
+    fill["qty"] = q - 2
+    s["fills"].append(dict(fill, qty=1))
+    s["fills"].append(dict(fill, qty=1, kind="stop", price=1.50))
+    sc["exit_price"] = (1.50 * 1 + 2.30 * (q - 1)) / q
+    sc["exit_qty"] = q
+    await store.save(s)
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp)
+    assert _leg(t, "short_call")["exit_price"] == pytest.approx((1.50 + 2.28 * (q - 1)) / q)
+    assert [f["price"] for f in t["fills"] if f["kind"] == "settle"
+            and f["role"] == "short_call"] == [pytest.approx(2.28)] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_put_settling_in_the_money(monkeypatch):
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 597.7))
+    alp = await _bound_fake(clock, feed)
+    s = await _runner(clock, feed, alp, PA).run_session(D)
+    sp = _leg(s, "short_put")
+    q = sum(int(f["qty"]) for f in s["fills"] if f["kind"] == "settle"
+            and f["role"] == "short_put")
+    t, _ = await _pass(monkeypatch, s, _rows(s, 597.72), clock, feed, alp)
+    assert _leg(t, "short_put")["pnl"] == pytest.approx(sp["pnl"] + 0.02 * 100 * q)
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_a_sim_day_is_never_trued_up(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    s["mode"] = "sim"
+    await store.save(s)
+    calls = []
+    await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp, calls=calls)
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_since_is_a_lower_bound(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    rec = dict(s["reconciliation"])
+    rec.pop("settlement")
+    s["reconciliation"] = rec
+    await store.save(s)
+    calls = []
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp,
+                       params=replace(PA, settlement_trueup_since=NEXT), calls=calls)
+    assert calls == [] and "settlement" not in t["reconciliation"]
+
+
+def test_an_invalid_since_setting_disables_backfill_not_startup():
+    from app.config import Settings
+    from app.strategies.iron_fly.params import IronFlyParams
+    p = IronFlyParams.for_xsp(Settings(xsp_fly_settlement_trueup_since="17-12-2026"))
+    assert p.settlement_trueup_since is None
+
+
+@pytest.mark.asyncio
+async def test_still_missing_after_two_days_alerts_once(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    alerts = []
+    later = D.replace(day=D.day + 3)
+    await _pass(monkeypatch, s, [], clock, feed, alp, today=later, alerts=alerts)
+    await _pass(monkeypatch, s, [], clock, feed, alp, today=later, alerts=alerts)
+    t = await store.get_session(KEY, D)
+    assert t["reconciliation"]["settlement"]["status"] == "provisional"
+    assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_alerts_once_a_day_and_retries(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    from app.broker import activities
+
+    async def boom(*a, **k):
+        raise ConnectionError("alpaca down")
+    monkeypatch.setattr(activities, "account_activities", boom)
+    alerts = []
+    clock.t = at(NEXT, 8, 0)
+    r = _runner(clock, feed, alp, PA, alerts=alerts)
+    await r.recover_stale(NEXT)
+    await r.recover_stale(NEXT)
+    assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1
+    assert (await store.get_session(KEY, D))["reconciliation"]["settlement"]["status"] \
+        == "provisional"
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_of_complete_keeps_the_trued_up_status(monkeypatch):
+    s, clock, feed, alp = await _settled_itm_day()
+    t, r = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp)
+    await r._complete(t, t["settlement_price"])
+    assert (await store.get_session(KEY, D))["reconciliation"]["settlement"]["status"] \
+        == "adjusted"

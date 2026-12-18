@@ -268,8 +268,7 @@ class IronFlyParams:
             recenter_cooldown_seconds=s.xsp_fly_recenter_cooldown_seconds,
             entry_walk_fraction=s.xsp_fly_entry_walk_fraction,
             entry_walk_seconds=s.xsp_fly_entry_walk_seconds,
-            settlement_trueup_since=(date.fromisoformat(s.xsp_fly_settlement_trueup_since)
-                                     if s.xsp_fly_settlement_trueup_since else None),
+            settlement_trueup_since=_since(s.xsp_fly_settlement_trueup_since),
             entry_grace_seconds=s.xsp_fly_entry_grace_seconds,
             mode=s.xsp_fly_mode,
             fees_per_contract=s.xsp_fly_fees_per_contract,
@@ -277,3 +276,17 @@ class IronFlyParams:
             broker_stops=s.xsp_fly_broker_stops,
             broker_stop_offset=s.xsp_fly_broker_stop_offset,
         )
+
+
+def _since(value: str) -> date | None:
+    """XSP_FLY_SETTLEMENT_TRUEUP_SINCE: an ISO date, or "" (off). An invalid value
+    disables the back-fill (logged) instead of breaking the strategy's startup."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        import logging
+        logging.getLogger("trading.iron_fly").error(
+            "XSP_FLY_SETTLEMENT_TRUEUP_SINCE=%r is not an ISO date; back-fill off", value)
+        return None

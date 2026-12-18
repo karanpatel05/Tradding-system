@@ -239,9 +239,11 @@ async def close_leg_trade(trade_id: int | None, exit_price: float, pnl: float,
         tr.return_pct = round(pnl / cost, 6) if cost else None
 
 
-async def adjust_closed_legs(session: dict, updates: list[tuple]) -> None:
+async def adjust_closed_legs(session: dict, updates: list[tuple]) -> list:
     """Save the session and re-price its CLOSED leg TradeRecords (trade_id, exit_price,
-    pnl) in one transaction: the settlement true-up to Alpaca's official cash."""
+    pnl) in one transaction: the settlement true-up to Alpaca's official cash. Returns
+    the trade ids it could not re-price (missing or not closed)."""
+    skipped = []
     async with session_scope() as s:
         _write_session(await s.get(IronFlySession, session["id"]), session)
         for trade_id, exit_price, pnl in updates:
@@ -249,11 +251,23 @@ async def adjust_closed_legs(session: dict, updates: list[tuple]) -> None:
                 continue
             tr = await s.get(TradeRecord, trade_id)
             if tr is None or tr.status != "closed":
+                skipped.append(trade_id)
                 continue
             tr.exit_price = exit_price
             tr.pnl = round(pnl, 2)
             cost = (tr.entry_price or 0) * (tr.quantity or 0) * 100
             tr.return_pct = round(pnl / cost, 6) if cost else None
+    return skipped
+
+
+async def settled_since(key: str, since: date) -> list[dict]:
+    """The strategy's settled sessions on or after ``since``, oldest first."""
+    async with session_scope() as s:
+        rows = (await s.execute(select(IronFlySession).where(
+            IronFlySession.strategy_key == key, IronFlySession.status == "settled",
+            IronFlySession.session_date >= since).order_by(
+            IronFlySession.session_date))).scalars().all()
+        return [_to_dict(r) for r in rows]
 
 
 async def trade_states(trade_ids: list[int]) -> dict[int, dict]:
