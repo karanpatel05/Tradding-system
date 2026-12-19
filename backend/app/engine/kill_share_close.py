@@ -37,10 +37,14 @@ logger = logging.getLogger("trading.kill_share_close")
 
 KEY = "qqq_credit_spread"
 OPEN_DELAY = timedelta(seconds=5)
-DEFERRED = "market closed: will be closed at the open after re-checking the account"
+PENDING = "pending until the open"
+DEFERRED = ("market closed: the share close is pending until the open and is sent after "
+            "re-checking the account")
+WAIT_ALERT_AFTER = timedelta(minutes=30)     # a working Alpaca order holding the close back
 _WORKING = {"new", "accepted", "pending_new", "accepted_for_bidding", "held",
             "partially_filled", "pending_replace", "pending_cancel"}
 _lock = asyncio.Lock()
+_task: asyncio.Task | None = None            # keep a reference: a bare task can be collected
 
 
 def _now() -> datetime:
@@ -59,6 +63,15 @@ def market_open(now: datetime | None = None) -> bool:
     from app.strategies.qqq_credit_spread.logic import ET
     plan = _plan(now.astimezone(ET).date())
     return plan is not None and plan.open <= now < plan.close
+
+
+def can_send_now(now: datetime | None = None) -> bool:
+    """From the open + ``OPEN_DELAY`` until the close: a delivered-share close may be sent.
+    Before it (out of hours, or 09:30:00-09:30:04) it is recorded as pending instead."""
+    now = (now or _now()).astimezone(timezone.utc)
+    from app.strategies.qqq_credit_spread.logic import ET
+    plan = _plan(now.astimezone(ET).date())
+    return plan is not None and plan.open + OPEN_DELAY <= now < plan.close
 
 
 def next_open(now: datetime | None = None) -> datetime | None:
@@ -113,20 +126,41 @@ async def _state() -> dict:
     return ((lots[0][0].data or {}).get("kill_share_close") or {}) if lots else {}
 
 
-async def record_pending(now: datetime | None = None) -> None:
-    """Out of hours: remember that the kill wants the delivered shares closed."""
+async def record_pending(now: datetime | None = None) -> bool:
+    """Out of hours: remember that the kill wants the delivered shares closed, and alert
+    once that the close is pending until the open. A close already pending or being sent
+    is left as it is. Returns whether this call recorded it."""
     now = now or _now()
     if (await _state()).get("status") in ("pending", "sending"):
-        return
+        return False
     await _mark({"status": "pending", "requested_at": now.astimezone(timezone.utc).isoformat(),
-                 "ref": None, "order_id": None})
+                 "ref": None, "order_id": None, "waiting_since": None})
+    await _alert("kill switch: the delivered QQQ shares' close is pending until the open; "
+                 "it is sent then for what the account still holds")
+    return True
 
 
 async def record_sent(order_id: str, ref: str, now: datetime | None = None) -> None:
     """In hours: the kill sent the share close now (watched by ``cancel_if_alpaca_liquidated``)."""
     now = now or _now()
     await _mark({"status": "sent", "requested_at": now.astimezone(timezone.utc).isoformat(),
+                 "sent_at": now.astimezone(timezone.utc).isoformat(),
                  "ref": ref, "order_id": order_id})
+
+
+def _blocked() -> str | None:
+    """Why no order may be sent now (the same gates as flatten_all), or None."""
+    from app.broker import alpaca_client as ac
+    from app.broker import orders
+    from app.config import get_settings
+    if not get_settings().enable_live_orders:
+        return "live orders are off (ENABLE_LIVE_ORDERS)"
+    if not ac.configured():
+        return "Alpaca is not configured"
+    for check in (orders._observer_blocked, orders._paper_lock_blocked):
+        if (blocked := check()) is not None:
+            return str(blocked.get("detail") or "order sending is blocked")
+    return None
 
 
 async def _alert(issue: str) -> None:
@@ -141,14 +175,16 @@ async def execute_pending(now: datetime | None = None) -> str | None:
     """From 09:30:05 ET: send the pending kill share close for min(app lot, account),
     after a fresh position read. Returns what happened (for logs and tests)."""
     now = now or _now()
-    from app.strategies.qqq_credit_spread.logic import ET
-    plan = _plan(now.astimezone(ET).date())
-    if plan is None or not plan.open + OPEN_DELAY <= now < plan.close:
+    if not can_send_now(now):
         return None
     async with _lock:
         state = await _state()
         if state.get("status") not in ("pending", "sending"):
             return None
+        if (why := _blocked()) is not None:
+            await _alert(f"kill switch share close at the open not sent: {why}; it stays "
+                         f"pending")
+            return "blocked"
         from app.broker import orders
         from app.broker.ledger import account_positions, app_net_positions
         app_qty = int((await app_net_positions()).get("QQQ", 0))
@@ -160,14 +196,21 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _mark({"status": "skipped", "note": f"account holds {acct_qty:+d} QQQ"})
             await _alert(f"kill switch share close at the open: the account holds "
                          f"{acct_qty:+d} QQQ against the app's {app_qty:+d}, so no order was "
-                         f"sent (Alpaca may have liquidated them); book or close by hand")
+                         f"sent; if Alpaca liquidated them the expiry pass books it, "
+                         f"otherwise book or close by hand")
             return "skipped"
         qty = min(abs(app_qty), abs(acct_qty))
         side = "sell" if app_qty > 0 else "buy"
         if not state.get("ref") and await _alpaca_liquidating(side):
+            since = state.get("waiting_since")
+            if not since:
+                await _mark({"waiting_since": now.astimezone(timezone.utc).isoformat()})
+            elif now - datetime.fromisoformat(since) >= WAIT_ALERT_AFTER:
+                await _alert("kill switch share close is still waiting: Alpaca has a working "
+                             "order for the delivered QQQ shares; check the account")
             return "waiting_for_alpaca"          # still pending: re-checked next pass
         ref = state.get("ref")
-        if not ref:          # kept across a crash mid-send: the retry reuses the client id
+        if not ref:          # persisted BEFORE the send: a retry reuses the client id
             from app.engine.order_store import record_intent
             ref = await record_intent("", "QQQ", "exit_long" if app_qty > 0 else "exit_short", qty)
             await _mark({"status": "sending", "ref": ref}, only={"pending"})
@@ -179,13 +222,14 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _alert(f"kill switch share close at the open failed: {exc}; retrying")
             return "failed"
         if not out.get("transmitted"):
-            if out.get("unknown_state"):
-                return "unknown"                         # retried with the same ref
+            if out.get("unknown_state") or out.get("http_status") == 429:
+                return "retry"                           # retried with the same ref
             await _mark({"status": "failed", "note": str(out.get("detail"))})
             await _alert(f"kill switch share close at the open was not sent: "
                          f"{out.get('detail')}; the delivered QQQ lot is still open")
             return "failed"
-        await _mark({"status": "sent", "order_id": out.get("order_id"), "qty": qty})
+        await _mark({"status": "sent", "order_id": out.get("order_id"), "qty": qty,
+                     "sent_at": now.astimezone(timezone.utc).isoformat()})
         logger.warning("[KILL-SHARES-AT-OPEN] %s QQQ x%d (ref %s)", side.upper(), qty, ref)
         if qty < abs(app_qty):
             await _alert(f"kill switch share close at the open: the account holds only "
@@ -193,19 +237,23 @@ async def execute_pending(now: datetime | None = None) -> str | None:
         return "sent"
 
 
-async def _alpaca_liquidating(side: str) -> bool:
-    """A working broker-origin QQQ order on the reducing side: Alpaca is liquidating."""
+def _broker_reducing(o: dict, side: str) -> bool:
     from app.broker import alpaca_client as ac
+    return (o.get("symbol") == "QQQ" and o.get("origin") == "broker" and o.get("side") == side
+            and not ac.is_app_owned(o.get("client_order_id")) and o.get("order_class") != "mleg")
+
+
+async def _alpaca_liquidating(side: str) -> bool:
+    """A WORKING broker-origin QQQ order on the reducing side: Alpaca is liquidating."""
     from app.broker.ledger import _page_orders
     working, _, _ = await _page_orders("open", account_symbol="QQQ")
-    return any(o.get("symbol") == "QQQ" and o.get("origin") == "broker"
-               and not ac.is_app_owned(o.get("client_order_id")) and o.get("side") == side
-               and o.get("order_class") != "mleg" for o in working)
+    return any(_broker_reducing(o, side) and o.get("status") in _WORKING for o in working)
 
 
 async def cancel_if_alpaca_liquidated(now: datetime | None = None) -> str | None:
-    """B: while the kill's share order still works, a broker-origin QQQ sale on the
-    reducing side means Alpaca is liquidating the same shares: cancel the app's order."""
+    """B: while the kill's share order still works, a broker-origin QQQ FILL on the
+    reducing side after that order was sent means Alpaca is liquidating the same shares:
+    cancel the app's order (its own id only) and alert once."""
     state = await _state()
     oid = state.get("order_id")
     if state.get("status") != "sent" or not oid:
@@ -219,17 +267,16 @@ async def cancel_if_alpaca_liquidated(now: datetime | None = None) -> str | None
     if not lots:
         return None
     reduce = "sell" if lots[0][1].side == "buy" else "buy"
-    since = state.get("requested_at") or datetime.now(timezone.utc).isoformat()
-    since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
-    lot_since = min(datetime.fromisoformat(str(((r.data or {}).get("expiry") or {})
-                                               .get("booked_at") or since).replace("Z", "+00:00"))
-                    for r, _ in lots)
-    broker, _, _ = await _page_orders("all", account_symbol="QQQ",
-                                      after=min(since_dt, lot_since).isoformat())
-    sales = [o for o in broker if o.get("symbol") == "QQQ" and o.get("origin") == "broker"
-             and not ac.is_app_owned(o.get("client_order_id")) and o.get("side") == reduce
-             and o.get("order_class") != "mleg"]
-    if not sales:
+    since = order.get("submitted_at") or state.get("sent_at") or state.get("requested_at")
+    if not since:
+        return None
+    since_dt = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+    broker, _, _ = await _page_orders("all", account_symbol="QQQ", after=since_dt.isoformat())
+    fills = [o for o in broker if _broker_reducing(o, reduce)
+             and float(o.get("filled_qty") or 0) > 0
+             and datetime.fromisoformat(str(o.get("submitted_at") or o.get("created_at"))
+                                        .replace("Z", "+00:00")) > since_dt]
+    if not fills:
         return None
     try:
         await ac.request("DELETE", f"/v2/orders/{oid}", write=True)
@@ -243,8 +290,20 @@ async def cancel_if_alpaca_liquidated(now: datetime | None = None) -> str | None
     return "canceled"
 
 
-async def run_pass(now: datetime | None = None) -> None:
-    """One pass, for the five-minute expiry monitor and the kill's one-shot task."""
+async def run_pass(now: datetime | None = None, *, book_first: bool = False) -> None:
+    """One pass. The five-minute expiry pass calls it after its booking steps;
+    ``book_first`` runs them here (the one-shot at the open), so a liquidation Alpaca
+    already made is booked before the close is decided."""
+    if book_first:
+        from app.strategies.qqq_credit_spread import expiry
+        for book in (expiry.book_kill_share_sales,
+                     getattr(expiry, "book_alpaca_share_liquidations", None)):
+            if book is None:
+                continue
+            try:
+                await book(now)
+            except Exception:  # noqa: BLE001
+                logger.exception("Booking before the kill share close failed")
     for step in (cancel_if_alpaca_liquidated, execute_pending):
         try:
             await step(now)
@@ -257,13 +316,27 @@ async def _at_open() -> None:
     if when is None:
         return
     await asyncio.sleep(max(0.0, (when + OPEN_DELAY - _now()).total_seconds()))
-    await run_pass()
+    await run_pass(book_first=True)
 
 
 def schedule_at_open() -> asyncio.Task | None:
-    """Fire-and-forget: run the pending close just after the next open. A restart loses
-    the task, not the record: the five-minute expiry pass runs it too."""
+    """Fire-and-forget: run the pending close just after the next open (a reference is
+    kept). A restart loses the task, not the record: ``rearm`` at startup and the
+    five-minute expiry pass run it too."""
+    global _task
+    if _task is not None and not _task.done():
+        return _task
     try:
-        return asyncio.get_running_loop().create_task(_at_open())
+        _task = asyncio.get_running_loop().create_task(_at_open())
     except RuntimeError:
         return None
+    return _task
+
+
+async def rearm() -> None:
+    """At startup: re-arm the open's one-shot for a close still pending or being sent."""
+    try:
+        if (await _state()).get("status") in ("pending", "sending"):
+            schedule_at_open()
+    except Exception:  # noqa: BLE001 - startup must not fail on this
+        logger.exception("Re-arming the kill share close at the open failed")
