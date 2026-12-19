@@ -220,3 +220,43 @@ def test_market_clock():
     fri = datetime(2026, 12, 4, 22, tzinfo=timezone.utc)               # Friday 17:00 ET
     assert ksc.next_open(fri) == datetime(2026, 12, 7, 14, 30, tzinfo=timezone.utc)
     assert not ksc.market_open(datetime(2026, 11, 27, 18, 30, tzinfo=timezone.utc))   # half day 13:30
+
+
+@pytest.mark.asyncio
+async def test_a_working_alpaca_liquidation_at_the_open_defers_the_send(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch)
+    liq = broker_liquidation() | {"status": "accepted", "filled_qty": "0"}
+    broker["orders"]["liq"] = liq
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "waiting_for_alpaca"
+    assert broker["writes"] == [] and (await ksc._state())["status"] == "pending"
+    broker["orders"]["liq"] |= {"status": "filled", "filled_qty": "100"}     # it filled
+    broker["positions"] = []
+    assert await ksc.execute_pending(OPEN_05) == "skipped" and broker["writes"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_weekend_kill_closes_at_mondays_open(broker, monkeypatch):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    sat = datetime(2026, 12, 5, 15, tzinfo=timezone.utc)
+    _at(monkeypatch, sat)
+    broker["positions"] = list(SHORT_LOT)
+    accept_writes(monkeypatch, broker)
+    with pytest.raises(RuntimeError):
+        await orders.flatten_all()
+    assert broker["writes"] == [] and ksc.next_open(sat) == datetime(2026, 12, 7, 14, 30,
+                                                                     tzinfo=timezone.utc)
+    mon = datetime(2026, 12, 7, 14, 30, 5, tzinfo=timezone.utc)
+    _at(monkeypatch, mon)
+    assert await ksc.execute_pending(mon) == "sent"
+
+
+@pytest.mark.asyncio
+async def test_a_lot_booked_before_the_open_sends_nothing(broker, monkeypatch):  # noqa: F811
+    """Re-check: the lot is no longer shares_open (e.g. Alpaca's sale was booked)."""
+    sess = await premarket_kill(broker, monkeypatch) or await store.get_session(KEY, DEC2)
+    fill = {"order_id": "liq", "activity_id": None, "quantity": 100, "price": 665.0,
+            "time": "2026-12-03T14:30:01Z", "origin": "broker", "broker_reason": None}
+    await store.book_share_close(sess["id"], [fill], "kill_switch", OPEN_05)
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) is None and broker["writes"] == []

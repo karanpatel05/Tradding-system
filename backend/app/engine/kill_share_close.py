@@ -9,8 +9,10 @@ A. Out of hours the kill sends NO share order. It records a pending close on eac
    ``shares_open`` day (``data.kill_share_close``) and reports that the shares will be
    closed at the open after re-checking the account. From 09:30:05 ET (``OPEN_DELAY``)
    ``execute_pending`` re-reads the account and sends only min(app lot, account
-   position), on the reducing side; nothing if the account is already flat or on the
-   other side (alerted once). The record survives a restart: the kill's one-shot task
+   position), on the reducing side, from the next trading session's open (the market
+   calendar rolls weekends and holidays forward); nothing if the account is already flat
+   or on the other side (alerted once), and not while Alpaca has a working broker-origin
+   QQQ order on the same side (it stays pending and is re-checked next pass). The record survives a restart: the kill's one-shot task
    and the five-minute expiry pass both run it.
 B. While an app kill share order is still working, ``cancel_if_alpaca_liquidated``
    cancels it (the app's own order id only) once a broker-origin QQQ sale on the
@@ -162,6 +164,8 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             return "skipped"
         qty = min(abs(app_qty), abs(acct_qty))
         side = "sell" if app_qty > 0 else "buy"
+        if not state.get("ref") and await _alpaca_liquidating(side):
+            return "waiting_for_alpaca"          # still pending: re-checked next pass
         ref = state.get("ref")
         if not ref:          # kept across a crash mid-send: the retry reuses the client id
             from app.engine.order_store import record_intent
@@ -187,6 +191,16 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _alert(f"kill switch share close at the open: the account holds only "
                          f"{abs(acct_qty)} of the app's {abs(app_qty)} QQQ; sent {qty}")
         return "sent"
+
+
+async def _alpaca_liquidating(side: str) -> bool:
+    """A working broker-origin QQQ order on the reducing side: Alpaca is liquidating."""
+    from app.broker import alpaca_client as ac
+    from app.broker.ledger import _page_orders
+    working, _, _ = await _page_orders("open", account_symbol="QQQ")
+    return any(o.get("symbol") == "QQQ" and o.get("origin") == "broker"
+               and not ac.is_app_owned(o.get("client_order_id")) and o.get("side") == side
+               and o.get("order_class") != "mleg" for o in working)
 
 
 async def cancel_if_alpaca_liquidated(now: datetime | None = None) -> str | None:
