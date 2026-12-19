@@ -195,7 +195,13 @@ shares**, with one exception: the kill switch (section 10, F). It relies on Alpa
   4. **Ledger (BACKEND):** the matched fills count as closing the delivered shares, keyed on
      the expiry evidence's `stock_trade_id` and the matched order ids, so recovery and the
      kill switch agree, as the ledger counts broker option closes (#52).
-  5. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
+  5. **A lot closed partly by Alpaca and partly by the kill switch** (the user, via the PM,
+     2026-12-19): when Alpaca's broker-origin fills and the kill's tagged fills on the
+     reducing side **together sum exactly** to the lot, it is booked automatically, each
+     part at its own prices (`source="alpaca_liquidation"` and `source="kill_switch"`), and
+     the session settles. Any mismatch (short, excess, an account position that doesn't
+     match) stays alert-only.
+  6. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
      an unreadable activity feed books nothing and alerts once; the session stays
      `shares_open`.
 
