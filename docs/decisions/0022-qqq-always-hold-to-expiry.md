@@ -200,7 +200,14 @@ shares**, with one exception: the kill switch (section 10, F). It relies on Alpa
      reducing side **together sum exactly** to the lot, it is booked automatically, each
      part at its own prices (`source="alpaca_liquidation"` and `source="kill_switch"`), and
      the session settles. Any mismatch (short, excess, an account position that doesn't
-     match) stays alert-only.
+     match) stays alert-only. Built in BACKEND's follow-up to #170; until it merges, the
+     interim behaviour is PR C's S13 (alert-only, "book it by hand"). For the build:
+     - the account check (S5) still applies after a mixed booking;
+     - the kill's fills are allocated by the shared `_allocate`, oldest lot first;
+     - realized P&L = the options' P&L + the Alpaca part + the kill part, less fees;
+     - each part keeps its own `source` value, so the ledger never counts twice
+       (`expiry_adjustments` subtracts only `alpaca_liquidation`; the kill's tagged fills
+       already net through the order history).
   6. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
      an unreadable activity feed books nothing and alerts once; the session stays
      `shares_open`.
