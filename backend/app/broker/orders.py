@@ -951,6 +951,8 @@ async def flatten_all() -> str:
         note += f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); "
     expired: dict[str, int] = {}             # held to expiry, inside the booking window
     stock_orders: dict[str, str] = {}        # share closes sent: symbol -> order id
+    deferred: dict[str, int] = {}            # delivered shares: closed at the open
+    from app.engine import kill_share_close
 
     from app.engine.order_store import record_intent
     closed: list[str] = []
@@ -995,6 +997,25 @@ async def flatten_all() -> str:
         if is_guarded_option(sym):
             guarded_jobs.append((sym, qty, side))
             continue
+        delivered = sym == "QQQ" and not option and await kill_share_close.has_delivered_lot()
+        if delivered and not kill_share_close.market_open():
+            # A queued DAY order and Alpaca's own liquidation can both fill at the open:
+            # record the close and send it after the open from a fresh account read.
+            await kill_share_close.record_pending()
+            deferred[sym] = app_qty
+            failures.append(f"{sym} x{abs(app_qty)} ({kill_share_close.DEFERRED})")
+            continue
+        if delivered:
+            # Re-read the account just before sending (Alpaca may have just liquidated).
+            try:
+                now_qty = int(((await account_positions()).get(sym) or {}).get("qty") or 0)
+            except _LOOKUP_ERRORS as exc:
+                failures.append(f"{sym} x{abs(app_qty)} (account re-read failed: {exc})")
+                continue
+            if now_qty == 0 or (now_qty > 0) != (app_qty > 0):
+                failures.append(f"{sym} x{abs(app_qty)} (account position differs: {now_qty})")
+                continue
+            qty = min(qty, abs(now_qty))
         try:
             ref = await record_intent("", sym[:16], "exit_long" if app_qty > 0 else "exit_short",
                                       qty)
@@ -1010,6 +1031,8 @@ async def flatten_all() -> str:
             closed.append(f"{sym} x{qty}")
             if not option and out.get("order_id"):
                 stock_orders[sym] = out["order_id"]
+                if delivered:
+                    await kill_share_close.record_sent(out["order_id"], ref)
         else:
             failures.append(f"{sym} x{qty} ({out.get('detail')})")
 
@@ -1061,7 +1084,8 @@ async def flatten_all() -> str:
         if poll_error is not None:
             failures.append(f"position check failed ({poll_error})")
 
-    remaining = {k: v for k, v in remaining.items() if k not in awaiting and k not in expired}
+    remaining = {k: v for k, v in remaining.items()
+                 if k not in awaiting and k not in expired and k not in deferred}
     if expired:
         note += f"{_past_close_label(expired)}: {_fmt(expired)} (past the close, nothing sent); "
     for sym, left in settle_left.items():     # worthless long wings: not a failure
@@ -1073,8 +1097,8 @@ async def flatten_all() -> str:
         parts = []
         if remaining:
             states = await _stock_order_states(stock_orders, remaining)
-            parts.append(f"still open: {_fmt(remaining)} "
-                         f"({states or 'orders may be queued until market open'})")
+            sent = any(c.split(" x")[0] in remaining for c in closed)
+            parts.append(f"still open: {_fmt(remaining)} ({states or ('orders may be queued until market open' if sent else 'no order sent')})")
         if failures:
             parts.append(f"failures: {', '.join(failures)}")
         raise RuntimeError(f"Flatten incomplete: {note}closed {len(closed)}/{len(app_net)} "

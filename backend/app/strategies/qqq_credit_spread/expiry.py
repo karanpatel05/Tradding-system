@@ -878,6 +878,11 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
             await reconcile_qqq_expiry(sess, now=now)
         except Exception:  # noqa: BLE001 - one session must not block the others
             logger.exception("QQQ expiry reconciliation failed for %s", sess["session_date"])
+    try:        # the kill's share close deferred to the open, and its watchdog (BACKEND)
+        from app.engine.kill_share_close import run_pass
+        await run_pass(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ kill share close pass failed")
     try:        # a kill switch's share sale that wasn't booked at the kill (retry)
         await book_kill_share_sales(now)
     except Exception:  # noqa: BLE001

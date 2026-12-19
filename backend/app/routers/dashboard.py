@@ -147,6 +147,14 @@ async def kill_switch() -> dict:
         await book_kill_share_sales()
     except Exception:  # noqa: BLE001 - booking must never break the kill switch
         logger.exception("QQQ kill-switch share-sale booking failed; the expiry pass retries")
+    # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
+    # decision): run it just after the open; the five-minute expiry pass runs it too.
+    try:
+        from app.engine import kill_share_close
+        if (await kill_share_close._state()).get("status") in ("pending", "sending"):
+            kill_share_close.schedule_at_open()
+    except Exception:  # noqa: BLE001 - never break the kill switch
+        logger.exception("Scheduling the kill's share close at the open failed")
     try:
         # ADR-0022 KH2: a kill between the bell and 16:04 stopped the QQQ worker before
         # its 16:04 classification: schedule that one call for this evening.
