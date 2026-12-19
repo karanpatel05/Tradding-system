@@ -110,6 +110,7 @@ async def test_a_kill_order_still_working_waits(broker, monkeypatch, untagged): 
     await a_pass()
     await assert_unbooked()
     assert not alerts(broker, "book it by hand")              # waits; no premature alert
+    assert not alerts(broker, "partly by the kill switch")
     broker["orders"]["k1"]["status"] = "filled"               # then it books
     await a_pass(KILL_AT + timedelta(minutes=5))
     assert (await store.get_session(KEY, DEC2))["status"] == "settled"
@@ -205,3 +206,32 @@ async def test_a_waiting_mixed_lot_never_blocks_a_whole_one(broker, monkeypatch,
     await assert_unbooked(DEC2)
     assert (await store.get_session(KEY, day3))["status"] == "settled"
     assert not alerts(broker, "the account holds") and not alerts(broker, "book it by hand")
+
+
+@pytest.mark.asyncio
+async def test_the_open_one_shot_books_a_mixed_lot_without_a_still_open_alert(
+        broker, monkeypatch, untagged):  # noqa: F811
+    """kill_share_close.run_pass(book_first=True) runs Alpaca's matcher before the kill's."""
+    from app.engine import kill_share_close as ksc
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 60, qty=60))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=40)
+    flat(broker)
+    await ksc.run_pass(KILL_AT, book_first=True)
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    assert not alerts(broker, "still open") and not alerts(broker, "book it by hand")
+
+
+@pytest.mark.asyncio
+async def test_a_working_kill_order_that_ends_short_alerts_once(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 60, qty=60))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 30, 666.0, qty=40, status="partially_filled")
+    broker["positions"] = [{"symbol": "QQQ", "qty": "10", "side": "short", "asset_class": "us_equity"}]
+    await a_pass()
+    assert not alerts(broker, "partly by the kill switch")            # waits while it works
+    broker["orders"]["k1"]["status"] = "canceled"                     # ends short: 30 + 60
+    for minutes in (5, 10):
+        await a_pass(KILL_AT + timedelta(minutes=minutes))
+    await assert_unbooked()
+    assert len(alerts(broker, "partly by the kill switch (30) and partly by Alpaca (60)")) == 1

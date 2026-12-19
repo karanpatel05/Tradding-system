@@ -710,8 +710,8 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
     (S2) or excess (S3) sale, a hand sale (S4, never booked), an account mismatch (S5),
     a lot closed partly by the kill switch and partly by Alpaca that doesn't add up
     exactly (one that does is booked as one close, the user's 12-19 decision), a second
-    sale after a
-    lot was already closed (a double close); a working order waits (S8); an unreadable
+    sale after a lot was already closed (a double close); a working order waits (S8), a
+    kill order still working on a mixed lot too (silently); an unreadable
     feed retries quietly and alerts after 30 minutes (S6); a ledger that refuses a booked
     liquidation alerts at once. Read-only at the broker."""
     global _liq_feed_fail_since
