@@ -474,7 +474,7 @@ async def expiry_adjustments(key: str, days: set[date],
         total = sum(sold.values())
         if total > abs(lot):
             raise ShareLiquidationLedgerError(f"recorded QQQ liquidation ({total}) of {day} exceeds the "
-                                   f"delivered lot ({lot:+d})")
+                                   f"delivered lot ({lot:+d})", day)
         shares -= total if lot > 0 else -total
     return retired, shares
 
