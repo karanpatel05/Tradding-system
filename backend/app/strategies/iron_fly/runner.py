@@ -3256,8 +3256,15 @@ def reconcile_session(s: dict, trade_states: dict[int, dict]) -> dict:
 
 
 def _params_dict(p: IronFlyParams) -> dict:
+    """The params as JSON-safe values for the journal (times as "HH:MM", dates and
+    datetimes as ISO strings): a date param (settlement_trueup_since) once made the
+    worker-start event fail to save."""
     from dataclasses import asdict
+    from datetime import time as dtime
     d = asdict(p)
-    d["entry_time"] = p.entry_time.strftime("%H:%M")
-    d["entry_fill_cutoff"] = p.entry_fill_cutoff.strftime("%H:%M")
+    for k, v in d.items():
+        if isinstance(v, dtime):
+            d[k] = v.strftime("%H:%M")
+        elif isinstance(v, (date, datetime)):
+            d[k] = v.isoformat()
     return d

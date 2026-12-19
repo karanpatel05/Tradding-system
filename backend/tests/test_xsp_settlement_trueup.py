@@ -693,3 +693,29 @@ async def test_the_waiting_alert_counts_trading_days_not_calendar_days(monkeypat
         if today.day == 29:
             assert not [k for k, _ in alerts if k.endswith("_settlement")]
     assert len([k for k, _ in alerts if k.endswith("_settlement")]) == 1
+
+
+def test_the_worker_start_params_are_json_safe_with_a_since_date():
+    """2026-12-19 (207ec90 restart): the worker-start journal event failed to save
+    ("Object of type date is not JSON serializable") once XSP_FLY_SETTLEMENT_TRUEUP_SINCE
+    was set. Every param must serialize."""
+    import json
+    from datetime import date as _date
+    from app.strategies.iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly.runner import _params_dict
+    p = replace(IronFlyParams.for_xsp(), settlement_trueup_since=_date(2026, 12, 17))
+    d = json.loads(json.dumps(_params_dict(p)))
+    assert d["settlement_trueup_since"] == "2026-12-17"
+    assert d["entry_time"] == "09:45" and d["entry_fill_cutoff"] == "15:00"
+
+
+@pytest.mark.asyncio
+async def test_a_recent_since_still_scans_the_last_30_days(monkeypatch):
+    """CODE REVIEWER #165 nit (N19): with SINCE = yesterday, a provisional day 10 days
+    back is still trued up (the scan starts at min(SINCE, today - 30d))."""
+    from datetime import timedelta
+    s, clock, feed, alp = await _settled_itm_day()
+    today = D + timedelta(days=10)
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp, today=today,
+                       params=replace(PA, settlement_trueup_since=today - timedelta(days=1)))
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
