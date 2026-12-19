@@ -353,3 +353,66 @@ async def test_the_kill_endpoint_survives_alpacas_matcher_raising(broker, monkey
     monkeypatch.setattr(dashboard, "close_open_trades", closed)
     assert "trades_closed" in await dashboard.kill_switch()
     assert ran == ["kill"]
+
+
+# --- CODE REVIEWER round 2 on 8e021f4 -------------------------------------------------------
+@pytest.mark.asyncio
+async def test_m06_an_unfilled_working_kill_holds_the_alpaca_partial_alert(broker, monkeypatch, untagged):  # noqa: F811
+    """Alpaca filled 60 (final); the kill's 40 is accepted, unfilled: no 'so far, book it by
+    hand' (S2) alert; once the kill fills, the lot books mixed."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 60, qty=60))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 0, 666.0, qty=40, status="accepted")
+    broker["positions"] = [{"symbol": "QQQ", "qty": "40", "side": "short", "asset_class": "us_equity"}]
+    await a_pass()
+    await assert_unbooked()
+    assert not alerts(broker, "so far") and not alerts(broker, "book it by hand")
+    broker["orders"]["k1"].update(status="filled", filled_qty="40", filled_avg_price="666",
+                                  filled_at="2026-12-03T15:30:02Z")
+    flat(broker)
+    await a_pass(KILL_AT + timedelta(minutes=5))
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["data"]["expiry"]["share_close"]["source"] == "mixed"
+    assert not alerts(broker, "so far")
+
+
+@pytest.mark.asyncio
+async def test_a_whole_alpaca_close_still_books_beside_a_working_kill(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 0, 666.0, qty=100, status="accepted")
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["data"]["expiry"]["share_close"]["source"] == "alpaca_liquidation"
+
+
+@pytest.mark.asyncio
+async def test_m21_the_opens_pending_send_places_the_kill_part(broker, monkeypatch, untagged):  # noqa: F811
+    """#170: a pre-market kill left the close pending; Alpaca sold 60 before the open; at
+    09:30:05 the pending close sends the remaining 40 (accepted, unfilled): no by-hand alert
+    while it works; when it fills, the lot books mixed."""
+    from app.engine import kill_share_close as ksc
+    from tests.test_kill_shares_at_open import OPEN_05, PRE_OPEN, accept_writes, short_lot
+    from tests.test_qqq_awaiting_expiry import _at
+    from app.broker import orders
+    await pin_day(broker, monkeypatch)
+    _at(monkeypatch, PRE_OPEN)
+    broker["positions"] = short_lot()
+    accept_writes(monkeypatch, broker, fill=False)
+    await orders.flatten_all()
+    assert (await ksc._state())["status"] == "pending"
+    untagged.append(liq("a1", "buy", 60, qty=60, submitted="2026-12-04T14:30:00Z"))
+    broker["positions"] = short_lot(40)
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "sent"
+    oid = (await ksc._state())["order_id"]
+    await a_pass(OPEN_05)
+    await assert_unbooked()
+    assert not alerts(broker, "so far") and not alerts(broker, "partly by the kill switch (")
+    broker["orders"][oid].update(status="filled", filled_qty="40", filled_avg_price="666",
+                                 filled_at="2026-12-04T14:30:06Z")
+    flat(broker)
+    await a_pass(OPEN_05 + timedelta(minutes=5))
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["data"]["expiry"]["share_close"]["source"] == "mixed"
