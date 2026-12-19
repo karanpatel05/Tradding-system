@@ -50,6 +50,9 @@ async def run_recovery() -> bool:
     # Record only confirmed outcomes before comparing the overnight holdings.
     from app.strategies.qqq_credit_spread.expiry import reconcile_pending_qqq_expiries
     await reconcile_pending_qqq_expiries()
+    # A kill's delivered-share close still pending at a restart: re-arm the open's one-shot.
+    from app.engine.kill_share_close import rearm
+    await rearm()
     for _ in range(3):
         before = await _settlement_versions()
         try:
