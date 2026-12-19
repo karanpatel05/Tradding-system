@@ -140,6 +140,13 @@ def assert_cash_settled(s, px):
 
 
 # --- held to cash settlement --------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _settlement_activities(scripted_no_activities):
+    """The next-day settlement true-up's Alpaca read is scripted as "nothing posted"
+    here (tests/test_xsp_settlement_trueup.py covers it)."""
+    return scripted_no_activities
+
 @pytest.mark.asyncio
 async def test_held_fly_settles_at_intrinsic_against_the_close():
     clock = SimClock(at(D, 9, 0))
