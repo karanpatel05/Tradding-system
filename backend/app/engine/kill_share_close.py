@@ -388,8 +388,8 @@ async def run_pass(now: datetime | None = None, *, book_first: bool = False) -> 
     already made is booked before the close is decided."""
     if book_first:
         from app.strategies.qqq_credit_spread import expiry
-        for book in (expiry.book_kill_share_sales,
-                     getattr(expiry, "book_alpaca_share_liquidations", None)):
+        for book in (getattr(expiry, "book_alpaca_share_liquidations", None),
+                     expiry.book_kill_share_sales):
             if book is None:
                 continue
             try:

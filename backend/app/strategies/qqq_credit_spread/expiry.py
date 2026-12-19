@@ -685,6 +685,22 @@ async def _alert_ledger_refusal(exc: "store.ShareLiquidationLedgerError", fallba
                                 f"by hand", key="liq-ledger")
 
 
+def _mixed_fills(kill_alloc: list[tuple[dict, int]], alpaca: list[dict]) -> list[dict] | None:
+    """A lot closed partly by the kill's tagged sale and partly by Alpaca's marked
+    liquidation, as one booking: the kill's allocated fills (source kill_switch, each at
+    its order's price) plus Alpaca's (source alpaca_liquidation). None while a kill order
+    still works or has no price or time (nothing is booked from it)."""
+    out = [{**f, "source": "alpaca_liquidation"} for f in alpaca]
+    for o, take in kill_alloc:
+        price, when = o.get("filled_avg_price"), _order_time(o)
+        if not _final(o) or price in (None, "") or not when:
+            return None
+        out.append({"order_id": o["id"], "activity_id": None, "quantity": take,
+                    "price": float(price), "time": when, "origin": o.get("origin"),
+                    "broker_reason": o.get("broker_reason"), "source": "kill_switch"})
+    return out
+
+
 async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
     """Book Alpaca's forced liquidation of ``shares_open`` days' delivered lots (S1):
     broker-origin orders on the reducing side after each lot's expiry close, summing
@@ -692,7 +708,9 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
     on the lot, and the account's QQQ position then equal to the app ledger's
     expectation. Anything else books nothing and alerts once per lot and kind: a partial
     (S2) or excess (S3) sale, a hand sale (S4, never booked), an account mismatch (S5),
-    a lot closed partly by the kill switch and partly by Alpaca, a second sale after a
+    a lot closed partly by the kill switch and partly by Alpaca that doesn't add up
+    exactly (one that does is booked as one close, the user's 12-19 decision), a second
+    sale after a
     lot was already closed (a double close); a working order waits (S8); an unreadable
     feed retries quietly and alerts after 30 minutes (S6); a ledger that refuses a booked
     liquidation alerts at once. Read-only at the broker."""
@@ -762,9 +780,11 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
     kleft = {o["id"]: int(float(o.get("filled_qty") or 0)) - kill_used.get(o["id"], 0)
              for o in kpool}
     killed: dict[int, int] = {}
+    kill_alloc: dict[int, list[tuple[dict, int]]] = {}
     for sess in sessions:
         alloc = _allocate(kpool, kleft, _kill_start(sess), lots[sess["id"]]["quantity"])
         killed[sess["id"]] = sum(t for _, t in alloc)
+        kill_alloc[sess["id"]] = alloc
         for o, t in alloc:          # as book_kill_share_sales: given once, booked or not
             kleft[o["id"]] -= t
     # hand sales (no broker marker) allocated the same way: a lot one reached is never
@@ -797,7 +817,13 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         got = sum(f["quantity"] for f in fills)
         for f in fills:
             left[f["order_id"]] -= f["quantity"]
-        if kill:
+        mixed = _mixed_fills(kill_alloc[sess["id"]], fills) if kill and got and not hand else None
+        if kill and mixed is not None and kill + got == lot["quantity"]:
+            # The user's 12-19 decision: the kill's tagged sale and Alpaca's marked
+            # liquidation close the lot exactly together: book both parts, each at its own
+            # price and source (the ledger subtracts only Alpaca's).
+            matched.append((sess, mixed))
+        elif kill:
             partial += sign * got
             if got:
                 await _alert_once(sess, f"the delivered QQQ shares were closed partly by the kill "
@@ -838,8 +864,11 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                                   f"check the account", key="liq-kill-extra")
     if not matched:
         return
-    signed = sum((1 if lots[s["id"]]["side"] == "buy" else -1) * lots[s["id"]]["quantity"]
-                 for s, _ in matched)
+    # What booking these lots takes off the ledger: Alpaca's untagged fills only (a mixed
+    # lot's kill part is a tagged order the ledger already nets).
+    signed = sum((1 if lots[s["id"]]["side"] == "buy" else -1)
+                 * sum(f["quantity"] for f in fills if f.get("source") != "kill_switch")
+                 for s, fills in matched)
     # the ledger still counts every shares_open lot whole: take out the matched lots and
     # what Alpaca already sold from lots it can't book, so those never block a whole one
     expect = int(app_net.get("QQQ", 0)) - signed - partial
@@ -850,8 +879,11 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                                     f"{expect:+d}; not booked", key="liq-account")
         return
     for sess, fills in matched:                                                    # S1
+        source = ("mixed" if {f.get("source") for f in fills} == {"kill_switch",
+                                                                  "alpaca_liquidation"}
+                  else "alpaca_liquidation")
         try:
-            row, done = await store.book_share_close(sess["id"], fills, "alpaca_liquidation", now)
+            row, done = await store.book_share_close(sess["id"], fills, source, now)
         except Exception as exc:  # noqa: BLE001 - one lot must not block the others
             logger.exception("QQQ Alpaca share-liquidation booking failed for %s",
                              sess["session_date"])
@@ -878,14 +910,14 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
             await reconcile_qqq_expiry(sess, now=now)
         except Exception:  # noqa: BLE001 - one session must not block the others
             logger.exception("QQQ expiry reconciliation failed for %s", sess["session_date"])
+    try:        # ADR-0022 §8: Alpaca's own forced sale of delivered shares (PR C; before the kill's: a mixed close settles first)
+        await book_alpaca_share_liquidations(now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ Alpaca share-liquidation booking failed")
     try:        # a kill switch's share sale that wasn't booked at the kill (retry)
         await book_kill_share_sales(now)
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill-switch share-sale booking failed")
-    try:        # ADR-0022 §8: Alpaca's own forced sale of delivered shares (PR C)
-        await book_alpaca_share_liquidations(now)
-    except Exception:  # noqa: BLE001
-        logger.exception("QQQ Alpaca share-liquidation booking failed")
     try:        # the kill's share close deferred to the open, and its watchdog (BACKEND; after the bookings above)
         from app.engine.kill_share_close import run_pass
         await run_pass(now)

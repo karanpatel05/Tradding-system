@@ -309,20 +309,25 @@ async def test_s2_a_partial_today_and_the_rest_tomorrow_books_once_alerts_once(
 
 
 @pytest.mark.asyncio
-async def test_a_lot_closed_partly_by_alpaca_and_partly_by_the_kill_is_never_booked(
+async def test_a_lot_closed_exactly_by_alpaca_and_the_kill_together_is_booked(
         broker, monkeypatch, untagged):  # noqa: F811
-    """ARCHITECT: Alpaca sells 60, then Kill buys back the other 40 (tagged): neither
-    matcher sees the whole lot - each alerts once, nothing is booked (a human books it)."""
+    """The user's 12-19 decision (was "never booked"): Alpaca sells 60, then Kill buys back
+    the other 40 (tagged), exactly the lot - booked once as one close, each part at its own
+    price and source; no mixed or shortfall alert."""
     await pin_day(broker, monkeypatch)
     untagged.append(liq("a1", "buy", 60, 665.0))
     broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=40)
     flat(broker)
     for _ in range(2):
         await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
-    await assert_unbooked()
-    assert len(alerts(broker, "partly by the kill switch (40) and partly by Alpaca (60)")) == 1
-    assert not alerts(broker, "so far") and not alerts(broker, "beyond the delivered")
-    assert len([m for _, m in broker["alerts"] if "kill switch" in m and "40 of 100" in m]) == 1
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and "partly by the kill switch" in row["reason"]
+    assert [(f["order_id"], f["quantity"], f["price"], f["source"])
+            for f in row["data"]["expiry"]["stock_fills"]] == [
+        ("a1", 60, 665.0, "alpaca_liquidation"), ("k1", 40, 666.0, "kill_switch")]
+    assert row["data"]["expiry"]["share_close"]["price"] == 665.4
+    assert not alerts(broker, "not booked - book it by hand") and not alerts(broker, "40 of 100")
+    assert len(alerts(broker, "closed partly by the kill switch and partly by Alpaca")) == 1
 
 
 @pytest.mark.asyncio
@@ -416,7 +421,8 @@ async def test_s6_a_recovered_feed_restarts_the_30_minutes(broker, monkeypatch, 
 async def test_review_1_a_kill_and_alpaca_overshoot_books_nothing(broker, monkeypatch, untagged):  # noqa: F811
     """CODE REVIEWER's blocker: the kill buys back 40 (then cancels), Alpaca buys 100 -
     140 against a lot of 100, the account +40. Nothing books: the lot is mixed, and
-    Alpaca's 40 beyond the 60 the kill left alert as an excess."""
+    Alpaca's 40 beyond the 60 the kill left alert as an excess (the lot itself adds up,
+    but the overshoot means nothing is booked)."""
     await pin_day(broker, monkeypatch)
     broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, status="canceled")
     untagged.append(liq("a1", "buy", 100, 665.0))
@@ -425,7 +431,6 @@ async def test_review_1_a_kill_and_alpaca_overshoot_books_nothing(broker, monkey
         await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
     await assert_unbooked()
     assert len(alerts(broker, "Alpaca liquidated 40 QQQ shares beyond")) == 1
-    assert len(alerts(broker, "partly by the kill switch (40) and partly by Alpaca (60)")) == 1
 
 
 @pytest.mark.asyncio
@@ -622,7 +627,8 @@ async def net(monkeypatch, qqq):
 @pytest.mark.asyncio
 async def test_round2_r01_a_partial_kill_is_the_oldest_lots_only(broker, monkeypatch, untagged):  # noqa: F811
     """One netted kill of 200 fills 60 then cancels; Alpaca buys 140; the account is flat.
-    12-02 = kill 60 + Alpaca 40 (S13, by hand); 12-03 = Alpaca 100 - booked."""
+    12-02 = kill 60 + Alpaca 40, exactly the lot (the user's 12-19 decision: booked as one
+    close); 12-03 = Alpaca 100 - booked."""
     await pin_day(broker, monkeypatch)
     day3 = await second_pin_day(broker, monkeypatch)
     broker["orders"]["k1"] = kill_at("k1", 60, 200, status="canceled")
@@ -630,15 +636,16 @@ async def test_round2_r01_a_partial_kill_is_the_oldest_lots_only(broker, monkeyp
     flat(broker)
     await net(monkeypatch, -140)                     # the kill's 60 are tagged: netted
     await expiry.reconcile_pending_qqq_expiries(now=KILL_AT)
-    await assert_unbooked(DEC2)
+    a = await store.get_session(KEY, DEC2)
+    assert a["status"] == "settled"
+    assert sorted((f["order_id"], f["quantity"], f["source"])
+                  for f in a["data"]["expiry"]["stock_fills"]) == [
+        ("a1", 40, "alpaca_liquidation"), ("k1", 60, "kill_switch")]
     b = await store.get_session(KEY, day3)
     assert b["status"] == "settled"
     assert [(f["order_id"], f["quantity"]) for f in b["data"]["expiry"]["stock_fills"]] == [("a1", 100)]
-    assert len(alerts(broker, "partly by the kill switch (60) and partly by Alpaca (40)")) == 1
-    assert not alerts(broker, "beyond")
-    kills = alerts(broker, "kill switch order(s)")       # #163's matcher: 60 to 12-02 only
-    assert any(m.startswith(f"QQQ spread {DEC2} ") and "60 of 100" in m for m in kills)
-    assert not any(m.startswith(f"QQQ spread {day3} ") and "60 of 100" in m for m in kills)
+    assert not alerts(broker, "beyond") and not alerts(broker, "book it by hand")
+    assert not alerts(broker, "kill switch order(s)")    # settled before the kill matcher
 
 
 @pytest.mark.asyncio
@@ -693,7 +700,8 @@ async def test_round2_s15_the_exceeds_refusal_names_its_day(broker, monkeypatch)
 
 @pytest.mark.asyncio
 async def test_round2_n12_a_mixed_lot_never_blocks_a_whole_one(broker, monkeypatch, untagged):  # noqa: F811
-    """12-02: kill 40 + Alpaca 60 (S13); 12-03: Alpaca 100; the account is flat."""
+    """12-02: kill 40 + Alpaca 60, exactly the lot (booked as one close); 12-03: Alpaca 100;
+    the account is flat."""
     await pin_day(broker, monkeypatch)
     day3 = await second_pin_day(broker, monkeypatch)
     broker["orders"]["k1"] = kill_at("k1", 40, 40)
@@ -701,7 +709,7 @@ async def test_round2_n12_a_mixed_lot_never_blocks_a_whole_one(broker, monkeypat
     flat(broker)
     await net(monkeypatch, -160)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    await assert_unbooked(DEC2)
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
     assert (await store.get_session(KEY, day3))["status"] == "settled"
     assert not alerts(broker, "the account holds")
 
