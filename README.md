@@ -403,9 +403,11 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
     - with delivered shares open, it **closes the app's own lot at market** (sell if long,
       buy to cover if short; never other QQQ on the account; a regular-hours market DAY
       order, with no extended-hours trading) and books the sale; once settled the banner
-      and alerts stop. If the order can't fill yet (before the open it is queued or
-      rejected by Alpaca), the kill report says so and that the lot stays open; a partial
-      fill alerts with the quantity left.
+      and alerts stop. Out of hours it sends no share order: it records a pending close and
+      at 09:30:05 ET on the next trading session re-reads Alpaca's position, sending only
+      what is still open (nothing if Alpaca has already liquidated). That removes the
+      overlap with Alpaca's liquidation at the open; any later overlap is caught by a
+      double-close alert. A partial fill alerts with the quantity left.
 - **Sizing:** `floor(fund / $1,000)` spreads from the 09:30 fund snapshot, with no contract
   cap. If the snapshot is unavailable it retries until 10:40 (the 10-minute grace), then
   skips.

@@ -195,7 +195,20 @@ shares**, with one exception: the kill switch (section 10, F). It relies on Alpa
   4. **Ledger (BACKEND):** the matched fills count as closing the delivered shares, keyed on
      the expiry evidence's `stock_trade_id` and the matched order ids, so recovery and the
      kill switch agree, as the ledger counts broker option closes (#52).
-  5. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
+  5. **A lot closed partly by Alpaca and partly by the kill switch** (the user, via the PM,
+     2026-12-19): when Alpaca's broker-origin fills and the kill's tagged fills on the
+     reducing side **together sum exactly** to the lot, it is booked automatically, each
+     part at its own prices (`source="alpaca_liquidation"` and `source="kill_switch"`), and
+     the session settles. Any mismatch (short, excess, an account position that doesn't
+     match) stays alert-only. Built in BACKEND's follow-up to #170; until it merges, the
+     interim behaviour is PR C's S13 (alert-only, "book it by hand"). For the build:
+     - the account check (S5) still applies after a mixed booking;
+     - the kill's fills are allocated by the shared `_allocate`, oldest lot first;
+     - realized P&L = the options' P&L + the Alpaca part + the kill part, less fees;
+     - each part keeps its own `source` value, so the ledger never counts twice
+       (`expiry_adjustments` subtracts only `alpaca_liquidation`; the kill's tagged fills
+       already net through the order history).
+  6. **Fail closed:** a partial or excess sale, an account position that doesn't match, or
      an unreadable activity feed books nothing and alerts once; the session stays
      `shares_open`.
 
@@ -235,9 +248,20 @@ day naming the held lot**, and enters as usual.
     ledger's quantity), never the account's whole QQQ position: other tools' QQQ shares on
     the shared account are never traded.
   - **Timing:** delivered shares appear the next morning, so a kill may come before the open
-    or after hours. The kill sends a market DAY order with no extended-hours trading; if
-    Alpaca queues it for the next open or rejects it, the kill's report and alert say which,
-    and that the lot is still open.
+    or after hours. **Out of hours the kill sends no share order** (2026-12-18, the PM, from
+    CODE REVIEWER's finding: a queued order plus Alpaca's own liquidation at the open could
+    close the lot twice). It records a **pending share close**, persisted so it survives a
+    restart. At 09:30:05 ET on the **next trading session** (after a weekend or holiday,
+    the next session's open, not the calendar day's) it first re-checks that the lot is
+    still `shares_open` and app-attributed, re-reads Alpaca's position, and sends a market
+    DAY order for only what is still open, or nothing if the lot is already flat. The
+    kill's report and alert say the close is pending until the open. In market hours it
+    sends the order at once.
+    This removes the overlap between a queued order and Alpaca's liquidation at the open.
+    It doesn't remove every race: Alpaca's forced sale can still land after 09:30:05, or in
+    the same seconds as an in-hours kill. Any remaining double close is caught by PR C's
+    double-close alert (#168, row S14). Optionally, the 09:30:05 send also checks that
+    Alpaca has no working broker-origin QQQ order before sending.
   - **Booking:** the order is app-tagged, so §8's broker-marker matcher doesn't apply.
     BACKEND's flatten code books it through the ledger, keyed on the `stock_trade_id` and the
     sale's order id, as a stock fill with `source="kill_switch"`: the share `TradeRecord`
@@ -281,7 +305,7 @@ cases, moneyness from the 16:00 close; the provisional +credit booking), `store.
 panel wording; tests for all three cases, the setting both ways, Pause/Stop/Kill with an
 open spread, the 15:45 liquidation day, the broker share-liquidation booking (full, partial,
 mismatched, and a same-size hand sale that must not be booked), the kill's share close
-(long and short lots, queued or rejected out of hours, a partial fill, the alerts stopping
+(long and short lots, a pending close out of hours sent at 09:30:05 for only what's still open, a partial fill, the alerts stopping
 once settled), the repeated morning alert and
 the banner, the "contracts already dropped" held case (and its late-broker-close check), and the alert-only check at the next
 entry. The backtest (BACKEND): the QQQ replay and
