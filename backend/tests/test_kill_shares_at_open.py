@@ -184,7 +184,7 @@ async def test_the_one_shot_waits_for_the_open_plus_five_seconds(broker, monkeyp
     monkeypatch.setattr(ksc.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(ksc, "run_pass", fake_pass)
     await ksc._at_open()
-    assert slept == [3605.0] and passes == [True]
+    assert slept == [3605.0] and passes == [True]   # 08:30 -> 09:30:05
 
 
 @pytest.mark.asyncio
@@ -254,6 +254,10 @@ async def test_the_ref_is_persisted_before_the_send_and_reused(broker, monkeypat
         raise RuntimeError("process died")
     monkeypatch.setattr(orders, "_transmit", crash)
     assert await ksc.execute_pending(OPEN_05) == "failed"
+
+    async def not_landed(ref):
+        return None
+    monkeypatch.setattr(ksc, "_lookup_ref", not_landed)
     real = []
 
     async def transmit(body, ref, what):
@@ -410,9 +414,11 @@ async def test_a_db_error_recording_the_pending_close_sends_nothing_and_continue
 
 
 # --- B: the watchdog -------------------------------------------------------------------
-def broker_sale(qty=100, side="buy", submitted="2026-12-04T15:40:00Z", status="filled"):
+def broker_sale(qty=100, side="buy", submitted="2026-12-04T15:40:00Z", status="filled",
+                filled_at=None):
     o = kill_order("liq", side, qty, status=status)
-    return o | {"client_order_id": "liq-uuid", "origin": "broker", "submitted_at": submitted}
+    return o | {"client_order_id": "liq-uuid", "origin": "broker", "submitted_at": submitted,
+                "filled_at": (filled_at or submitted) if qty else None}
 
 
 async def kill_order_working(state, monkeypatch):
@@ -503,3 +509,225 @@ def test_market_clock():
     assert not ksc.market_open(datetime(2026, 11, 27, 18, 30, tzinfo=timezone.utc))   # half day 13:30
     assert ksc.next_open(datetime(2026, 12, 24, 19, tzinfo=timezone.utc)) == datetime(
         2026, 12, 28, 14, 30, tzinfo=timezone.utc)                    # Christmas rolls forward
+
+
+# --- CODE REVIEWER round 2 on 27aa0b6 -------------------------------------------------
+def alpaca_order(qty=0, status="accepted", submitted="2026-12-04T14:30:07Z", side="buy"):
+    return broker_sale(qty, side=side, submitted=submitted, status=status)
+
+
+@pytest.mark.asyncio
+async def test_b_cancels_beside_an_alpaca_order_that_is_still_working(broker, monkeypatch):  # noqa: F811
+    """r03: the kill order works and Alpaca submits its (unfilled) liquidation after it."""
+    await kill_order_working(broker, monkeypatch)
+    broker["orders"]["liq"] = alpaca_order(submitted="2026-12-04T15:31:00Z")
+    assert await ksc.cancel_if_alpaca_liquidated() == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_b_counts_an_alpaca_order_sent_before_the_kill_that_fills_later(broker, monkeypatch):  # noqa: F811
+    await kill_order_working(broker, monkeypatch)
+    broker["orders"]["liq"] = alpaca_order(submitted="2026-12-04T14:45:00Z")   # 09:45, working
+    assert await ksc.cancel_if_alpaca_liquidated() == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_an_in_hours_kill_beside_alpacas_working_liquidation_sends_nothing(broker, monkeypatch):  # noqa: F811
+    """r02: Alpaca's 09:45 liquidation still works at a 10:30 kill."""
+    await pin_day(broker, monkeypatch)
+    _at(monkeypatch, IN_HOURS)
+    broker["positions"] = short_lot()
+    accept_writes(monkeypatch, broker)
+    broker["orders"]["liq"] = alpaca_order(submitted="2026-12-04T14:45:00Z")
+    msg = await orders.flatten_all()
+    assert broker["writes"] == [] and ksc.PENDING in msg
+    assert (await ksc._state())["status"] == "pending"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("found", [None, "landed"])
+async def test_a_retry_resolves_its_ref_and_checks_for_alpaca_first(broker, monkeypatch, found):  # noqa: F811
+    """r12: a 429 at 09:30:05, Alpaca's liquidation working by the retry: never re-POST beside
+    it; and an earlier POST that did land is adopted, not sent again."""
+    await premarket_kill(broker, monkeypatch)
+    await ksc._mark({"status": "sending", "ref": "r-1"})
+    if found:
+        broker["orders"]["alp-7"] = {"id": "alp-7", "client_order_id": ac.tag("r-1"),
+                                     "status": "accepted", "filled_qty": "0", "symbol": "QQQ"}
+    else:
+        broker["orders"]["liq"] = alpaca_order()
+
+    async def lookup(ref):
+        return broker["orders"].get("alp-7") if found else None
+    monkeypatch.setattr(ksc, "_lookup_ref", lookup)
+    _at(monkeypatch, OPEN_05)
+    out = await ksc.execute_pending(OPEN_05)
+    assert broker["writes"] == []
+    if found:
+        assert out == "sent" and (await ksc._state())["order_id"] == "alp-7"
+    else:
+        assert out == "waiting_for_alpaca"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_whose_order_was_canceled_unfilled_sends_with_a_new_ref(broker, monkeypatch):  # noqa: F811
+    """r13b: a later kill canceled the landed order; the retry mints a new ref and sends."""
+    await premarket_kill(broker, monkeypatch)
+    await ksc._mark({"status": "sending", "ref": "r-1"})
+
+    async def lookup(ref):
+        return {"id": "alp-7", "status": "canceled", "filled_qty": "0"} if ref == "r-1" else None
+    monkeypatch.setattr(ksc, "_lookup_ref", lookup)
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "sent"
+    (_, _, body), = broker["writes"]
+    assert body["client_order_id"] != ac.tag("r-1")
+
+
+@pytest.mark.asyncio
+async def test_a_kill_while_the_open_send_is_working_sends_nothing_more(broker, monkeypatch):  # noqa: F811
+    """r10c: the one-shot sent at 09:30:05; a kill right after must not send a second order."""
+    await premarket_kill(broker, monkeypatch, fill=False)
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "sent"
+    msg = await orders.flatten_all()
+    assert len([w for w in broker["writes"] if w[0] == "POST"]) == 1 and ksc.PENDING in msg
+    assert ("DELETE", "/v2/orders/alp-1", None) not in broker["writes"]   # the close stays working
+
+
+@pytest.mark.asyncio
+async def test_a_kill_beside_a_sending_close_defers(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch)
+    await ksc._mark({"status": "sending", "ref": "r-1"})
+    _at(monkeypatch, IN_HOURS)
+    await orders.flatten_all()
+    assert broker["writes"] == [] and (await ksc._state())["ref"] == "r-1"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_alerts_once_after_thirty_minutes(broker, monkeypatch):  # noqa: F811
+    """r11: 429s every pass: one alert after 30 minutes, not before, not repeated."""
+    await premarket_kill(broker, monkeypatch)
+
+    async def limited(body, ref, what):
+        return {"transmitted": False, "http_status": 429, "detail": "rate", "ref": ref}
+
+    async def nothing(ref):
+        return None
+    monkeypatch.setattr(orders, "_transmit", limited)
+    monkeypatch.setattr(ksc, "_lookup_ref", nothing)
+    for minutes in (0, 10, 29, 30, 45):
+        t = OPEN_05 + timedelta(minutes=minutes)
+        _at(monkeypatch, t)
+        assert await ksc.execute_pending(t) == "retry"
+        assert alerts(broker, "still not sent after 30 minutes") == (0 if minutes < 30 else 1)
+
+
+@pytest.mark.asyncio
+async def test_the_wait_alert_needs_thirty_minutes_and_resets(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch, fill=False)
+    broker["orders"]["liq"] = alpaca_order()
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "waiting_for_alpaca"
+    assert alerts(broker, "still waiting") == 0                       # not on the first pass
+    t = OPEN_05 + timedelta(minutes=29)
+    _at(monkeypatch, t)
+    await ksc.execute_pending(t)
+    assert alerts(broker, "still waiting") == 0
+    broker["orders"]["liq"] |= {"status": "canceled"}                 # Alpaca gave up, unfilled
+    assert await ksc.execute_pending(t) == "sent"
+    assert (await ksc._state()).get("waiting_since") is None
+
+
+@pytest.mark.asyncio
+async def test_a_canceled_alpaca_order_does_not_hold_the_close(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch, fill=False)
+    broker["orders"]["liq"] = alpaca_order(status="canceled")
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "sent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["configured", "observer", "paper_lock"])
+async def test_every_send_gate_blocks(broker, monkeypatch, gate):  # noqa: F811
+    await premarket_kill(broker, monkeypatch)
+    if gate == "configured":
+        monkeypatch.setattr(ac, "configured", lambda: False)
+    else:
+        name = "_observer_blocked" if gate == "observer" else "_paper_lock_blocked"
+        monkeypatch.setattr(orders, name, lambda: {"detail": f"{gate} blocks"})
+    _at(monkeypatch, OPEN_05)
+    assert await ksc.execute_pending(OPEN_05) == "blocked" and broker["writes"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_one_shot_books_before_it_sends(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch)
+    order = []
+
+    async def booked(now=None):
+        order.append("book")
+
+    async def sent(now=None):
+        order.append("send")
+        return None
+    monkeypatch.setattr(expiry, "book_kill_share_sales", booked)
+    monkeypatch.setattr(expiry, "book_alpaca_share_liquidations", booked)
+    monkeypatch.setattr(ksc, "execute_pending", sent)
+    await ksc.run_pass(OPEN_05, book_first=True)
+    assert order == ["book", "book", "send"]
+
+
+@pytest.mark.asyncio
+async def test_rearm_for_a_close_being_sent_and_never_twice(broker, monkeypatch):  # noqa: F811
+    await premarket_kill(broker, monkeypatch)
+    await ksc._mark({"status": "sending", "ref": "r"})
+    created = []
+
+    async def never():
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(ksc, "_at_open", lambda: created.append(1) or never())
+    monkeypatch.setattr(ksc, "_task", None)
+    await ksc.rearm()
+    first = ksc._task
+    await ksc.rearm()
+    assert created == [1] and ksc._task is first
+    first.cancel()
+
+
+@pytest.mark.asyncio
+async def test_startup_recovery_rearms(broker, monkeypatch):  # noqa: F811
+    from app.engine import recovery
+    calls = []
+
+    async def rearm():
+        calls.append(1)
+    monkeypatch.setattr(ksc, "rearm", rearm)
+    try:
+        await recovery.run_recovery()
+    except Exception:  # noqa: BLE001 - only the call order matters here
+        pass
+    assert calls == [1]
+
+
+@pytest.mark.parametrize("now, expected", [
+    (datetime(2026, 12, 4, 14, 30, 2, tzinfo=timezone.utc), OPEN_05),     # 09:30:02 -> today
+    (datetime(2026, 12, 4, 15, 30, tzinfo=timezone.utc),
+     datetime(2026, 12, 4, 15, 30, tzinfo=timezone.utc)),                 # mid-session -> now
+    (PRE_OPEN, OPEN_05),
+    (datetime(2026, 12, 4, 21, 30, tzinfo=timezone.utc),
+     datetime(2026, 12, 7, 14, 30, 5, tzinfo=timezone.utc)),              # after the close -> Mon
+])
+def test_the_one_shot_targets_today_when_the_session_still_runs(now, expected):
+    assert ksc._send_time(now) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_failing_pending_alert_still_reads_as_recorded(broker, monkeypatch):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+
+    async def boom(issue):
+        raise RuntimeError("db")
+    monkeypatch.setattr(ksc, "_alert", boom)
+    assert await ksc.record_pending(PRE_OPEN) is True
+    assert (await ksc._state())["status"] == "pending"

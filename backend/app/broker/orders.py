@@ -612,7 +612,21 @@ def _fmt(net: dict[str, int]) -> str:
     return ", ".join(f"{sym} x{abs(q)}" for sym, q in sorted(net.items()))
 
 
-async def _cancel_app_orders() -> tuple[int, list[str], list[dict] | None]:
+async def _kill_close_ids() -> set[str]:
+    """The kill's own working close of a pin day's delivered shares (order id and client
+    id), kept by the next kill's cancel step; empty when unknown."""
+    try:
+        from app.engine.kill_share_close import _state
+        st = await _state()
+    except Exception:  # noqa: BLE001 - unknown: cancel as before
+        return set()
+    if st.get("status") not in ("sent", "sending"):
+        return set()
+    return {x for x in (st.get("order_id"), ac.tag(st["ref"]) if st.get("ref") else None) if x}
+
+
+async def _cancel_app_orders(keep: set[str] | None = None
+                             ) -> tuple[int, list[str], list[dict] | None]:
     """Cancel every app-owned open order, one DELETE per owned id (never the bulk
     cancel-all), then wait for them to leave the book (open bracket legs reserve shares,
     so closes sent before cancels settle would reject).
@@ -620,14 +634,22 @@ async def _cancel_app_orders() -> tuple[int, list[str], list[dict] | None]:
     Returns (cancelled, failures, lingering): `lingering` is the app orders still live
     after the wait, or None when that could not be checked. A failed DELETE only counts
     if that order is still open afterwards: cancelling one OCO bracket leg ends its
-    sibling, whose own DELETE then 422s."""
+    sibling, whose own DELETE then 422s.
+
+    ``keep``: order ids or client ids left working (the kill's own close of a pin day's
+    delivered QQQ shares, ``kill_share_close``): canceling it would leave the lot open."""
     from app.broker.ledger import app_open_orders
+    if keep is None:
+        keep = await _kill_close_ids()
     orders, owned = await app_open_orders()
     cancelled = 0
     errors: dict[str, str] = {}
+
+    def kept(o: dict) -> bool:
+        return bool(keep) and (o.get("id") in keep or o.get("client_order_id") in keep)
     for o in orders:
         oid = o.get("id")
-        if oid not in owned:
+        if oid not in owned or kept(o):
             continue
         try:
             await ac.request("DELETE", f"/v2/orders/{oid}", write=True)
@@ -638,7 +660,7 @@ async def _cancel_app_orders() -> tuple[int, list[str], list[dict] | None]:
     deadline = time.monotonic() + _CANCEL_WAIT
     while True:
         try:
-            still, check_error = await _lingering(), None
+            still, check_error = [o for o in await _lingering() if not kept(o)], None
         except _LOOKUP_ERRORS as exc:
             still, check_error = [], exc
         if (not still and check_error is None) or time.monotonic() >= deadline:
@@ -1002,8 +1024,15 @@ async def flatten_all() -> str:
         if sym == "QQQ" and not option:
             try:      # every DB step guarded: one failure must not stop the other positions
                 delivered = await kill_share_close.has_delivered_lot()
-                pending = delivered and (await kill_share_close._state()).get("status") in (
-                    "pending", "sending")
+                if delivered:
+                    state = await kill_share_close._state()
+                    pending = state.get("status") in ("pending", "sending")
+                    if not pending and state.get("status") == "sent":
+                        # the open's send (or an earlier kill) already has an order working
+                        pending = await kill_share_close.order_working(state.get("order_id"))
+                    if not pending and kill_share_close.can_send_now():
+                        # Alpaca is already liquidating: the pending path waits for it
+                        pending = await kill_share_close._alpaca_liquidating(side)
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{sym} x{abs(app_qty)} (delivered-lot check failed: {exc}; "
                                 f"nothing sent)")
@@ -1013,7 +1042,8 @@ async def flatten_all() -> str:
             # record the close and send it after the open from a fresh account read. A
             # close already pending is sent by that path only (never twice).
             try:
-                await kill_share_close.record_pending()
+                if (await kill_share_close._state()).get("status") != "sent":
+                    await kill_share_close.record_pending()
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{sym} x{abs(app_qty)} (pending close not recorded: {exc}; "
                                 f"nothing sent)")
@@ -1110,8 +1140,9 @@ async def flatten_all() -> str:
         note += f"{_past_close_label(expired)}: {_fmt(expired)} (past the close, nothing sent); "
     if deferred:
         from app.engine.kill_share_close import PENDING
-        note += (f"{PENDING}: {_fmt(deferred)} (delivered shares; sent at the open after "
-                 f"re-checking the account, nothing sent now); ")
+        note += (f"{PENDING}: {_fmt(deferred)} (delivered shares; the pending close sends "
+                 f"what the account still holds from the open, or a kill share order or "
+                 f"Alpaca's liquidation is already working; nothing sent now); ")
     for sym, left in settle_left.items():     # worthless long wings: not a failure
         if remaining.get(sym, 0) > 0:
             remaining = {k: v for k, v in remaining.items() if k != sym}
