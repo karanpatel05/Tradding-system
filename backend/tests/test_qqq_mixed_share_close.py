@@ -120,3 +120,65 @@ async def test_book_share_close_refuses_an_unknown_fill_source(broker, monkeypat
     with pytest.raises(ValueError, match="unknown share-close source"):
         await store.book_share_close(sess["id"], [fill], "mixed", KILL_AT)
     await assert_unbooked()
+
+
+@pytest.mark.asyncio
+async def test_the_kill_endpoint_books_alpacas_part_first(broker, monkeypatch):  # noqa: F811
+    """Alpaca sold 60 before the kill; the kill's 40 filled at once: the endpoint's booking
+    settles the mixed lot with no 'still open' alert from the kill matcher first."""
+    from app.routers import dashboard
+    order = []
+
+    async def alp(now=None):
+        order.append("alpaca")
+
+    async def kill(now=None):
+        order.append("kill")
+    monkeypatch.setattr(expiry, "book_alpaca_share_liquidations", alp)
+    monkeypatch.setattr(expiry, "book_kill_share_sales", kill)
+
+    class Report:
+        fully_flat = flatten_ok = True
+        flatten_error = None
+
+        def to_dict(self):
+            return {}
+
+    async def kill_all(flatten=None):
+        return Report()
+
+    async def none(*a, **k):
+        return None
+
+    async def held(**k):
+        return set()
+
+    async def closed(**k):
+        return 0
+    monkeypatch.setattr(dashboard.engine_manager, "kill_all", kill_all)
+    monkeypatch.setattr(dashboard, "_end_entry_waits", none)
+    monkeypatch.setattr(dashboard, "_index_legs_still_held", held)
+    monkeypatch.setattr(dashboard, "_mark_strategies_stopped", lambda: none())
+    monkeypatch.setattr(dashboard, "close_open_trades", closed)
+    await dashboard.kill_switch()
+    assert order == ["alpaca", "kill"]
+
+
+@pytest.mark.asyncio
+async def test_two_lots_netted_kill_and_alpaca_both_book(broker, monkeypatch, untagged):  # noqa: F811
+    """r01: one netted kill of 200 fills 60 then cancels; Alpaca buys 140; the account is
+    flat. 12-02 = kill 60 + Alpaca 40 (mixed), 12-03 = Alpaca 100. The 12-03 lot is built
+    without its option fills, so the ledger is set to what it would hold: -200 + the kill's
+    60 = -140 (the single-lot test above checks S5 against the real ledger)."""
+    from tests.test_kill_hold_to_expiry import second_pin_day
+    from tests.test_qqq_share_liquidation import kill_at, net
+    await pin_day(broker, monkeypatch)
+    day3 = await second_pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_at("k1", 60, 200, status="canceled")
+    untagged.append(liq("a1", "buy", 140, qty=140, submitted="2026-12-04T14:31:00Z"))
+    flat(broker)
+    await net(monkeypatch, -140)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    assert (await store.get_session(KEY, day3))["status"] == "settled"
+    assert not alerts(broker, "the account holds") and not alerts(broker, "book it by hand")

@@ -142,11 +142,15 @@ async def kill_switch() -> dict:
     # The kill switch sells a QQQ pin day's delivered shares (ADR-0022): book that sale
     # now, before the ledger close below, so the day settles with its real P&L. A sale
     # still queued (out of hours) or partial is retried by the expiry pass.
-    try:
-        from app.strategies.qqq_credit_spread.expiry import book_kill_share_sales
-        await book_kill_share_sales()
-    except Exception:  # noqa: BLE001 - booking must never break the kill switch
-        logger.exception("QQQ kill-switch share-sale booking failed; the expiry pass retries")
+    # Alpaca's matcher first: a lot Alpaca partly liquidated before the kill closes exactly
+    # with the kill's part as one booking (the user's 12-19 decision), so the kill matcher
+    # never alerts "N still open" for shares Alpaca already sold.
+    from app.strategies.qqq_credit_spread import expiry as qqq_expiry
+    for book in (qqq_expiry.book_alpaca_share_liquidations, qqq_expiry.book_kill_share_sales):
+        try:
+            await book()
+        except Exception:  # noqa: BLE001 - booking must never break the kill switch
+            logger.exception("QQQ share-close booking failed; the expiry pass retries")
     # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
     # decision): run it just after the open; the five-minute expiry pass runs it too.
     try:
