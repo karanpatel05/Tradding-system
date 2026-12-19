@@ -109,6 +109,10 @@ async def test_a_kill_order_still_working_waits(broker, monkeypatch, untagged): 
     flat(broker)
     await a_pass()
     await assert_unbooked()
+    assert not alerts(broker, "book it by hand")              # waits; no premature alert
+    broker["orders"]["k1"]["status"] = "filled"               # then it books
+    await a_pass(KILL_AT + timedelta(minutes=5))
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
 
 
 @pytest.mark.asyncio
@@ -180,5 +184,24 @@ async def test_two_lots_netted_kill_and_alpaca_both_book(broker, monkeypatch, un
     await net(monkeypatch, -140)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
     assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    assert (await store.get_session(KEY, day3))["status"] == "settled"
+    assert not alerts(broker, "the account holds") and not alerts(broker, "book it by hand")
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_mixed_lot_never_blocks_a_whole_one(broker, monkeypatch, untagged):  # noqa: F811
+    """12-02: the kill has bought 20 of its 40 (still working) + Alpaca 80 (waits); 12-03:
+    Alpaca 100 - books (S5 counts the 80 Alpaca already sold from the waiting lot).
+    Account: -200 + 20 + 180 = flat; ledger: -200 + the kill's tagged 20 = -180."""
+    from tests.test_kill_hold_to_expiry import second_pin_day
+    from tests.test_qqq_share_liquidation import net
+    await pin_day(broker, monkeypatch)
+    day3 = await second_pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 20, 666.0, qty=40, status="partially_filled")
+    untagged += [liq("a1", "buy", 80, qty=80), liq("b1", "buy", 100, submitted="2026-12-04T14:31:00Z")]
+    flat(broker)
+    await net(monkeypatch, -180)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked(DEC2)
     assert (await store.get_session(KEY, day3))["status"] == "settled"
     assert not alerts(broker, "the account holds") and not alerts(broker, "book it by hand")

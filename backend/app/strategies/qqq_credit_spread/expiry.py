@@ -818,6 +818,10 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         for f in fills:
             left[f["order_id"]] -= f["quantity"]
         mixed = _mixed_fills(kill_alloc[sess["id"]], fills) if kill and got and not hand else None
+        kill_working = any(not _final(o) for o, _ in kill_alloc[sess["id"]])
+        if kill and kill_working and not hand:
+            partial += sign * got   # Alpaca's part is off the account already (S5, other lots)
+            continue        # the kill's order still works: decide once it is final (waits)
         if kill and mixed is not None and kill + got == lot["quantity"]:
             # The user's 12-19 decision: the kill's tagged sale and Alpaca's marked
             # liquidation close the lot exactly together: book both parts, each at its own
