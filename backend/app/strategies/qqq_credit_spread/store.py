@@ -480,7 +480,9 @@ async def expiry_adjustments(key: str, days: set[date],
 
 
 # --- delivered shares closed (ADR-0022 section 8) ---------------------------------
-SHARE_CLOSE_SOURCES = {"kill_switch": "QQQ shares sold by the kill switch",
+SHARE_CLOSE_SOURCES = {"mixed": "QQQ shares closed partly by the kill switch and partly "
+                                "by Alpaca's liquidation",
+                       "kill_switch": "QQQ shares sold by the kill switch",
                        "alpaca_liquidation": "QQQ shares liquidated by Alpaca"}
 
 
@@ -498,7 +500,11 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
     the ledger already nets; "alpaca_liquidation" ones are untagged and the ledger
     subtracts them (PR C). realized_pnl = the legs' booked P&L + the lot's P&L (the
     provisional base is superseded on a shares row)."""
-    if source not in SHARE_CLOSE_SOURCES:
+    # Each fill keeps its own source (a mixed close carries both): the ledger subtracts only
+    # "alpaca_liquidation" fills, the kill's tagged fills already net through its orders.
+    fill_sources = {f.get("source", source) for f in fills}
+    if source not in SHARE_CLOSE_SOURCES or not fill_sources <= {"kill_switch",
+                                                                 "alpaca_liquidation"}:
         raise ValueError(f"unknown share-close source {source!r}")
     async with session_scope() as db:
         changed = await db.execute(update(QqqSpreadSession).where(
@@ -525,7 +531,7 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
             raise ValueError("QQQ leg records are not booked; the share close cannot settle the day")
         realized = round(sum(t.pnl for t in legs) + share_pnl, 2)
         label = SHARE_CLOSE_SOURCES[source]
-        proof["stock_fills"] = [{**f, "source": source} for f in fills]
+        proof["stock_fills"] = [{**f, "source": f.get("source", source)} for f in fills]
         proof["share_close"] = {"source": source, "quantity": qty, "price": price,
                                 "pnl": share_pnl, "booked_at": now.astimezone(timezone.utc).isoformat()}
         data["expiry"] = proof
