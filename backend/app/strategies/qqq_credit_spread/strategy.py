@@ -281,8 +281,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         parts = []
         if held:
             parts.append(f"Open QQQ shares from a pin day: {what(held)}. Kill sells and books "
-                         f"them; any other sale is not booked automatically yet - book it by "
-                         f"hand.")
+                         f"them; Alpaca's own liquidation is booked when it matches exactly; "
+                         f"a sale by hand is not booked - book it by hand.")
         if coming:
             parts.append(f"QQQ shares may be delivered tomorrow from a pin day: {what(coming)}.")
         return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",

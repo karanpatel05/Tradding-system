@@ -25,7 +25,7 @@ def _cfg(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_confirmed_expiries(monkeypatch):
     """No QQQ expiry proofs unless a test sets them (keeps these tests off the DB)."""
-    async def none(key, days):
+    async def none(key, days, **kw):
         return {}, 0
     monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", none)
 
@@ -151,7 +151,7 @@ async def test_broker_close_is_applied_after_a_confirmed_expiry(monkeypatch):
     close["legs"] = [_leg(SHORT, "buy", 51)]
     _orders(monkeypatch, [close, _entry("tsys-a", 51)])
 
-    async def adjustments(key, days):
+    async def adjustments(key, days, **kw):
         return {LONG: 51}, 0
     monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", adjustments)
     assert await ledger.app_net_positions() == {}
@@ -261,7 +261,7 @@ async def test_expiry_proof_and_broker_close_on_the_same_legs_never_reverse(monk
     must not invent a reversed spread."""
     _orders(monkeypatch, [_broker_close(51), _entry("tsys-a", 51)])
 
-    async def adjustments(key, days):
+    async def adjustments(key, days, **kw):
         return {SHORT: -51, LONG: 51}, 0
     monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", adjustments)
     assert await ledger.app_net_positions() == {}
