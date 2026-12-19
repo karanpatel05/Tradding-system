@@ -847,6 +847,10 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
         kill_working = any(not _final(o) and kstart is not None
                            and (_ts(o.get("submitted_at") or o.get("created_at")) or kstart) > kstart
                            for o in kpool)
+        # ... or a close the kill still has to send (pending until the open, or being sent:
+        # kill_share_close), which places the kill's part only after this booking pass
+        kill_working = kill_working or ((sess.get("data") or {}).get("kill_share_close")
+                                        or {}).get("status") in ("pending", "sending")
         if kill_working and not hand and not (not kill and got == need and fills):
             partial += sign * got   # Alpaca's part is off the account already (S5, other lots)
             continue        # the kill's order still works: decide once it is final (waits)

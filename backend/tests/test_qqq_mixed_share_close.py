@@ -416,3 +416,33 @@ async def test_m21_the_opens_pending_send_places_the_kill_part(broker, monkeypat
     await a_pass(OPEN_05 + timedelta(minutes=5))
     row = await store.get_session(KEY, DEC2)
     assert row["status"] == "settled" and row["data"]["expiry"]["share_close"]["source"] == "mixed"
+
+
+@pytest.mark.asyncio
+async def test_m21b_the_open_one_shot_books_first_without_s2_before_its_send(broker, monkeypatch, untagged):  # noqa: F811
+    """The one-shot at 09:30:05 books first (run_pass(book_first=True)): Alpaca's 60 are
+    final but the kill's part is still only a pending close - no S2 alert; the send then
+    places 40, and once filled the lot books mixed."""
+    from app.engine import kill_share_close as ksc
+    from tests.test_kill_shares_at_open import OPEN_05, PRE_OPEN, accept_writes, short_lot
+    from tests.test_qqq_awaiting_expiry import _at
+    from app.broker import orders
+    await pin_day(broker, monkeypatch)
+    _at(monkeypatch, PRE_OPEN)
+    broker["positions"] = short_lot()
+    accept_writes(monkeypatch, broker, fill=False)
+    await orders.flatten_all()
+    untagged.append(liq("a1", "buy", 60, qty=60, submitted="2026-12-04T14:30:00Z"))
+    broker["positions"] = short_lot(40)
+    _at(monkeypatch, OPEN_05)
+    await ksc.run_pass(OPEN_05, book_first=True)                    # books first, then sends
+    assert (await ksc._state())["status"] == "sent"
+    assert not alerts(broker, "so far") and not alerts(broker, "partly by the kill switch (")
+    oid = (await ksc._state())["order_id"]
+    broker["orders"][oid].update(status="filled", filled_qty="40", filled_avg_price="666",
+                                 filled_at="2026-12-04T14:30:06Z")
+    flat(broker)
+    await a_pass(OPEN_05 + timedelta(minutes=5))
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["data"]["expiry"]["share_close"]["source"] == "mixed"
+    assert not alerts(broker, "so far")
