@@ -709,8 +709,11 @@ async def test_round2_n12_a_mixed_lot_never_blocks_a_whole_one(broker, monkeypat
     flat(broker)
     await net(monkeypatch, -160)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
-    assert (await store.get_session(KEY, day3))["status"] == "settled"
+    a, b = await store.get_session(KEY, DEC2), await store.get_session(KEY, day3)
+    assert sorted((f["order_id"], f["quantity"], f["source"])
+                  for f in a["data"]["expiry"]["stock_fills"]) == [
+        ("a1", 60, "alpaca_liquidation"), ("k1", 40, "kill_switch")]
+    assert [(f["order_id"], f["quantity"]) for f in b["data"]["expiry"]["stock_fills"]] == [("b1", 100)]
     assert not alerts(broker, "the account holds")
 
 

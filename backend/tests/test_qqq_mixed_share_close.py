@@ -184,8 +184,13 @@ async def test_two_lots_netted_kill_and_alpaca_both_book(broker, monkeypatch, un
     flat(broker)
     await net(monkeypatch, -140)
     await expiry.book_alpaca_share_liquidations(KILL_AT)
-    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
-    assert (await store.get_session(KEY, day3))["status"] == "settled"
+    a, b = await store.get_session(KEY, DEC2), await store.get_session(KEY, day3)
+    assert (a["status"], b["status"]) == ("settled", "settled")
+    assert sorted((f["order_id"], f["quantity"], f["source"])
+                  for f in a["data"]["expiry"]["stock_fills"]) == [
+        ("a1", 40, "alpaca_liquidation"), ("k1", 60, "kill_switch")]
+    assert [(f["order_id"], f["quantity"], f["source"]) for f in b["data"]["expiry"]["stock_fills"]] == [
+        ("a1", 100, "alpaca_liquidation")]
     assert not alerts(broker, "the account holds") and not alerts(broker, "book it by hand")
 
 
@@ -235,3 +240,116 @@ async def test_a_working_kill_order_that_ends_short_alerts_once(broker, monkeypa
         await a_pass(KILL_AT + timedelta(minutes=minutes))
     await assert_unbooked()
     assert len(alerts(broker, "partly by the kill switch (30) and partly by Alpaca (60)")) == 1
+
+
+# --- CODE REVIEWER round 1 on e4f7d45 -----------------------------------------------------
+@pytest.mark.asyncio
+async def test_m02_no_still_open_alert_while_alpacas_order_is_working(broker, monkeypatch, untagged):  # noqa: F811
+    """B canceled the kill after it bought 40; Alpaca's 60 is still partially filled: the
+    Alpaca matcher waits (S8), and the kill matcher must not alert '60 still open' first."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 30, qty=60, status="partially_filled"))
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=100, status="canceled")
+    broker["positions"] = [{"symbol": "QQQ", "qty": "30", "side": "short", "asset_class": "us_equity"}]
+    await a_pass()
+    assert not alerts(broker, "still open") and not alerts(broker, "book it by hand")
+    untagged[-1].update(status="filled", filled_qty="60")            # Alpaca finishes
+    flat(broker)
+    await a_pass(KILL_AT + timedelta(minutes=5))
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    assert not alerts(broker, "still open")
+
+
+@pytest.mark.asyncio
+async def test_a_kill_short_with_no_alpaca_sale_still_alerts(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=100, status="canceled")
+    broker["positions"] = [{"symbol": "QQQ", "qty": "60", "side": "short", "asset_class": "us_equity"}]
+    await a_pass()
+    assert len(alerts(broker, "bought back 40 of 100 delivered QQQ shares; 60 still open")) == 1
+
+
+@pytest.mark.asyncio
+async def test_m24_a_lot_the_kill_sold_whole_is_never_booked_by_alpacas_matcher(
+        broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 100, 666.0)
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()                                          # the kill matcher's job
+    await expiry.book_kill_share_sales(KILL_AT)
+    row = await store.get_session(KEY, DEC2)
+    assert row["data"]["expiry"]["share_close"]["source"] == "kill_switch"
+
+
+@pytest.mark.asyncio
+async def test_m19_a_mixed_lots_kill_fills_are_never_offered_again(broker, monkeypatch, untagged):  # noqa: F811
+    """A netted kill order bought 40 and was canceled; Alpaca 60: 12-02 books mixed (k1 40).
+    A later kill of 100 for 12-03 books 12-03 from k2 alone: k1's 40 are used, never reused."""
+    from tests.test_kill_hold_to_expiry import second_pin_day
+    await pin_day(broker, monkeypatch)
+    day3 = await second_pin_day(broker, monkeypatch)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=200, status="canceled")
+    untagged.append(liq("a1", "buy", 60, qty=60))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert (await store.get_session(KEY, DEC2))["status"] == "settled"
+    broker["orders"]["k2"] = kill_order("k2", "buy", 100, 667.0) | {
+        "submitted_at": "2026-12-04T15:00:00Z", "filled_at": "2026-12-04T15:00:02Z"}
+    await expiry.book_kill_share_sales(KILL_AT + timedelta(days=1))
+    row = await store.get_session(KEY, day3)
+    assert [(f["order_id"], f["quantity"]) for f in row["data"]["expiry"]["stock_fills"]] == [("k2", 100)]
+    assert not alerts(broker, "beyond the delivered")
+
+
+@pytest.mark.asyncio
+async def test_m22_a_hand_sale_beside_a_working_kill_alerts_the_hand_sale(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    untagged += [liq("a1", "buy", 50, qty=50),
+                 liq("h1", "buy", 10, qty=10, origin="client", submitted="2026-12-03T15:40:00Z")]
+    broker["orders"]["k1"] = kill_order("k1", "buy", 40, 666.0, qty=40, status="partially_filled")
+    flat(broker)
+    await a_pass()
+    await assert_unbooked()
+    hand = alerts(broker, "10 QQQ shares were sold outside the app")
+    assert len(hand) == 1 and "kill switch's 40" in hand[0]
+
+
+@pytest.mark.asyncio
+async def test_the_kill_endpoint_survives_alpacas_matcher_raising(broker, monkeypatch):  # noqa: F811
+    from app.routers import dashboard
+    ran = []
+
+    async def boom(now=None):
+        raise RuntimeError("feed down")
+
+    async def kill(now=None):
+        ran.append("kill")
+    monkeypatch.setattr(expiry, "book_alpaca_share_liquidations", boom)
+    monkeypatch.setattr(expiry, "book_kill_share_sales", kill)
+
+    class Report:
+        fully_flat = flatten_ok = True
+        flatten_error = None
+
+        def to_dict(self):
+            return {}
+
+    async def kill_all(flatten=None):
+        return Report()
+
+    async def none(*a, **k):
+        return None
+
+    async def held(**k):
+        return set()
+
+    async def closed(**k):
+        return 0
+    monkeypatch.setattr(dashboard.engine_manager, "kill_all", kill_all)
+    monkeypatch.setattr(dashboard, "_end_entry_waits", none)
+    monkeypatch.setattr(dashboard, "_index_legs_still_held", held)
+    monkeypatch.setattr(dashboard, "_mark_strategies_stopped", lambda: none())
+    monkeypatch.setattr(dashboard, "close_open_trades", closed)
+    assert "trades_closed" in await dashboard.kill_switch()
+    assert ran == ["kill"]

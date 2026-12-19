@@ -145,8 +145,13 @@ async def kill_switch() -> dict:
     # Alpaca's matcher first: a lot Alpaca partly liquidated before the kill closes exactly
     # with the kill's part as one booking (the user's 12-19 decision), so the kill matcher
     # never alerts "N still open" for shares Alpaca already sold.
-    from app.strategies.qqq_credit_spread import expiry as qqq_expiry
-    for book in (qqq_expiry.book_alpaca_share_liquidations, qqq_expiry.book_kill_share_sales):
+    try:
+        from app.strategies.qqq_credit_spread import expiry as qqq_expiry
+        books = (qqq_expiry.book_alpaca_share_liquidations, qqq_expiry.book_kill_share_sales)
+    except Exception:  # noqa: BLE001 - booking must never break the kill switch
+        logger.exception("QQQ share-close booking unavailable; the expiry pass retries")
+        books = ()
+    for book in books:
         try:
             await book()
         except Exception:  # noqa: BLE001 - booking must never break the kill switch

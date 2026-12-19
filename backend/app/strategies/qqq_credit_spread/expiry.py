@@ -542,6 +542,26 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
         return
     reduce = "sell" if lots[sessions[0]["id"]]["side"] == "buy" else "buy"
     orders = await ledger.app_orders("all")
+    broker_orders: list | None = None
+
+    async def alpaca_selling(sess) -> bool:
+        """A broker-origin reducing QQQ order after this lot's close, still working or
+        with fills: Alpaca is liquidating it too. Unreadable counts as selling (the
+        shortfall alert waits a pass; Alpaca's matcher alerts a lasting outage)."""
+        nonlocal broker_orders
+        close = _close(sess["session_date"])
+        if close is None:
+            return False
+        try:
+            if broker_orders is None:
+                broker_orders = await ledger.broker_share_orders(
+                    min(c for c in (_close(x["session_date"]) for x in sessions) if c))
+        except Exception:  # noqa: BLE001
+            return True
+        return any(o.get("origin") == "broker" and o.get("side") == reduce
+                   and (o.get("status") not in _FINAL_ORDER or float(o.get("filled_qty") or 0) > 0)
+                   and (_ts(o.get("submitted_at") or o.get("created_at")) or close) > close
+                   for o in _reducing_stock_orders(broker_orders, reduce, close))
 
     after = _kill_start
     starts = [a for a in (after(s) for s in sessions) if a is not None]
@@ -570,7 +590,9 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
                     await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
             elif not working and any(
                     start is not None and _ts(o.get("submitted_at") or o.get("created_at")) > start
-                    for o in pool):                  # only a lot a kill order came after
+                    for o in pool) and not await alpaca_selling(sess):
+                # only a lot a kill order came after, and not while Alpaca is selling the
+                # same lot: then Alpaca's matcher books the mixed close or alerts it
                 verb = "sold" if reduce == "sell" else "bought back"
                 await _alert_once(sess, f"kill switch order(s) {states}: {verb} {got} of {need} "
                                         f"delivered QQQ shares; {need - got} still open")
@@ -827,6 +849,16 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
             # liquidation close the lot exactly together: book both parts, each at its own
             # price and source (the ledger subtracts only Alpaca's).
             matched.append((sess, mixed))
+        elif hand:                                                                # S4
+            # before the mixed alert: a hand sale is named whatever else sold the lot, and
+            # its untagged shares count for the other lots' S5 (the kill's are netted)
+            partial += sign * (got + hand)
+            n = hand
+            also = f", besides Alpaca's {got}" if got else ""
+            also += f" and the kill switch's {kill}" if kill else ""
+            await _alert_once(sess, f"{n} QQQ shares were sold outside the app (no Alpaca "
+                                    f"liquidation marker){also}; not booked - book it by hand",
+                              key="liq-hand")
         elif kill:
             partial += sign * got
             if got:
@@ -834,13 +866,6 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                                         f"switch ({kill}) and partly by Alpaca ({got}) of "
                                         f"{lot['quantity']}; not booked - book it by hand",
                                   key="liq-mixed")
-        elif hand:                                                                # S4
-            partial += sign * (got + hand)
-            n = hand
-            also = f", besides Alpaca's {got}" if got else ""
-            await _alert_once(sess, f"{n} QQQ shares were sold outside the app (no Alpaca "
-                                    f"liquidation marker){also}; not booked - book it by hand",
-                              key="liq-hand")
         elif got == need and fills:
             matched.append((sess, fills))
         elif got:
