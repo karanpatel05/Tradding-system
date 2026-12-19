@@ -823,8 +823,9 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                                     f"book it by hand", key="liq-partial")
     extra = sum(v for v in left.values() if v > 0)
     account_qqq = int((positions.get("QQQ") or {}).get("qty") or 0)
-    if not sessions and account_qqq == int(app_net.get("QQQ", 0)):
-        return      # every lot closed and the account agrees: a later sale isn't the app's
+    if not sessions and account_qqq == 0 and int(app_net.get("QQQ", 0)) == 0:
+        return      # every lot closed and both flat: a later sale isn't the app's (another
+        #             tool's QQQ); a kill's tagged trade moves app_net too, so not this
     if extra:                                                                      # S3
         closed = "" if sessions else " (the lots were already closed: a double close)"
         await _alert_once(anchor, f"Alpaca liquidated {extra} QQQ shares beyond the delivered "

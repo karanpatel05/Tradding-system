@@ -734,3 +734,60 @@ async def test_round2_no_double_close_when_the_account_agrees(broker, monkeypatc
     untagged.append(liq("a2", "buy", 100, submitted="2026-12-04T14:31:00Z"))
     await expiry.book_alpaca_share_liquidations(KILL_AT + timedelta(days=1))
     assert not alerts(broker, "double close")
+
+
+@pytest.mark.asyncio
+async def test_round3_q03b_a_kill_after_alpacas_booking_alerts_even_when_ledger_agrees(
+        broker, monkeypatch, untagged):  # noqa: F811
+    """Alpaca's sale booked; the kill then buys 100 more: account +100 and app_net +100
+    agree (the kill is tagged), but the app holds shares with every lot closed - S14."""
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    broker["orders"]["k1"] = kill_order("k1", "buy", 100, 666.0)
+    broker["positions"] = [{"symbol": "QQQ", "qty": "100", "side": "long", "asset_class": "us_equity"}]
+    await net(monkeypatch, 100)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert len(alerts(broker, "kill switch traded 100 QQQ shares after the delivered lots")) == 1
+
+
+@pytest.mark.asyncio
+async def test_round3_n35_a_ledger_refusal_resets_the_feed_timer(broker, monkeypatch, untagged):  # noqa: F811
+    await pin_day(broker, monkeypatch)
+    monkeypatch.setattr(expiry, "_liq_feed_fail_since", KILL_AT)
+
+    async def refuse(**kw):
+        raise store.ShareLiquidationLedgerError("refused", DEC2)
+    monkeypatch.setattr(ledger, "app_net_positions", refuse)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    assert expiry._liq_feed_fail_since is None
+
+
+@pytest.mark.asyncio
+async def test_round3_n23_a_closed_lot_is_watched_to_the_end_of_the_window(broker, monkeypatch, untagged):  # noqa: F811
+    from datetime import timedelta
+    await pin_day(broker, monkeypatch)
+    untagged.append(liq("a1", "buy", 100))
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    untagged.append(liq("a2", "buy", 100, submitted="2026-12-04T14:31:00Z"))
+    broker["positions"] = [{"symbol": "QQQ", "qty": "100", "side": "long", "asset_class": "us_equity"}]
+    await expiry.book_alpaca_share_liquidations(
+        KILL_AT + timedelta(days=expiry.SETTLED_WATCH_DAYS - 0.5))
+    assert len(alerts(broker, "a double close")) == 1
+
+
+@pytest.mark.asyncio
+async def test_round3_n14_an_unpriced_order_gives_the_lot_nothing(broker, monkeypatch, untagged):  # noqa: F811
+    """a1 (60, priced) then a2 (40, no price): the lot gets neither - no partial alert,
+    both left as an excess."""
+    await pin_day(broker, monkeypatch)
+    a2 = liq("a2", "buy", 40, qty=40, submitted="2026-12-03T14:40:00Z")
+    a2["filled_avg_price"] = None
+    untagged += [liq("a1", "buy", 60, qty=60), a2]
+    flat(broker)
+    await expiry.book_alpaca_share_liquidations(KILL_AT)
+    await assert_unbooked()
+    assert not alerts(broker, "so far")
+    assert len(alerts(broker, "Alpaca liquidated 100 QQQ shares beyond")) == 1
