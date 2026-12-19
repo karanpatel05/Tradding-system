@@ -355,3 +355,17 @@ test("a strategy held to expiry shows its expiry, not an exit, on the session ra
   // A timed exit keeps the default label.
   assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Flat exit", at: "2026-12-17T15:50:00-05:00" }]).exitLabel, undefined);
 });
+
+test("the hold_to_expiry flag decides the expiry label; the label is only a fallback", () => {
+  const entry = { kind: "entry", label: "Sell", at: "2026-12-17T10:30:00-05:00" };
+  const at = "2026-12-17T16:00:00-05:00";
+  // Flag true with an unrelated label: Expiry.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Close", at, hold_to_expiry: true }]).exitLabel, "Expiry");
+  // Flag false wins over a matching label: no Expiry.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Holds to expiry", at, hold_to_expiry: false }]).exitLabel,
+    undefined);
+  // No flag (an older server): the label match still applies.
+  assert.equal(scheduledMinutes([entry, { kind: "exit", label: "Holds to expiry", at }]).exitLabel, "Expiry");
+  // No flag and no exit: the "expiry" kind fallback still applies.
+  assert.equal(scheduledMinutes([entry, { kind: "expiry", at }]).exitLabel, "Expiry");
+});
