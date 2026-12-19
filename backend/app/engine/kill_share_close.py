@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import weakref
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -43,8 +44,18 @@ DEFERRED = ("market closed: the share close is pending until the open and is sen
 WAIT_ALERT_AFTER = timedelta(minutes=30)     # a working Alpaca order holding the close back
 _WORKING = {"new", "accepted", "pending_new", "accepted_for_bidding", "held",
             "partially_filled", "pending_replace", "pending_cancel"}
-_lock = asyncio.Lock()
 _task: asyncio.Task | None = None            # keep a reference: a bare task can be collected
+_locks = weakref.WeakKeyDictionary()
+
+
+def lock() -> asyncio.Lock:
+    """The one-sender lock for the delivered lot's close: execute_pending and the kill's
+    delivered-lot branch (orders._close_delivered_lot) hold it. One per event loop."""
+    loop = asyncio.get_running_loop()
+    held = _locks.get(loop)
+    if held is None:
+        held = _locks[loop] = asyncio.Lock()
+    return held
 
 
 def _now() -> datetime:
@@ -218,7 +229,7 @@ async def execute_pending(now: datetime | None = None) -> str | None:
     now = now or _now()
     if not can_send_now(now):
         return None
-    async with _lock:
+    async with lock():
         state = await _state()
         if state.get("status") not in ("pending", "sending"):
             return None
@@ -352,6 +363,13 @@ async def cancel_if_alpaca_liquidated(now: datetime | None = None) -> str | None
     sales = [o for o in broker if _broker_reducing(o, reduce) and counts(o)]
     if not sales:
         return None
+    from app.broker import orders as orders_mod
+    for check in (orders_mod._observer_blocked, orders_mod._paper_lock_blocked):
+        if (blocked := check()) is not None:     # a cancel is a write: the trader only
+            await _alert(f"Alpaca is liquidating the delivered QQQ shares while the kill "
+                         f"switch's order {oid} still works, but this process may not cancel "
+                         f"it ({blocked.get('detail')}); check the account now")
+            return "blocked"
     try:
         await ac.request("DELETE", f"/v2/orders/{oid}", write=True)
     except Exception as exc:  # noqa: BLE001

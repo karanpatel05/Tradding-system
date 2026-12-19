@@ -152,7 +152,7 @@ async def test_a_long_lot_is_sold_at_the_open_and_booked(broker, monkeypatch):  
 @pytest.mark.asyncio
 async def test_a_restart_before_the_open_keeps_and_rearms_the_pending_close(broker, monkeypatch):  # noqa: F811
     await premarket_kill(broker, monkeypatch)
-    monkeypatch.setattr(ksc, "_lock", asyncio.Lock())                 # a new process
+    monkeypatch.setattr(ksc, "_locks", __import__("weakref").WeakKeyDictionary())  # a new process
     armed = []
     monkeypatch.setattr(ksc, "schedule_at_open", lambda: armed.append(1))
     await ksc.rearm()                                                 # startup re-arms the one-shot
@@ -731,3 +731,90 @@ async def test_a_failing_pending_alert_still_reads_as_recorded(broker, monkeypat
     monkeypatch.setattr(ksc, "_alert", boom)
     assert await ksc.record_pending(PRE_OPEN) is True
     assert (await ksc._state())["status"] == "pending"
+
+
+# --- CODE REVIEWER round 3 on 06e1e70 ---------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", range(20))
+async def test_r10_one_sender_when_the_open_send_the_expiry_pass_and_a_kill_race(
+        broker, monkeypatch, seed):  # noqa: F811
+    """At 09:30:05 the one-shot, the five-minute pass and a kill run concurrently, with
+    random yields inside every broker call: never two kill orders for one lot."""
+    import random
+    rng = random.Random(seed)
+    await premarket_kill(broker, monkeypatch, fill=False)
+    _at(monkeypatch, OPEN_05)
+    racy = ac.request
+
+    async def jitter(method, path, **kw):
+        for _ in range(rng.randint(0, 3)):
+            await asyncio.sleep(0)
+        return await racy(method, path, **kw)
+    monkeypatch.setattr(ac, "request", jitter)
+    monkeypatch.setattr(ledger, "request", jitter)
+
+    async def kill():
+        try:
+            await orders.flatten_all()
+        except RuntimeError:
+            pass
+    await asyncio.gather(ksc.run_pass(OPEN_05, book_first=True),
+                         expiry.reconcile_pending_qqq_expiries(now=OPEN_05), kill())
+    posts = [w for w in broker["writes"] if w[0] == "POST"]
+    assert len(posts) == 1 and posts[0][2]["qty"] == "100"
+
+
+@pytest.mark.asyncio
+async def test_the_kill_waits_for_the_open_send_holding_the_lock(broker, monkeypatch):  # noqa: F811
+    """Forced interleave: the open's send is mid-POST (holding the lock) when the kill runs;
+    the kill waits, then sees the working order and sends nothing."""
+    await premarket_kill(broker, monkeypatch, fill=False)
+    _at(monkeypatch, OPEN_05)
+    gate, entered = asyncio.Event(), asyncio.Event()
+    real = orders._transmit
+
+    async def slow(body, ref, what):
+        entered.set()
+        await gate.wait()
+        return await real(body, ref, what)
+    monkeypatch.setattr(orders, "_transmit", slow)
+    sending = asyncio.create_task(ksc.execute_pending(OPEN_05))
+    await entered.wait()
+    kill = asyncio.create_task(orders.flatten_all())
+    for _ in range(50):
+        await asyncio.sleep(0)
+    assert not kill.done()                        # blocked on the lock, nothing sent
+    gate.set()
+    assert await sending == "sent"
+    await kill
+    assert len([w for w in broker["writes"] if w[0] == "POST"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["_observer_blocked", "_paper_lock_blocked"])
+async def test_b_never_cancels_from_an_observer_or_a_locked_process(broker, monkeypatch, gate):  # noqa: F811
+    await kill_order_working(broker, monkeypatch)
+    broker["orders"]["liq"] = alpaca_order(submitted="2026-12-04T15:31:00Z")
+    monkeypatch.setattr(orders, gate, lambda: {"detail": "observer: the trader owns orders"})
+    assert await ksc.cancel_if_alpaca_liquidated() == "blocked"
+    assert broker["writes"] == [] and alerts(broker, "may not cancel it") == 1
+
+
+@pytest.mark.asyncio
+async def test_the_kill_never_cancels_and_resends_an_order_the_open_just_placed(broker, monkeypatch):  # noqa: F811
+    """The r10 double order, forced: the kill lists the app's open orders while the close
+    is still pending; the open's send then places its order; the kill's cancel step must
+    keep that order (not cancel it and send a second one)."""
+    await premarket_kill(broker, monkeypatch, fill=False)
+    _at(monkeypatch, OPEN_05)
+    real = ledger.app_open_orders
+    fired = []
+
+    async def open_orders_then_the_open_sends():
+        if not fired:
+            fired.append(1)
+            assert await ksc.execute_pending(OPEN_05) == "sent"      # lands mid-kill
+        return await real()
+    monkeypatch.setattr(ledger, "app_open_orders", open_orders_then_the_open_sends)
+    await orders.flatten_all()
+    assert [w[0] for w in broker["writes"]] == ["POST"]                # no DELETE, no 2nd POST
