@@ -237,10 +237,18 @@ day naming the held lot**, and enters as usual.
   - **Timing:** delivered shares appear the next morning, so a kill may come before the open
     or after hours. **Out of hours the kill sends no share order** (2026-12-18, the PM, from
     CODE REVIEWER's finding: a queued order plus Alpaca's own liquidation at the open could
-    close the lot twice). It records a **pending share close**; at 09:30:05 ET it re-reads
-    Alpaca's position and sends a market DAY order for only what is still open, or nothing
-    if the lot is already flat. The kill's report and alert say the close is pending until
-    the open. In market hours it sends the order at once.
+    close the lot twice). It records a **pending share close**, persisted so it survives a
+    restart. At 09:30:05 ET on the **next trading session** (after a weekend or holiday,
+    the next session's open, not the calendar day's) it first re-checks that the lot is
+    still `shares_open` and app-attributed, re-reads Alpaca's position, and sends a market
+    DAY order for only what is still open, or nothing if the lot is already flat. The
+    kill's report and alert say the close is pending until the open. In market hours it
+    sends the order at once.
+    This removes the overlap between a queued order and Alpaca's liquidation at the open.
+    It doesn't remove every race: Alpaca's forced sale can still land after 09:30:05, or in
+    the same seconds as an in-hours kill. Any remaining double close is caught by PR C's
+    double-close alert (#168, row S14). Optionally, the 09:30:05 send also checks that
+    Alpaca has no working broker-origin QQQ order before sending.
   - **Booking:** the order is app-tagged, so §8's broker-marker matcher doesn't apply.
     BACKEND's flatten code books it through the ledger, keyed on the `stock_trade_id` and the
     sale's order id, as a stock fill with `source="kill_switch"`: the share `TradeRecord`
