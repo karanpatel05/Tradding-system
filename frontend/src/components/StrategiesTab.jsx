@@ -15,6 +15,8 @@ import {
 } from "./strategyUi.jsx";
 import { allocatedCapital, fundTotals, listedStrategies, pnlPercent, provisionalPart, recordFigures, sumKnown } from "./strategyData.js";
 import { StrategyPanel, todayOf } from "./StrategyCard.jsx";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { brokerLabel } from "./accountMode.js";
 import "./strategies.css";
 
 const sessionDateLabel = (iso) => {
@@ -106,6 +108,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const todayPartial = partial(todays.map((t) => t.value), todayTotal);
   const monthPartial = partial(ready.map((s) => s.month_pnl), monthTotal);
   const combined = combinedRecord(ready.map((s) => records[s.key]));
+  const mode = useAccountMode();
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
   // Cached figures stay up while a refresh runs; dashes only before data or after a failed load.
   const dash = !directory.data || error;
@@ -141,7 +144,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
           <p className="strat-lede">
             {dash ? "Rules, funds and today's result for each strategy" : [
               `${running.length} of ${ready.length} running`,
-              executions.length ? executions.join(" · ") : "Paper",
+              executions.length ? executions.join(" · ") : brokerLabel(mode),
               funds?.basis === "today" ? "funds from today's 09:30 snapshot" : funds?.basis === "projected" ? "funds projected at live equity" : null,
             ].filter(Boolean).join(" · ")}
           </p>
@@ -184,7 +187,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
             {funds && onOpenAllocation && <> · <button className="strat-inline-link" onClick={onOpenAllocation}>Edit split</button></>}
           </p>
         </div>
-        <div title="Winning sessions across recorded paper sessions; backtests are not included">
+        <div title="Winning sessions across recorded sessions; backtests are not included">
           <dt>Track record</dt>
           <dd>{combined ? <>{combined.wins}<small>/ {combined.count}</small></> : "—"}</dd>
           <p>{combined ? `winning sessions · ${Math.round(combined.rate * 100)}%` : "No recorded sessions yet"}</p>
