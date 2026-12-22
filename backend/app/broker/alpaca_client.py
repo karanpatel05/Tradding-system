@@ -149,12 +149,16 @@ async def aclose() -> None:
 
 
 async def request(method: str, path: str, *, params: dict | None = None,
-                  json: dict | None = None, write: bool = False) -> Any:
+                  json: dict | None = None, write: bool = False,
+                  auth: dict | None = None) -> Any:
     """Any non-GET is a write (paper-locked) whatever `write` says; `path` must be an
-    Alpaca /v2/ path so it can never redirect the request to another host."""
+    Alpaca /v2/ path so it can never redirect the request to another host. ``auth``:
+    explicit key headers (only the morning key rotation check uses it, a GET)."""
     if not path.startswith("/v2/"):
         raise ValueError(f"Alpaca path must start with /v2/: {path!r}")
     write = write or method.upper() != "GET"
+    if auth is not None and write:
+        raise ValueError("explicit auth headers are for reads only")
     base = trading_base() if write else base_url()
     if not write and not is_expected_url(base):
         # Reads too: never send this mode's keys to another account's host (paper keys
@@ -166,7 +170,7 @@ async def request(method: str, path: str, *, params: dict | None = None,
     started = time.monotonic()
     try:
         r = await _client().request(method, f"{base}{path}", params=params, json=json,
-                                    headers=headers())
+                                    headers=auth if auth is not None else headers())
     except Exception:
         latency.on_http(method, path, (time.monotonic() - started) * 1000.0, None)
         raise

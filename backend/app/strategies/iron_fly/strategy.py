@@ -297,7 +297,7 @@ class XspIronFlyStrategy(IronFlyStrategy):
     key = "xsp_iron_fly"
     name = "XSP 0DTE Iron Fly"
     universe = ("XSP",)
-    description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
+    _description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
                    "09:45 ET with a separate stop on each short option. Holds surviving "
                    "contracts to the cash settlement at the close (4:00 pm; 1:00 pm on a half "
                    "day) on Alpaca paper; no assignment "
@@ -340,8 +340,18 @@ class XspIronFlyStrategy(IronFlyStrategy):
                   "Hold remaining legs to the cash settlement at the close (4:00 pm, or "
                   "1:00 pm on a half day) at intrinsic.")
     selection_criteria = "XSP index options expiring today, PM-settled (cash, European)."
-    backtest_note = ("No in-app XSP backtest (no historical XSP option quotes here). Validate "
+    _backtest_note = ("No in-app XSP backtest (no historical XSP option quotes here). Validate "
                      "with the Alpaca paper sessions (GET /api/strategies/xsp_iron_fly/sessions).")
+
+    @property
+    def description(self) -> str:
+        from app.broker.account_mode import live_text
+        return live_text(self._description)
+
+    @property
+    def backtest_note(self) -> str:
+        from app.broker.account_mode import live_text
+        return live_text(self._backtest_note)
 
     @staticmethod
     def _default_params() -> IronFlyParams:

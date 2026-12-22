@@ -264,7 +264,24 @@ def _file_writes(tree) -> list[int]:
         elif isinstance(node, ast.ImportFrom) and node.module == "os":
             from_os.update({a.asname or a.name: a.name for a in node.names
                             if a.name in ("open", "replace", "rename")})
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            node.func._called = True
     lines = []
+    writers = {"open", "replace", "rename", "truncate", "link", "symlink", "ftruncate"}
+    for node in ast.walk(tree):
+        # A reference to an os writer that isn't a direct call (f = os.open; getattr(os,
+        # "open")) can't be followed: conservatively a write.
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in os_names and node.attr in writers):
+            parent_call = getattr(node, "_called", False)
+            if not parent_call:
+                lines.append(node.lineno)
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr"
+                and len(node.args) >= 2 and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in os_names and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in writers):
+            lines.append(node.lineno)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -278,6 +295,17 @@ def _file_writes(tree) -> list[int]:
             name = from_os[name]
         if name in ("write_text", "write_bytes"):
             lines.append(node.lineno)
+        elif owner == "shutil" and name in ("copy", "copy2", "copyfile", "copyfileobj",
+                                             "copytree", "move"):
+            lines.append(node.lineno)
+        elif on_os and name in ("truncate", "ftruncate", "link", "symlink"):
+            lines.append(node.lineno)
+        elif owner == "io" and name == "FileIO":
+            mode = node.args[1] if len(node.args) > 1 else next(
+                (k.value for k in node.keywords if k.arg == "mode"), None)
+            if mode is not None and not (isinstance(mode, ast.Constant)
+                                         and mode.value in ("r", "rb")):
+                lines.append(node.lineno)
         elif name in ("replace", "rename") and (on_os or bare_os
                                                 or (is_attr and len(node.args) == 1)):
             lines.append(node.lineno)            # os.replace(a, b) / Path.replace(b)
@@ -338,6 +366,16 @@ def test_only_settings_file_can_write_the_settings_file():
     ("open(path, mode_var)\n", True),
     ("open(path)\n", False),
     ("open(path, 'r')\n", False),
+    ("import os as o\nfd = o.open('/x/.env', o.O_WRONLY)\n", True),          # M13, literal path
+    ("import io\nio.open('/x/.env', 'w')\n", True),                          # M16
+    ("f = os.open\nf(path, 1)\n", True),
+    ("fn = getattr(os, 'open')\n", True),
+    ("import shutil\nshutil.copyfile(a, b)\n", True),
+    ("import shutil\nshutil.move(a, b)\n", True),
+    ("os.truncate(path, 0)\n", True),
+    ("os.link(a, b)\n", True),
+    ("import io\nio.FileIO(path, 'w')\n", True),
+    ("import io\nio.FileIO(path)\n", False),
 ])
 def test_the_writer_scan_tells_a_read_only_open_from_a_write(code, writes):
     import ast

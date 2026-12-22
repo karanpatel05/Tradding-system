@@ -674,6 +674,10 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", "strategy paused before the entry "
                                                 "(no order was sent)")
             return
+        from app.broker.account_mode import entries_block_reason
+        if (block := entries_block_reason()):    # set while this entry was being decided
+            await self._finish(sess, "skipped", f"{block} (no order was sent)")
+            return
         sess["status"] = "entering"
         data["unsettled"] = []
         await self.store.save(sess)              # durable BEFORE the order

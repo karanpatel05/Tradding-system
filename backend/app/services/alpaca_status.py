@@ -36,6 +36,10 @@ async def fetch_alpaca_status(force: bool = False) -> dict:
            "host_ok": alpaca_client.is_expected_url(base)}
     if not out["configured"]:
         return {**out, "status": "not_configured"}
+    if not out["host_ok"]:
+        # Never send this mode's keys to another account's host (APCA_API_BASE_URL wrong).
+        return {**out, "status": "host_mismatch",
+                "detail": "APCA_API_BASE_URL is not this account mode's host"}
 
     now = time.monotonic()
     if not force and _cache["value"] is not None and now - _cache["at"] < _CACHE_TTL:

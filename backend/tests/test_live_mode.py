@@ -1129,3 +1129,174 @@ async def test_a_reduced_size_is_logged(monkeypatch, caplog):
         assert "XSP size capped: 2 -> 1" in caplog.text
     finally:
         await _clean()
+
+
+# --- CODE REVIEWER round 3 on b5861ea ----------------------------------------------------------
+def _key_file(tmp_path, key_id, secret):
+    f = tmp_path / ".env.live"
+    f.write_text(f"{am.LIVE_KEY_ID}={key_id}\n{am.LIVE_SECRET}={secret}\n")
+    f.chmod(0o600)
+    return f
+
+
+@pytest.mark.asyncio
+async def test_rotated_bad_keys_at_recheck_keep_the_last_good_keys(monkeypatch, tmp_path):
+    """Blocker (round 3): an edited key file that PARSES but fails the account check is never
+    adopted - every try - so Kill and closes keep the keys validated at startup."""
+    _key_file(tmp_path, KEY_ID, SECRET)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    assert ac.headers()["APCA-API-KEY-ID"] == KEY_ID              # startup's keys
+    _key_file(tmp_path, "TYPOKEY", "TYPOSECRET")
+    seen = []
+
+    async def request(method, path, *, auth=None, **kw):
+        seen.append((auth or ac.headers())["APCA-API-KEY-ID"])
+        raise ac.AlpacaError(401, "unauthorized")
+    monkeypatch.setattr(ac, "request", request)
+
+    async def sleep(s):
+        pass
+    monkeypatch.setattr("app.services.alerts.send_alert", lambda *a, **k: _noop())
+    try:
+        why = await am.morning_recheck(engine=object(), sleep=sleep)
+        assert "edited live keys failed the account check" in why and am.entries_block_reason()
+        assert seen == ["TYPOKEY"] * 3                            # every try checked the NEW pair
+        assert ac.headers()["APCA-API-KEY-ID"] == KEY_ID          # orders keep the good keys
+    finally:
+        am._set_entries_block(None)
+
+
+async def _noop():
+    return None
+
+
+@pytest.mark.asyncio
+async def test_rotated_good_keys_are_adopted_after_the_check(monkeypatch, tmp_path):
+    _key_file(tmp_path, KEY_ID, SECRET)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    assert ac.headers()["APCA-API-KEY-ID"] == KEY_ID
+    _key_file(tmp_path, "NEWKEY", "NEWSECRET")
+
+    async def request(method, path, *, auth=None, **kw):
+        return GOOD
+    monkeypatch.setattr(ac, "request", request)
+
+    async def check(engine):
+        return None
+    monkeypatch.setattr(am, "startup_check", check)
+    assert await am.morning_recheck(engine=object(), sleep=None) is None
+    assert ac.headers() == {"APCA-API-KEY-ID": "NEWKEY", "APCA-API-SECRET-KEY": "NEWSECRET"}
+
+
+def test_explicit_auth_is_for_reads_only():
+    import asyncio
+    with pytest.raises(ValueError):
+        asyncio.run(ac.request("POST", "/v2/orders", auth={"APCA-API-KEY-ID": "x"}))
+
+
+@pytest.mark.asyncio
+async def test_the_status_refresher_never_sends_keys_to_a_mismatched_host(monkeypatch):
+    import httpx
+    from app.services import alpaca_status as svc
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PAPERKEY")
+    monkeypatch.setattr(s, "apca_api_secret_key", "PAPERSECRET")
+    monkeypatch.setattr(s, "apca_api_base_url", "https://api.alpaca.markets")
+
+    def handler(req):
+        raise AssertionError("no request to a mismatched host")
+    real = httpx.AsyncClient
+
+    def factory(*a, **kw):
+        kw["transport"] = httpx.MockTransport(handler)
+        return real(*a, **kw)
+    monkeypatch.setattr(svc.httpx, "AsyncClient", factory)
+    out = await svc.fetch_alpaca_status(force=True)
+    assert out["status"] == "host_mismatch" and out["host_ok"] is False
+
+
+def test_strategy_cards_say_live(monkeypatch):
+    from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    xsp, qqq = XspIronFlyStrategy(), QqqCreditSpreadStrategy()
+    assert "Alpaca paper" in xsp.description and "Alpaca paper" in xsp.backtest_note
+    assert "Alpaca PAPER" in qqq.description
+    live(monkeypatch)
+    for text in (xsp.description, xsp.backtest_note, qqq.description):
+        assert "Alpaca LIVE" in text and "paper" not in text.lower().replace("paper_", "")
+
+
+def test_settings_reason_names_the_account_check_when_forced():
+    from app import settings_file
+    from app.engine import trader_lock
+    import os as _os
+    old = _os.environ.get("TS_LIVE_SERVICE")
+    _os.environ["TS_LIVE_SERVICE"] = "1"
+    try:
+        trader_lock.force_observer("account mode check failed (live mode): x")
+        ok, why = settings_file.writes_allowed()
+        assert not ok and "account mode check failed" in why and "another backend" not in why
+    finally:
+        trader_lock.release()
+        if old is None:
+            _os.environ.pop("TS_LIVE_SERVICE", None)
+        else:
+            _os.environ["TS_LIVE_SERVICE"] = old
+
+
+def test_the_entries_block_is_bound_to_its_day(monkeypatch):
+    from datetime import date
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        assert am.entries_block_reason()
+        monkeypatch.setattr(am, "_today_et", lambda: date(2099, 1, 2))
+        assert am.entries_block_reason() is None                 # a later day: not carried over
+    finally:
+        am._set_entries_block(None)
+
+
+def _labels(monkeypatch):
+    """Every user-facing text that names the account, at its call site."""
+    from app.broker import orders
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    s = get_settings()
+    out = {}
+    monkeypatch.setattr(s, "enable_live_orders", False)
+    out["qqq routing off"] = AlpacaSpreadBroker("qqq_credit_spread").routing_block()
+    out["xsp routing off"] = AlpacaPort("xsp_iron_fly").routing_block()
+    out["qqq activation off"] = QqqCreditSpreadStrategy().activation_block_reason()
+    out["qqq label off"] = QqqCreditSpreadStrategy().execution_label()
+    monkeypatch.setattr(s, "enable_live_orders", True)
+    monkeypatch.setattr(s, "apca_api_key_id", "")
+    monkeypatch.setattr(s, "apca_api_secret_key", "")
+    out["qqq keys"] = AlpacaSpreadBroker("qqq_credit_spread").routing_block()
+    out["xsp keys"] = AlpacaPort("xsp_iron_fly").routing_block()
+    out["qqq activation keys"] = QqqCreditSpreadStrategy().activation_block_reason()
+    out["xsp label"] = XspIronFlyStrategy().execution_label()
+    out["qqq label"] = QqqCreditSpreadStrategy().execution_label()
+    out["orders no keys"] = orders._no_keys_detail()
+    out["orders blocked"] = orders._blocked_detail()
+    return out
+
+
+def test_every_account_label_call_site_follows_the_mode(monkeypatch):
+    paper = _labels(monkeypatch)
+    for name, text in paper.items():
+        assert "Alpaca LIVE" not in text, (name, text)
+    am.reset()
+    live(monkeypatch, keys=False)
+    for name, text in _labels(monkeypatch).items():
+        assert "paper" not in text.lower(), (name, text)
+
+
+def test_the_order_log_tags_follow_the_mode(monkeypatch):
+    import inspect as _inspect
+    from app.broker import orders
+    from app.strategies.qqq_credit_spread import broker
+    from app.routers import system
+    for mod in (orders, broker, system):
+        src = _inspect.getsource(mod)
+        assert "[ALPACA PAPER]" not in src and "ORDERS -> ALPACA PAPER" not in src, mod

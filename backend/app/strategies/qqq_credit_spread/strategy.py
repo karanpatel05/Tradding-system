@@ -100,7 +100,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     @property
     def description(self) -> str:       # the card follows the setting (ADR-0022 §6)
-        return self._description_hold if self.params.hold_to_expiry else self._description_close
+        from app.broker.account_mode import live_text
+        return live_text(self._description_hold if self.params.hold_to_expiry
+                         else self._description_close)
 
     @property
     def rules(self) -> list[str]:

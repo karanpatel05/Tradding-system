@@ -3181,7 +3181,7 @@ class IronFlyRunner:
             rec["broker"] = {"checked": "Alpaca app-owned fills vs session order fills",
                              "issues": issues,
                              "note": "cash settlement posts ~21:00 ET (OPCSH/OPEXP; "
-                                     "visible the next day on paper)"}
+                                     "visible the next day on the account)"}
             rec["issues"] = rec["issues"] + [f"broker: {i}" for i in issues]
             rec["ok"] = rec["ok"] and not issues
             if issues and _unreadable(issues):

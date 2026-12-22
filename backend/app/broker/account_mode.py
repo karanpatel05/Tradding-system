@@ -57,6 +57,14 @@ def account_label() -> str:
     return "Alpaca LIVE" if is_live() else "Alpaca paper"
 
 
+def live_text(text: str) -> str:
+    """A fixed description in the account's words: unchanged in paper; "Alpaca paper" /
+    "Alpaca PAPER" become "Alpaca LIVE" in live mode."""
+    if not is_live():
+        return text
+    return text.replace("Alpaca PAPER", "Alpaca LIVE").replace("Alpaca paper", "Alpaca LIVE")
+
+
 def expected_host() -> str | None:
     return HOSTS.get(mode())
 
@@ -151,18 +159,35 @@ def live_keys() -> tuple[str, str, str | None]:
     return _live_keys_cache
 
 
-def revalidate_live_keys() -> str | None:
-    """The morning re-check: read the keys again into a temporary value. Valid -> they
-    replace the cached ones; invalid -> the last good keys stay in use for every order
-    path (Kill, closes, stops) and the problem is returned (it blocks new entries only)."""
+def _read_fresh_keys() -> tuple[str, str, str | None]:
+    """The live keys as the environment / the user's file hold them NOW, without touching
+    the cache the order paths use."""
     global _live_keys_cache
-    previous = _live_keys_cache
+    kept = _live_keys_cache
     _live_keys_cache = None
-    fresh = live_keys()
-    key_id, secret, problem = fresh
+    try:
+        return live_keys()
+    finally:
+        _live_keys_cache = kept
+
+
+async def revalidate_live_keys() -> str | None:
+    """The morning re-check of the keys. Edited keys are adopted ONLY after they pass the
+    account check themselves; until then (and whenever a re-read or the check fails) the
+    keys validated at startup stay in use for every order path - Kill, closes, stops - and
+    the problem is returned (it blocks new entries only)."""
+    global _live_keys_cache
+    key_id, secret, problem = _read_fresh_keys()
     if problem or not (key_id and secret):
-        _live_keys_cache = previous if previous and previous[0] and previous[1] else fresh
         return problem or "the live keys are no longer set"
+    current = live_keys()
+    if (key_id, secret) == current[:2]:
+        return None                              # unchanged: the account check follows
+    why = await _account_problem({"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret})
+    if why:
+        return f"the edited live keys failed the account check ({why}); the previous keys stay in use"
+    _live_keys_cache = (key_id, secret, None)    # validated: adopt
+    logger.warning("Live keys rotated after the morning account check passed")
     return None
 
 
@@ -304,9 +329,15 @@ async def _live_checks() -> str | None:
             s.apca_api_base_url.strip().rstrip("/").removesuffix("/v2")):
         return ("APCA_API_BASE_URL is set to a non-live host: remove the APCA_API_BASE_URL "
                 "line from backend/.env (live mode derives https://api.alpaca.markets)")
+    return await _account_problem(None)
+
+
+async def _account_problem(auth: dict | None) -> str | None:
+    """GET /v2/account on the live host (with ``auth`` headers, or the cached keys) and the
+    account rules; the reason never contains a key."""
     from app.broker import alpaca_client as ac
     try:
-        acct = await ac.request("GET", "/v2/account") or {}
+        acct = await ac.request("GET", "/v2/account", auth=auth) or {}
     except Exception as exc:  # noqa: BLE001
         status = getattr(exc, "status", None)
         return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
@@ -328,18 +359,28 @@ async def _live_checks() -> str | None:
 
 
 RECHECK_TRIES = (0, 60, 180)        # s before each try: a network blip isn't a refusal
-_entries_block: str | None = None
+_entries_block: tuple[str, object] | None = None      # (reason, the ET day it applies to)
+
+
+def _today_et():
+    from datetime import datetime
+    from app.services import market
+    return datetime.now(market.ET).date()
 
 
 def entries_block_reason() -> str | None:
-    """Why the morning re-check stopped NEW entries (live), else None. Never blocks
-    Kill, flatten, stops or protective closes: those keep working."""
-    return _entries_block
+    """Why the morning re-check stopped NEW entries today (live), else None. Bound to the
+    day it was set (a holiday or a missed pass never carries it over). Never blocks Kill,
+    flatten, stops or protective closes: those keep working."""
+    if _entries_block is None:
+        return None
+    reason, day = _entries_block
+    return reason if day == _today_et() else None
 
 
 def _set_entries_block(reason: str | None) -> None:
     global _entries_block
-    _entries_block = reason
+    _entries_block = None if reason is None else (reason, _today_et())
 
 
 async def morning_recheck(engine=None, sleep=None) -> str | None:
@@ -353,7 +394,7 @@ async def morning_recheck(engine=None, sleep=None) -> str | None:
     for wait in RECHECK_TRIES:
         if wait:
             await sleep(wait)
-        why = revalidate_live_keys()             # never drops the last good keys
+        why = await revalidate_live_keys()       # adopts edited keys only once validated
         if why is None:
             why = await startup_check(engine)
         if why is None:
