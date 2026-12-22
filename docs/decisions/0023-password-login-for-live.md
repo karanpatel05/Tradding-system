@@ -37,16 +37,26 @@ user chose a password login first.
   install time (`scripts/install_backtest_refresh.py`) into both processes' environments,
   rotated by reinstalling, compared in constant time, never logged, and accepted **only** on
   `GET /api/market/bars`: rejected on the WebSocket and on every other route.
-- **A read-only monitor token** (added 2026-12-21, for SYSTEM MAINTAINENCE's and TRADING
-  MONITOR's checks): accepted **only** on `GET /api/system/status` (the mode, the broker, the
-  trader reason, `entries_blocked`), never on any mutating route, the WebSocket or any other
-  GET. Same handling as the refresher's token: generated at install into the process
-  environment of the service and of the monitor, rotated by reinstalling, compared in
-  constant time, never logged. The switch check for live mode reads `mode: live` there, not
-  from `/health`. SYSTEM MAINTAINENCE and TRADING MONITOR are Claude sessions and never see the
-  token's value: they run a small helper script (BACKEND) that reads the token from its own
-  environment or file and prints only the status response. The token is never echoed, typed
-  inline into a command or pasted into a session.
+- **A read-only monitor token** (added 2026-12-21; its scope decided by the PM the same day):
+  for SYSTEM MAINTAINENCE's and TRADING MONITOR's checks, so they can watch live positions,
+  equity, fees and stream health with real money.
+  - **Accepted only on an exact allow-list of GET routes:** `/api/positions`,
+    `/api/account`, `/api/account/activities`, `/api/orders/latency`, `/api/strategies/*`,
+    `/api/market/quotes`, `/api/market/status`, `/api/market/overview`,
+    `/api/journal/day` and `/api/system/status` (the mode, the broker, the trader reason,
+    `entries_blocked`). The switch check for live mode reads `mode: live` there, not from
+    `/health`.
+  - **Every allowed route is read-only and returns no secrets:** no keys, tokens or session
+    ids, and the Alpaca account number and id redacted.
+  - **Everything else returns 403, even with the token:** every write and every non-GET,
+    the kill switch, settings, order routing, orders, activation, and the WebSocket.
+  - Handled like the refresher's token: generated at install into the process environment
+    of the service and of the monitor helper, rotated by reinstalling, compared in constant
+    time, never logged.
+  - **Claude sessions never see its value:** SYSTEM MAINTAINENCE and TRADING MONITOR run a
+    small helper script (BACKEND) that reads the token from its own environment or file and
+    prints only the response. The token is never echoed, typed inline into a command or
+    pasted into a session.
 - **CSRF and cross-site WebSockets.** SameSite cookies ignore ports, so another app on the same
   host (PaperNest, a dev server) counts as "same-site". Every mutating request **and** the
   WebSocket upgrade therefore also checks the `Origin` (or `Referer`) against the Host
@@ -77,7 +87,10 @@ user chose a password login first.
   - every mutating route and the WebSocket return 401 without a session;
   - an `Origin` mismatch returns 403 on a POST and on the WebSocket upgrade;
   - the refresher token works only on `GET /api/market/bars`;
-  - the monitor token works only on `GET /api/system/status`;
+  - the monitor token: a test **enumerates every route** and asserts the token is accepted
+    only on the GET allow-list and refused (403) everywhere else, including every write, the
+    kill switch, settings, orders and the WebSocket; the allowed responses carry no keys,
+    tokens or unredacted account ids;
   - no bypass through the proxy's loopback;
   - the backoff: a failing LAN client can't delay the user's Tailscale login, and there is
     never a hard lockout;
