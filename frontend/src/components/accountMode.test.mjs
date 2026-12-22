@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { accountModeOf, brokerLabel, brokerStatus, isLive, pageTitle, realMoneyWarning } from "./accountMode.js";
+import { accountModeOf, brokerLabel, brokerStatus, isLive, modeBadge, pageTitle, realMoneyWarning } from "./accountMode.js";
 
 test("the account mode is live only when /health says so; anything else is paper", () => {
   assert.equal(accountModeOf({ mode: "live" }), "live");
@@ -10,6 +10,8 @@ test("the account mode is live only when /health says so; anything else is paper
   assert.equal(accountModeOf({ broker: "alpaca-paper" }), "paper");
   assert.equal(accountModeOf(null), "paper");
   assert.equal(accountModeOf({ mode: "LIVE" }), "paper");
+  assert.equal(accountModeOf({ mode: "invalid" }), "invalid");
+  assert.equal(isLive("invalid"), false);
   assert.equal(isLive("live"), true);
   assert.equal(isLive("paper"), false);
 });
@@ -30,8 +32,21 @@ test("the broker chip reads the status mode, and locks writes when it doesn't ma
   assert.deepEqual(brokerStatus({ status: "ok", paper: true }, "paper"), { tone: "live", text: "Alpaca paper · ok" });
   assert.deepEqual(brokerStatus({ status: "error", paper: true }, "paper"), { tone: "down", text: "Alpaca paper · not connected" });
   assert.deepEqual(brokerStatus({ status: "ok", paper: false }, "paper"), { tone: "down", text: "Alpaca · writes locked" });
-  // Live-mode status reporting its mode.
-  assert.deepEqual(brokerStatus({ status: "ok", mode: "live", paper: false }, "live"), { tone: "live", text: "Alpaca live · ok" });
-  // The status and /health disagree: writes are locked.
+  // Live-mode status reporting its mode and host_ok ("paper" is just "is the paper host").
+  assert.deepEqual(brokerStatus({ status: "ok", mode: "live", host_ok: true, paper: false }, "live"), { tone: "live", text: "Alpaca live · ok" });
+  assert.deepEqual(brokerStatus({ status: "ok", mode: "live", host_ok: false, paper: false }, "live"), { tone: "down", text: "Alpaca · writes locked" });
+  // Without host_ok, a status mode that disagrees with /health locks writes.
   assert.deepEqual(brokerStatus({ status: "ok", mode: "paper" }, "live"), { tone: "down", text: "Alpaca · writes locked" });
+});
+
+test("the toolbar badge: LIVE real money, trading off, keys missing, invalid mode, PAPER", () => {
+  assert.deepEqual(modeBadge({ mode: "live", trader: true, live_keys_set: true }).text, "LIVE — real money");
+  const off = modeBadge({ mode: "live", trader: false, trader_reason: "options level too low" });
+  assert.equal(off.text, "LIVE — trading off");
+  assert.match(off.title, /options level too low/);
+  assert.equal(modeBadge({ mode: "live", trader: true, live_keys_set: false }).text, "LIVE — keys missing");
+  assert.equal(modeBadge({ mode: "invalid", trader: false }).text, "Mode invalid — trading off");
+  assert.equal(modeBadge({ mode: "invalid" }).tone, "live");
+  assert.deepEqual(modeBadge({ mode: "paper", trader: true }), { tone: "paper", text: "PAPER", title: "Orders go to the Alpaca paper account" });
+  assert.equal(modeBadge(null).text, "PAPER");
 });
