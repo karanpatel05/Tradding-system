@@ -869,6 +869,8 @@ class IronFlyRunner:
             return None, f"sizing: {sz.reason}", True
         from app.broker.account_mode import capped
         qty = capped("xsp_iron_fly", sz.quantity)   # the live cap, whatever sized it
+        if qty < sz.quantity:
+            logger.warning("XSP size capped: %d -> %d fly(s) (XSP_FLY_MAX_FLIES)", sz.quantity, qty)
         if qty < 1:
             return None, "sizing: the strategy's cap is 0 (XSP_FLY_MAX_FLIES)", True
         return {"spot": spot.price, "spot_age": age, "body": body, "wings": wings,

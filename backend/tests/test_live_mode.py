@@ -27,11 +27,17 @@ def _clean(monkeypatch):
     am.reset()
 
 
-def live(monkeypatch, keys=True, tmp_path=None):
-    """Live mode, independent of any backend/.env: APCA_API_BASE_URL counts as unset."""
+def live(monkeypatch, keys=True, tmp_path=None, password=True, launcher=True):
+    """Live mode, independent of any backend/.env: APCA_API_BASE_URL counts as unset; the
+    live launcher's flag and a set password (stand-in until the login PR) by default."""
     s = get_settings()
     monkeypatch.setattr(s, "__pydantic_fields_set__",
                         set(s.model_fields_set) - {"apca_api_base_url"})
+    monkeypatch.setattr(am, "password_is_set", lambda: password)
+    if launcher:
+        monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    else:
+        monkeypatch.delenv("TS_LIVE_SERVICE", raising=False)
     monkeypatch.setenv(am.ENV, "live")
     if keys:
         monkeypatch.setenv(am.LIVE_KEY_ID, KEY_ID)
@@ -174,7 +180,7 @@ def _account(monkeypatch, acct=None, exc=None):
 
 
 GOOD = {"status": "ACTIVE", "options_trading_level": 3, "pattern_day_trader": False,
-        "equity": "12000"}
+        "equity": "12000", "account_number": "512345678"}
 
 
 @pytest.mark.asyncio
@@ -333,20 +339,16 @@ async def test_a_refused_check_makes_the_process_an_observer_and_alerts(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_the_daily_recheck_refuses_when_the_morning_check_fails(monkeypatch):
+async def test_the_daily_recheck_runs_the_morning_check_at_0915(monkeypatch):
     from datetime import datetime
     from app.services import market
     live(monkeypatch)
-    reasons = []
+    ran = []
 
-    async def check(engine):
-        return "the live account read failed"
-
-    async def refuse(why):
-        reasons.append(why)
+    async def morning(engine=None, sleep=None):
+        ran.append(1)
         raise SystemExit                         # stop the loop after one morning
-    monkeypatch.setattr(am, "startup_check", check)
-    monkeypatch.setattr(am, "refuse_trading", refuse)
+    monkeypatch.setattr(am, "morning_recheck", morning)
     now = datetime(2026, 12, 22, 9, 0, tzinfo=market.ET)        # a Tuesday
     times = iter([now, now, now.replace(hour=9, minute=15)])
     slept = []
@@ -355,7 +357,7 @@ async def test_the_daily_recheck_refuses_when_the_morning_check_fails(monkeypatc
         slept.append(s)
     with pytest.raises(SystemExit):
         await am.daily_recheck(now_fn=lambda: next(times), sleep=sleep)
-    assert slept == [900.0] and reasons == ["the live account read failed"]
+    assert slept == [900.0] and ran == [1]
 
 
 @pytest.mark.asyncio
@@ -524,3 +526,375 @@ async def test_live_alerts_and_journal_lines_say_live(monkeypatch):
     await alerts_mod.send_alert("k", "real money")
     await alerts_mod.send_alert("k", "[LIVE] already")
     assert got == ["paper text", "[LIVE] real money", "[LIVE] already"]
+
+
+
+# --- CODE REVIEWER round 1 on 08af021 -----------------------------------------------------
+@pytest.mark.asyncio
+async def test_live_without_a_password_refuses(monkeypatch, tmp_path):
+    """Blocker (ADR-0023): until the login PR, live mode can never start trading."""
+    live(monkeypatch, password=False)
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert "live mode requires a password (ADR-0023)" in await am.startup_check(engine)
+    await engine.dispose()
+    monkeypatch.undo()
+    am.reset()
+    assert am.password_is_set() is False            # the real stand-in: no login module yet
+
+
+@pytest.mark.asyncio
+async def test_live_outside_the_live_launcher_refuses(monkeypatch, tmp_path):
+    live(monkeypatch, launcher=False)
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert "only from the live service launcher" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acct, words", [
+    ({**GOOD, "status": None}, "not active"),
+    ({**GOOD, "account_number": "PA3ABCDEF"}, "paper account"),
+])
+async def test_check_refuses_a_missing_status_or_a_paper_account(monkeypatch, tmp_path, acct, words):
+    live(monkeypatch)
+    _account(monkeypatch, acct)
+    engine = await _engine(tmp_path)
+    assert words in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_paper_with_a_live_base_url_refuses(monkeypatch, tmp_path):
+    monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
+    engine = await _engine(tmp_path)
+    assert "other than the paper host" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_crash_in_the_check_or_the_stamp_is_a_refusal(monkeypatch, tmp_path):
+    async def boom(engine):
+        raise RuntimeError("db gone")
+    monkeypatch.setattr(am, "db_stamp_problem", boom)
+    engine = await _engine(tmp_path)
+    assert "stamp could not be read" in await am.startup_check(engine)
+
+    async def crash(engine):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(am, "_checks", crash)
+    assert "check failed (RuntimeError)" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+def test_a_group_readable_key_file_is_refused(monkeypatch, tmp_path):
+    f = tmp_path / ".env.live"
+    f.write_text(f"{am.LIVE_KEY_ID}={KEY_ID}\n{am.LIVE_SECRET}={SECRET}\n")
+    f.chmod(0o640)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    key_id, secret, problem = am.live_keys()
+    assert (key_id, secret) == ("", "") and "chmod 600" in problem
+    assert KEY_ID not in problem and SECRET not in problem
+
+
+def test_a_symlinked_key_file_is_refused(monkeypatch, tmp_path):
+    real = tmp_path / "real"
+    real.write_text(f"{am.LIVE_KEY_ID}={KEY_ID}\n{am.LIVE_SECRET}={SECRET}\n")
+    real.chmod(0o600)
+    (tmp_path / ".env.live").symlink_to(real)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    key_id, secret, problem = am.live_keys()
+    assert (key_id, secret) == ("", "") and "symlink is refused" in problem
+
+
+def test_bad_key_file_content_never_raises(monkeypatch, tmp_path):
+    f = tmp_path / ".env.live"
+    f.write_bytes(b"\xff\xfe not utf-8")
+    f.chmod(0o600)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    assert "unreadable" in am.live_keys()[2]
+
+
+def test_the_env_supplies_both_live_keys_or_none(monkeypatch, tmp_path):
+    f = tmp_path / ".env.live"
+    f.write_text(f"{am.LIVE_SECRET}={SECRET}\n")
+    f.chmod(0o600)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    monkeypatch.setenv(am.LIVE_KEY_ID, KEY_ID)          # id from env, secret only in the file
+    am.reset()
+    key_id, secret, problem = am.live_keys()
+    assert (key_id, secret) == ("", "") and "only one of the two live keys" in problem
+
+
+def test_live_headers_never_carry_the_paper_keys(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PAPERKEY")
+    monkeypatch.setattr(s, "apca_api_secret_key", "PAPERSECRET")
+    live(monkeypatch, keys=False)
+    assert "PAPER" not in json.dumps(ac.headers())
+
+
+def test_the_mode_is_never_read_from_the_settings_file(monkeypatch, tmp_path):
+    """A real settings-file probe: ALPACA_ACCOUNT_MODE=live in the .env stays paper."""
+    from app import settings_file
+    env = tmp_path / ".env"
+    env.write_text("ALPACA_ACCOUNT_MODE=live\nAPCA_LIVE_API_KEY_ID=x\n")
+    monkeypatch.setattr(settings_file, "env_path", lambda: env)
+    get_settings.cache_clear()
+    try:
+        get_settings()
+        assert am.mode() == "paper" and "ALPACA_ACCOUNT_MODE" not in os.environ
+    finally:
+        get_settings.cache_clear()
+
+
+def test_force_observer_releases_the_lock_and_has_its_own_reason(tmp_path, monkeypatch):
+    import asyncio
+    import fcntl
+    from app.engine import trader_lock
+    monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
+    monkeypatch.setattr(trader_lock, "ACQUIRE_WAIT_SECONDS", 0.0)
+    url = f"sqlite+aiosqlite:///{tmp_path}/lock.db"
+    asyncio.run(trader_lock.acquire(url))
+    path = trader_lock.lock_path_for(url)
+    try:
+        trader_lock.force_observer("account mode check failed (live mode): x")
+        fd = os.open(path, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)          # free: released
+        finally:
+            os.close(fd)
+        assert trader_lock.forced()
+        assert trader_lock.detail().startswith("blocked: account mode check failed")
+        assert "another backend" not in trader_lock.detail()
+    finally:
+        trader_lock.release()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
+    """Retried with backoff; a lasting failure blocks NEW entries (one alert); Kill and
+    closes still work (no observer); a later pass clears it."""
+    from app.engine import trader_lock
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    from app.db.base import init_db
+    await init_db()
+    live(monkeypatch)
+    results = iter(["blip", "blip", "the live account read failed", None])
+    alerts, slept = [], []
+
+    async def check(engine):
+        return next(results)
+
+    async def send_alert(kind, msg, data=None):
+        alerts.append(msg)
+
+    async def sleep(s):
+        slept.append(s)
+    monkeypatch.setattr(am, "startup_check", check)
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    try:
+        assert await am.morning_recheck(engine=object(), sleep=sleep) == "the live account read failed"
+        assert slept == [60, 180] and len(alerts) == 1 and "Kill and closes still work" in alerts[0]
+        assert not trader_lock.is_observer() and ac.trading_base()     # writes still allowed
+        assert await QqqCreditSpreadStrategy()._entries_paused() is True
+        assert await am.morning_recheck(engine=object(), sleep=sleep) is None
+        assert am.entries_block_reason() is None
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_in_the_morning_loop_blocks_entries(monkeypatch):
+    from datetime import datetime
+    from app.services import market
+    live(monkeypatch)
+
+    async def morning(engine=None, sleep=None):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(am, "morning_recheck", morning)
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=market.ET)
+    times = iter([now, now, now.replace(hour=9, minute=15)])
+    calls = []
+
+    async def sleep(s):
+        calls.append(s)
+        if len(calls) > 1:
+            raise SystemExit
+    try:
+        with pytest.raises(SystemExit):
+            await am.daily_recheck(now_fn=lambda: next(times, now), sleep=sleep)
+        assert "crashed (RuntimeError)" in am.entries_block_reason()
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.fixture
+def light_startup(monkeypatch):
+    from app import main
+    from app.engine import trader_lock
+
+    async def nothing():
+        return None
+    monkeypatch.setattr(main, "_startup_recovery", nothing)
+    monkeypatch.setattr(main, "_resume_active_workers", nothing)
+    monkeypatch.setenv(trader_lock.OPT_OUT_ENV, "off")
+    yield main
+    trader_lock.release()
+
+
+def test_the_lifespan_runs_the_check_stamps_and_arms_the_recheck(monkeypatch, light_startup):
+    from fastapi.testclient import TestClient
+    main = light_startup
+    calls = []
+
+    async def check(engine):
+        calls.append("check")
+        return None
+
+    async def stamp(engine):
+        calls.append("stamp")
+
+    async def recheck(*a, **k):
+        calls.append("recheck")
+    monkeypatch.setattr(am, "startup_check", check)
+    monkeypatch.setattr(am, "stamp_db", stamp)
+    monkeypatch.setattr(am, "daily_recheck", recheck)
+    with TestClient(main.app):
+        pass
+    assert calls[:3] == ["check", "stamp", "recheck"]
+
+
+def test_a_refused_start_is_an_observer_with_one_alert(monkeypatch, light_startup):
+    from fastapi.testclient import TestClient
+    from app.engine import trader_lock
+    main = light_startup
+    alerts = []
+
+    async def check(engine):
+        return "live mode requires a password (ADR-0023)"
+
+    async def send_alert(kind, msg, data=None):
+        alerts.append(kind)
+    monkeypatch.setattr(am, "startup_check", check)
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is False
+        assert "trader_reason" not in client.get("/health").json()
+        status = client.get("/api/system/status").json()
+        assert "requires a password" in status["trader_reason"]
+        r = client.post("/api/strategies/qqq_credit_spread/activate")
+        assert r.status_code == 503 and "account mode check failed" in r.json()["detail"]
+        assert trader_lock.forced()
+    assert alerts == ["account_mode_check"]
+
+
+def test_a_crashing_check_never_crash_loops(monkeypatch, light_startup):
+    from fastapi.testclient import TestClient
+    from app.engine import trader_lock
+    main = light_startup
+
+    async def check(engine):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(am, "startup_check", check)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is False
+        assert trader_lock.forced()
+
+
+def test_a_paper_start_stamps_the_db(light_startup, monkeypatch):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+    from app.db.base import engine
+    main = light_startup
+    with TestClient(main.app):
+        pass
+
+    async def stamp():
+        async with engine.connect() as c:
+            return (await c.execute(text("SELECT value FROM app_meta WHERE key='mode'"))).scalar()
+    assert asyncio.run(stamp()) == "paper"
+
+
+@pytest.mark.asyncio
+async def test_a_cap_of_zero_skips_both_strategies(monkeypatch):
+    from tests.test_qqq_fund_sizing import PLAN, _runner, fs, run_until
+    from app.strategies.qqq_credit_spread import store
+    from tests.test_qqq_fund_sizing import DAY, KEY
+    await _fresh_qqq_day()
+    live(monkeypatch)
+    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", 0)
+
+    async def fund_fn(d):
+        return fs(4, 4000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert broker.submits == [] and "cap is 0" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_an_xsp_cap_of_zero_skips(monkeypatch):
+    from dataclasses import replace
+    from tests.test_iron_fly_sim import (D, P, FakeFeed, SimClock, TestExec, _clean, at,
+                                         flat, make)
+    await _clean()
+    live(monkeypatch)
+    monkeypatch.setattr(get_settings(), "xsp_fly_max_flies", 0)
+    try:
+        clock = SimClock(at(D, 9, 0))
+        feed = FakeFeed(clock, flat(600.0))
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+                      executor=TestExec(feed, clock))
+        s = await runner.run_session(D)
+        assert s["status"] == "skipped" and "cap is 0" in s["reason"], s
+    finally:
+        await _clean()
+
+
+@pytest.mark.asyncio
+async def test_live_journal_lines_say_live(monkeypatch):
+    from sqlalchemy import select
+    from app.db.base import init_db, session_scope
+    from app.db.models import LogEntry
+    from app.services.journal import log_event
+    await init_db()
+    live(monkeypatch)
+    await log_event("test live journal line 7f3a")
+    async with session_scope() as db:
+        msgs = (await db.execute(select(LogEntry.message).where(
+            LogEntry.message.like("%test live journal line 7f3a%")))).scalars().all()
+    assert msgs and all(m.startswith("[LIVE] ") for m in msgs)
+
+
+@pytest.mark.asyncio
+async def test_no_key_in_the_success_log_alert_or_reasons(monkeypatch, tmp_path, caplog):
+    from app.engine import trader_lock
+    caplog.set_level(logging.DEBUG)
+    live(monkeypatch)
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert await am.startup_check(engine) is None              # the success log line
+    await engine.dispose()
+    sent = []
+
+    async def send_alert(kind, msg, data=None):
+        sent.append(json.dumps([kind, msg, data]))
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    try:
+        await am.refuse_trading("live keys: x")
+        blobs = [caplog.text, *sent, trader_lock.detail(), json.dumps(trader_lock.health())]
+    finally:
+        trader_lock.release()
+    f = tmp_path / ".env.live"
+    f.write_text(f"{am.LIVE_KEY_ID}={KEY_ID}\n{am.LIVE_SECRET}={SECRET}\n")
+    f.chmod(0o644)
+    monkeypatch.delenv(am.LIVE_KEY_ID)
+    monkeypatch.delenv(am.LIVE_SECRET)
+    monkeypatch.setattr(am, "live_file_path", lambda: f)
+    am.reset()
+    blobs.append(str(am.live_keys()[2]))
+    for blob in blobs:
+        assert KEY_ID not in blob and SECRET not in blob

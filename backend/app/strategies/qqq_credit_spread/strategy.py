@@ -297,6 +297,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         """Pause/Stop sets "exiting" (a session in flight) or "stopped": no new entry."""
         from app.db.base import session_scope
         from app.db.models import StrategyState
+        from app.broker.account_mode import entries_block_reason
+        if entries_block_reason():               # live: the morning account check failed
+            return True                          # (new entries only; closes keep working)
         async with session_scope() as session:
             state = await session.get(StrategyState, self.key)
             return state is None or state.status in ("stopped", "exiting")

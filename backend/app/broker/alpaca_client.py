@@ -90,7 +90,7 @@ def is_paper_url(url: str) -> bool:
 def trading_base() -> str:
     from app.engine import trader_lock
     if trader_lock.is_observer():
-        raise TraderLockError(trader_lock.OBSERVER_DETAIL)
+        raise TraderLockError(trader_lock.detail())
     base = base_url()
     if not is_expected_url(base):
         from app.broker import account_mode

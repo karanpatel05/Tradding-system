@@ -50,13 +50,9 @@ log "serving $TARGET @ ${SHA:0:7}"
 
 # Shared, git-ignored runtime pieces live in the repo.
 ln -sfn "$REPO/backend/.env" "$LIVE/backend/.env"
-# Live mode's keys: a file the user creates by hand (0600). Linked only when it exists;
-# the app also finds it through TS_REPO. Never read or printed here.
-if [[ -e "$REPO/backend/.env.live" ]]; then
-  ln -sfn "$REPO/backend/.env.live" "$LIVE/backend/.env.live"
-else
-  rm -f "$LIVE/backend/.env.live"
-fi
+# Live mode's keys: a file the user creates by hand (0600) in the repo's backend/. The app
+# reads it there through TS_REPO (never a symlink, which it refuses). Never read here.
+rm -f "$LIVE/backend/.env.live"
 ln -sfn "$REPO/.venv" "$LIVE/.venv"
 
 # Frontend: reinstall deps when the lockfile changes; rebuild when the commit changes.

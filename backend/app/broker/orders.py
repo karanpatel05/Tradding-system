@@ -39,6 +39,18 @@ def _latency_request(fn):
 
 BLOCKED_DETAIL = "blocked: Alpaca live endpoint locked (paper only)"
 NO_KEYS_DETAIL = "blocked: Alpaca paper keys not configured"
+LIVE_BLOCKED_DETAIL = "blocked: the Alpaca base URL is not the live host (live mode lock)"
+LIVE_NO_KEYS_DETAIL = "blocked: Alpaca live keys not configured"
+
+
+def _blocked_detail() -> str:
+    from app.broker import account_mode
+    return LIVE_BLOCKED_DETAIL if account_mode.is_live() else BLOCKED_DETAIL
+
+
+def _no_keys_detail() -> str:
+    from app.broker import account_mode
+    return LIVE_NO_KEYS_DETAIL if account_mode.is_live() else NO_KEYS_DETAIL
 MAX_COMBO_LEGS = 4          # Alpaca mleg limit; never split a combo
 _CANCEL_WAIT = 5.0          # seconds to wait for cancelled orders to leave the book
 _CANCEL_STEP = 0.25
@@ -73,8 +85,8 @@ def _observer_blocked() -> dict | None:
     is an observer and refuses every order path, simulated fills included."""
     from app.engine import trader_lock
     if trader_lock.is_observer():
-        logger.error("Order refused: %s", trader_lock.OBSERVER_DETAIL)
-        return {"transmitted": False, "detail": trader_lock.OBSERVER_DETAIL}
+        logger.error("Order refused: %s", trader_lock.detail())
+        return {"transmitted": False, "detail": trader_lock.detail()}
     return None
 
 
@@ -85,15 +97,15 @@ def _paper_lock_blocked() -> dict | None:
     if (blocked := _observer_blocked()) is not None:
         return blocked
     if not ac.configured():
-        logger.error("Order refused: Alpaca paper keys are not configured")
-        return {"transmitted": False, "detail": NO_KEYS_DETAIL}
+        logger.error("Order refused: %s", _no_keys_detail())
+        return {"transmitted": False, "detail": _no_keys_detail()}
     try:
         ac.trading_base()
     except PaperLockError:
         from app.broker import account_mode
         logger.error("Order refused: Alpaca base URL is not %s (%s mode lock)",
                      account_mode.expected_host(), account_mode.mode())
-        return {"transmitted": False, "detail": BLOCKED_DETAIL}
+        return {"transmitted": False, "detail": _blocked_detail()}
     return None
 
 
@@ -171,7 +183,7 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
     except PaperLockError:       # base URL changed between the check and the POST
         logger.error("%s refused by paper lock (ref %s)", what, ref)
-        return {"transmitted": False, "detail": BLOCKED_DETAIL, "ref": ref}
+        return {"transmitted": False, "detail": _blocked_detail(), "ref": ref}
     except AlpacaError as exc:
         if _is_duplicate_coid(exc):
             return await _resolve_duplicate(ref, what)

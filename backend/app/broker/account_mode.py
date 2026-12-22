@@ -51,6 +51,11 @@ def label() -> str:
     return "[LIVE]" if is_live() else "[PAPER]"
 
 
+def account_label() -> str:
+    """For user-facing text: "Alpaca paper" (unchanged) or "Alpaca LIVE"."""
+    return "Alpaca LIVE" if is_live() else "Alpaca paper"
+
+
 def expected_host() -> str | None:
     return HOSTS.get(mode())
 
@@ -91,14 +96,32 @@ def reset() -> None:
 
 
 def _read_live_file(path: Path) -> tuple[dict[str, str], str | None]:
+    """The user's own key file: a regular file (no symlink followed), owned by this user,
+    0600, read from the same descriptor that was checked. Never raises."""
     try:
-        st = os.stat(path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
         return {}, None
-    if stat.S_IMODE(st.st_mode) & 0o077:
-        return {}, f"{path.name} is readable by other users (chmod 600 it)"
+    except OSError as exc:
+        return {}, f"{path.name} can't be opened ({type(exc).__name__}; a symlink is refused)"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return {}, f"{path.name} is not a regular file"
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            return {}, f"{path.name} is not owned by this user"
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            return {}, f"{path.name} is readable by other users (chmod 600 it)"
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = None
+            text = fh.read()
+    except Exception as exc:  # noqa: BLE001 - never raise; never echo the content
+        return {}, f"{path.name} unreadable ({type(exc).__name__})"
+    finally:
+        if fd is not None:
+            os.close(fd)
     out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -111,20 +134,19 @@ def _read_live_file(path: Path) -> tuple[dict[str, str], str | None]:
 
 def live_keys() -> tuple[str, str, str | None]:
     """(key id, secret, problem). Only meaningful in live mode; the values never leave
-    this module except as request headers."""
+    this module except as request headers. One source only: the process environment
+    when it sets either key (then both are required), else the user's file."""
     global _live_keys_cache
     if _live_keys_cache is None:
         env_id = os.environ.get(LIVE_KEY_ID, "").strip()
         env_secret = os.environ.get(LIVE_SECRET, "").strip()
-        problem = None
-        if not (env_id and env_secret):
-            try:
-                found, problem = _read_live_file(live_file_path())
-            except OSError as exc:
-                found, problem = {}, f"{LIVE_FILE} unreadable ({type(exc).__name__})"
-            env_id = env_id or found.get(LIVE_KEY_ID, "")
-            env_secret = env_secret or found.get(LIVE_SECRET, "")
-        _live_keys_cache = (env_id, env_secret, problem)
+        if env_id or env_secret:
+            problem = None if (env_id and env_secret) else (
+                "the process environment sets only one of the two live keys")
+            _live_keys_cache = (env_id, env_secret, problem) if not problem else ("", "", problem)
+        else:
+            found, problem = _read_live_file(live_file_path())
+            _live_keys_cache = (found.get(LIVE_KEY_ID, ""), found.get(LIVE_SECRET, ""), problem)
     return _live_keys_cache
 
 
@@ -204,6 +226,14 @@ async def startup_check(engine) -> str | None:
     Paper: only the database stamp (identical behaviour otherwise). Live: the mode, the
     keys, the base URL cross-check, GET /v2/account on the live host, options trading
     approval, and the stamp. The reason never contains a key."""
+    try:
+        return await _checks(engine)
+    except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
+        logger.exception("Account mode check crashed")
+        return f"the account mode check failed ({type(exc).__name__})"
+
+
+async def _checks(engine) -> str | None:
     m = mode()
     if m == "invalid":
         return f"{ENV} must be 'paper' or 'live' (got an unknown value): refusing to trade"
@@ -211,14 +241,37 @@ async def startup_check(engine) -> str | None:
         why = await _live_checks()
         if why:
             return why
+    else:
+        from app.broker import alpaca_client as ac
+        if not is_expected_url(ac.base_url()):
+            return ("APCA_API_BASE_URL names a host other than the paper host while "
+                    f"{ENV} is paper: refusing to trade")
     try:
         return await db_stamp_problem(engine)
     except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
         return f"the database mode stamp could not be read ({type(exc).__name__})"
 
 
+def password_is_set() -> bool:
+    """ADR-0023: live mode requires the app password. Until the login module exists,
+    no password can be set, so live mode always refuses (fail closed)."""
+    try:
+        from app.auth import session as auth_session      # the login PR
+    except ImportError:
+        return False
+    try:
+        return bool(auth_session.password_is_set())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 async def _live_checks() -> str | None:
     from app.config import get_settings
+    if os.environ.get("TS_LIVE_SERVICE", "").strip() != "1":
+        return ("live mode runs only from the live service launcher (TS_LIVE_SERVICE=1, "
+                "scripts/run_live.sh), never from another checkout")
+    if not password_is_set():
+        return "live mode requires a password (ADR-0023): set one with the password CLI"
     key_id, secret, problem = live_keys()
     if problem:
         return f"live keys: {problem}"
@@ -237,8 +290,10 @@ async def _live_checks() -> str | None:
         status = getattr(exc, "status", None)
         return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
                 f"{f' {status}' if status else ''}): wrong keys for the live account?")
-    if str(acct.get("status", "")).upper() not in ("ACTIVE", ""):
+    if str(acct.get("status") or "").upper() != "ACTIVE":
         return f"the live account is not active (status {acct.get('status')})"
+    if str(acct.get("account_number") or "").upper().startswith("PA"):
+        return "the keys reach a paper account (PA...), not the live one"
     try:
         level = int(acct.get("options_trading_level") or acct.get("options_approved_level") or 0)
     except (TypeError, ValueError):
@@ -251,10 +306,53 @@ async def _live_checks() -> str | None:
     return None
 
 
+RECHECK_TRIES = (0, 60, 180)        # s before each try: a network blip isn't a refusal
+_entries_block: str | None = None
+
+
+def entries_block_reason() -> str | None:
+    """Why the morning re-check stopped NEW entries (live), else None. Never blocks
+    Kill, flatten, stops or protective closes: those keep working."""
+    return _entries_block
+
+
+def _set_entries_block(reason: str | None) -> None:
+    global _entries_block
+    _entries_block = reason
+
+
+async def morning_recheck(engine=None, sleep=None) -> str | None:
+    """One morning: the check, retried with backoff; a lasting failure blocks new entries
+    (and alerts once); a pass clears the block. A crash counts as a failure."""
+    import asyncio
+    sleep = sleep or asyncio.sleep
+    if engine is None:
+        from app.db.base import engine
+    why = None
+    for wait in RECHECK_TRIES:
+        if wait:
+            await sleep(wait)
+        reset()                                   # re-read the key file (its perms too)
+        why = await startup_check(engine)
+        if why is None:
+            _set_entries_block(None)
+            return None
+    _set_entries_block(f"the morning live account check failed: {why}")
+    logger.error("NEW ENTRIES BLOCKED (live): %s", why)
+    try:
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"New live entries are blocked for today: the morning "
+            f"account check failed ({why}). Kill and closes still work.", {"mode": mode()}),
+            timeout=10)
+    except Exception:  # noqa: BLE001
+        logger.exception("Account mode alert failed")
+    return why
+
+
 async def daily_recheck(now_fn=None, sleep=None) -> None:
-    """Live mode only: re-run the startup check each trading morning at 09:15 ET, before
-    the day's first entry; a failure makes the process an observer (no writes) and
-    alerts. Never raises."""
+    """Live mode only: re-run the check each trading morning at 09:15 ET, before the
+    day's first entry. Never raises."""
     import asyncio
     from datetime import datetime, time, timedelta
     from app.services import market
@@ -272,20 +370,18 @@ async def daily_recheck(now_fn=None, sleep=None) -> None:
         try:
             if market.regular_session_close(now_fn().date()) is None:
                 continue
-            from app.db.base import engine
-            why = await startup_check(engine)
-            if why:
-                await refuse_trading(why)
+            await morning_recheck(sleep=sleep)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
-            logger.exception("Live account daily re-check failed to run")
+        except Exception as exc:  # noqa: BLE001 - a crash blocks entries, never "keep going"
+            logger.exception("Live account morning re-check crashed")
+            _set_entries_block(f"the morning live account check crashed ({type(exc).__name__})")
 
 
 async def refuse_trading(reason: str) -> None:
     """Make this process an observer (every write refused) and alert once."""
     from app.engine import trader_lock
-    trader_lock.force_observer(f"live account check failed: {reason}")
+    trader_lock.force_observer(f"account mode check failed ({mode()} mode): {reason}")
     logger.error("TRADER REFUSED (%s mode): %s", mode(), reason)
     try:
         import asyncio

@@ -53,13 +53,15 @@ async def set_live_orders(body: LiveOrdersBody) -> dict:
     if not ok:
         raise HTTPException(status_code=409, detail=f"{settings_file.READ_ONLY_DETAIL} ({why})")
     if old != body.enabled:
+        from app.broker.account_mode import account_label
+        acct = account_label()
         n_open = await _open_trade_count()
         if n_open:
             raise HTTPException(
                 status_code=409,
                 detail=f"{n_open} open trade(s): close or flatten them before switching "
-                       f"order routing ({'Alpaca paper' if old else 'Simulated'} -> "
-                       f"{'Alpaca paper' if body.enabled else 'Simulated'}).")
+                       f"order routing ({acct if old else 'Simulated'} -> "
+                       f"{acct if body.enabled else 'Simulated'}).")
     try:
         settings_file.write_env({"ENABLE_LIVE_ORDERS": "true" if body.enabled else "false"})
     except settings_file.SettingsReadOnly as exc:
@@ -94,7 +96,9 @@ def account_status() -> dict:
     from app.engine import trader_lock
     out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
            "live_orders_enabled": get_settings().enable_live_orders,
-           **trader_lock.health()}
+           **trader_lock.health()}             # the reason text lives here, not on /health
+    if (block := account_mode.entries_block_reason()):
+        out["entries_blocked"] = block
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()
     return out

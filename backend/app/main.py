@@ -51,14 +51,20 @@ async def lifespan(app: FastAPI):
         # trades; read-only, before any migration touches the database.
         from app.broker import account_mode
         from app.db.base import engine as db_engine
-        if (why := await account_mode.startup_check(db_engine)) is not None:
+        try:
+            why = await account_mode.startup_check(db_engine)
+        except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
+            logger.exception("Account mode startup check crashed")
+            why = f"the account mode check crashed ({type(exc).__name__})"
+        if why is not None:
             await account_mode.refuse_trading(why)
     try:
         if trader_lock.is_observer():
             # Read-only: no migrations, seeding, recovery, workers or background writers
             # on the database another backend is trading from.
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
-            await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
+            if not trader_lock.forced():      # the account check already alerted, once
+                await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
             yield
             return
         async with _trader_services():
@@ -235,7 +241,7 @@ async def observer_read_only(request: Request, call_next):
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         from app.engine import trader_lock
         if trader_lock.is_observer():
-            return JSONResponse({"detail": trader_lock.OBSERVER_DETAIL}, status_code=503)
+            return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
     return await call_next(request)
 
 
@@ -264,13 +270,15 @@ async def health() -> dict:
     ``settings_writable`` is false when this process may not save settings (not the
     live service, or an observer; ``settings_reason`` says why), ADR-0008."""
     from app import settings_file
+    from app.broker import account_mode
     from app.engine import trader_lock
     return {
         "status": "ok",
         "app": settings.app_name,
-        "broker": "alpaca-paper",
+        "broker": f"alpaca-{account_mode.mode()}",
         "live_orders_enabled": settings.enable_live_orders,
-        **trader_lock.health(),
+        # only the boolean: the reason text (account details) is on /api/system/status
+        "trader": trader_lock.health()["trader"],
         **settings_file.health(),
     }
 
