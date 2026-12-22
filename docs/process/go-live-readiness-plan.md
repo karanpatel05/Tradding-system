@@ -111,7 +111,8 @@ check refuses to trade if the database's recorded mode differs from `ALPACA_ACCO
    still the rule with real money, and at what size?
 2. **XSP stops.** The broker stop-limit triggers $0.10 below the 1.5× level and the app's
    backstop closes at the mid with no cap. With real fills, keep both as they are?
-3. **Access without a login.** The dashboard can activate strategies and route orders from
+3. **Access without a login. DECIDED (2026-12-21): a password login before live**
+   (ADR-0023, reversing the tokenless-LAN decision 1285647 / ADR-0001 for live mode). Was: The dashboard can activate strategies and route orders from
    any device on the LAN. With real money, keep tokenless LAN access, or require a login /
    Tailscale-only access (the Docker plan's Caddy, ADR-0020, is one way)?
 4. **QQQ without a daily-loss limit.** Is the width-capped loss enough, or add a dollar limit?
