@@ -53,13 +53,15 @@ async def set_live_orders(body: LiveOrdersBody) -> dict:
     if not ok:
         raise HTTPException(status_code=409, detail=f"{settings_file.READ_ONLY_DETAIL} ({why})")
     if old != body.enabled:
+        from app.broker.account_mode import account_label
+        acct = account_label()
         n_open = await _open_trade_count()
         if n_open:
             raise HTTPException(
                 status_code=409,
                 detail=f"{n_open} open trade(s): close or flatten them before switching "
-                       f"order routing ({'Alpaca paper' if old else 'Simulated'} -> "
-                       f"{'Alpaca paper' if body.enabled else 'Simulated'}).")
+                       f"order routing ({acct if old else 'Simulated'} -> "
+                       f"{acct if body.enabled else 'Simulated'}).")
     try:
         settings_file.write_env({"ENABLE_LIVE_ORDERS": "true" if body.enabled else "false"})
     except settings_file.SettingsReadOnly as exc:
@@ -70,7 +72,7 @@ async def set_live_orders(body: LiveOrdersBody) -> dict:
         logger.warning(
             "[LIVE-ORDERS] switched %s -> %s (%s)",
             "ON" if old else "OFF", "ON" if body.enabled else "OFF",
-            "ORDERS -> ALPACA PAPER" if body.enabled else "simulated fills",
+            f"ORDERS -> {acct.upper()}" if body.enabled else "simulated fills",
         )
     return {"live_orders_enabled": s.enable_live_orders}
 
@@ -83,3 +85,20 @@ async def _open_trade_count() -> int:
     async with session_scope() as s:
         return int((await s.execute(select(func.count()).select_from(TradeRecord).where(
             TradeRecord.status == "open"))).scalar_one())
+
+
+@router.get("/status")
+def account_status() -> dict:
+    """The account mode for the dashboard's LIVE badge and the team's checks (ADR-0023:
+    it moves off the public /health; the login PR protects this route). Never a key:
+    in live mode only whether the live keys are set."""
+    from app.broker import account_mode
+    from app.engine import trader_lock
+    out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
+           "live_orders_enabled": get_settings().enable_live_orders,
+           **trader_lock.health()}             # the reason text lives here, not on /health
+    if (block := account_mode.entries_block_reason()):
+        out["entries_blocked"] = block
+    if account_mode.is_live():
+        out["live_keys_set"] = account_mode.live_keys_set()
+    return out

@@ -119,9 +119,10 @@ def test_second_instance_is_observer(lock_on, startup_spies, routing_on):
     try:
         with TestClient(main.app) as client:
             health = client.get("/health").json()
-            assert health["trader"] is False
-            assert "another backend holds the trader lock" in health["trader_reason"]
-            assert "pid 99999" in health["trader_reason"]
+            assert health["trader"] is False and "trader_reason" not in health   # ADR-0023
+            status = client.get("/api/system/status").json()
+            assert "another backend holds the trader lock" in status["trader_reason"]
+            assert "pid 99999" in status["trader_reason"]
             assert startup_spies == []                 # no recovery, no worker resume
             assert engine_manager.running_workers() == []
 
@@ -196,7 +197,8 @@ def test_opt_out_env_skips_the_lock(monkeypatch, startup_spies):
     try:
         with TestClient(main.app) as client:
             health = client.get("/health").json()
-            assert health["trader"] is True and "disabled" in health["trader_note"]
+            assert health["trader"] is True and "trader_note" not in health
+            assert "disabled" in client.get("/api/system/status").json()["trader_note"]
     finally:
         os.close(holder)
         trader_lock.release()
@@ -217,6 +219,7 @@ def test_other_process_sees_observer_while_first_instance_trades(lock_on, routin
             "from app.main import app\n"
             "with TestClient(app) as c:\n"
             "    print('HEALTH=' + json.dumps(c.get('/health').json()))\n"
+            "    print('STATUS=' + json.dumps(c.get('/api/system/status').json()))\n"
         )
         env = {k: v for k, v in os.environ.items() if k != trader_lock.OPT_OUT_ENV}
         env.update(APCA_API_KEY_ID="", APCA_API_SECRET_KEY="", ENABLE_LIVE_ORDERS="false",
@@ -227,7 +230,9 @@ def test_other_process_sees_observer_while_first_instance_trades(lock_on, routin
         assert line, proc.stdout + proc.stderr
         health = json.loads(line[len("HEALTH="):])
         assert health["trader"] is False, health
-        assert f"pid {os.getpid()}" in health["trader_reason"]
+        status = json.loads(next(l for l in proc.stdout.splitlines()
+                                 if l.startswith("STATUS="))[len("STATUS="):])
+        assert f"pid {os.getpid()}" in status["trader_reason"]
         # The first instance is unaffected.
         assert not trader_lock.is_observer()
         assert orders._observer_blocked() is None

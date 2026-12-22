@@ -74,9 +74,9 @@ class StreamRefused(Exception):
 
 
 def stream_url() -> str:
-    """wss URL of the trade stream on the paper-locked trading base. Raises
+    """wss URL of the trade stream on the mode-locked trading base. Raises
     PaperLockError / TraderLockError exactly as a REST write would."""
-    base = ac.trading_base()                      # https://paper-api.alpaca.markets
+    base = ac.trading_base()        # the account mode's host (paper-api / api.alpaca.markets)
     return "wss://" + base.split("://", 1)[1] + PATH
 
 

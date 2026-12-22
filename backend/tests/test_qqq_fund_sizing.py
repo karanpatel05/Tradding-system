@@ -147,7 +147,8 @@ async def test_preview_unavailable_and_projected(monkeypatch):
         return 40000.0
     monkeypatch.setattr(fa, "read_equity", live)
     pv = await fa.preview_sizing(QKEY, DAY)
-    assert pv == {"basis": "projected", "amount": 20000.0, "units": 20, "unit_label": "spread",
+    assert pv == {"basis": "projected", "amount": 20000.0, "units": 20, "max_units": None,
+                  "unit_label": "spread",
                   "percent": 50.0, "equity": 40000.0, "snapshot_date": None}
     async with session_scope() as db:      # a preview never creates a snapshot
         from sqlalchemy import select

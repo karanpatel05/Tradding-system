@@ -147,6 +147,35 @@ def release() -> None:
             os.close(fd)
 
 
+def force_observer(reason: str) -> None:
+    """The account mode check failed (live mode, ``account_mode``): this process becomes
+    an observer - every write refuses - and lets the lock go, so the database's rightful
+    trader isn't blocked by a misconfigured process."""
+    global _state
+    fd = _state.fd
+    _state = _State()
+    _state.observer = True
+    _state.forced = True
+    _state.reason = f"{reason}; this process is an observer: no strategy workers, no orders"
+    if fd is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def detail() -> str:
+    """What a refused write says: the account-mode refusal's own reason, else the lock's."""
+    if _state.observer and getattr(_state, "forced", False):
+        return f"blocked: {_state.reason}"
+    return OBSERVER_DETAIL
+
+
+def forced() -> bool:
+    """The observer state came from the account mode check, not another backend."""
+    return bool(_state.observer and getattr(_state, "forced", False))
+
+
 def is_observer() -> bool:
     return _state.observer
 

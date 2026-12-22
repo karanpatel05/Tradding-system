@@ -37,6 +37,9 @@ async def log_event(
     decision must not break the decision."""
     if category not in VALID_CATEGORIES:
         category = "action"
+    from app.broker import account_mode
+    if account_mode.is_live() and not message.startswith("[LIVE]"):
+        message = f"[LIVE] {message}"     # real money: every journal line says so
     try:
         async with session_scope() as session:
             session.add(LogEntry(

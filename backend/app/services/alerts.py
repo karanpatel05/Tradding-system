@@ -21,6 +21,9 @@ def register_channel(ch: AlertChannel) -> None:
 
 
 async def send_alert(kind: str, message: str, data: dict | None = None) -> None:
+    from app.broker import account_mode
+    if account_mode.is_live() and not message.startswith("[LIVE]"):
+        message = f"[LIVE] {message}"     # real money: every alert says so (paper unchanged)
     for ch in list(_CHANNELS):
         try:
             await ch(kind, message, data)

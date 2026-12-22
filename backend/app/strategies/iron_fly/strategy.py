@@ -37,7 +37,8 @@ class IronFlyStrategy(BaseStrategy):
         return "1m"
 
     def execution_label(self) -> str:
-        return "Alpaca paper"
+        from app.broker.account_mode import account_label
+        return account_label()
 
     # The session row (one per day, 4 leg TradeRecords) is the source of truth for
     # the Strategies screen, not a count of ledger rows.
@@ -168,6 +169,7 @@ class IronFlyStrategy(BaseStrategy):
                "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
                "units": pv["units"], "unit_label": pv["unit_label"],
                "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
+                        "max_units": pv.get("max_units"),     # the live cap; None = uncapped
                         "checks": "before the max-loss and buying-power checks"}}
         if pv["amount"] is not None:
             out.update(percent=pv["percent"], equity=pv["equity"])
@@ -181,7 +183,8 @@ class IronFlyStrategy(BaseStrategy):
         if p.mode == "alpaca_paper":
             from app.strategies.iron_fly.alpaca_executor import AlpacaPort
             why = AlpacaPort(self.key).routing_block()
-            return (f"{p.ticker} trades on Alpaca paper and can't place orders: {why}."
+            from app.broker.account_mode import account_label
+            return (f"{p.ticker} trades on {account_label()} and can't place orders: {why}."
                     if why else None)
         if p.mode != "alpaca_paper":
             return (f"Live mode is refused: {LiveExecutorUnavailable.REASON}. "
@@ -294,7 +297,7 @@ class XspIronFlyStrategy(IronFlyStrategy):
     key = "xsp_iron_fly"
     name = "XSP 0DTE Iron Fly"
     universe = ("XSP",)
-    description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
+    _description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
                    "09:45 ET with a separate stop on each short option. Holds surviving "
                    "contracts to the cash settlement at the close (4:00 pm; 1:00 pm on a half "
                    "day) on Alpaca paper; no assignment "
@@ -337,8 +340,18 @@ class XspIronFlyStrategy(IronFlyStrategy):
                   "Hold remaining legs to the cash settlement at the close (4:00 pm, or "
                   "1:00 pm on a half day) at intrinsic.")
     selection_criteria = "XSP index options expiring today, PM-settled (cash, European)."
-    backtest_note = ("No in-app XSP backtest (no historical XSP option quotes here). Validate "
+    _backtest_note = ("No in-app XSP backtest (no historical XSP option quotes here). Validate "
                      "with the Alpaca paper sessions (GET /api/strategies/xsp_iron_fly/sessions).")
+
+    @property
+    def description(self) -> str:
+        from app.broker.account_mode import live_text
+        return live_text(self._description)
+
+    @property
+    def backtest_note(self) -> str:
+        from app.broker.account_mode import live_text
+        return live_text(self._backtest_note)
 
     @staticmethod
     def _default_params() -> IronFlyParams:

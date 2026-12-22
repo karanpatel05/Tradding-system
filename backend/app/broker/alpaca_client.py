@@ -1,6 +1,7 @@
-"""Low-level Alpaca HTTP client. Writes are hard-locked to the paper host; app-placed
-orders carry a `tsys-` client_order_id prefix so they can be told apart from others on the
-shared account. Keys are only ever sent as request headers — never logged or returned."""
+"""Low-level Alpaca HTTP client. Writes are hard-locked to the account mode's host
+(``account_mode``: the paper host unless ALPACA_ACCOUNT_MODE=live); app-placed orders carry
+a `tsys-` client_order_id prefix so they can be told apart from others on the shared
+account. Keys are only ever sent as request headers — never logged or returned."""
 from __future__ import annotations
 
 import asyncio
@@ -56,11 +57,22 @@ class AlpacaError(Exception):
 
 
 def base_url() -> str:
-    """Configured URL normalized to scheme+host (no trailing slash or /v2)."""
+    """The account's URL, scheme+host (no trailing slash or /v2). Live mode derives it
+    (https://api.alpaca.markets); paper keeps the configured value (default the paper
+    host), so a mode left unset behaves exactly as before."""
+    from app.broker import account_mode
+    if account_mode.is_live():
+        return account_mode.live_base_url()
     raw = get_settings().apca_api_base_url.strip().rstrip("/")
     if raw.endswith("/v2"):
         raw = raw[: -len("/v2")]
     return raw.rstrip("/")
+
+
+def is_expected_url(url: str) -> bool:
+    """The write lock's rule: https://<the account mode's host> exactly."""
+    from app.broker import account_mode
+    return account_mode.is_expected_url(url)
 
 
 def is_paper_url(url: str) -> bool:
@@ -78,19 +90,32 @@ def is_paper_url(url: str) -> bool:
 def trading_base() -> str:
     from app.engine import trader_lock
     if trader_lock.is_observer():
-        raise TraderLockError(trader_lock.OBSERVER_DETAIL)
+        raise TraderLockError(trader_lock.detail())
     base = base_url()
-    if not is_paper_url(base):
-        raise PaperLockError(f"writes are locked to https://{PAPER_HOST}")
+    if not is_expected_url(base):
+        from app.broker import account_mode
+        raise PaperLockError(f"writes are locked to https://{account_mode.expected_host()} "
+                             f"({account_mode.mode()} mode)")
     return base
 
 
 def configured() -> bool:
+    """The keys for the account mode are set (live mode: the live keys only, never a
+    fallback to the paper ones)."""
+    from app.broker import account_mode
+    if account_mode.mode() == "invalid":
+        return False
+    if account_mode.is_live():
+        return account_mode.live_keys_set()
     s = get_settings()
     return bool(s.apca_api_key_id.strip() and s.apca_api_secret_key.strip())
 
 
 def headers() -> dict[str, str]:
+    from app.broker import account_mode
+    if account_mode.is_live():
+        key_id, secret, _ = account_mode.live_keys()
+        return {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
     s = get_settings()
     return {"APCA-API-KEY-ID": s.apca_api_key_id.strip(),
             "APCA-API-SECRET-KEY": s.apca_api_secret_key.strip()}
@@ -124,18 +149,28 @@ async def aclose() -> None:
 
 
 async def request(method: str, path: str, *, params: dict | None = None,
-                  json: dict | None = None, write: bool = False) -> Any:
+                  json: dict | None = None, write: bool = False,
+                  auth: dict | None = None) -> Any:
     """Any non-GET is a write (paper-locked) whatever `write` says; `path` must be an
-    Alpaca /v2/ path so it can never redirect the request to another host."""
+    Alpaca /v2/ path so it can never redirect the request to another host. ``auth``:
+    explicit key headers (only the morning key rotation check uses it, a GET)."""
     if not path.startswith("/v2/"):
         raise ValueError(f"Alpaca path must start with /v2/: {path!r}")
     write = write or method.upper() != "GET"
+    if auth is not None and write:
+        raise ValueError("explicit auth headers are for reads only")
     base = trading_base() if write else base_url()
+    if not write and not is_expected_url(base):
+        # Reads too: never send this mode's keys to another account's host (paper keys
+        # to the live host, or the reverse).
+        from app.broker import account_mode
+        raise PaperLockError(f"reads are locked to https://{account_mode.expected_host()} "
+                             f"({account_mode.mode()} mode)")
     from app.broker import latency
     started = time.monotonic()
     try:
         r = await _client().request(method, f"{base}{path}", params=params, json=json,
-                                    headers=headers())
+                                    headers=auth if auth is not None else headers())
     except Exception:
         latency.on_http(method, path, (time.monotonic() - started) * 1000.0, None)
         raise
