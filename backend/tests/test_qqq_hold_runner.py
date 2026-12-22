@@ -99,6 +99,11 @@ async def test_h4_a_partial_liquidation_books_its_part_and_holds_the_rest():
     assert sess["data"]["open_qty"] == 1
     # base = the liquidated spread (+17), plus the held one expiring worthless (+25)
     assert sess["realized_pnl"] == pytest.approx(17.0 + 25.0)
+    # PM: the reason says how many Alpaca liquidated (12-21 omitted the 61 of 64)
+    assert sess["reason"] == ("Alpaca liquidated 1 of 2 at 0.08; 1 held to expiry: both legs "
+                              "out of the money at the close - expected to expire worthless "
+                              "(provisional)")
+    assert sess["data"]["held_to_expiry"]["reason"] == sess["reason"]
 
 
 @pytest.mark.asyncio
