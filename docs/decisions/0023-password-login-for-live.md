@@ -34,8 +34,10 @@ user chose a password login first.
   127.0.0.1, so trusting loopback would open the app to the whole LAN.
 - **The refresher's internal token:** the XSP backtest refresher, which reads
   `GET /api/market/bars` from the app, sends a separate random token. It is generated at
-  install time (`scripts/install_backtest_refresh.py`) into both processes' environments,
-  rotated by reinstalling, compared in constant time, never logged, and accepted **only** on
+  install time (`scripts/install_backtest_refresh.py`) as a **0600 file**,
+  `refresher.token`, in the secrets folder `~/Library/Application Support/TradingSystem/`
+  (0700), which the app and the refresher read (amended 2026-12-22, as BACKEND built it in
+  #179: files, not plist environment variables). It is rotated by reinstalling, compared in constant time, never logged, and accepted **only** on
   `GET /api/market/bars`: rejected on the WebSocket and on every other route.
 - **A read-only monitor token** (added 2026-12-21; its scope decided by the PM the same day):
   for SYSTEM MAINTAINENCE's and TRADING MONITOR's checks, so they can watch live positions,
@@ -47,9 +49,11 @@ user chose a password login first.
     - system: `GET /api/system/status` (the mode, the broker, the trader reason,
       `entries_blocked`; the switch check for live mode reads `mode: live` here, not from
       `/health`);
-    - market: `GET /api/market/quotes`, `GET /api/market/status`,
-      `GET /api/market/overview`;
-    - journal: `GET /api/journal/day`;
+    - market: `GET /api/market/quotes` (confirmed on the list, 2026-12-22) and
+      `GET /api/market/status`. **`GET /api/market/overview` is removed** (amended
+      2026-12-22): BACKEND's read-only test found it fills the weekly-change cache and
+      schedules the weekly candle refresh, so it isn't read-only;
+    - journal: `GET /api/journal/day/{day}`;
     - strategies (all under `/api/strategies`): `GET ""` (the list), `/live-positions`,
       `/{key}`, `/{key}/record`, `/{key}/performance`, `/{key}/performance/paper`,
       `/{key}/pnl`, `/{key}/position`, `/{key}/positions`, `/{key}/risk`, and each
@@ -68,10 +72,11 @@ user chose a password login first.
     session ids are ever returned.
   - **Everything else returns 403, even with the token:** every non-GET, the kill switch,
     settings, order routing, orders, activation, and the WebSocket.
-  - **Rate-limited:** the token has its own request limit (`market/quotes` and `overview`
-    call upstream APIs), so a looping monitor can't eat the broker or data budget.
-  - Handled like the refresher's token: generated at install into the process environment
-    of the service and of the monitor helper, rotated by reinstalling, compared in constant
+  - **Rate-limited:** the token has its own request limit, 120 requests a rolling minute in
+    #179 (`market/quotes` calls upstream APIs), so a looping monitor can't eat the broker or data budget.
+  - Handled like the refresher's token: generated at install as a **0600 file**,
+    `monitor.token`, in the same secrets folder; the app refuses a token file that others
+    can read. Rotated by reinstalling, compared in constant
     time, never logged.
   - **Claude sessions never see its value:** SYSTEM MAINTAINENCE and TRADING MONITOR run
     `python -m scripts.monitor_get [PATH]` (BACKEND), which reads the token from a 0600 file,
