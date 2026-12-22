@@ -155,14 +155,31 @@ A" is exactly "S is activated in A's process", which each database already store
 **Caps stay Mac-only for live** (section 4): the UI shows them read-only on the LIVE side.
 **Kill stays per account** (section 5): Kill PAPER, Kill LIVE, Kill all.
 
-**The four screens.** The front door stays a plain proxy: the UI calls `/api/...` for paper
-and `/live/api/...` for live and draws each side on its own, so one side failing never hides
-the other. No combined totals anywhere.
+**Two accounts, not N.** "Several accounts per strategy" means PAPER and LIVE: this ADR
+supports exactly two processes. The UI takes the account as a prop, so a third account
+later would be a new ADR (another process, port and proxy prefix), not a UI rewrite.
+
+**Order routing (`ENABLE_LIVE_ORDERS`) is per process.** Paper keeps today's API-tab control.
+For LIVE it is read-only in the UI, set on the Mac like the mode and the caps.
+
+**The four screens.** The front door stays a plain proxy: the UI calls `/api/...` and
+`/ws` for paper and `/live/api/...` and `/live/ws` for live, and draws each side on its own,
+so one side failing never hides the other. The proxy passes paths, bodies and WebSocket
+close codes (4401/4403) through unchanged, so the same components work behind it. Market
+data (`/ws/market`, quotes, the overview) stays paper-only. No combined totals anywhere.
+
+FRONTEND's build (its review, 2026-12-22): an account-scoped client (`api.account("paper" |
+"live")`, per-account caches and sockets, defaulting to paper) and an `account` prop on the
+existing components, with PAPER (grey) / LIVE (red) headers in place of the single mode
+badge. Home puts **LIVE first** (left, or on top when narrow); when the live process isn't
+running its column collapses to one line, "LIVE not running (started on the Mac only)".
+Strategies keeps one panel per strategy, with a "Paper ● Running" and a "Live ○ Paused" chip,
+each its own on/off.
 
 | Screen | What it shows | Source, per account |
 | --- | --- | --- |
 | **Home** | Two account cards, PAPER and LIVE: equity, cash, buying power, day P&L, MTD, YTD, trader state; LIVE also shows "running / not running" and its startup check | `GET /api/account`, `/api/system/status`; MTD/YTD from the ledger (below) |
-| **Positions** (new, below Home) | A summary line: strategies running, per account ("PAPER 2 running · LIVE 1 running"). Then every open position, labelled by account and strategy: legs, qty, entry, marks, P&L today, plus the strategy's MTD and YTD | `GET /api/strategies/live-positions`, `/api/positions`, per-strategy summary |
+| **Positions** (new, below Home) | A summary line: strategies running, per account ("PAPER 2 running · LIVE 1 running"). Grouped by account, then strategy: each strategy row shows running/paused, today's P&L, MTD and YTD, and expands to its legs (contract, side, qty, entry, mark or exit, P&L). Account subtotals for today, MTD and YTD. MTD/YTD sit on the strategy-per-account row, not on each leg, because 0DTE legs open and close the same day (to confirm with the user) | `GET /api/strategies/live-positions`, `/api/positions`, per-strategy summary |
 | **Strategies** | One list of strategies. Each row: PAPER and LIVE switches, status per account, today/MTD/YTD per account. The detail view: settings, risk and performance with a PAPER / LIVE tab (backtests are account-free, shown once) | `GET /api/strategies`, `/{key}`, `/{key}/performance`, `/{key}/risk` |
 | **Allocation** | Both accounts in one view, two columns: each strategy's percent of **that** account's equity, and the dollar amount; each column sums to at most 100% on its own | `GET/PUT /api/allocation` per process |
 
@@ -180,11 +197,13 @@ MTD/YTD until booked, the same rule on both sides. Nothing is summed across acco
 | 0 | The login (ADR-0023), which BACKEND is building now; needed either way | in progress |
 | 1 | The Tastytrade concurrent-session probe (user-approved, run once by hand) | hours |
 | 2 | Two processes under one service; the live process on 127.0.0.1; the front-door proxy with the internal token; per-process settings files; the quotes-from-paper path if the probe fails; SYSTEM MAINTAINENCE's restart and checks for both | 3–4 days |
-| 3a | Backend for section 8: the live process's "no live cap" activation refusal; account-level MTD/YTD on `/api/account` (or a small `/api/account/summary`); a strategies-running count on `/api/system/status`; tests for each | 1–2 days (BACKEND) |
-| 3b | Home (two account cards) and the new Positions section; the live-down state; Kill PAPER / Kill LIVE / Kill all | 2–3 days (FRONTEND) |
-| 3c | Strategies (one list, PAPER/LIVE switches, the real-money confirm, the detail view with account tabs) and Allocation (two columns); the per-account settings tabs | 3–4 days (FRONTEND, the strategy owners for the detail views) |
+| 3a | BACKEND: the live process's "no live cap" activation refusal, with tests. MTD/YTD and the running count come from the existing per-process endpoints through the proxy | ½–1 day |
+| 3b | FRONTEND: the account-scoped client, hooks and sockets (no visible change) | ~1 day |
+| 3c | FRONTEND: Home (two columns, LIVE first), the Positions section, the toolbar PAPER + LIVE pills | ~1.5 days |
+| 3d | FRONTEND: Strategies chips with the real-money confirm, the detail PAPER/LIVE tab, Allocation and Settings per account | ~1.5 days |
+| 3e | FRONTEND: Kill PAPER / Kill LIVE / Kill all, and the live-down and check-failed states | ~½ day |
 
-3b and 3c can start on paper only (the LIVE side shows "not running") before phase 2 lands. Each phase is its own PR with review. Live money stays off (the live process isn't started)
+3b–3e can start on paper only, previewed with a DB copy per process, (the LIVE side shows "not running") before phase 2 lands. Each phase is its own PR with review. Live money stays off (the live process isn't started)
 until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK to start it.
 
 ## Risks
