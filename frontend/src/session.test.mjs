@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { loginErrorText, needsLogin, onUnauthorized, sessionCloseReason, sessionStateOf, signalUnauthorized, WS_BAD_ORIGIN, WS_NO_SESSION } from "./session.js";
+
+test("the session state decides the login screen and the no-password banner", () => {
+  // Password set, not logged in: login screen.
+  const out = sessionStateOf({ authenticated: false, required: true, password_set: true });
+  assert.equal(needsLogin(out), true);
+  // Logged in: the app.
+  assert.equal(needsLogin(sessionStateOf({ authenticated: true, required: true, password_set: true })), false);
+  // Paper with no password: open, banner case.
+  const open = sessionStateOf({ authenticated: false, required: false, password_set: false });
+  assert.equal(needsLogin(open), false);
+  assert.equal(open.passwordSet, false);
+  // An older server (no /api/session): open, no banner.
+  assert.deepEqual(sessionStateOf(null), { authenticated: true, required: false, passwordSet: null });
+});
+
+test("login errors: wrong password, rate limit with Retry-After, origin, other", () => {
+  assert.equal(loginErrorText({ status: 401 }), "Wrong password");
+  assert.equal(loginErrorText({ status: 429, retryAfter: 4.2 }), "Too many attempts. Try again in 5 s.");
+  assert.equal(loginErrorText({ status: 429, retryAfter: NaN }), "Too many attempts. Try again shortly.");
+  assert.match(loginErrorText({ status: 403 }), /origin/);
+  assert.equal(loginErrorText({ status: 500, message: "Server error" }), "Server error");
+  assert.equal(loginErrorText(null), null);
+});
+
+test("socket close codes 4401/4403 mean login/origin; others reconnect", () => {
+  assert.equal(sessionCloseReason(WS_NO_SESSION), "session");
+  assert.equal(sessionCloseReason(WS_BAD_ORIGIN), "origin");
+  assert.equal(sessionCloseReason(1006), null);
+  assert.equal(sessionCloseReason(undefined), null);
+});
+
+test("unauthorized signals reach every listener until they unsubscribe", () => {
+  const seen = [];
+  const off = onUnauthorized((r) => seen.push(r));
+  signalUnauthorized("session");
+  signalUnauthorized("origin");
+  off();
+  signalUnauthorized("session");
+  assert.deepEqual(seen, ["session", "origin"]);
+});

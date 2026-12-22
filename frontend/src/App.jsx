@@ -11,6 +11,7 @@ import ConnectionBanner from "./components/ConnectionBanner.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
+import { LogoutButton } from "./components/SessionGate.jsx";
 import DataBrokerChips from "./components/DataBrokerChips.jsx";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
@@ -272,6 +273,7 @@ export default function App() {
               )}
               {chartOpen && <ChartFullscreen />}
               <KillSwitch />
+              <LogoutButton />
             </div>
           </header>
           <ConnectionBanner auth={auth} />
