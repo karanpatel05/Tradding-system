@@ -23,9 +23,10 @@ needs the login (ADR-0023) first.
 
 ## Decision (proposed)
 
-### 1. Storage: the database holds the cap, the environment holds the ceiling
+### 1. Storage: the cap is in the database, with no ceiling
 
-This is BACKEND's proposal, accepted.
+This is BACKEND's proposal for storage, accepted. The user chose **no ceiling** (2026-12-22,
+via the PM).
 
 - **The cap** is a row per strategy in a new table, `strategy_caps`, in the live database
   (`trading-live.db`). The row holds `key`, `cap` and `updated_at`.
@@ -33,18 +34,18 @@ This is BACKEND's proposal, accepted.
     wrong account.
   - The cap and its audit row are written in one transaction (section 4).
   - The app never writes a settings file in live mode.
-- **The ceiling** is the existing environment variable for each strategy,
-  `XSP_FLY_MAX_FLIES` and `QQQ_SPREAD_MAX_SPREADS`. It is set on the Mac by SYSTEM
-  MAINTAINENCE on the user's OK, and is never editable from the UI.
-  - This changes the meaning of those variables: they were the cap, and become the most
-    the dashboard may set.
-  - When unset in live mode, the ceiling is `DEFAULT_LIVE_CEILING`. The user picks that
-    value; it is pending, and 5 is proposed.
-- **The effective cap** is `min(cap row, ceiling)`. With no row, it is `min(1, ceiling)`,
-  which is today's default of 1. A lowered ceiling therefore always wins, even over a higher
-  row saved earlier.
-- **Paper** (kept only as the rollback path) is unchanged: no row and no variable means no
-  cap.
+- **No ceiling.** Any whole number from 0 up is accepted. The quantity is still
+  `min(fund sizing, cap)`, so the strategy's allocation of the account's equity still bounds
+  it. A large cap can't trade more than the fund sizing allows.
+- **The effective cap in live mode:**
+  - the saved row when there is one;
+  - otherwise `XSP_FLY_MAX_FLIES` / `QQQ_SPREAD_MAX_SPREADS` from the environment, if set;
+  - otherwise 1 (`DEFAULT_LIVE_CAP`, as today).
+
+  So the switch still starts at 1 / 1, and the environment variables are only the starting
+  value until the first save.
+- **Paper** (kept only as the rollback path) is unchanged: the environment variable, if
+  set, otherwise no cap. Paper ignores the table.
 
 ### 2. Validation (server side; the UI checks are only a convenience)
 
@@ -55,9 +56,9 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   ADR-0023 already returns for every non-GET. ADR-0023's Origin check applies.
 - **Which strategies:** `{key}` must be `xsp_iron_fly` or `qqq_credit_spread`. Any other
   value returns 404.
-- **The cap value:** a whole number from 0 to the ceiling. Anything else returns 422,
-  naming the ceiling ("the most this account allows is 5; raising that is a Mac-side
-  change"). 0 means the strategy opens nothing on the live account.
+- **The cap value:** a whole number, 0 or more (JSON integer; no floats, strings or
+  negatives). Anything else returns 422. 0 means the strategy opens nothing on the live
+  account.
 - **`confirm_real_money` must be `true`** in live mode, so an accidental script or replay
   can't change a real-money cap. Without it the call returns 428.
 - **`expected_cap`** must equal the current effective cap. Otherwise the call returns 409
@@ -90,11 +91,11 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   - the time;
   - the setting (`cap.xsp_iron_fly`);
   - the old and new value;
-  - the ceiling at the time;
+  - the fund sizing at the time, for context (the units the allocation allows today);
   - the login session, as a short prefix of its stored hash, never the id;
   - the client IP: the rightmost X-Forwarded-For value, as in ADR-0023.
 - **Journal and alert:** each change writes a journal line and sends an alert, for example
-  "[LIVE] XSP fly cap 1 → 2 a day (ceiling 5)". A refused change (422, 409 or 428) is
+  "[LIVE] XSP fly cap 1 → 2 a day". A refused change (422, 409 or 428) is
   logged, but not audited as a change.
 - **History:** `GET /api/strategies/{key}/cap/history` returns the last 50 rows. It needs a
   login session; it is not on the monitor list.
@@ -103,8 +104,8 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 ### 5. The confirmation, raise and lower
 
 - **One rule:** every live change, a raise or a lower, needs the "real money" confirmation.
-  The dialog shows the old and new value and the ceiling, for example "XSP iron fly: 1 → 2
-  flies a day, real money (most allowed: 5)". The wording for a lower may be lighter ("This
+  The dialog shows the old and new value, and what the fund sizing allows today, for example
+  "XSP iron fly: 1 → 2 flies a day, real money (today's allocation sizes 1)". The wording for a lower may be lighter ("This
   reduces size") but it is still a confirmation.
 - **Pending with the user:** whether a lower may skip the confirmation. The proposal is no,
   to keep one rule. If the user says a lower needs none, only the UI changes: the server
@@ -113,7 +114,8 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 ### 6. The dashboard
 
 - **The cap field:** each strategy's settings get a cap field showing the effective cap,
-  the ceiling (read-only, marked "set on the Mac") and when a change would apply. Save
+  today's fund sizing (read-only, so the user sees when the allocation, not the cap, is the
+  limit), and when a change would apply. Save
   opens the confirmation; a 409 reloads the field.
 - **Cap history:** a read-only list from `/cap/history`.
 - **The no-cap state:** with a cap of 0, the strategy's Activate stays possible, but its
@@ -123,14 +125,13 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 
 - The account mode, the live keys and order routing (`ENABLE_LIVE_ORDERS`) stay
   environment-only.
-- The ceilings stay environment-only.
 - The startup check, the database stamp and the masking are unchanged.
 
 ## Effort and order
 
 - **BACKEND, ~1–1.5 days:**
   - the two tables;
-  - `strategy_cap()` reading the row, clamped to the ceiling;
+  - `strategy_cap()` reading the row (else the environment value, else 1);
   - the PUT and history routes, with the validation, the audit and the alert;
   - tests: the clamp, each refusal, no resize of an open position, today versus tomorrow,
     and the monitor token's 403.
@@ -141,11 +142,12 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 
 1. The login (#179).
 2. This PR.
-3. The switch to live, on the user's OK. At the switch, SYSTEM MAINTAINENCE sets the
-   ceilings if the user wants other than the default.
+3. The switch to live, on the user's OK. The caps start at 1 / 1.
+
+## The user's answers (2026-12-22, via the PM)
+
+1. **No ceiling:** any whole number from 0 up (section 1).
 
 ## Open for the user (via the PM)
 
-1. **The ceiling:** `DEFAULT_LIVE_CEILING` (proposed 5 a day per strategy), or a value per
-   strategy.
-2. **Lowering a cap:** whether a lower needs the confirmation (proposed yes).
+1. **Lowering a cap:** whether a lower needs the confirmation (proposed yes).

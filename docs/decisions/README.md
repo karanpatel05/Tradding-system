@@ -38,7 +38,7 @@ Status values:
 | [0022](0022-qqq-always-hold-to-expiry.md) | QQQ always holds the spread to expiry: no 15:50 close; every day classified at 16:04 (OTM, ITM, pin); setting to revert | Approved, not built (QQQ LIVE after #154; BACKEND the backtest) |
 | [0023](0023-password-login-for-live.md) | A password login, required in live mode (amends ADR-0001's tokenless LAN for live) | Approved, not built (token files and the monitor list amended 2026-12-22) |
 | 0024 | Several trading accounts together (draft #178) | Superseded: the user goes live only |
-| [0025](0025-dashboard-editable-live-caps.md) | Live quantity caps editable from the dashboard (database cap, environment ceiling, audit) | Proposed |
+| [0025](0025-dashboard-editable-live-caps.md) | Live quantity caps editable from the dashboard (database cap, no ceiling, audit) | Proposed |
 
 Template:
 
