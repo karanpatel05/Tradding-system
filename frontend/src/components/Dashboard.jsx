@@ -5,6 +5,8 @@ import StrategyCard, { todayOf } from "./StrategyCard.jsx";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { fundTotals, listedStrategies, pnlPercent, provisionalPart, sumKnown } from "./strategyData.js";
 import { signedPercent, signedUsd } from "./strategyUi.jsx";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { brokerLabel } from "./accountMode.js";
 
 const money = (n) =>
   n == null
@@ -46,6 +48,7 @@ export default function Dashboard({
 }) {
   // Strategy cards, funds and P&L, refreshed every 30 seconds through the shared cache.
   const directory = useStrategies({ refreshMs: 30000 });
+  const mode = useAccountMode();
   // Same list as the Strategies page (removed strategies left out).
   const listed = listedStrategies(directory.data?.strategies || []);
   const cards = listed.filter((s) => s.ready && !s.archived);
@@ -126,7 +129,7 @@ export default function Dashboard({
         <Stat
           label="Buying power"
           value={money(acct?.buying_power)}
-          sub="Alpaca paper · shared account"
+          sub={`${brokerLabel(mode)} · shared account`}
         />
         <Stat
           label="Open positions"

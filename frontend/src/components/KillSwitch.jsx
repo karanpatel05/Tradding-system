@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { api } from "../api.js";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { realMoneyWarning } from "./accountMode.js";
 
 // Prominent emergency control. Cancels all strategy workers and flattens all
 // positions. Shows the structured report so the user sees whether exposure
 // actually reached zero (fully_flat) — not just "done".
 export default function KillSwitch() {
+  const mode = useAccountMode();
+  const warning = realMoneyWarning(mode, "close every app position at market");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
   const [confirming, setConfirming] = useState(false);
@@ -35,8 +39,9 @@ export default function KillSwitch() {
       ) : (
         <div className="kill-confirm">
           <span>Stop all strategies and flatten app-owned positions?</span>
+          {warning && <span className="real-money">{warning}</span>}
           <button className="btn danger" onClick={fire} disabled={busy}>
-            {busy ? "Killing…" : "Confirm"}
+            {busy ? "Killing…" : warning ? "Confirm (real money)" : "Confirm"}
           </button>
           <button
             className="btn ghost"

@@ -20,6 +20,7 @@ export function cardSizing(s) {
     share: f.percent != null ? `${f.percent}% of funds` : null,
     position: unitsText(f.units, f.unit),
     basis: f.basis,
+    cap: f.cap != null ? `max ${unitsText(f.cap, f.unit)}` : null,
   };
 }
 
@@ -159,7 +160,7 @@ export default function StrategyCard({ s, today, record, children }) {
         {size ? (
           <>
             <span>Fund {size.fund}{size.share ? ` · ${size.share}` : ""}</span>
-            <span>{size.position}</span>
+            <span>{size.position}{size.cap ? ` (${size.cap})` : ""}</span>
           </>
         ) : (
           <span>Allocation {usd(allocationBudget(s))}</span>
@@ -241,7 +242,8 @@ export function StrategyPanel({ s, today, record, risk, actions, legs }) {
           {size ? (
             <>
               <div><dt>Fund</dt><dd>{size.fund}</dd>{size.share && <p>{size.share}</p>}</div>
-              <div><dt>Position</dt><dd>{size.position}</dd>{size.basis && <p>{size.basis === "today" ? "Today" : "Projected"}</p>}</div>
+              <div><dt>Position</dt><dd>{size.position}</dd>
+                {(size.basis || size.cap) && <p>{[size.basis === "today" ? "Today" : size.basis ? "Projected" : null, size.cap].filter(Boolean).join(" · ")}</p>}</div>
             </>
           ) : (
             <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>

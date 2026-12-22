@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { unitsText } from "./strategyData.js";
 import { usd } from "./strategyUi.jsx";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 
 const ET = "America/New_York";
 const etTime = (iso) =>
@@ -27,6 +29,9 @@ export default function AllocationTab() {
   const [saveError, setSaveError] = useState(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Unless the server says paper, the split may size real-money trades: Save asks once more.
+  const mode = useAccountMode();
+  const [confirmLive, setConfirmLive] = useState(false);
 
   const load = () =>
     api
@@ -86,7 +91,7 @@ export default function AllocationTab() {
         <div>
           <dt>Account equity</dt>
           <dd>{data.equity_available ? usd(data.equity) : "—"}{data.equity_available && <small>live</small>}</dd>
-          <p>{data.equity_available ? "Alpaca paper net liquidation" : "Alpaca equity unavailable"}</p>
+          <p>{data.equity_available ? `${brokerLabel(mode)} net liquidation` : "Alpaca equity unavailable"}</p>
         </div>
         <div>
           <dt>{today ? "Today's snapshot" : "Next snapshot"}</dt>
@@ -182,9 +187,20 @@ export default function AllocationTab() {
             {!totalOk && <span className="neg small" role="alert">Must total 100%</span>}
             {!data.saved && <span className="pill idle">Default 50/50 {"—"} not saved yet</span>}
           </div>
-          <button className={"btn" + (totalOk && (dirty || !data.saved) ? " primary" : "")} disabled={!totalOk || busy} onClick={save}>
-            {busy ? "Saving…" : "Save"}
-          </button>
+          {confirmLive ? (
+            <span className="strat-confirm">
+              <span className="real-money">{realMoneyWarning(mode, "change how the live account's equity is split between strategies")}</span>
+              <button className="btn danger" disabled={!totalOk || busy} onClick={() => { setConfirmLive(false); save(); }}>
+                {busy ? "Saving…" : "Confirm save (real money)"}
+              </button>
+              <button className="btn ghost" disabled={busy} onClick={() => setConfirmLive(false)}>Cancel</button>
+            </span>
+          ) : (
+            <button className={"btn" + (totalOk && (dirty || !data.saved) ? " primary" : "")} disabled={!totalOk || busy}
+              onClick={() => (needsRealMoneyCare(mode) ? setConfirmLive(true) : save())}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+          )}
         </div>
         {saveError && <p className="banner error" role="alert">{saveError}</p>}
         {saved && <p className="muted small" role="status">Saved. Applies from the next snapshot.</p>}

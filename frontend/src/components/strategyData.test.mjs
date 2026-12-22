@@ -92,7 +92,10 @@ test("scheduled events become New York minutes, skipping a skipped entry", () =>
 });
 
 test("fund sizing reads only fund-allocation sizing", () => {
-  assert.deepEqual(fundSizing({ sizing: spy.sizing }), { amount: 6102.5, units: 1, unit: "fly", basis: "today", percent: 50 });
+  assert.deepEqual(fundSizing({ sizing: spy.sizing }), { amount: 6102.5, units: 1, unit: "fly", basis: "today", percent: 50, cap: null });
+  // Live mode's per-strategy cap (sizing.rule.max_units); units is already min(sizing, cap).
+  assert.equal(fundSizing({ sizing: { ...spy.sizing, units: 1, rule: { capital_per_unit: 5000, max_units: 1 } } }).cap, 1);
+  assert.equal(fundSizing({ sizing: { ...spy.sizing, rule: { capital_per_unit: 5000, max_units: null } } }).cap, null);
   assert.equal(fundSizing({ sizing: budgeted.sizing }), null);
   assert.equal(fundSizing({}), null);
 });

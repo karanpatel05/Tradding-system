@@ -55,6 +55,20 @@ export const api = {
   ttStatus: (probe) => request(`/api/auth/tastytrade${probe ? "?probe=1" : ""}`),
   alpacaStatus: (probe) => request(`/api/auth/alpaca${probe ? "?probe=1" : ""}`),
   health: () => request("/health"),
+  // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
+  systemStatus: () => request("/api/system/status"),
+  // Order routing (ENABLE_LIVE_ORDERS) state: GET /api/system/status carries
+  // live_orders_enabled; older servers only have it on /health (which ADR-0023 trims).
+  // Only a server without the route (404, before #175) falls back to /health; any other
+  // failure (a 401 for an expired login, a 500) is thrown, and the caller shows unknown.
+  orderRouting: async () => {
+    try {
+      return await request("/api/system/status");
+    } catch (e) {
+      if (e?.status !== 404) throw e;
+    }
+    return request("/health");
+  },
   // Master ENABLE_LIVE_ORDERS gate. Confirmation UX lives in the frontend;
   // the endpoint takes a plain boolean.
   setLiveOrders: (enabled) =>

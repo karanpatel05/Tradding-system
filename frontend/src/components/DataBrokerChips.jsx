@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { brokerLabel, brokerStatus, liveOrdersOf } from "./accountMode.js";
+import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Dashboard header chips separating the two health signals that used to be conflated:
 // Data (which market-data source is actually serving) and Broker (orders), plus the
@@ -10,6 +12,7 @@ export default function DataBrokerChips() {
   const [tt, setTt] = useState(null);
   const [alp, setAlp] = useState(null);
   const [health, setHealth] = useState(null);
+  const mode = useAccountMode();
 
   useEffect(() => {
     const load = () => {
@@ -22,7 +25,7 @@ export default function DataBrokerChips() {
         .then(setAlp)
         .catch(() => setAlp(null));
       api
-        .health()
+        .orderRouting()
         .then(setHealth)
         .catch(() => setHealth(null));
     };
@@ -48,28 +51,20 @@ export default function DataBrokerChips() {
           ? "Tastytrade · idle"
           : "not configured";
 
-  const brokerReady = alp?.status === "ok" && alp.paper;
-  // Writes are locked to the exact Alpaca paper host; any other base URL refuses orders.
-  const brokerText =
-    alp == null
-      ? "…"
-      : alp.paper === false
-        ? "Alpaca · writes locked"
-        : brokerReady
-          ? "Alpaca paper · ok"
-          : "Alpaca paper · not connected";
+  // Writes are locked to the exact host of the account mode; any other base URL refuses orders.
+  const broker = brokerStatus(alp, mode);
 
-  const liveOrders = !!health?.live_orders_enabled;
+  const liveOrders = liveOrdersOf(health);
 
   return (
     <div className="src-chips">
       <span className={`pill tiny ${dataTone}`}>Data: {dataText}</span>
-      <span className={`pill tiny ${alp == null ? "idle" : brokerReady ? "live" : "down"}`}>
-        Broker: {brokerText}
+      <span className={`pill tiny ${broker.tone}`}>
+        Broker: {broker.text}
       </span>
       <span className={`pill tiny ${liveOrders ? "down" : "idle"}`}>
         Orders:{" "}
-        {health == null ? "Unknown" : liveOrders ? "Alpaca paper" : "Simulated"}
+        {liveOrders == null ? "Unknown" : liveOrders ? brokerLabel(mode) : "Simulated"}
       </span>
     </div>
   );
