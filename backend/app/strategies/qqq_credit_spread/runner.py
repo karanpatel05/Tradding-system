@@ -2569,6 +2569,8 @@ class QqqSpreadRunner:
                         else "awaiting the broker's expiry booking"),
             "settles_on": nxt.isoformat() if nxt else None}
         reason = HOLD_REASONS["unknown" if price is None else kind]
+        from app.strategies.qqq_credit_spread.store import liquidation_note
+        reason = liquidation_note(data) + reason          # "Alpaca liquidated 61 of 64 ..."
         data["held_to_expiry"]["reason"] = reason
         sess["status"], sess["reason"] = EXPIRY_PENDING, reason
         await self.store.save(sess)
