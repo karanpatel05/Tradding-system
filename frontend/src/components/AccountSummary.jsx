@@ -18,6 +18,20 @@ function Stat({ label, value, sub, color = "", className = "", title }) {
 
 const partial = (missing) => (missing ? `partial: ${missing} without data` : null);
 
+// MTD and YTD come from each strategy's calendar, which folds in today's figure: that
+// can hold open P&L and a provisional QQQ expiry, so say so as Today does.
+const periodTitle = (span) =>
+  `P&L this ${span} across all strategies, archived included, net of fees (New York dates). ` +
+  "Includes today's figure, which can hold open and provisional P&L.";
+const periodSub = (label, today, periods) =>
+  periods
+    ? [
+        `${label}, incl. today`,
+        today?.provisional != null ? `incl. ${signedUsd(today.provisional)} provisional` : null,
+        partial(periods.missing),
+      ].filter(Boolean).join(" · ")
+    : "Loading…";
+
 export function PnlStats({ today, periods }) {
   return (
     <>
@@ -36,15 +50,15 @@ export function PnlStats({ today, periods }) {
         label="MTD"
         value={periods?.month == null ? "—" : signedUsd(periods.month)}
         color={tone(periods?.month)}
-        title="Realized P&L this month across strategies, net of fees (New York dates)"
-        sub={[periods ? "Realized this month" : "Loading…", partial(periods?.missing)].filter(Boolean).join(" · ")}
+        title={periodTitle("month")}
+        sub={periodSub("This month", today, periods)}
       />
       <Stat
         label="YTD"
         value={periods?.year == null ? "—" : signedUsd(periods.year)}
         color={tone(periods?.year)}
-        title="Realized P&L this year across strategies, net of fees (New York dates)"
-        sub={[periods ? "Realized this year" : "Loading…", partial(periods?.missing)].filter(Boolean).join(" · ")}
+        title={periodTitle("year")}
+        sub={periodSub("This year", today, periods)}
       />
     </>
   );

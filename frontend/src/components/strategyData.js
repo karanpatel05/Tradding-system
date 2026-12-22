@@ -344,8 +344,10 @@ export function strategyNotices(directory) {
     }));
 }
 
-// The account's realized P&L this month and this year: the strategies' own MTD and YTD
+// The account's P&L this month and this year: the strategies' own MTD and YTD
 // figures (New York dates, net of fees) added up, so they match the Strategies page.
+// Every ready strategy counts, archived ones included (their past P&L is the account's);
+// each figure includes today's, as the strategies' calendars do.
 // Not the change in broker equity, which deposits and withdrawals would distort.
 // `missing` counts trading strategies without a figure, so a partial sum can say so.
 export function accountPeriods(strategies) {
