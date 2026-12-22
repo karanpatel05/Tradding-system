@@ -168,6 +168,7 @@ class IronFlyStrategy(BaseStrategy):
                "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
                "units": pv["units"], "unit_label": pv["unit_label"],
                "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
+                        "max_units": pv.get("max_units"),     # the live cap; None = uncapped
                         "checks": "before the max-loss and buying-power checks"}}
         if pv["amount"] is not None:
             out.update(percent=pv["percent"], equity=pv["equity"])

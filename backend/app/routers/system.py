@@ -83,3 +83,18 @@ async def _open_trade_count() -> int:
     async with session_scope() as s:
         return int((await s.execute(select(func.count()).select_from(TradeRecord).where(
             TradeRecord.status == "open"))).scalar_one())
+
+
+@router.get("/status")
+def account_status() -> dict:
+    """The account mode for the dashboard's LIVE badge and the team's checks (ADR-0023:
+    it moves off the public /health; the login PR protects this route). Never a key:
+    in live mode only whether the live keys are set."""
+    from app.broker import account_mode
+    from app.engine import trader_lock
+    out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
+           "live_orders_enabled": get_settings().enable_live_orders,
+           **trader_lock.health()}
+    if account_mode.is_live():
+        out["live_keys_set"] = account_mode.live_keys_set()
+    return out

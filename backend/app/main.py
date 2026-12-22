@@ -265,15 +265,10 @@ async def health() -> dict:
     live service, or an observer; ``settings_reason`` says why), ADR-0008."""
     from app import settings_file
     from app.engine import trader_lock
-    from app.broker import account_mode
     return {
         "status": "ok",
         "app": settings.app_name,
-        "broker": f"alpaca-{account_mode.mode()}",
-        # paper | live | invalid: FRONTEND's LIVE badge. Never any key, only whether the
-        # live keys are set (live mode).
-        "mode": account_mode.mode(),
-        **({"live_keys_set": account_mode.live_keys_set()} if account_mode.is_live() else {}),
+        "broker": "alpaca-paper",
         "live_orders_enabled": settings.enable_live_orders,
         **trader_lock.health(),
         **settings_file.health(),

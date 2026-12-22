@@ -398,7 +398,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                "source": "daily fund snapshot (Alpaca net liquidation x allocation %)",
                "basis": pv["basis"], "snapshot_date": pv["snapshot_date"],
                "units": pv["units"], "unit_label": pv["unit_label"],
-               "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key], "max_units": None}}
+               "rule": {"capital_per_unit": fa.UNIT_CAPITAL[self.key],
+                        "max_units": pv.get("max_units")}}     # the live cap; None = uncapped
         if pv["amount"] is not None:
             out.update(percent=pv["percent"], equity=pv["equity"])
         return out

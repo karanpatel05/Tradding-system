@@ -429,25 +429,86 @@ async def test_qqq_without_a_fund_snapshot_is_capped_too(monkeypatch):
 async def test_xsp_live_entry_trades_at_most_the_cap_on_every_leg(monkeypatch):
     """Equity 10,000 sizes 2 flies; live caps it at 1 (including the partial-fill path)."""
     from dataclasses import replace
-    from tests.test_iron_fly_sim import (D, P, FakeFeed, SimClock, TestExec, at, flat, make)
+    from tests.test_iron_fly_sim import (D, P, FakeFeed, SimClock, TestExec, _clean, at,
+                                         flat, make)
+    await _clean()
     live(monkeypatch)
-    clock = SimClock(at(D, 9, 0))
-    feed = FakeFeed(clock, flat(600.0))
-    runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
-                  executor=TestExec(feed, clock, max_fill_qty=1))
-    s = await runner.run_session(D)
-    assert s["contracts"] == 1 and all(l["qty"] == 1 for l in s["legs"])
+    try:
+        clock = SimClock(at(D, 9, 0))
+        feed = FakeFeed(clock, flat(600.0))
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+                      executor=TestExec(feed, clock, max_fill_qty=1))
+        s = await runner.run_session(D)
+        assert s["contracts"] == 1 and all(l["qty"] == 1 for l in s["legs"])
+    finally:
+        await _clean()                  # leave no XSP session for later tests
 
 
 # --- the dashboard -----------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_health_reports_the_mode(monkeypatch):
+def test_the_status_route_reports_the_mode_and_health_is_unchanged(monkeypatch):
+    import asyncio
     from app.main import health
-    out = await health()
+    from app.routers.system import account_status
+    out = account_status()
     assert (out["mode"], out["broker"]) == ("paper", "alpaca-paper") and "live_keys_set" not in out
+    assert out["live_orders_enabled"] == get_settings().enable_live_orders
+    assert "mode" not in asyncio.run(health())          # ADR-0023: off the public probe
     live(monkeypatch)
-    out = await health()
+    out = account_status()
     assert (out["mode"], out["broker"], out["live_keys_set"]) == ("live", "alpaca-live", True)
+    assert KEY_ID not in json.dumps(out) and SECRET not in json.dumps(out)
+
+
+@pytest.mark.asyncio
+async def test_the_sizing_preview_shows_the_cap(monkeypatch):
+    from datetime import date
+    from app.services import fund_allocation as fa
+
+    async def snap(day):
+        return {"equity": 100000.0, "allocations": {"qqq_credit_spread": {
+            "percent": 50.0, "fund": 50000.0, "position": 50, "unit": "spread", "per_unit": 1000.0}}}
+    monkeypatch.setattr(fa, "today_snapshot", snap)
+    pv = await fa.preview_sizing("qqq_credit_spread", date(2026, 12, 22))
+    assert (pv["units"], pv["max_units"]) == (50, None)
+    live(monkeypatch)
+    pv = await fa.preview_sizing("qqq_credit_spread", date(2026, 12, 22))
+    assert (pv["units"], pv["max_units"]) == (1, 1)
+
+
+# --- mixed states (SYSTEM MAINTAINENCE's rollback checklist) ---------------------------------
+def test_paper_with_only_live_keys_uses_no_live_key(monkeypatch):
+    """mode=paper: the live keys are never read; paper keys only (none set -> no orders)."""
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "")
+    monkeypatch.setattr(s, "apca_api_secret_key", "")
+    monkeypatch.setenv(am.LIVE_KEY_ID, KEY_ID)
+    monkeypatch.setenv(am.LIVE_SECRET, SECRET)
+    assert am.mode() == "paper" and not ac.configured()
+    assert KEY_ID not in json.dumps(ac.headers()) and SECRET not in json.dumps(ac.headers())
+
+
+def test_paper_with_both_key_sets_uses_the_paper_keys(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PAPERKEY")
+    monkeypatch.setattr(s, "apca_api_secret_key", "PAPERSECRET")
+    monkeypatch.setenv(am.LIVE_KEY_ID, KEY_ID)
+    monkeypatch.setenv(am.LIVE_SECRET, SECRET)
+    assert ac.headers() == {"APCA-API-KEY-ID": "PAPERKEY", "APCA-API-SECRET-KEY": "PAPERSECRET"}
+
+
+def test_live_with_both_key_sets_uses_the_live_keys(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PAPERKEY")
+    monkeypatch.setattr(s, "apca_api_secret_key", "PAPERSECRET")
+    live(monkeypatch)
+    assert ac.headers() == {"APCA-API-KEY-ID": KEY_ID, "APCA-API-SECRET-KEY": SECRET}
+
+
+def test_paper_with_no_base_url_uses_the_default_paper_host(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "__pydantic_fields_set__", set(s.model_fields_set) - {"apca_api_base_url"})
+    monkeypatch.setattr(s, "apca_api_base_url", type(s).model_fields["apca_api_base_url"].default)
+    assert ac.trading_base() == "https://paper-api.alpaca.markets"
 
 
 @pytest.mark.asyncio
