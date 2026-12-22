@@ -270,12 +270,12 @@ async def health() -> dict:
     ``settings_writable`` is false when this process may not save settings (not the
     live service, or an observer; ``settings_reason`` says why), ADR-0008."""
     from app import settings_file
-    from app.broker import account_mode
     from app.engine import trader_lock
     return {
         "status": "ok",
         "app": settings.app_name,
-        "broker": f"alpaca-{account_mode.mode()}",
+        # no broker/mode here: the open probe must not reveal the account mode (ADR-0023;
+        # it's on /api/system/status). The login PR trims the rest.
         "live_orders_enabled": settings.enable_live_orders,
         # only the boolean: the reason text (account details) is on /api/system/status
         "trader": trader_lock.health()["trader"],

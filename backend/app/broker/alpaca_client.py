@@ -156,6 +156,12 @@ async def request(method: str, path: str, *, params: dict | None = None,
         raise ValueError(f"Alpaca path must start with /v2/: {path!r}")
     write = write or method.upper() != "GET"
     base = trading_base() if write else base_url()
+    if not write and not is_expected_url(base):
+        # Reads too: never send this mode's keys to another account's host (paper keys
+        # to the live host, or the reverse).
+        from app.broker import account_mode
+        raise PaperLockError(f"reads are locked to https://{account_mode.expected_host()} "
+                             f"({account_mode.mode()} mode)")
     from app.broker import latency
     started = time.monotonic()
     try:

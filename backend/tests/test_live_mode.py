@@ -33,7 +33,9 @@ def live(monkeypatch, keys=True, tmp_path=None, password=True, launcher=True):
     s = get_settings()
     monkeypatch.setattr(s, "__pydantic_fields_set__",
                         set(s.model_fields_set) - {"apca_api_base_url"})
-    monkeypatch.setattr(am, "password_is_set", lambda: password)
+    async def _password():
+        return password
+    monkeypatch.setattr(am, "password_is_set", _password)
     if launcher:
         monkeypatch.setenv("TS_LIVE_SERVICE", "1")
     else:
@@ -540,7 +542,7 @@ async def test_live_without_a_password_refuses(monkeypatch, tmp_path):
     await engine.dispose()
     monkeypatch.undo()
     am.reset()
-    assert am.password_is_set() is False            # the real stand-in: no login module yet
+    assert await am.password_is_set() is False      # the real stand-in: no login module yet
 
 
 @pytest.mark.asyncio
@@ -674,12 +676,9 @@ def test_force_observer_releases_the_lock_and_has_its_own_reason(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
-    """Retried with backoff; a lasting failure blocks NEW entries (one alert); Kill and
-    closes still work (no observer); a later pass clears it."""
+    """Retried with backoff; a lasting failure sets the entries block (one alert); Kill and
+    closes still work (no observer, keys kept); a later pass clears it."""
     from app.engine import trader_lock
-    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
-    from app.db.base import init_db
-    await init_db()
     live(monkeypatch)
     results = iter(["blip", "blip", "the live account read failed", None])
     alerts, slept = [], []
@@ -697,12 +696,62 @@ async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
     try:
         assert await am.morning_recheck(engine=object(), sleep=sleep) == "the live account read failed"
         assert slept == [60, 180] and len(alerts) == 1 and "Kill and closes still work" in alerts[0]
-        assert not trader_lock.is_observer() and ac.trading_base()     # writes still allowed
-        assert await QqqCreditSpreadStrategy()._entries_paused() is True
+        assert am.entries_block_reason().startswith("the morning live account check failed")
+        assert not trader_lock.is_observer() and ac.trading_base() and ac.configured()
         assert await am.morning_recheck(engine=object(), sleep=sleep) is None
         assert am.entries_block_reason() is None
     finally:
         am._set_entries_block(None)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_morning_skips_todays_qqq_entry_and_the_worker_keeps_running(monkeypatch):
+    """Blocker 1 (round 2): the block is today's entry decision, never the pause path."""
+    from tests.test_qqq_fund_sizing import DAY, KEY, PLAN, _runner, fs, run_until
+    from app.strategies.qqq_credit_spread import store
+    await _fresh_qqq_day()
+    live(monkeypatch)
+
+    async def fund_fn(d):
+        return fs(4, 4000.0)
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        r, clock, broker = _runner(fund_fn)
+        await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+        sess = await store.get_session(KEY, DAY)
+        assert sess["status"] == "skipped" and "morning live account check failed" in sess["reason"]
+        assert broker.submits == [] and not r._manage_only     # never the manage-only exit
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_morning_skips_todays_xsp_entry(monkeypatch):
+    from dataclasses import replace
+    from tests.test_iron_fly_sim import (D, P, FakeFeed, SimClock, TestExec, _clean, at,
+                                         flat, make)
+    await _clean()
+    live(monkeypatch)
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        clock = SimClock(at(D, 9, 0))
+        feed = FakeFeed(clock, flat(600.0))
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+                      executor=TestExec(feed, clock))
+        s = await runner.run_session(D)
+        assert s["status"] == "skipped" and "morning live account check failed" in s["reason"]
+    finally:
+        am._set_entries_block(None)
+        await _clean()
+
+
+def test_the_strategies_pause_ignores_the_entries_block(monkeypatch):
+    """The block must never reach _entries_paused (the worker-exit path)."""
+    import inspect as _inspect
+    from app.strategies.iron_fly.strategy import IronFlyStrategy
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    for cls in (IronFlyStrategy, QqqCreditSpreadStrategy):
+        assert "entries_block_reason" not in _inspect.getsource(cls._entries_paused)
 
 
 @pytest.mark.asyncio
@@ -898,3 +947,185 @@ async def test_no_key_in_the_success_log_alert_or_reasons(monkeypatch, tmp_path,
     blobs.append(str(am.live_keys()[2]))
     for blob in blobs:
         assert KEY_ID not in blob and SECRET not in blob
+
+
+
+# --- CODE REVIEWER round 2 on 6e72303 -------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_failed_recheck_keeps_the_last_good_keys(monkeypatch, tmp_path):
+    """Blocker 2 (round 2): the key file turns unreadable after startup - entries block,
+    but every order path keeps the keys (Kill and closes work)."""
+    f = tmp_path / ".env.live"
+    f.write_text(f"{am.LIVE_KEY_ID}={KEY_ID}\n{am.LIVE_SECRET}={SECRET}\n")
+    f.chmod(0o600)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    assert am.live_keys_set()                              # startup: cached
+    f.chmod(0o640)
+    alerts = []
+
+    async def send_alert(kind, msg, data=None):
+        alerts.append(msg)
+
+    async def sleep(s):
+        pass
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    try:
+        why = await am.morning_recheck(engine=object(), sleep=sleep)
+        assert "chmod 600" in why and am.entries_block_reason()
+        assert ac.configured() and ac.headers()["APCA-API-KEY-ID"] == KEY_ID
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.mark.asyncio
+async def test_a_crashed_morning_loop_alerts_once(monkeypatch):
+    from datetime import datetime
+    from app.services import market
+    live(monkeypatch)
+    alerts = []
+
+    async def morning(engine=None, sleep=None):
+        raise RuntimeError("bug")
+
+    async def send_alert(kind, msg, data=None):
+        alerts.append(msg)
+    monkeypatch.setattr(am, "morning_recheck", morning)
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=market.ET)
+    calls = []
+
+    async def sleep(s):
+        calls.append(s)
+        if len(calls) > 1:
+            raise SystemExit
+    try:
+        with pytest.raises(SystemExit):
+            await am.daily_recheck(now_fn=lambda: now.replace(hour=9, minute=15) if calls else now,
+                                   sleep=sleep)
+        assert len(alerts) == 1 and "crashed (RuntimeError)" in alerts[0]
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value, expected", [(True, True), (False, False), ("yes", False),
+                                             (1, False), ("raise", False)])
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_the_password_gate_counts_only_an_explicit_true(monkeypatch, value, expected, is_async):
+    import sys
+    import types
+    mod = types.ModuleType("app.auth.session")
+
+    def sync_fn():
+        if value == "raise":
+            raise RuntimeError("store unreadable")
+        return value
+
+    async def async_fn():
+        return sync_fn()
+    mod.password_is_set = async_fn if is_async else sync_fn
+    monkeypatch.setitem(sys.modules, "app.auth.session", mod)
+    import app.auth as auth_pkg
+    monkeypatch.setattr(auth_pkg, "session", mod, raising=False)
+    assert await am.password_is_set() is expected
+
+
+@pytest.mark.asyncio
+async def test_reads_refuse_a_host_that_isnt_the_modes(monkeypatch):
+    """Paper keys never go to the live host (nor the reverse), for reads too."""
+    monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
+    with pytest.raises(ac.PaperLockError, match="reads are locked"):
+        await ac.request("GET", "/v2/account")
+
+
+def test_the_key_file_must_be_a_regular_file_owned_by_this_user(monkeypatch, tmp_path):
+    fifo = tmp_path / ".env.live"
+    os.mkfifo(fifo, 0o600)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+    assert "not a regular file" in am.live_keys()[2]          # and it never blocked (O_NONBLOCK)
+    fifo.unlink()
+    fifo.write_text(f"{am.LIVE_KEY_ID}={KEY_ID}\n{am.LIVE_SECRET}={SECRET}\n")
+    fifo.chmod(0o600)
+    real_uid = os.getuid()
+    monkeypatch.setattr(am.os, "getuid", lambda: real_uid + 1)
+    am.reset()
+    assert "not owned by this user" in am.live_keys()[2]
+
+
+def test_the_status_route_shows_the_entries_block_and_health_hides_the_mode(monkeypatch):
+    import asyncio
+    from app.main import health
+    from app.routers.system import account_status
+    live(monkeypatch)
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        assert account_status()["entries_blocked"].startswith("the morning live account check")
+        out = asyncio.run(health())
+        assert "broker" not in out and "mode" not in out and "alpaca-live" not in json.dumps(out)
+    finally:
+        am._set_entries_block(None)
+
+
+def test_live_wording_says_alpaca_live(monkeypatch):
+    from app.broker import orders
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.iron_fly.strategy import IronFlyStrategy
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    assert am.account_label() == "Alpaca paper"
+    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
+    live(monkeypatch, keys=False)
+    assert am.account_label() == "Alpaca LIVE"
+    assert IronFlyStrategy().execution_label() == "Alpaca LIVE"
+    assert QqqCreditSpreadStrategy().execution_label() == "Alpaca LIVE"
+    assert AlpacaSpreadBroker("qqq_credit_spread").routing_block() == "Alpaca LIVE keys are not configured"
+    assert AlpacaPort("xsp_iron_fly").routing_block() == "Alpaca LIVE keys are not configured"
+    assert orders._no_keys_detail() == orders.LIVE_NO_KEYS_DETAIL
+    assert "backend/.env.live" in QqqCreditSpreadStrategy().activation_block_reason()
+
+
+@pytest.mark.asyncio
+async def test_the_launcher_flag_must_be_exactly_1(monkeypatch, tmp_path):
+    live(monkeypatch, launcher=False)
+    monkeypatch.setenv("TS_LIVE_SERVICE", "true")
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert "only from the live service launcher" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_lowercase_paper_account_number_is_refused(monkeypatch, tmp_path):
+    live(monkeypatch)
+    _account(monkeypatch, {**GOOD, "account_number": "pa3abcdef"})
+    engine = await _engine(tmp_path)
+    assert "paper account" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_reduced_size_is_logged(monkeypatch, caplog):
+    from tests.test_qqq_fund_sizing import PLAN, _runner, fs, run_until
+    await _fresh_qqq_day()
+    live(monkeypatch)
+
+    async def fund_fn(d):
+        return fs(40, 40000.0)
+    caplog.set_level(logging.INFO)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert "QQQ size capped: 40 -> 1 spread(s)" in caplog.text
+    from dataclasses import replace
+    from tests.test_iron_fly_sim import (D, P, FakeFeed, SimClock, TestExec, _clean, at,
+                                         flat, make)
+    await _clean()
+    caplog.set_level(logging.WARNING, logger="trading.iron_fly")
+    try:
+        clock = SimClock(at(D, 9, 0))
+        feed = FakeFeed(clock, flat(600.0))
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+                      executor=TestExec(feed, clock))
+        await runner.run_session(D)
+        assert "XSP size capped: 2 -> 1" in caplog.text
+    finally:
+        await _clean()

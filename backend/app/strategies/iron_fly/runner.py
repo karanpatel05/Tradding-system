@@ -177,7 +177,7 @@ class IronFlyRunner:
             await self._log(f"invalid parameters, not running: {errs}", level="error")
             return
         await self._log(f"{self.p.ticker} iron fly worker started (mode={self.p.mode}, executor="
-                        f"{self.ex.name}; real Alpaca paper orders and fills)",
+                        f"{self.ex.name}; real {_acct_label()} orders and fills)",
                         category="action", data={"params": _params_dict(self.p)})
         try:
             while True:
@@ -939,6 +939,13 @@ class IronFlyRunner:
                 await self._log(f"{d}: entry ended unfilled ({why})", level="warning")
                 await self._alert(f"{self._alert_prefix}_entry_wait",
                                   f"{self.p.ticker} fly: no entry today: {why}")
+                return s
+            from app.broker.account_mode import entries_block_reason
+            if (block := entries_block_reason()):
+                # Live: the morning account check failed. Today's entry only - the worker
+                # keeps running and trades again once a later check passes.
+                s = await end_day("skipped", f"{block} (no order was sent)")
+                await self._log(f"{d}: entry skipped ({s['reason']})", level="warning")
                 return s
             if row is not None and await self._entries_paused():
                 # Paused, stopped or killed mid-wait: nothing was sent; close the day.
@@ -3274,3 +3281,8 @@ def _params_dict(p: IronFlyParams) -> dict:
         elif isinstance(v, (date, datetime)):
             d[k] = v.isoformat()
     return d
+
+
+def _acct_label() -> str:
+    from app.broker.account_mode import account_label
+    return account_label()

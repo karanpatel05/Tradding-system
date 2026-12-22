@@ -14,6 +14,7 @@ architect-live-mode-build-spec.md (2026-12-21, the user's decision to go live).
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import stat
@@ -99,7 +100,7 @@ def _read_live_file(path: Path) -> tuple[dict[str, str], str | None]:
     """The user's own key file: a regular file (no symlink followed), owned by this user,
     0600, read from the same descriptor that was checked. Never raises."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return {}, None
     except OSError as exc:
@@ -148,6 +149,21 @@ def live_keys() -> tuple[str, str, str | None]:
             found, problem = _read_live_file(live_file_path())
             _live_keys_cache = (found.get(LIVE_KEY_ID, ""), found.get(LIVE_SECRET, ""), problem)
     return _live_keys_cache
+
+
+def revalidate_live_keys() -> str | None:
+    """The morning re-check: read the keys again into a temporary value. Valid -> they
+    replace the cached ones; invalid -> the last good keys stay in use for every order
+    path (Kill, closes, stops) and the problem is returned (it blocks new entries only)."""
+    global _live_keys_cache
+    previous = _live_keys_cache
+    _live_keys_cache = None
+    fresh = live_keys()
+    key_id, secret, problem = fresh
+    if problem or not (key_id and secret):
+        _live_keys_cache = previous if previous and previous[0] and previous[1] else fresh
+        return problem or "the live keys are no longer set"
+    return None
 
 
 def live_keys_set() -> bool:
@@ -252,15 +268,19 @@ async def _checks(engine) -> str | None:
         return f"the database mode stamp could not be read ({type(exc).__name__})"
 
 
-def password_is_set() -> bool:
+async def password_is_set() -> bool:
     """ADR-0023: live mode requires the app password. Until the login module exists,
-    no password can be set, so live mode always refuses (fail closed)."""
+    no password can be set, so live mode always refuses (fail closed). Only an explicit
+    True counts (a coroutine is awaited; anything else, or an error, is "no")."""
     try:
         from app.auth import session as auth_session      # the login PR
     except ImportError:
         return False
     try:
-        return bool(auth_session.password_is_set())
+        result = auth_session.password_is_set()
+        if inspect.isawaitable(result):
+            result = await result
+        return result is True
     except Exception:  # noqa: BLE001
         return False
 
@@ -271,7 +291,7 @@ async def _live_checks() -> str | None:
     if not is_live_service():
         return ("live mode runs only from the live service launcher (scripts/run_live.sh), "
                 "never from another checkout")
-    if not password_is_set():
+    if not await password_is_set():
         return "live mode requires a password (ADR-0023): set one with the password CLI"
     key_id, secret, problem = live_keys()
     if problem:
@@ -333,8 +353,9 @@ async def morning_recheck(engine=None, sleep=None) -> str | None:
     for wait in RECHECK_TRIES:
         if wait:
             await sleep(wait)
-        reset()                                   # re-read the key file (its perms too)
-        why = await startup_check(engine)
+        why = revalidate_live_keys()             # never drops the last good keys
+        if why is None:
+            why = await startup_check(engine)
         if why is None:
             _set_entries_block(None)
             return None
@@ -376,7 +397,15 @@ async def daily_recheck(now_fn=None, sleep=None) -> None:
             raise
         except Exception as exc:  # noqa: BLE001 - a crash blocks entries, never "keep going"
             logger.exception("Live account morning re-check crashed")
-            _set_entries_block(f"the morning live account check crashed ({type(exc).__name__})")
+            reason = f"the morning live account check crashed ({type(exc).__name__})"
+            _set_entries_block(reason)
+            try:
+                from app.services.alerts import send_alert
+                await asyncio.wait_for(send_alert(
+                    "account_mode_check", f"New live entries are blocked for today: {reason}. "
+                    f"Kill and closes still work.", {"mode": mode()}), timeout=10)
+            except Exception:  # noqa: BLE001
+                logger.exception("Account mode alert failed")
 
 
 async def refuse_trading(reason: str) -> None:

@@ -431,7 +431,8 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
         body["stop_price"] = _px(stop_price)
     ref = await record_intent(strategy_key, sym[:16], position_intent, q)
     out = await _submit_before_cutoff(body, ref, f"OPTION {position_intent} {sym}", submit_before)
-    logger.warning("[ALPACA PAPER] %s %s %s x%d @ %s (%s) -> %s", order_type, position_intent,
+    from app.broker.account_mode import account_label
+    logger.warning("[" + account_label().upper() + "] %s %s %s x%d @ %s (%s) -> %s", order_type, position_intent,
                    sym, q, "/".join(body[k] for k in ("stop_price", "limit_price") if k in body) or "MKT",
                    reason,
                    out.get("detail") or out.get("order_id"))

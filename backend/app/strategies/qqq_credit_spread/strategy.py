@@ -137,7 +137,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 
     def execution_label(self) -> str:
         from app.config import get_settings
-        return "Alpaca paper" if get_settings().enable_live_orders else "Alpaca paper (routing off)"
+        from app.broker.account_mode import account_label
+        acct = account_label()
+        return acct if get_settings().enable_live_orders else f"{acct} (routing off)"
 
     def activation_block_reason(self) -> str | None:
         from app.broker import alpaca_client as ac
@@ -147,11 +149,15 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return f"Invalid QQQ spread settings: {'; '.join(errs)}."
         if (why := self._daemon_paper_copy()) is not None:
             return why
+        from app.broker.account_mode import account_label
+        acct = account_label()
         if not get_settings().enable_live_orders:
-            return ("Order routing is off: turn on Alpaca paper order routing "
+            return (f"Order routing is off: turn on {acct} order routing "
                     "(ENABLE_LIVE_ORDERS) first - this strategy never runs on simulated fills.")
         if not ac.configured():
-            return "Alpaca paper keys are not configured (APCA_* in backend/.env)."
+            return (f"{acct} keys are not configured (APCA_* in backend/.env)."
+                    if acct == "Alpaca paper" else
+                    f"{acct} keys are not configured (backend/.env.live).")
         return self._entry_guard()
 
     def resume_block_reason(self) -> str | None:
@@ -202,7 +208,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.services.alerts import send_alert
         await send_alert("qqq_spread", f"QQQ spread {plan.day}: the 16:04 classification "
                          f"after the kill switch could not finish (Alpaca unreachable, "
-                         f"still {res!r}); the day stays open - check the Alpaca paper "
+                         f"still {res!r}); the day stays open - check the {_acct()} "
                          f"account and start the QQQ worker to classify it", None)
         return res
 
@@ -297,9 +303,6 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         """Pause/Stop sets "exiting" (a session in flight) or "stopped": no new entry."""
         from app.db.base import session_scope
         from app.db.models import StrategyState
-        from app.broker.account_mode import entries_block_reason
-        if entries_block_reason():               # live: the morning account check failed
-            return True                          # (new entries only; closes keep working)
         async with session_scope() as session:
             state = await session.get(StrategyState, self.key)
             return state is None or state.status in ("stopped", "exiting")
@@ -585,3 +588,8 @@ def _held_fields(data: dict, status: str) -> dict:
     if status == "expiry_pending" and (data or {}).get("provisional_pnl"):
         out["pnl_status"] = "provisional"
     return out
+
+
+def _acct() -> str:
+    from app.broker.account_mode import account_label
+    return account_label()

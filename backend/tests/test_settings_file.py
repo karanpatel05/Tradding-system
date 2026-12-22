@@ -230,10 +230,40 @@ def test_the_test_run_loaded_no_settings_file():
     assert Settings.model_config["env_file"] is None
 
 
-def _file_writes(tree) -> list[int]:
-    """Lines that write files: write_text/write_bytes, os.replace/os.rename, and open()
-    in a write mode."""
+_READ_FLAGS = {"O_RDONLY", "O_NOFOLLOW", "O_CLOEXEC", "O_NONBLOCK"}
+
+
+def _read_only_flags(arg, os_names) -> bool:
+    """An os.open flags expression provably read-only: only ``os.O_RDONLY`` and the
+    allow-listed read flags, joined by ``|``, O_RDONLY required. Any other name, any
+    int literal, getattr, a variable or a call is not provable."""
     import ast
+    seen = set()
+
+    def ok(node) -> bool:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return ok(node.left) and ok(node.right)
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                and node.value.id in os_names and node.attr in _READ_FLAGS):
+            seen.add(node.attr)
+            return True
+        return False
+    return arg is not None and ok(arg) and "O_RDONLY" in seen
+
+
+def _file_writes(tree) -> list[int]:
+    """Lines that write files: write_text/write_bytes, os.replace/os.rename, os.open
+    unless provably read-only, and open()/io.open()/os.fdopen() in a write mode (an
+    unknown mode counts as a write). ``import os as x`` and ``from os import open`` are
+    followed."""
+    import ast
+    os_names, from_os = {"os"}, {}              # from os import open as oo -> {"oo": "open"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            os_names |= {a.asname or a.name for a in node.names if a.name == "os"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "os":
+            from_os.update({a.asname or a.name: a.name for a in node.names
+                            if a.name in ("open", "replace", "rename")})
     lines = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -241,26 +271,30 @@ def _file_writes(tree) -> list[int]:
         fn = node.func
         is_attr = isinstance(fn, ast.Attribute)
         name = fn.attr if is_attr else getattr(fn, "id", "")
-        on_os = is_attr and getattr(fn.value, "id", "") == "os"
+        owner = getattr(fn.value, "id", "") if is_attr else ""
+        on_os = is_attr and owner in os_names
+        bare_os = not is_attr and name in from_os              # from os import open
+        if bare_os:
+            name = from_os[name]
         if name in ("write_text", "write_bytes"):
             lines.append(node.lineno)
-        elif name in ("replace", "rename") and (on_os or (is_attr and len(node.args) == 1)):
+        elif name in ("replace", "rename") and (on_os or bare_os
+                                                or (is_attr and len(node.args) == 1)):
             lines.append(node.lineno)            # os.replace(a, b) / Path.replace(b)
-        elif name == "open" and on_os:
-            # os.open: a write unless its flags name only reading (O_RDONLY, O_NOFOLLOW...);
-            # anything with a write, create, truncate or append flag - or flags it can't
-            # read - is conservatively a write.
-            flags = {n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
-                     for arg in node.args[1:2] for n in ast.walk(arg)}
-            writing = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
-            if not flags or flags & writing or "O_RDONLY" not in flags:
+        elif name == "open" and (on_os or bare_os):
+            flags = node.args[1] if len(node.args) > 1 else next(
+                (k.value for k in node.keywords if k.arg == "flags"), None)
+            if not _read_only_flags(flags, os_names):
                 lines.append(node.lineno)
         elif name in ("open", "fdopen"):
-            # open(path, mode) / os.fdopen(fd, mode); Path.open(mode) has it first.
-            pos = 0 if (is_attr and name == "open" and not on_os) else 1
+            # open(path, mode) / io.open / os.fdopen(fd, mode); Path.open(mode) has it first.
+            path_open = is_attr and name == "open" and owner not in ("io", "codecs")
+            pos = 0 if path_open else 1
             mode = node.args[pos] if len(node.args) > pos else next(
                 (k.value for k in node.keywords if k.arg == "mode"), None)
-            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and \
+            if mode is None:
+                continue                         # the default mode is read
+            if not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)) or \
                     any(ch in mode.value for ch in "wax+"):
                 lines.append(node.lineno)
     return lines
@@ -289,13 +323,25 @@ def test_only_settings_file_can_write_the_settings_file():
     assert offenders == []
 
 
-def test_the_writer_scan_tells_a_read_only_os_open_from_a_write():
+@pytest.mark.parametrize("code, writes", [
+    ("fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)\n", False),
+    ("fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)\n", True),
+    ("fd = os.open(path, flags)\n", True),
+    ("fd = os.open(path, os.O_RDONLY | 1)\n", True),
+    ("fd = os.open(path, os.O_RDONLY | getattr(os, 'O_WRONLY'))\n", True),
+    ("W = os.O_WRONLY | os.O_CREAT\nfd = os.open(path, W)\n", True),
+    ("fd = os.open(path, os.O_RDONLY | 0o1101)\n", True),
+    ("fd = os.open(path, os.O_NOFOLLOW)\n", True),               # O_RDONLY required
+    ("import os as o\nfd = o.open(path, o.O_WRONLY)\n", True),
+    ("from os import open as oo\nfd = oo(path, 1)\n", True),
+    ("import io\nio.open(path, 'w')\n", True),
+    ("open(path, mode_var)\n", True),
+    ("open(path)\n", False),
+    ("open(path, 'r')\n", False),
+])
+def test_the_writer_scan_tells_a_read_only_open_from_a_write(code, writes):
     import ast
-    read = 'fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))\n'
-    write = 'fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)\n'
-    unknown = 'fd = os.open(path, flags)\n'
-    assert _file_writes(ast.parse(read)) == []
-    assert _file_writes(ast.parse(write)) == [1] and _file_writes(ast.parse(unknown)) == [1]
+    assert bool(_file_writes(ast.parse(code))) is writes
 
 
 def test_the_writer_scan_would_have_caught_the_old_writer():

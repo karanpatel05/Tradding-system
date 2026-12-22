@@ -75,6 +75,8 @@ def writes_allowed(path=_UNSET) -> tuple[bool, str]:
         return False, f"not the live service ({LIVE_FLAG} is not set)"
     from app.engine import trader_lock
     if trader_lock.is_observer():
+        if trader_lock.forced():
+            return False, "this process is a read-only observer (the account mode check failed)"
         return False, "this process is a read-only observer (another backend holds the trader lock)"
     if path is None:
         return False, f"no settings file ({ENV_VAR} is empty)"

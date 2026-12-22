@@ -459,6 +459,9 @@ class QqqSpreadRunner:
             return why
         if self.entry_guard_fn is not None and (why := self.entry_guard_fn()) is not None:
             return why
+        from app.broker.account_mode import entries_block_reason
+        if (why := entries_block_reason()):     # live: the morning check failed - today's
+            return why                           # entry only; the worker keeps running
         return None
 
     async def _prime(self, plan: L.SessionPlan) -> None:

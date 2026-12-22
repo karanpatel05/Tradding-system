@@ -37,7 +37,8 @@ class IronFlyStrategy(BaseStrategy):
         return "1m"
 
     def execution_label(self) -> str:
-        return "Alpaca paper"
+        from app.broker.account_mode import account_label
+        return account_label()
 
     # The session row (one per day, 4 leg TradeRecords) is the source of truth for
     # the Strategies screen, not a count of ledger rows.
@@ -182,7 +183,8 @@ class IronFlyStrategy(BaseStrategy):
         if p.mode == "alpaca_paper":
             from app.strategies.iron_fly.alpaca_executor import AlpacaPort
             why = AlpacaPort(self.key).routing_block()
-            return (f"{p.ticker} trades on Alpaca paper and can't place orders: {why}."
+            from app.broker.account_mode import account_label
+            return (f"{p.ticker} trades on {account_label()} and can't place orders: {why}."
                     if why else None)
         if p.mode != "alpaca_paper":
             return (f"Live mode is refused: {LiveExecutorUnavailable.REASON}. "
@@ -231,9 +233,6 @@ class IronFlyStrategy(BaseStrategy):
     async def _entries_paused(self) -> bool:
         from app.db.base import session_scope
         from app.db.models import StrategyState
-        from app.broker.account_mode import entries_block_reason
-        if entries_block_reason():               # live: the morning account check failed
-            return True                          # (new entries only; closes keep working)
         async with session_scope() as session:
             state = await session.get(StrategyState, self.key)
             return state is None or state.status in ("stopped", "exiting")

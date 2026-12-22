@@ -112,10 +112,11 @@ class AlpacaSpreadBroker:
     def routing_block(self) -> str | None:
         """Why no order can reach Alpaca paper right now, or None."""
         from app.config import get_settings
+        from app.broker.account_mode import account_label
         if not get_settings().enable_live_orders:
-            return "order routing is off (ENABLE_LIVE_ORDERS) - nothing would reach Alpaca paper"
+            return f"order routing is off (ENABLE_LIVE_ORDERS) - nothing would reach {account_label()}"
         if not ac.configured():
-            return "Alpaca paper keys are not configured"
+            return f"{account_label()} keys are not configured"
         try:
             ac.trading_base()
         except ac.PaperLockError as exc:
@@ -139,7 +140,8 @@ class AlpacaSpreadBroker:
                                       "spread_open" if opening else "spread_close", int(qty))
         what = f"QQQ spread {'open' if opening else 'close'} x{qty} @ {body['limit_price']}"
         out = await _transmit(body, ref, what)
-        logger.warning("[ALPACA PAPER] %s -> %s", what, out)
+        from app.broker.account_mode import account_label
+        logger.warning("[%s] %s -> %s", account_label().upper(), what, out)
         return out
 
     async def new_ref(self, opening: bool, qty: int) -> str:
