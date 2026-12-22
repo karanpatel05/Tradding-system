@@ -10,6 +10,7 @@ import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
+import ModeBadge from "./components/ModeBadge.jsx";
 import DataBrokerChips from "./components/DataBrokerChips.jsx";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
@@ -252,10 +253,10 @@ export default function App() {
         <div className="operator-workspace">
           <header className="operator-toolbar">
             {chartOpen ? navigation : <div className="operator-title">
-              Operator console <span className="pill idle">Alpaca paper</span>
+              Operator console <ModeBadge />
             </div>}
             <div className="operator-tools">
-              {chartOpen && <span className="pill idle">Alpaca paper</span>}
+              {chartOpen && <ModeBadge />}
               <span className="small muted">
                 <span
                   className={connected && auth.connected ? "dot live" : "dot"}

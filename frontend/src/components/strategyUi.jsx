@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { canToggle, scheduledMinutes, strategyStatus } from "./strategyData.js";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { realMoneyWarning } from "./accountMode.js";
 
 export { canToggle, strategyStatus };
 
@@ -36,13 +38,17 @@ export function StatusMark({ s }) {
 
 // Start/Pause with an inline confirm; the backend still enforces auth and readiness.
 export function ToggleButton({ s, confirming, busy, onAsk, onConfirm, onCancel, primary }) {
+  const mode = useAccountMode();
   if (!canToggle(s)) return null;
   const verb = s.running ? "Pause" : "Start";
+  // Starting places real orders in live mode; pausing only stops new entries.
+  const warning = s.running ? null : realMoneyWarning(mode, `start ${s.name}, which trades`);
   if (confirming)
     return (
       <span className="strat-confirm">
+        {warning && <span className="real-money">{warning}</span>}
         <button className={"btn " + (primary ? "" : "tiny ") + (s.running ? "danger" : "primary")} disabled={busy} onClick={onConfirm}>
-          {busy ? "Working…" : `Confirm ${verb.toLowerCase()}`}
+          {busy ? "Working…" : `Confirm ${verb.toLowerCase()}${warning ? " (real money)" : ""}`}
         </button>
         <button className={"btn ghost" + (primary ? "" : " tiny")} disabled={busy} onClick={onCancel}>Cancel</button>
       </span>

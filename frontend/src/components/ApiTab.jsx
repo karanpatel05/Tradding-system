@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { brokerLabel, accountModeOf, realMoneyWarning } from "./accountMode.js";
 
 // Broker tab: Alpaca paper is the broker (orders, account); Tastytrade is market data
 // only. Shows probe-verified connection state, read-only Tastytrade and Alpaca API status
@@ -80,6 +81,7 @@ export default function ApiTab({ onChange }) {
   }, []);
 
   const liveOn = health?.live_orders_enabled;
+  const mode = accountModeOf(health);
   const setLive = async (enabled) => {
     setOrdersMsg(null);
     try {
@@ -282,14 +284,14 @@ export default function ApiTab({ onChange }) {
           <div className="card-head">
             <h2>Order Routing</h2>
             <span className={`mode-badge ${liveOn ? "danger" : "disabled"}`}>
-              {liveOn == null ? "UNKNOWN" : liveOn ? "ALPACA PAPER" : "SIMULATED"}
+              {liveOn == null ? "UNKNOWN" : liveOn ? brokerLabel(mode).toUpperCase() : "SIMULATED"}
             </span>
           </div>
           <p className="muted small">
             {liveOn == null ? "Order-routing status is unavailable" : liveOn ? (
               <>
-                Orders go to your Alpaca <b>paper</b> account (live trading
-                locked)
+                Orders go to your Alpaca <b>{mode}</b> account
+                {mode === "live" ? " (real money)" : " (live trading locked)"}
               </>
             ) : (
               "Simulated — orders never leave the app"
@@ -305,7 +307,7 @@ export default function ApiTab({ onChange }) {
                 setArming(true);
               }}
             >
-              Send orders to Alpaca paper…
+              Send orders to {brokerLabel(mode)}…
             </button>
           )}
           {!liveOn && arming && (
@@ -316,12 +318,15 @@ export default function ApiTab({ onChange }) {
                 value={confirmText}
                 onChange={(e) => setConfirmText(e.target.value)}
               />
+              {realMoneyWarning(mode, "send strategy orders") && (
+                <span className="real-money">{realMoneyWarning(mode, "send strategy orders")}</span>
+              )}
               <button
                 className="btn danger"
                 disabled={confirmText !== "LIVE"}
                 onClick={() => setLive(true)}
               >
-                Send orders to Alpaca paper
+                Send orders to {brokerLabel(mode)}
               </button>
               <button
                 className="btn ghost"
