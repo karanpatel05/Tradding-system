@@ -73,9 +73,9 @@ database: the separation is what makes a paper row unable to reach a live decisi
     process's database, so they're per account by construction.
   - ADR-0008 extends naturally: **each process is the only writer of its own settings file
     and its own database.**
-- **UI:** every Strategies and Allocation view, and the settings screen, has a PAPER and a
-  LIVE tab; a save goes to that account's process (the live one through the front door's
-  proxy). Live saves need the login and a "real money" confirmation.
+- **UI:** see section 8 (the user's screens). A save goes to that account's process (the
+  live one through the front door's proxy). Live saves need the login and a "real money"
+  confirmation.
 - **Not editable from the UI for live:** the account mode and keys (#175), and the
   **quantity caps** (1 fly / 1 spread). Raising real-money size stays a Mac-side change by
   SYSTEM MAINTAINENCE on the user's OK, like the mode.
@@ -111,11 +111,67 @@ database: the separation is what makes a paper row unable to reach a live decisi
   internal tokens can't either.
 - With the live process stopped, the dashboard shows LIVE as "not running" and paper is
   unaffected.
+- This is about the live **process**. Turning a single strategy on or off for LIVE, while
+  the process runs, is a UI switch with guards (section 8).
 
 ### 7. What stays from the live-mode work
 
 The startup check (keys, host, `/v2/account`, the DB stamp, options approval), the 1/1
 caps, the masking, the login (ADR-0023) and the monitor token all stay, per process.
+
+### 8. The user's screens (2026-12-22, via the PM)
+
+The user: one Strategies section with each strategy's detail and performance, an **on/off
+button** and **which account(s) to trade it on, more than one allowed**; both accounts on
+**Home**; a new **Positions** section below Home; **Allocation** for both accounts.
+
+**The account selector fits two processes; no new model.** "Strategy S trades on account
+A" is exactly "S is activated in A's process", which each database already stores
+(`strategy_state.status`, resumed after a restart by `_resume_active_workers`). So:
+
+- **PAPER on / LIVE on are two independent switches per strategy.** "Both" means both are
+  on: one worker in each process, each with its own settings, sizing, ledger and P&L.
+- **On** = `POST /api/strategies/{key}/activate` (paper) or `/live/api/strategies/{key}/activate`
+  (live, through the front door). **Off** = the existing `/{key}/stop`, which is **Pause**:
+  no new entries, an open position is managed to its normal close (for QQQ, held to expiry
+  per ADR-0022). Off never flattens; Kill does.
+- **No "assigned strategies" list and no account column** are added: the per-process
+  activation state *is* the assignment. This keeps a paper row unable to reach a live
+  decision, and keeps the one-process-two-accounts design rejected (section 1).
+
+**Turning a strategy on for LIVE (real money) from the UI** is allowed, with these guards:
+
+1. The login (ADR-0023); the monitor and refresher tokens can't (they are GET-only).
+2. A **"real money" confirmation** naming the strategy and the live cap ("Start XSP iron fly
+   on LIVE, real money, 1 fly at most?"). Turning it off needs no confirmation.
+3. **Only while the live process is running** and its startup check passed. Otherwise the
+   LIVE switch shows "LIVE not running" and is disabled; the front door never queues it.
+4. **Only strategies that have a live cap** (today: the XSP fly, 1, and the QQQ spread, 1).
+   The live process refuses to activate any strategy without one (409, "no live cap set").
+   Adding a strategy to live therefore needs a Mac-side cap first.
+5. The live process enforces all of this itself; the UI guards are a convenience, not the
+   check.
+
+**Caps stay Mac-only for live** (section 4): the UI shows them read-only on the LIVE side.
+**Kill stays per account** (section 5): Kill PAPER, Kill LIVE, Kill all.
+
+**The four screens.** The front door stays a plain proxy: the UI calls `/api/...` for paper
+and `/live/api/...` for live and draws each side on its own, so one side failing never hides
+the other. No combined totals anywhere.
+
+| Screen | What it shows | Source, per account |
+| --- | --- | --- |
+| **Home** | Two account cards, PAPER and LIVE: equity, cash, buying power, day P&L, MTD, YTD, trader state; LIVE also shows "running / not running" and its startup check | `GET /api/account`, `/api/system/status`; MTD/YTD from the ledger (below) |
+| **Positions** (new, below Home) | A summary line: strategies running, per account ("PAPER 2 running · LIVE 1 running"). Then every open position, labelled by account and strategy: legs, qty, entry, marks, P&L today, plus the strategy's MTD and YTD | `GET /api/strategies/live-positions`, `/api/positions`, per-strategy summary |
+| **Strategies** | One list of strategies. Each row: PAPER and LIVE switches, status per account, today/MTD/YTD per account. The detail view: settings, risk and performance with a PAPER / LIVE tab (backtests are account-free, shown once) | `GET /api/strategies`, `/{key}`, `/{key}/performance`, `/{key}/risk` |
+| **Allocation** | Both accounts in one view, two columns: each strategy's percent of **that** account's equity, and the dollar amount; each column sums to at most 100% on its own | `GET/PUT /api/allocation` per process |
+
+**Data model for performance, MTD and YTD:** each process computes its own figures from its
+own `trades` table and strategy session tables, as it does today
+(`strategy_summary.py`: `month_to_date`, `year_to_date`, ET session dates). Live starts
+from its fresh database, so live YTD begins at the first live trade; the screens say "since
+<first live day>". Open positions add their unrealised P&L to "today" only, never to
+MTD/YTD until booked, the same rule on both sides. Nothing is summed across accounts.
 
 ## Phased plan
 
@@ -124,9 +180,11 @@ caps, the masking, the login (ADR-0023) and the monitor token all stay, per proc
 | 0 | The login (ADR-0023), which BACKEND is building now; needed either way | in progress |
 | 1 | The Tastytrade concurrent-session probe (user-approved, run once by hand) | hours |
 | 2 | Two processes under one service; the live process on 127.0.0.1; the front-door proxy with the internal token; per-process settings files; the quotes-from-paper path if the probe fails; SYSTEM MAINTAINENCE's restart and checks for both | 3–4 days |
-| 3 | The dashboard: side-by-side PAPER / LIVE, per-account totals, the live-down state, Kill PAPER / Kill LIVE / Kill all; per-account Strategies, Allocation and settings tabs | 3–4 days (FRONTEND, BACKEND) |
+| 3a | Backend for section 8: the live process's "no live cap" activation refusal; account-level MTD/YTD on `/api/account` (or a small `/api/account/summary`); a strategies-running count on `/api/system/status`; tests for each | 1–2 days (BACKEND) |
+| 3b | Home (two account cards) and the new Positions section; the live-down state; Kill PAPER / Kill LIVE / Kill all | 2–3 days (FRONTEND) |
+| 3c | Strategies (one list, PAPER/LIVE switches, the real-money confirm, the detail view with account tabs) and Allocation (two columns); the per-account settings tabs | 3–4 days (FRONTEND, the strategy owners for the detail views) |
 
-Each phase is its own PR with review. Live money stays off (the live process isn't started)
+3b and 3c can start on paper only (the LIVE side shows "not running") before phase 2 lands. Each phase is its own PR with review. Live money stays off (the live process isn't started)
 until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK to start it.
 
 ## Risks
@@ -141,6 +199,9 @@ until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK 
   dashboard is down too, though the live process keeps trading and managing its positions.
   Kill LIVE must still be reachable: the live process can also be killed through SYSTEM
   MAINTAINENCE's runbook.
+- **A UI switch that starts real money:** the LIVE strategy switch is guarded by the login,
+  a confirmation, the live process running and a Mac-set live cap, all enforced by the live
+  process itself (section 8).
 - **Two processes to restart and keep in step** (the same `main`, restarted together, after
   hours).
 
@@ -152,3 +213,5 @@ until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK 
 4. **The probe:** approved: one short, read-only second-session test after hours, quotes
    only, no orders.
 5. **No UI switch** (section 6).
+6. **Screens** (section 8): Strategies with on/off and multi-account selection, both
+   accounts on Home, a Positions section, Allocation for both accounts.
