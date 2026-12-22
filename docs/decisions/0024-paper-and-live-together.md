@@ -57,20 +57,40 @@ database: the separation is what makes a paper row unable to reach a live decisi
 - The front door reads the live process through its proxy; if the live process is down or
   its startup check failed, the LIVE side says so and the paper side is unaffected.
 
-### 4. Strategies
+### 4. Strategies and their settings (per account)
 
 - Each strategy runs **one worker per process**, so one in paper and one in live.
-- **Signals:** each process computes its own signal from Tastytrade data. They should agree
-  (the same rules, the same data), but nothing forces it; a disagreement is logged, never
-  traded on across accounts.
-- **Sizing per account:** live capped at 1 XSP fly and 1 QQQ spread (the user's caps),
-  paper as today.
-- **Tastytrade:** two processes means two Tastytrade sessions and two DXLink streams on one
-  login. Whether that is allowed is **unverified** (ADR-0009's concurrent-session check is
-  still pending). This must be checked first, by a user-approved probe. If it isn't
-  allowed, the live process reads market data from the paper process (as the XSP refresher
-  already reads bars), which adds a dependency: the live side then can't trade when the
-  paper process is down.
+- **Independent settings** (the user: "live will have separate settings for strategies
+  running"): each account has its own strategy parameters, allocation and choice of which
+  strategies run. The two accounts don't have to agree, so there's no paper-vs-live
+  mismatch alert.
+- **Storage, per process:**
+  - **Strategy parameters** (`XSP_FLY_*`, `QQQ_SPREAD_*`): paper reads `backend/.env` as
+    today; live reads its own `backend/live-settings.env`. The live keys stay separately in
+    the user-created `backend/.env.live` (ADR-0023 / #175), which is never written by the
+    app.
+  - **Allocation and which strategies run** (activation, Pause/Stop, halts): already in each
+    process's database, so they're per account by construction.
+  - ADR-0008 extends naturally: **each process is the only writer of its own settings file
+    and its own database.**
+- **UI:** every Strategies and Allocation view, and the settings screen, has a PAPER and a
+  LIVE tab; a save goes to that account's process (the live one through the front door's
+  proxy). Live saves need the login and a "real money" confirmation.
+- **Not editable from the UI for live:** the account mode and keys (#175), and the
+  **quantity caps** (1 fly / 1 spread). Raising real-money size stays a Mac-side change by
+  SYSTEM MAINTAINENCE on the user's OK, like the mode.
+- **Shared:** nothing that trades. Display preferences only (theme, layout).
+- **Background jobs that only need data run once, in the paper process:** the one-minute
+  market archive and the daily backtest refresher. Account jobs run per process: the fee
+  reconciler, the QQQ expiry booking, the `trade_updates` listener, startup recovery.
+- **Tastytrade (the user's fallback):** the user approved one short, read-only probe of a
+  second Tastytrade session, after hours, quotes only, no orders (BACKEND runs it once). If
+  a second session works, each process has its own. **If it isn't allowed, LIVE uses
+  PAPER's quotes:** the live process reads quotes, chains and bars from the paper process
+  over the internal token (as the XSP refresher reads bars today), with one Tastytrade
+  session in total. The cost of that fallback: with the paper process down, live can't price
+  new entries and loses its own quote checks; XSP's resting broker stop-limits at Alpaca and
+  QQQ's hold-to-expiry still protect open live positions, and an alert fires.
 
 ### 5. The kill switch
 
@@ -103,8 +123,8 @@ caps, the masking, the login (ADR-0023) and the monitor token all stay, per proc
 | --- | --- | --- |
 | 0 | The login (ADR-0023), which BACKEND is building now; needed either way | in progress |
 | 1 | The Tastytrade concurrent-session probe (user-approved, run once by hand) | hours |
-| 2 | Two processes under one service; the live process on 127.0.0.1; the front-door proxy with the internal token; SYSTEM MAINTAINENCE's restart and checks for both | 2–3 days |
-| 3 | The dashboard: side-by-side PAPER / LIVE, per-account totals, the live-down state, Kill PAPER / Kill LIVE / Kill all | 2–3 days (FRONTEND, BACKEND) |
+| 2 | Two processes under one service; the live process on 127.0.0.1; the front-door proxy with the internal token; per-process settings files; the quotes-from-paper path if the probe fails; SYSTEM MAINTAINENCE's restart and checks for both | 3–4 days |
+| 3 | The dashboard: side-by-side PAPER / LIVE, per-account totals, the live-down state, Kill PAPER / Kill LIVE / Kill all; per-account Strategies, Allocation and settings tabs | 3–4 days (FRONTEND, BACKEND) |
 
 Each phase is its own PR with review. Live money stays off (the live process isn't started)
 until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK to start it.
@@ -124,9 +144,11 @@ until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK 
 - **Two processes to restart and keep in step** (the same `main`, restarted together, after
   hours).
 
-## Open questions for the user
+## The user's answers (2026-12-22, via the PM)
 
-1. Is the side-by-side layout right, or a toggle between PAPER and LIVE views?
-2. Should signals that disagree between the two processes alert, or only log?
-3. If two Tastytrade sessions aren't allowed: should the live process read data from the
-   paper process (a dependency), or should paper stop while live trades?
+1. **Layout:** side by side, PAPER and LIVE cards, each with its own P&L; no combined total.
+2. **Signals:** live has its own strategy settings; no mismatch alert (section 4).
+3. **Tastytrade:** if two sessions aren't allowed, live uses paper's quotes (section 4).
+4. **The probe:** approved: one short, read-only second-session test after hours, quotes
+   only, no orders.
+5. **No UI switch** (section 6).
