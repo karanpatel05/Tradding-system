@@ -1,0 +1,83 @@
+# ADR-0023: A password login, required in live (real-money) mode
+
+Status: **Approved, not built** (BACKEND builds the session auth, FRONTEND the login screen).
+· Date: 2026-12-21 · Source: the user's choice, relayed by the PM: "add a password login
+before live" · Amends: **ADR-0001** (tokenless LAN access): for live mode this reverses the
+tokenless decision of commit 1285647; paper mode may stay tokenless.
+
+## Context
+
+ADR-0001 removed the app token (1285647, the user's deliberate choice) and kept only a Host
+allowlist. Anyone who can reach the dashboard on the LAN or over Tailscale can therefore
+press Kill, change order routing or settings, or activate a strategy. With the switch to a
+real-money Alpaca account (the go-live spec, `architect-live-mode-build-spec.md`; #156), the
+user chose a password login first.
+
+## Decision
+
+- **App-level session auth.** The user sets the password with a no-echo CLI; only a slow
+  hash (argon2id or scrypt) is stored. No session ever sees the password.
+- **Live mode requires it.** With `ALPACA_ACCOUNT_MODE=live` and no password set, the trader
+  refuses to start (a startup check: observer, "live mode requires a password", one
+  alert). **Paper mode warns only** (a dismissible "no password set" banner), keeping
+  ADR-0001's tokenless access for paper. Once a password is set, it is enforced in both
+  modes.
+- **What it protects:** every route and the WebSocket, including Kill, routing, settings and
+  activation. Only `GET /health` stays open, and it returns **nothing sensitive**: only
+  `status`, and the booleans `trader` and `settings_writable`. The account mode, the reason
+  text, the version and everything else move to an authenticated status route.
+- **Never reachable without a login, even in tokenless paper mode:** nothing can switch the
+  account mode (process environment only, plus a restart) or set or clear the password
+  (CLI only, ADR-0023). No route does either, in any mode, so an unauthenticated LAN user in
+  paper can't change anything that matters for live.
+- **No loopback exemption.** The LAN proxy `com.tradingsystem.wifi` forwards LAN traffic from
+  127.0.0.1, so trusting loopback would open the app to the whole LAN.
+- **The refresher's internal token:** the XSP backtest refresher, which reads
+  `GET /api/market/bars` from the app, sends a separate random token. It is generated at
+  install time (`scripts/install_backtest_refresh.py`) into both processes' environments,
+  rotated by reinstalling, compared in constant time, never logged, and accepted **only** on
+  `GET /api/market/bars`: rejected on the WebSocket and on every other route.
+- **CSRF and cross-site WebSockets.** SameSite cookies ignore ports, so another app on the same
+  host (PaperNest, a dev server) counts as "same-site". Every mutating request **and** the
+  WebSocket upgrade therefore also checks the `Origin` (or `Referer`) against the Host
+  allowlist and returns 403 on a mismatch. Logout is a POST.
+- **Sessions:** server-side random session ids (not a signed client blob), stored hashed,
+  **rotated at login** (no session fixation), invalidated on a password change, and kept
+  across restarts (so an after-hours restart doesn't force a login in the middle of an
+  emergency). An HttpOnly, SameSite=Strict cookie (Secure over HTTPS). Idle expiry **7
+  days**, absolute 30 days: long enough that a login prompt rarely stands between the user
+  and the Kill switch.
+- **Brute force, without locking the user out:** **delay-based backoff, no hard lockout.**
+  Each failure adds a delay (doubling, capped at 30 s) for that client key, with an alert on
+  repeated failures. The client key is the peer address, or `X-Forwarded-For` **only** when
+  the peer is the local proxy. A failing LAN client can't block a login from another key (the
+  user's Tailscale address or the Mac itself). **Kill availability beats brute-force
+  protection:** nothing in this design can keep the user from logging in and pressing Kill.
+- **The Host allowlist (ADR-0001) stays,** as a second layer against DNS rebinding.
+
+## Consequences and known limits
+
+- **Plain HTTP on the LAN sends the password across Wi-Fi in clear.** Over Tailscale it is
+  encrypted. For live, use Tailscale, or TLS through Caddy (ADR-0020's stack).
+- The refresher needs its internal token configured; without it, the XSP backtest refresh
+  can't read bars.
+- SYSTEM MAINTAINENCE's open checks use `GET /health` (status and the two booleans); the mode and the version are on the authenticated status route.
+- Tests (BACKEND):
+  - live without a password refuses; paper without a password warns;
+  - every mutating route and the WebSocket return 401 without a session;
+  - an `Origin` mismatch returns 403 on a POST and on the WebSocket upgrade;
+  - the refresher token works only on `GET /api/market/bars`;
+  - no bypass through the proxy's loopback;
+  - the backoff: a failing LAN client can't delay the user's Tailscale login, and there is
+    never a hard lockout;
+  - the session id rotates at login and survives a restart;
+  - `/health` returns only `status`, `trader` and `settings_writable`;
+  - no route changes the mode or the password;
+  - the password, its hash, session ids and the refresher token never appear in logs or
+    responses.
+
+## Where in the code (planned)
+
+`backend/app/main.py` (the middleware and the startup check), a new `auth/` session module
+and CLI script, `routers/` (the 401 path), the refresher's request header; the frontend's
+login screen (FRONTEND).
