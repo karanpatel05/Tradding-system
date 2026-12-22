@@ -13,6 +13,10 @@ test("the session state decides the login screen and the no-password banner", ()
   const open = sessionStateOf({ authenticated: false, required: false, password_set: false });
   assert.equal(needsLogin(open), false);
   assert.equal(open.passwordSet, false);
+  // Live with no password set: login required, but the form explains why it can't work.
+  const locked = sessionStateOf({ authenticated: false, required: true, password_set: false });
+  assert.equal(needsLogin(locked), true);
+  assert.equal(locked.passwordSet, false);
   // An older server (no /api/session): open, no banner.
   assert.deepEqual(sessionStateOf(null), { authenticated: true, required: false, passwordSet: null });
 });
@@ -22,6 +26,7 @@ test("login errors: wrong password, rate limit with Retry-After, origin, other",
   assert.equal(loginErrorText({ status: 429, retryAfter: 4.2 }), "Too many attempts. Try again in 5 s.");
   assert.equal(loginErrorText({ status: 429, retryAfter: NaN }), "Too many attempts. Try again shortly.");
   assert.match(loginErrorText({ status: 403 }), /origin/);
+  assert.match(loginErrorText({ status: 409 }), /set_password/);
   assert.equal(loginErrorText({ status: 500, message: "Server error" }), "Server error");
   assert.equal(loginErrorText(null), null);
 });

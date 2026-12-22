@@ -4,7 +4,7 @@
 // expired session). Paper with no password set runs open, with a dismissible banner.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api.js";
-import { loginErrorText, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import { loginErrorText, NO_PASSWORD_TEXT, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
 
 const SessionContext = createContext({ required: false, logout: null });
 export const useAppSession = () => useContext(SessionContext);
@@ -66,7 +66,7 @@ export default function SessionGate({ children }) {
       </div>
     );
   }
-  if (needsLogin(state)) return <LoginScreen originRefused={originRefused} />;
+  if (needsLogin(state)) return <LoginScreen originRefused={originRefused} noPassword={state.passwordSet === false} />;
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
       {!state.required && state.passwordSet === false && <NoPasswordBanner />}
@@ -80,7 +80,7 @@ export default function SessionGate({ children }) {
   );
 }
 
-function LoginScreen({ originRefused }) {
+function LoginScreen({ originRefused, noPassword }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -103,7 +103,12 @@ function LoginScreen({ originRefused }) {
     <div className="login-wrap">
       <form className="card login-card" onSubmit={submit} aria-label="Log in">
         <h1>Trading System</h1>
-        <p className="muted small">Enter the app password to continue.</p>
+        {noPassword ? (
+          // Live mode with no password set: login is required but impossible (409).
+          <p className="banner warn" role="alert">{NO_PASSWORD_TEXT}</p>
+        ) : (
+          <p className="muted small">Enter the app password to continue.</p>
+        )}
         <label htmlFor="login-password">Password</label>
         <input
           id="login-password"
@@ -119,7 +124,7 @@ function LoginScreen({ originRefused }) {
             {error || loginErrorText({ status: 403 })}
           </p>
         )}
-        <button className="btn primary" type="submit" disabled={busy || !password}>
+        <button className="btn primary" type="submit" disabled={busy || !password || noPassword}>
           {busy ? "Logging in…" : "Log in"}
         </button>
       </form>

@@ -40,6 +40,8 @@ export const needsLogin = (state) => Boolean(state?.required && !state.authentic
 
 // The message for a failed login: a wrong password, a rate limit (with the server's
 // Retry-After seconds), or anything else.
+export const NO_PASSWORD_TEXT = "No app password is set. Set one on the Mac with backend/scripts/set_password.py, then reload.";
+
 export function loginErrorText(err) {
   if (!err) return null;
   if (err.status === 401) return "Wrong password";
@@ -49,6 +51,7 @@ export function loginErrorText(err) {
       ? `Too many attempts. Try again in ${Math.ceil(s)} s.`
       : "Too many attempts. Try again shortly.";
   }
+  if (err.status === 409) return NO_PASSWORD_TEXT;
   if (err.status === 403) return "This address isn't allowed to log in (origin check).";
   return err.message || "Login failed";
 }
