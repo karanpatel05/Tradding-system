@@ -78,7 +78,8 @@ paper account. It is the only one listening on the LAN, and it:
 - proxies `/acct/{id}/api/...` and `/acct/{id}/ws` to that account's process, with an
   internal token (handled like ADR-0023's other tokens). Paths, bodies and WebSocket close
   codes (4401/4403) pass through unchanged. Its own account stays on `/api` and `/ws`, as
-  today.
+  today, and `/acct/{front_door_id}/api` and `/ws` alias them, so the UI's
+  `api.account(id)` has one code path for every account, the front door included.
 
 The other processes accept only the internal token, plus their own monitor token.
 
@@ -137,11 +138,18 @@ what stops one account's rows from reaching another account's decisions.
      - only while the account's process is running and its startup check has passed;
      - a cap change applies to the **next entry**. It never resizes or adds to an open
        position.
-  4. **Audited.** Every change (any account) writes a row to a new `settings_audit` table in
+  4. **Applied without a restart.** A saved cap is re-read in-process by that account's
+     next entry decision. No restart, which is never allowed in market hours.
+  5. **Paper vs live.** Paper keeps today's "unset = no cap". `max_cap` and the cap-0
+     activation refusal apply to live accounts only.
+  6. **Audited.** Every change (any account) writes a row to a new `settings_audit` table in
      that account's database: when, the login session (id only), the setting, the old and
      new value, and the client IP. On a live account it also sends an alert, "[LIVE main]
      XSP fly cap changed 1 → 2". The audit is read-only in the UI (a "History" list in
      settings).
+- **This reverses #175's rule** that the caps come from the process environment only
+  (`config.py`, reviewed by CODE REVIEWER on that basis). It reverses it for the caps only:
+  the mode and the keys stay environment-only.
 - **Still Mac-only, never UI-editable:**
   - the account registry, mode and keys (#175);
   - the per-account ceiling `max_cap`;
@@ -157,14 +165,16 @@ what stops one account's rows from reaching another account's decisions.
 
 ### 5. Market data (Tastytrade)
 
-**One Tastytrade session in total, in the front door** (recommended for N accounts). Every
-other process reads quotes, chains and bars from it over the internal token, the same way
-the XSP refresher reads bars today.
+**The user's rule:** if Tastytrade doesn't allow a second session, the other accounts use
+the front door's quotes. They read quotes, chains and bars from it over the internal token,
+the same way the XSP refresher reads bars today. The user-approved read-only probe (a
+second concurrent session, after hours, quotes only, no orders, run once by BACKEND)
+decides it.
 
-- The user-approved read-only probe (a second concurrent session, after hours, quotes only,
-  no orders, run once by BACKEND) is still worth running. If two sessions are allowed, a
-  live account *may* later get its own session, so it doesn't depend on the front door.
-  But N sessions on one login is not something to rely on.
+**My recommendation, for the user to decide (see "Open for the user"):** with N accounts,
+use **one Tastytrade session for all accounts, in the front door, even if the probe
+succeeds**. N sessions on one login is not something to rely on, and one session is one
+connection to watch.
 - **The cost:** with the front door down, the other accounts can't price new entries and
   lose their own quote checks. Open positions stay protected:
   - XSP's resting broker stop-limits at Alpaca;
@@ -301,14 +311,15 @@ of this is built.
   - Kill for those accounts goes through SYSTEM MAINTAINENCE's runbook.
 - **N processes to restart and keep in step.** The same `main` for all, restarted together
   after hours by the supervisor.
-- **Tastytrade sessions.** Covered by the single-session design (section 5); the probe only
-  decides whether a live account may later get its own.
+- **Tastytrade sessions.** The probe decides whether a second session is allowed (section
+  5); the recommended single session avoids depending on it.
 
 ## The user's answers (2026-12-22, via the PM)
 
 1. **Layout:** each account side by side with its own P&L; no combined total.
 2. **Settings:** each account has its own strategy settings; no mismatch alert (section 4).
-3. **Tastytrade:** other accounts use the front door's quotes (section 5).
+3. **Tastytrade:** if two sessions aren't allowed, the other accounts use the front door's
+   quotes (section 5).
 4. **The probe:** approved: one short, read-only second-session test after hours, quotes
    only, no orders.
 5. **No UI switch for an account** (section 7).
@@ -325,3 +336,5 @@ of this is built.
   only the confirmation?
 - Should a cap *decrease*, which reduces risk, also need the "real money" confirmation?
   Proposed: yes, for every live change, to keep one rule.
+- **One Tastytrade session for all accounts** (section 5), even if the probe allows more?
+  The cost: every account depends on the front door to open new trades.
