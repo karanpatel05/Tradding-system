@@ -93,9 +93,9 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   - A change saved after today's entry has started applies from the next entry, normally
     tomorrow's.
 
-  The PUT response and the UI say which: "applies to today's entry" when that strategy
-  hasn't started today's entry, otherwise "applies from the next session" (the PM's
-  wording, 2026-12-22; the strategies enter once a day).
+  The PUT response returns `applies: "today's entry" | "next entry"` (BACKEND's values).
+  The UI shows "applies to today's entry" or "applies from the next session" (the PM's
+  wording, 2026-12-22; the strategies enter once a day, so the two mean the same).
 
   Rejected: freezing the cap into the 09:30 snapshot. It would add state and a second rule,
   for no safety gain, because the funds-based position already bounds a raise.
