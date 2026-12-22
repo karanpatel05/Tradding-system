@@ -94,7 +94,8 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
     tomorrow's.
 
   The PUT response and the UI say which: "applies to today's entry" when that strategy
-  hasn't started today's entry, otherwise "applies from the next entry".
+  hasn't started today's entry, otherwise "applies from the next session" (the PM's
+  wording, 2026-12-22; the strategies enter once a day).
 
   Rejected: freezing the cap into the 09:30 snapshot. It would add state and a second rule,
   for no safety gain, because the funds-based position already bounds a raise.
@@ -147,7 +148,7 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   - the two tables;
   - `strategy_cap()` reading the row (else the environment value, else 1);
   - the PUT and history routes, with the validation, the audit and the alert;
-  - tests: row, then environment, then 1; `min(fund sizing, cap)`; each refusal, no resize of an open position, "today's entry" versus "next entry" around the entry's start, live mode refusing the fixed-size branch,
+  - tests: row, then environment, then 1; `min(fund sizing, cap)`; each refusal, no resize of an open position, "today's entry" versus "next session" around the entry's start, live mode refusing the fixed-size branch,
     and the monitor token's 403.
 - **FRONTEND, ~1 day:** the cap field, the confirmation, the history list and the 409
   reload.
