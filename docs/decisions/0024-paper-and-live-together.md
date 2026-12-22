@@ -1,11 +1,11 @@
-# ADR-0024: Paper and live trading together, with a guarded LIVE switch in the dashboard
+# ADR-0024: Paper and live trading together, in one service and one dashboard
 
 Status: **Proposed** (design only; nothing built). · Date: 2026-12-22 · Source: the user's
 requirement, relayed by the PM: one background service running the paper and the live
-account at the same time, shown in one dashboard, with a LIVE on/off switch in the UI and
-safeguards (only when the live account is flat and outside market hours; re-enter the
-password; type CONFIRM) · Amends: the live-mode spec and #175's "never switchable from the
-UI" rule (see section 6); builds on ADR-0023 (the login).
+account at the same time, shown in one dashboard. The user then corrected: **"i do not need
+switch"**, so there is **no LIVE on/off switch in the UI**. Live is enabled as #175 does it:
+on the Mac, by SYSTEM MAINTAINENCE, on the user's OK, never from the UI. · Builds on #175 and
+ADR-0023 (the login).
 
 ## Context
 
@@ -79,29 +79,18 @@ database: the separation is what makes a paper row unable to reach a live decisi
   different keys.
 - **"Kill all"** sends both; each reports its own result.
 
-### 6. The LIVE switch in the UI (with the user's safeguards)
+### 6. Turning live on and off (no UI switch)
 
-- **What it switches:** live **trading** on or off, meaning whether the live process may
-  open new positions. It does **not** switch the account or the keys: the live process
-  always runs in live mode (env-only, as #175 requires); the switch is a runtime gate in the
-  live process, persisted in `trading-live.db`. #175's rule that the **account mode** is never
-  switchable from the UI still holds; what the user is overriding is that **live trading**
-  could only be turned on by an environment change and a restart.
-- **Safeguards, all checked on the server, not only in the UI:**
-  - only when the live account is **flat** (no positions, no working orders, no
-    `shares_open`) and **outside market hours** (and outside the entry windows);
-  - the user **re-enters the password** (verified again by the server, not the session
-    cookie alone);
-  - the user **types CONFIRM**;
-  - never through the monitor token or the internal tokens (non-GET, 403);
-  - a failed startup check keeps it off.
-- **Turning it off:** allowed under the same conditions; since the account must be flat,
-  there is no open position to manage. In an emergency with a position open, the user
-  presses **Kill LIVE**, not the switch.
-- **After a restart:** the persisted state is kept (the user's choice stays), unless the
-  startup check fails.
-- **Audit:** every switch attempt, allowed or refused, is written to the live journal with
-  the time, the result and the reason, and alerts.
+- **Live is enabled on the Mac, never from the UI** (#175's rule, unchanged). SYSTEM
+  MAINTAINENCE, on the user's OK and outside market hours, installs or starts the live
+  process with its environment (`ALPACA_ACCOUNT_MODE=live`, the user-entered keys). Turning
+  live off is the reverse: stop the live process after hours, once the live account is flat
+  (or after Kill LIVE).
+- The dashboard only **shows** whether the live process is running, its startup check and
+  its trader state; it has no control that starts, stops or enables it. The monitor and
+  internal tokens can't either.
+- With the live process stopped, the dashboard shows LIVE as "not running" and paper is
+  unaffected.
 
 ### 7. What stays from the live-mode work
 
@@ -116,10 +105,9 @@ caps, the masking, the login (ADR-0023) and the monitor token all stay, per proc
 | 1 | The Tastytrade concurrent-session probe (user-approved, run once by hand) | hours |
 | 2 | Two processes under one service; the live process on 127.0.0.1; the front-door proxy with the internal token; SYSTEM MAINTAINENCE's restart and checks for both | 2–3 days |
 | 3 | The dashboard: side-by-side PAPER / LIVE, per-account totals, the live-down state, Kill PAPER / Kill LIVE / Kill all | 2–3 days (FRONTEND, BACKEND) |
-| 4 | The LIVE switch with its server-side safeguards and audit | 1–2 days |
 
-Each phase is its own PR with review. Live money stays off (the switch, or the live process
-not started) until phase 4 is reviewed and the user turns it on.
+Each phase is its own PR with review. Live money stays off (the live process isn't started)
+until phases 2 and 3 are reviewed and the user gives SYSTEM MAINTAINENCE the OK to start it.
 
 ## Risks
 

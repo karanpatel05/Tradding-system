@@ -37,7 +37,7 @@ Status values:
 | [0021](0021-entry-price-improvement-walk.md) | A short price-improvement step before the natural: XSP 15 s walk from natural + ½ gap; QQQ natural + 1¢ for 3 s (amends ADR-0017) | Accepted (#149, #150; live since 2026-12-15) |
 | [0022](0022-qqq-always-hold-to-expiry.md) | QQQ always holds the spread to expiry: no 15:50 close; every day classified at 16:04 (OTM, ITM, pin); setting to revert | Approved, not built (QQQ LIVE after #154; BACKEND the backtest) |
 | [0023](0023-password-login-for-live.md) | A password login, required in live mode (amends ADR-0001's tokenless LAN for live) | Approved, not built |
-| [0024](0024-paper-and-live-together.md) | Paper and live together: two processes under one service, one dashboard, a guarded LIVE trading switch | Proposed |
+| [0024](0024-paper-and-live-together.md) | Paper and live together: two processes under one service, one dashboard; live enabled on the Mac only (no UI switch) | Proposed |
 
 Template:
 
