@@ -15,7 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.auth.host_guard import HostGuardMiddleware
+from app.auth.login_guard import AppLoginMiddleware
 from app.auth.routes import router as auth_router
+from app.auth.session_routes import router as session_router
 from app.config import get_settings
 from app.db import init_db
 from app.routers.dashboard import router as dashboard_router
@@ -38,6 +40,16 @@ logger = logging.getLogger("trading")
 settings = get_settings()
 
 
+def warn_if_open() -> bool:
+    """ADR-0023: paper mode with no password stays open, with a warning at startup."""
+    from app.auth import session as app_login
+    if app_login.auth_required():
+        return False
+    logger.warning("No app password is set: the dashboard is open to anyone who can "
+                   "reach it (paper mode). Set one: python -m scripts.set_password")
+    return True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.environment)
@@ -58,6 +70,7 @@ async def lifespan(app: FastAPI):
             why = f"the account mode check crashed ({type(exc).__name__})"
         if why is not None:
             await account_mode.refuse_trading(why)
+    warn_if_open()
     try:
         if trader_lock.is_observer():
             # Read-only: no migrations, seeding, recovery, workers or background writers
@@ -212,14 +225,6 @@ async def _resume_active_workers() -> None:
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,  # required so the browser sends the session cookie
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 @app.middleware("http")
 async def check_browser_origin(request: Request, call_next):
@@ -238,12 +243,29 @@ async def check_browser_origin(request: Request, call_next):
 async def observer_read_only(request: Request, call_next):
     # A backend that lost the single-trader lock serves reads only: every write would
     # land in the database (or settings) the trading backend owns.
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+    # Login and logout stay open: an observer's status must still be readable (ADR-0023).
+    if (request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.url.path not in ("/api/session/login", "/api/session/logout")):
         from app.engine import trader_lock
         if trader_lock.is_observer():
             return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
     return await call_next(request)
 
+
+# The app login (ADR-0023): every route and the WebSocket need a session once a password
+# is set, and always in live mode. Order (outermost first): Host guard, CORS, this
+# login guard, the observer check, the origin check, the routes.
+app.add_middleware(AppLoginMiddleware)
+
+# CORS wraps the login guard, so a 401/403/429 from it still carries the CORS headers
+# (the Vite dev UI on :5173 calls the API cross-origin and must read the 401).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,  # required so the browser sends the session cookie
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Added last = runs first: refuse unknown Host names (DNS rebinding) before CORS, the
 # origin check or any route. The origin check alone trusts Origin == Host, which a
@@ -252,6 +274,7 @@ app.add_middleware(HostGuardMiddleware)
 
 
 app.include_router(auth_router)
+app.include_router(session_router)
 app.include_router(dashboard_router)
 app.include_router(journal_router)
 app.include_router(logs_router)
@@ -265,21 +288,15 @@ app.include_router(allocation_router)
 
 @app.get("/health", tags=["system"])
 async def health() -> dict:
-    """Ungated liveness probe. ``trader`` is false when another backend holds the
-    single-trader lock for this database (``trader_reason`` says which).
-    ``settings_writable`` is false when this process may not save settings (not the
-    live service, or an observer; ``settings_reason`` says why), ADR-0008."""
+    """The open liveness probe (no login, ADR-0023): only ``status`` and the booleans
+    ``trader`` (false when this backend is an observer) and ``settings_writable``
+    (ADR-0008). The mode, the reasons and the rest are on /api/system/status."""
     from app import settings_file
     from app.engine import trader_lock
     return {
         "status": "ok",
-        "app": settings.app_name,
-        # no broker/mode here: the open probe must not reveal the account mode (ADR-0023;
-        # it's on /api/system/status). The login PR trims the rest.
-        "live_orders_enabled": settings.enable_live_orders,
-        # only the boolean: the reason text (account details) is on /api/system/status
-        "trader": trader_lock.health()["trader"],
-        **settings_file.health(),
+        "trader": bool(trader_lock.health()["trader"]),
+        "settings_writable": bool(settings_file.health()["settings_writable"]),
     }
 
 

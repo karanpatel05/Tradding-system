@@ -163,3 +163,15 @@ def scripted_no_activities(monkeypatch):
         return []
     monkeypatch.setattr(activities, "account_activities", none)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _isolate_app_login(monkeypatch, tmp_path):
+    """The app password, its sessions' in-memory state and the script tokens live in a
+    temp secrets folder in every test, never ~/Library/Application Support/TradingSystem
+    (ADR-0023): no test sees the user's real password or tokens."""
+    from app.auth import session as app_login
+    monkeypatch.setenv("TS_SECRETS_DIR", str(tmp_path / "secrets"))
+    app_login.reset_state()
+    yield
+    app_login.reset_state()

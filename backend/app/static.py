@@ -18,17 +18,19 @@ def mount_frontend(app: FastAPI, dist_dir: str) -> None:
     if not index.exists():
         return
 
+    root = dist.resolve()
     assets = dist / "assets"
     if assets.is_dir():
         # Hashed bundles; a miss here returns 404 (never the SPA fallback).
         app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
 
-    @app.get("/{full_path:path}")
+    @app.get("/{full_path:path}", name="spa_index")  # name: the login guard opens it
     async def spa(full_path: str):
         # API/WS are matched by earlier routers; guard just in case.
         if full_path.startswith(("api/", "ws")):
             raise HTTPException(status_code=404)
-        candidate = dist / full_path
-        if full_path and candidate.is_file():
+        candidate = (dist / full_path).resolve()
+        # Never outside dist: a raw "/../x" path reaches here un-normalized.
+        if full_path and candidate.is_relative_to(root) and candidate.is_file():
             return FileResponse(str(candidate))   # e.g. favicon, vite.svg
         return FileResponse(str(index))           # SPA fallback

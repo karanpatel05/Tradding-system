@@ -51,6 +51,21 @@ RUNS = {
 
 
 # --------------------------------------------------------------------------- inputs
+def app_headers() -> dict[str, str]:
+    """The refresher's token for GET /api/market/bars once the app login is on
+    (ADR-0023). Read from its 0600 file (made by scripts/install_backtest_refresh.py);
+    sent only as a header, never printed. No file: no header (an open paper app)."""
+    from app.auth import session as app_login
+    try:
+        raw = app_login.read_private(app_login.secrets_dir() / app_login.REFRESHER_TOKEN_FILE,
+                                     limit=512)
+    except app_login.UnsafeFile as exc:
+        print(f"WARNING: not sending the refresher token: {exc}", file=sys.stderr)
+        return {}
+    token = (raw or b"").strip().decode("ascii", "replace")
+    return {"X-Refresher-Token": token} if token else {}
+
+
 def app_bars(client: httpx.Client, symbol: str, interval: str) -> list[dict]:
     r = client.get("/api/market/bars", params={"symbol": symbol, "interval": interval})
     r.raise_for_status()
@@ -211,7 +226,8 @@ def refresh(through: date, calendar_client, data_client=None, *, app_client=None
         if sessions or unsettled:
             check("reading the app's bars")
             own = app_client is None
-            app_client = app_client or httpx.Client(base_url=APP_URL, timeout=30)
+            app_client = app_client or httpx.Client(base_url=APP_URL, timeout=30,
+                                                     headers=app_headers())
             try:
                 xsp = app_bars(app_client, "XSP", "5m")
                 settles = daily_settles(app_bars(app_client, "SPX", "1d"))

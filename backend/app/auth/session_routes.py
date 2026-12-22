@@ -1,0 +1,80 @@
+"""Login, logout and the login state (ADR-0023). No route sets or clears the password
+or the account mode: the password is CLI-only (scripts/set_password.py)."""
+from __future__ import annotations
+
+import logging
+import math
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from app.auth import session as auth
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/session", tags=["session"])
+
+
+class LoginBody(BaseModel):
+    password: str = Field(min_length=1, max_length=auth.MAX_PASSWORD_LENGTH)
+
+
+def _secure(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return proto.split(",")[0].strip().lower() == "https"
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+
+
+@router.get("")
+async def session_state(request: Request) -> dict:
+    """Open: what the login screen needs. Never the password, a hash or a session id."""
+    state = auth.password_state()
+    info = await auth.validate_session(request.cookies.get(auth.COOKIE)) \
+        if state == "set" else None
+    out = {"authenticated": info is not None, "required": auth.auth_required(),
+           "password_set": state == "set"}
+    if info is not None:
+        out["expires_at"] = _iso(info.expires_at)
+    return out
+
+
+@router.post("/login", status_code=204)
+async def login(body: LoginBody, request: Request) -> Response:
+    key = auth.client_key(request.scope)
+    wait = auth.retry_after(key)
+    if wait > 0:
+        return JSONResponse({"detail": "Too many attempts; wait and try again"},
+                            status_code=429, headers={"Retry-After": str(math.ceil(wait))})
+    if auth.password_state() != "set":
+        return JSONResponse({"detail": "No password is set (set one with the password CLI)"},
+                            status_code=409)
+    auth.begin_attempt(key)
+    epoch = None
+    try:
+        epoch = await auth.verify_password(body.password)
+    finally:
+        count = auth.end_attempt(key, epoch is not None)
+    if epoch is None:
+        logger.warning("App login failed from %s (%d in a row)", key, count)
+        return JSONResponse({"detail": "Wrong password"}, status_code=401)
+    session_id, expires = await auth.create_session(
+        epoch, replaces=request.cookies.get(auth.COOKIE))
+    logger.info("App login from %s", key)
+    response = Response(status_code=204)
+    response.set_cookie(auth.COOKIE, session_id, max_age=auth.ABSOLUTE_SECONDS, path="/",
+                        httponly=True, samesite="strict", secure=_secure(request))
+    return response
+
+
+@router.post("/logout", status_code=204)
+async def logout(request: Request) -> Response:
+    await auth.delete_session(request.cookies.get(auth.COOKIE))
+    response = Response(status_code=204)
+    response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict",
+                           secure=_secure(request))
+    return response

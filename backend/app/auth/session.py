@@ -1,0 +1,545 @@
+"""The app password login (ADR-0023).
+
+* **The password** is set only with the CLI (``python -m scripts.set_password``). Only a
+  scrypt hash is stored, in ``app_password.json`` in the secrets folder (0600, owned by
+  this user). Its random ``epoch`` changes with every new password, which ends every
+  session made under the old one.
+* **When a login is needed:** once a password is set (any mode), and always in live mode.
+  Paper mode with no password stays open (ADR-0001), with a warning.
+* **Sessions** are random ids in an HttpOnly, SameSite=Strict cookie. Only their SHA-256
+  is stored (``app_sessions``), so they survive a restart. A new id at every login; idle
+  expiry 7 days, absolute 30 days.
+* **Brute force:** a doubling delay per client key, capped at 30 s, never a lockout.
+* **Tokens** for scripts, each a 0600 file in the secrets folder, compared in constant
+  time and never logged: the refresher's (only ``GET /api/market/bars``) and the read-only
+  monitor's (only the exact ``MONITOR_ROUTES``, rate-limited).
+
+Nothing here logs or returns the password, its hash, a session id or a token.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import collections
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import stat
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+COOKIE = "ts_session"
+IDLE_SECONDS = 7 * 24 * 3600
+ABSOLUTE_SECONDS = 30 * 24 * 3600
+MIN_PASSWORD_LENGTH = 12
+MAX_PASSWORD_LENGTH = 1024
+
+PASSWORD_FILE = "app_password.json"
+MONITOR_TOKEN_FILE = "monitor.token"
+REFRESHER_TOKEN_FILE = "refresher.token"
+MONITOR_HEADER = "x-monitor-token"
+REFRESHER_HEADER = "x-refresher-token"
+
+# scrypt cost: ~100 ms and 32 MiB per check on this Mac.
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+
+def secrets_dir() -> Path:
+    """``TS_SECRETS_DIR`` (tests), else ~/Library/Application Support/TradingSystem."""
+    raw = os.environ.get("TS_SECRETS_DIR")
+    if raw:
+        return Path(raw)
+    return Path.home() / "Library" / "Application Support" / "TradingSystem"
+
+
+# --------------------------------------------------------------------------- files
+
+class UnsafeFile(Exception):
+    """A secrets file that exists but must not be trusted (the message names no content)."""
+
+
+def read_private(path: Path, limit: int = 4096) -> bytes | None:
+    """The file's bytes; None when it doesn't exist. Raises UnsafeFile when it is a
+    link, not a regular file, owned by someone else, readable by others or too big."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UnsafeFile(f"{path.name}: can't open safely ({exc.strerror})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeFile(f"{path.name}: not a regular file")
+        if st.st_uid != os.getuid():
+            raise UnsafeFile(f"{path.name}: not owned by this user")
+        if st.st_mode & 0o077:
+            raise UnsafeFile(f"{path.name}: others can read it (chmod 600)")
+        data = b""
+        while len(data) <= limit:
+            chunk = os.read(fd, limit + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > limit:
+            raise UnsafeFile(f"{path.name}: too large")
+        return data
+    finally:
+        os.close(fd)
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """Atomically replace ``path`` with ``data``, created 0600 (folder 0700)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+_warned: set[str] = set()
+
+
+def _warn_once(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        logger.error("App login: %s", message)
+
+
+# --------------------------------------------------------------------------- password
+
+@dataclass(frozen=True)
+class _Record:
+    n: int
+    r: int
+    p: int
+    salt: bytes
+    digest: bytes
+    epoch: str
+
+
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p,
+                          maxmem=_SCRYPT_MAXMEM, dklen=32)
+
+
+def _parse(raw: bytes) -> _Record:
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("scheme") != "scrypt":
+        raise ValueError("unknown scheme")
+    n, r, p = data["n"], data["r"], data["p"]
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (n, r, p)):
+        raise ValueError("bad cost")
+    # bounded, so a planted file can't make every login burn the CPU
+    if not (2 ** 14 <= n <= 2 ** 20 and n & (n - 1) == 0 and 1 <= r <= 16 and 1 <= p <= 4):
+        raise ValueError("cost out of range")
+    salt = base64.b64decode(data["salt"], validate=True)
+    digest = base64.b64decode(data["hash"], validate=True)
+    epoch = data["epoch"]
+    if len(salt) < 16 or len(digest) != 32 or not isinstance(epoch, str) or len(epoch) < 16:
+        raise ValueError("bad fields")
+    return _Record(n, r, p, salt, digest, epoch)
+
+
+def _load() -> tuple[str, _Record | None]:
+    """("unset" | "set" | "invalid", record). A file that is there but unusable is
+    "invalid": a login is still required and nothing can pass it (fail closed)."""
+    path = secrets_dir() / PASSWORD_FILE
+    try:
+        raw = read_private(path)
+    except UnsafeFile as exc:
+        _warn_once(f"the password file is not safe ({exc}); logins are refused")
+        return "invalid", None
+    if raw is None:
+        return "unset", None
+    try:
+        return "set", _parse(raw)
+    except (ValueError, KeyError, TypeError):
+        _warn_once("the password file can't be read; set the password again with the CLI")
+        return "invalid", None
+
+
+def password_state() -> str:
+    return _load()[0]
+
+
+def password_is_set() -> bool:
+    """Live mode's startup check (account_mode): only a usable password counts."""
+    return password_state() == "set"
+
+
+def current_epoch() -> str | None:
+    state, rec = _load()
+    return rec.epoch if state == "set" and rec else None
+
+
+def set_password(password: str) -> None:
+    """The CLI's only write. A new epoch ends every existing session."""
+    if not isinstance(password, str) or not (
+            MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH):
+        raise ValueError(f"the password must be {MIN_PASSWORD_LENGTH} to "
+                         f"{MAX_PASSWORD_LENGTH} characters")
+    salt = secrets.token_bytes(16)
+    record = {
+        "scheme": "scrypt", "n": _SCRYPT_N, "r": _SCRYPT_R, "p": _SCRYPT_P,
+        "salt": base64.b64encode(salt).decode(),
+        "hash": base64.b64encode(_scrypt(password, salt, _SCRYPT_N, _SCRYPT_R,
+                                         _SCRYPT_P)).decode(),
+        "epoch": secrets.token_hex(16),
+    }
+    write_private(secrets_dir() / PASSWORD_FILE, json.dumps(record).encode())
+    _session_cache.clear()
+
+
+def clear_password() -> bool:
+    """The CLI's ``--clear``: back to no password (paper open; live refuses)."""
+    _session_cache.clear()
+    try:
+        (secrets_dir() / PASSWORD_FILE).unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _verify(record: _Record, password: str) -> bool:
+    if len(password) > MAX_PASSWORD_LENGTH:
+        return False
+    got = _scrypt(password, record.salt, record.n, record.r, record.p)
+    return hmac.compare_digest(got, record.digest)
+
+
+async def verify_password(password: str) -> str | None:
+    """The epoch when ``password`` is right, else None (scrypt runs off the loop)."""
+    state, record = _load()
+    if state != "set" or record is None or not isinstance(password, str):
+        return None
+    ok = await asyncio.to_thread(_verify, record, password)
+    return record.epoch if ok else None
+
+
+def auth_required() -> bool:
+    """A login is needed: a password file exists (even an unusable one), or live mode."""
+    if password_state() != "unset":
+        return True
+    from app.broker import account_mode
+    return account_mode.is_live()
+
+
+# --------------------------------------------------------------------------- sessions
+
+def _hash_id(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
+
+
+@dataclass
+class SessionInfo:
+    expires_at: float
+
+
+# id hash -> (epoch, created_at, last_seen, checked_at): spares a DB read per request
+_session_cache: dict[str, tuple[str, float, float, float]] = {}
+_CACHE_SECONDS = 10.0
+_TOUCH_SECONDS = 60.0
+
+
+_table_ready = False
+
+
+async def _ensure_table() -> None:
+    """Create ``app_sessions`` if missing: an observer (e.g. live mode refused at startup)
+    runs no migrations, and its status must still be readable after a login."""
+    global _table_ready
+    if _table_ready:
+        return
+    from app.db.base import engine
+    from app.db.models import AppSession
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda c: AppSession.__table__.create(c, checkfirst=True))
+    _table_ready = True
+
+
+def _expiry(created: float, last_seen: float) -> float:
+    return min(created + ABSOLUTE_SECONDS, last_seen + IDLE_SECONDS)
+
+
+async def create_session(epoch: str, replaces: str | None = None) -> tuple[str, float]:
+    """A fresh session id (rotated at every login) and its expiry. ``replaces`` (the
+    browser's old cookie) is deleted, so an id planted before login is worthless."""
+    from sqlalchemy import delete, or_
+
+    from app.db.base import SessionLocal
+    from app.db.models import AppSession
+
+    await _ensure_table()
+    session_id = secrets.token_urlsafe(32)
+    now = time.time()
+    async with SessionLocal() as db:
+        if replaces:
+            await db.execute(delete(AppSession).where(AppSession.id_hash == _hash_id(replaces)))
+        await db.execute(delete(AppSession).where(or_(
+            AppSession.epoch != epoch,
+            AppSession.created_at < now - ABSOLUTE_SECONDS,
+            AppSession.last_seen < now - IDLE_SECONDS)))
+        db.add(AppSession(id_hash=_hash_id(session_id), epoch=epoch,
+                          created_at=now, last_seen=now))
+        await db.commit()
+    if replaces:
+        _session_cache.pop(_hash_id(replaces), None)
+    return session_id, _expiry(now, now)
+
+
+async def validate_session(session_id: str | None) -> SessionInfo | None:
+    """The session's expiry when the id is current (this password, not expired)."""
+    if not session_id or len(session_id) > 256:
+        return None
+    epoch = current_epoch()
+    if epoch is None:
+        return None
+    key = _hash_id(session_id)
+    now = time.time()
+    cached = _session_cache.get(key)
+    if cached and now - cached[3] < _CACHE_SECONDS:
+        s_epoch, created, last_seen, _ = cached
+    else:
+        from app.db.base import SessionLocal
+        from app.db.models import AppSession
+        await _ensure_table()
+        async with SessionLocal() as db:
+            row = await db.get(AppSession, key)
+            if row is None:
+                _session_cache.pop(key, None)
+                return None
+            s_epoch, created, last_seen = row.epoch, row.created_at, row.last_seen
+            if (s_epoch == epoch and now - last_seen > _TOUCH_SECONDS
+                    and now < _expiry(created, last_seen)):
+                row.last_seen = last_seen = now
+                await db.commit()
+        _session_cache[key] = (s_epoch, created, last_seen, now)
+    if s_epoch != epoch or now >= _expiry(created, last_seen):
+        return None
+    return SessionInfo(expires_at=_expiry(created, last_seen))
+
+
+async def delete_session(session_id: str | None) -> None:
+    if not session_id or len(session_id) > 256:
+        return
+    from sqlalchemy import delete
+
+    from app.db.base import SessionLocal
+    from app.db.models import AppSession
+    key = _hash_id(session_id)
+    _session_cache.pop(key, None)
+    await _ensure_table()
+    async with SessionLocal() as db:
+        await db.execute(delete(AppSession).where(AppSession.id_hash == key))
+        await db.commit()
+
+
+# --------------------------------------------------------------------------- client key
+
+def _header(scope, name: bytes) -> str | None:
+    for key, value in scope.get("headers") or []:
+        if key == name:
+            return value.decode("latin-1")
+    return None
+
+
+def _is_loopback(addr: str) -> bool:
+    import ipaddress
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
+
+
+def client_key(scope) -> str:
+    """The peer address, or the rightmost X-Forwarded-For entry only when the peer is
+    the local proxy (com.tradingsystem.wifi on 127.0.0.1 appends the real client)."""
+    peer = (scope.get("client") or ("", 0))[0] or "unknown"
+    if _is_loopback(peer):
+        xff = _header(scope, b"x-forwarded-for")
+        if xff:
+            last = xff.split(",")[-1].strip()
+            if last:
+                return last[:64]
+    return peer
+
+
+# --------------------------------------------------------------------------- backoff
+
+@dataclass
+class _Failures:
+    count: int
+    until: float
+    last: float
+
+
+_failures: dict[str, _Failures] = {}
+_inflight: set[str] = set()
+_FORGET_SECONDS = 15 * 60
+_MAX_DELAY = 30.0
+_ALERT_AT = 5
+_MAX_KEYS = 10_000
+_alert_tasks: set[asyncio.Task] = set()
+
+
+def retry_after(key: str) -> float:
+    """Seconds this client key must wait before its next attempt (0: go ahead)."""
+    if key in _inflight:
+        return 1.0
+    entry = _failures.get(key)
+    if entry is None:
+        return 0.0
+    now = time.monotonic()
+    if now - entry.last > _FORGET_SECONDS:
+        _failures.pop(key, None)
+        return 0.0
+    return max(0.0, entry.until - now)
+
+
+def begin_attempt(key: str) -> None:
+    _inflight.add(key)
+
+
+def end_attempt(key: str, ok: bool) -> int:
+    """Record the result; returns the key's failure count (0 after a success)."""
+    _inflight.discard(key)
+    if ok:
+        _failures.pop(key, None)
+        return 0
+    now = time.monotonic()
+    entry = _failures.get(key)
+    if entry is None or now - entry.last > _FORGET_SECONDS:
+        entry = _Failures(0, now, now)
+    entry.count += 1
+    entry.last = now
+    entry.until = now + min(_MAX_DELAY, 2.0 ** (entry.count - 1))
+    _failures[key] = entry
+    if len(_failures) > _MAX_KEYS:
+        for stale in sorted(_failures, key=lambda k: _failures[k].last)[: _MAX_KEYS // 10]:
+            _failures.pop(stale, None)
+    if entry.count == _ALERT_AT or (entry.count > _ALERT_AT and entry.count % 20 == 0):
+        _alert_failures(key, entry.count)
+    return entry.count
+
+
+def _alert_failures(key: str, count: int) -> None:
+    async def _send() -> None:
+        try:
+            from app.services.alerts import send_alert
+            await asyncio.wait_for(send_alert(
+                "login_failures", f"{count} failed app logins in a row from {key}. "
+                "Logins from other addresses are not delayed.", {"client": key}), timeout=10)
+        except Exception:  # noqa: BLE001
+            logger.exception("Login failure alert failed")
+    try:
+        task = asyncio.get_running_loop().create_task(_send())
+    except RuntimeError:
+        return
+    _alert_tasks.add(task)
+    task.add_done_callback(_alert_tasks.discard)
+
+
+# --------------------------------------------------------------------------- tokens
+
+def _read_token(name: str) -> bytes | None:
+    try:
+        raw = read_private(secrets_dir() / name, limit=512)
+    except UnsafeFile as exc:
+        _warn_once(f"the {name} file is not safe ({exc}); that token is refused")
+        return None
+    if raw is None:
+        return None
+    token = raw.strip()
+    return token if len(token) >= 32 else None
+
+
+def token_matches(name: str, presented: str | None) -> bool:
+    if not presented:
+        return False
+    expected = _read_token(name)
+    if expected is None:
+        return False
+    return hmac.compare_digest(expected, presented.strip().encode("latin-1", "replace"))
+
+
+def install_token(name: str, *, rotate: bool = False) -> bool:
+    """Create the token file (installers). Returns True when a new token was written."""
+    path = secrets_dir() / name
+    if not rotate and _read_token(name) is not None:
+        return False
+    write_private(path, (secrets.token_urlsafe(32) + "\n").encode())
+    return True
+
+
+# The read-only monitor token's exact (GET, route template) list (ADR-0023 as amended by
+# #177). ``{key}`` must be one of MONITOR_KEYS. Every entry is shown read-only by
+# tests/test_app_login.py. ``/api/market/overview`` is on the ADR's list but left off: it
+# fills the weekly-change cache and schedules the weekly candle refresh (not read-only).
+MONITOR_KEYS = frozenset({"xsp_iron_fly", "qqq_credit_spread"})
+MONITOR_ROUTES = frozenset({
+    "/api/positions",
+    "/api/account",
+    "/api/account/activities",
+    "/api/orders/latency",
+    "/api/system/status",
+    "/api/market/quotes",
+    "/api/market/status",
+    "/api/journal/day/{day}",
+    "/api/strategies",
+    "/api/strategies/live-positions",
+    "/api/strategies/{key}",
+    "/api/strategies/{key}/record",
+    "/api/strategies/{key}/performance",
+    "/api/strategies/{key}/performance/paper",
+    "/api/strategies/{key}/pnl",
+    "/api/strategies/{key}/position",
+    "/api/strategies/{key}/positions",
+    "/api/strategies/{key}/risk",
+    "/api/strategies/xsp_iron_fly/sessions",
+    "/api/strategies/qqq_credit_spread/sessions",
+})
+REFRESHER_ROUTES = frozenset({"/api/market/bars"})
+
+MONITOR_RATE = 120              # requests per rolling minute, for the token as a whole
+_monitor_hits: collections.deque[float] = collections.deque()
+
+
+def monitor_rate_wait() -> float:
+    """0 when the monitor may make this request (and counts it), else seconds to wait."""
+    now = time.monotonic()
+    while _monitor_hits and now - _monitor_hits[0] >= 60:
+        _monitor_hits.popleft()
+    if len(_monitor_hits) >= MONITOR_RATE:
+        return max(1.0, 60 - (now - _monitor_hits[0]))
+    _monitor_hits.append(now)
+    return 0.0
+
+
+def reset_state() -> None:
+    """Tests: forget every in-memory counter and cache."""
+    global _table_ready
+    _table_ready = False
+    _session_cache.clear()
+    _failures.clear()
+    _inflight.clear()
+    _monitor_hits.clear()
+    _warned.clear()
