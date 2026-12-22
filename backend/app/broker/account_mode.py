@@ -33,6 +33,15 @@ DEFAULT_LIVE_CAP = 1          # XSP flies / QQQ spreads a day in live mode unles
 _BACKEND = Path(__file__).resolve().parents[2]
 
 _live_keys_cache: tuple[str, str, str | None] | None = None
+_account_pin: str | None = None      # the live account the startup check validated (hash)
+
+
+def _fingerprint(acct: dict) -> str | None:
+    """A one-way fingerprint of the account (never the number itself in memory dumps,
+    logs or the database): sha256 of its id and number."""
+    import hashlib
+    ident = f"{acct.get('id') or ''}|{acct.get('account_number') or ''}"
+    return None if ident == "|" else hashlib.sha256(ident.encode()).hexdigest()[:32]
 
 
 def mode() -> str:
@@ -99,9 +108,10 @@ def live_file_path() -> Path:
 
 
 def reset() -> None:
-    """Forget the cached live keys (tests; a restart re-reads them)."""
-    global _live_keys_cache
+    """Forget the cached live keys and the account pin (tests; a restart re-reads them)."""
+    global _live_keys_cache, _account_pin
     _live_keys_cache = None
+    _account_pin = None
 
 
 def _read_live_file(path: Path) -> tuple[dict[str, str], str | None]:
@@ -183,9 +193,12 @@ async def revalidate_live_keys() -> str | None:
     current = live_keys()
     if (key_id, secret) == current[:2]:
         return None                              # unchanged: the account check follows
-    why = await _account_problem({"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret})
+    why, acct = await _account_problem({"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret})
     if why:
         return f"the edited live keys failed the account check ({why}); the previous keys stay in use"
+    if _account_pin is None or _fingerprint(acct) != _account_pin:
+        return ("the edited live keys reach a different Alpaca account than the one this "
+                "process trades; the previous keys stay in use")
     _live_keys_cache = (key_id, secret, None)    # validated: adopt
     logger.warning("Live keys rotated after the morning account check passed")
     return None
@@ -233,10 +246,17 @@ async def db_stamp_problem(engine) -> str | None:
         if "app_meta" in tables:
             stamp = (await conn.execute(text(
                 "SELECT value FROM app_meta WHERE key = 'mode'"))).scalar()
+        if stamp and stamp != m:
+            return (f"the database is stamped {stamp!r} but {ENV} is {m!r}: a {m} process "
+                    f"never opens a {stamp} database")
+        if m == LIVE and _account_pin is not None and "app_meta" in tables:
+            account = (await conn.execute(text(
+                "SELECT value FROM app_meta WHERE key = 'account'"))).scalar()
+            if account and account != _account_pin:
+                return ("the live database belongs to a different Alpaca account than these "
+                        "keys reach: refusing")
         if stamp:
-            return None if stamp == m else (
-                f"the database is stamped {stamp!r} but {ENV} is {m!r}: a {m} process "
-                f"never opens a {stamp} database")
+            return None
         if m == PAPER:
             return None
         for table in _HISTORY_TABLES:
@@ -258,6 +278,12 @@ async def stamp_db(engine) -> None:
         if not exists:
             await conn.execute(text("INSERT INTO app_meta (key, value) VALUES ('mode', :m)"),
                                {"m": mode()})
+        if is_live() and _account_pin is not None:
+            account = (await conn.execute(text(
+                "SELECT value FROM app_meta WHERE key = 'account'"))).scalar()
+            if not account:
+                await conn.execute(text(
+                    "INSERT INTO app_meta (key, value) VALUES ('account', :a)"), {"a": _account_pin})
 
 
 # --- the startup check ----------------------------------------------------------------------
@@ -329,33 +355,43 @@ async def _live_checks() -> str | None:
             s.apca_api_base_url.strip().rstrip("/").removesuffix("/v2")):
         return ("APCA_API_BASE_URL is set to a non-live host: remove the APCA_API_BASE_URL "
                 "line from backend/.env (live mode derives https://api.alpaca.markets)")
-    return await _account_problem(None)
+    why, acct = await _account_problem(None)
+    if why:
+        return why
+    global _account_pin
+    pin = _fingerprint(acct)
+    if _account_pin is not None and pin != _account_pin:
+        return ("the live keys now reach a different Alpaca account than the one this "
+                "process started with: refusing (restart deliberately to change accounts)")
+    _account_pin = pin
+    return None
 
 
-async def _account_problem(auth: dict | None) -> str | None:
+async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
     """GET /v2/account on the live host (with ``auth`` headers, or the cached keys) and the
-    account rules; the reason never contains a key."""
+    account rules: (reason, account). The reason never contains a key."""
     from app.broker import alpaca_client as ac
+    acct: dict = {}
     try:
         acct = await ac.request("GET", "/v2/account", auth=auth) or {}
     except Exception as exc:  # noqa: BLE001
         status = getattr(exc, "status", None)
         return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
-                f"{f' {status}' if status else ''}): wrong keys for the live account?")
+                f"{f' {status}' if status else ''}): wrong keys for the live account?"), acct
     if str(acct.get("status") or "").upper() != "ACTIVE":
-        return f"the live account is not active (status {acct.get('status')})"
+        return f"the live account is not active (status {acct.get('status')})", acct
     if str(acct.get("account_number") or "").upper().startswith("PA"):
-        return "the keys reach a paper account (PA...), not the live one"
+        return "the keys reach a paper account (PA...), not the live one", acct
     try:
         level = int(acct.get("options_trading_level") or acct.get("options_approved_level") or 0)
     except (TypeError, ValueError):
         level = 0
     if level < 3:
         return (f"the live account's options trading level is {level}: multi-leg spreads "
-                f"need level 3")
+                f"need level 3"), acct
     logger.warning("LIVE account check passed: options level %s, pattern_day_trader=%s, "
                    "equity %s", level, acct.get("pattern_day_trader"), acct.get("equity"))
-    return None
+    return None, acct
 
 
 RECHECK_TRIES = (0, 60, 180)        # s before each try: a network blip isn't a refusal

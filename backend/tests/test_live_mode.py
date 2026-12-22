@@ -1184,6 +1184,7 @@ async def test_rotated_good_keys_are_adopted_after_the_check(monkeypatch, tmp_pa
     async def check(engine):
         return None
     monkeypatch.setattr(am, "startup_check", check)
+    monkeypatch.setattr(am, "_account_pin", am._fingerprint(GOOD))   # startup validated GOOD
     assert await am.morning_recheck(engine=object(), sleep=None) is None
     assert ac.headers() == {"APCA-API-KEY-ID": "NEWKEY", "APCA-API-SECRET-KEY": "NEWSECRET"}
 
@@ -1300,3 +1301,65 @@ def test_the_order_log_tags_follow_the_mode(monkeypatch):
     for mod in (orders, broker, system):
         src = _inspect.getsource(mod)
         assert "[ALPACA PAPER]" not in src and "ORDERS -> ALPACA PAPER" not in src, mod
+
+
+
+# --- CODE REVIEWER round 4 on b1b3269: one account per process (and per live DB) -------------
+OTHER = {**GOOD, "account_number": "598765432", "id": "other-account-uuid"}
+
+
+@pytest.mark.asyncio
+async def test_rotated_keys_for_a_different_live_account_are_not_adopted(monkeypatch, tmp_path):
+    """Another ACTIVE, level-3 live account's keys pasted into .env.live: never adopted;
+    the startup keys keep trading the original account; new entries are blocked."""
+    _key_file(tmp_path, KEY_ID, SECRET)
+    live(monkeypatch, keys=False, tmp_path=tmp_path)
+
+    async def request(method, path, *, auth=None, **kw):
+        return OTHER if auth and auth["APCA-API-KEY-ID"] == "OTHERKEY" else GOOD
+    monkeypatch.setattr(ac, "request", request)
+    engine = await _engine(tmp_path)
+    assert await am.startup_check(engine) is None                   # pins GOOD's account
+    _key_file(tmp_path, "OTHERKEY", "OTHERSECRET")
+    monkeypatch.setattr("app.services.alerts.send_alert", lambda *a, **k: _noop())
+
+    async def sleep(s):
+        pass
+    try:
+        why = await am.morning_recheck(engine=engine, sleep=sleep)
+        assert "reach a different Alpaca account" in why and am.entries_block_reason()
+        assert ac.headers()["APCA-API-KEY-ID"] == KEY_ID
+    finally:
+        am._set_entries_block(None)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_live_db_refuses_keys_for_another_account(monkeypatch, tmp_path):
+    """The live database is stamped with its account's fingerprint (never the number); a
+    restart with another account's keys is refused."""
+    from sqlalchemy import text
+    live(monkeypatch)
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert await am.startup_check(engine) is None
+    await am.stamp_db(engine)
+    async with engine.connect() as c:
+        stored = (await c.execute(text("SELECT value FROM app_meta WHERE key='account'"))).scalar()
+    assert stored == am._fingerprint(GOOD) and "512345678" not in stored
+    am.reset()                                                       # a restart
+    live(monkeypatch)
+    _account(monkeypatch, OTHER)
+    assert "different Alpaca account" in await am.startup_check(engine)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_a_process_never_switches_account_on_its_own_keys(monkeypatch, tmp_path):
+    live(monkeypatch)
+    _account(monkeypatch, GOOD)
+    engine = await _engine(tmp_path)
+    assert await am.startup_check(engine) is None
+    _account(monkeypatch, OTHER)                                     # same keys, other account?
+    assert "different Alpaca account" in await am.startup_check(engine)
+    await engine.dispose()
