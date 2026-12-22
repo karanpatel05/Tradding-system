@@ -1,7 +1,9 @@
 # ADR-0024: Several trading accounts (paper and live) in one service and one dashboard
 
-Status: **Proposed** (design only; nothing built). · Date: 2026-12-22 · Source: the user's
-requirements, relayed by the PM:
+Status: **Superseded** (2026-12-22, never built). The user: "lets switch to live account
+only, i do not need paper account". The app stays single-process, single-account, in live
+mode as #175 built it. This draft is kept for the record only; nothing here is planned.
+The dashboard-editable live caps (section 4) carry over to the single live account.
 
 - one background service trading the paper and the live account at the same time, shown
   in one dashboard;
