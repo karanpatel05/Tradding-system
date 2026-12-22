@@ -69,21 +69,35 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 
 ### 3. When a change takes effect: the next entry only, no restart
 
-- `strategy_cap()` reads the effective cap at each sizing call: the 09:30 snapshot and the
-  entry sizing. The saved row is read from the database (or a cache updated on save), so
+- `strategy_cap()` reads the effective cap when the cap is applied. The 09:30 fund snapshot
+  stores the **uncapped**, funds-based position. The cap is applied when that position is
+  read at entry sizing (`fund_sizing()` returns `capped(key, position)`), and the runners
+  cap again. The saved row is read from the database (or a cache updated on save), so
   there is **no restart**.
+- **The cap is only ever a `min()` over a funds-based size.** With no fund snapshot, the day
+  is skipped, never sized from the cap. QQQ's fixed-size branch (`fund_fn` None →
+  `max_contracts`, used by tests and replays) must be impossible in live mode: the build
+  asserts or refuses it, so a large cap can never size from `max_contracts` instead of
+  funds. (CODE REVIEWER, #181.)
 - **A position already open, or an entry already sent, is never resized:**
   - this covers its working orders, re-centering, the walk, waits and resends, which keep
     the quantity they started with;
   - lowering a cap, even to 0, never closes or reduces an open position. The position is
     managed to its normal close, and QQQ holds to expiry (ADR-0022). Kill is the only
     thing that flattens.
-- **A change before today's entry applies today:**
-  - lowering takes effect, because the entry sizing applies `min` again;
-  - raising takes effect only if today's 09:30 snapshot hasn't fixed the quantity yet.
-    Otherwise it applies from the next session.
+- **The rule: the cap in force when an entry is sized applies to that entry, raise or
+  lower, unless that entry has already started.** This is what the code already does
+  (CODE REVIEWER, #181).
+  - A change saved before today's entry is sized (XSP about 09:45, QQQ 10:30) applies today.
+  - A raise is still bounded by the 09:30 snapshot's funds-based position.
+  - A change saved after today's entry has started applies from the next entry, normally
+    tomorrow's.
 
-  The UI says which ("applies from today's entry" or "applies from tomorrow").
+  The PUT response and the UI say which: "applies to today's entry" when that strategy
+  hasn't started today's entry, otherwise "applies from the next entry".
+
+  Rejected: freezing the cap into the 09:30 snapshot. It would add state and a second rule,
+  for no safety gain, because the funds-based position already bounds a raise.
 
 ### 4. Audit
 
@@ -133,7 +147,7 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   - the two tables;
   - `strategy_cap()` reading the row (else the environment value, else 1);
   - the PUT and history routes, with the validation, the audit and the alert;
-  - tests: row, then environment, then 1; `min(fund sizing, cap)`; each refusal, no resize of an open position, today versus tomorrow,
+  - tests: row, then environment, then 1; `min(fund sizing, cap)`; each refusal, no resize of an open position, "today's entry" versus "next entry" around the entry's start, live mode refusing the fixed-size branch,
     and the monitor token's 403.
 - **FRONTEND, ~1 day:** the cap field, the confirmation, the history list and the 409
   reload.
