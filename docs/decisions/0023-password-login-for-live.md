@@ -37,6 +37,13 @@ user chose a password login first.
   install time (`scripts/install_backtest_refresh.py`) into both processes' environments,
   rotated by reinstalling, compared in constant time, never logged, and accepted **only** on
   `GET /api/market/bars`: rejected on the WebSocket and on every other route.
+- **A read-only monitor token** (added 2026-12-21, for SYSTEM MAINTAINENCE's and TRADING
+  MONITOR's checks): accepted **only** on `GET /api/system/status` (the mode, the broker, the
+  trader reason, `entries_blocked`), never on any mutating route, the WebSocket or any other
+  GET. Same handling as the refresher's token: generated at install into the process
+  environment of the service and of the monitor, rotated by reinstalling, compared in
+  constant time, never logged. The switch check for live mode reads `mode: live` there, not
+  from `/health`.
 - **CSRF and cross-site WebSockets.** SameSite cookies ignore ports, so another app on the same
   host (PaperNest, a dev server) counts as "same-site". Every mutating request **and** the
   WebSocket upgrade therefore also checks the `Origin` (or `Referer`) against the Host
@@ -67,6 +74,7 @@ user chose a password login first.
   - every mutating route and the WebSocket return 401 without a session;
   - an `Origin` mismatch returns 403 on a POST and on the WebSocket upgrade;
   - the refresher token works only on `GET /api/market/bars`;
+  - the monitor token works only on `GET /api/system/status`;
   - no bypass through the proxy's loopback;
   - the backoff: a failing LAN client can't delay the user's Tailscale login, and there is
     never a hard lockout;
