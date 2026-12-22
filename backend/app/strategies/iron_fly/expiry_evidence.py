@@ -327,8 +327,11 @@ async def reconcile_expiry(session: dict, *, underlying: str, owner: str,
     """
     try:
         if (session.get("ticker") != underlying or session.get("mode") != "alpaca_paper"
-                or not ac.is_paper_url(ac.base_url())):
-            raise Ambiguous(f"{underlying} expiry reconciliation requires the Alpaca paper account")
+                or not ac.is_expected_url(ac.base_url())):
+            # "alpaca_paper" names the executor (real Alpaca orders), not the account: the
+            # account is the mode's (paper or live), checked by is_expected_url.
+            raise Ambiguous(f"{underlying} expiry reconciliation requires the configured "
+                            f"Alpaca account")
         day = date.fromisoformat(str(session["session_date"]))
         until = now or datetime.now(timezone.utc)
         close = session.get("close_time")

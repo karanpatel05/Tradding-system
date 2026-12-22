@@ -60,7 +60,8 @@ async def test_not_configured_skips_network(monkeypatch):
         raise AssertionError("must not call Alpaca when unconfigured")
     _patch_transport(monkeypatch, boom)
     out = await auth_routes.alpaca_status()
-    assert out == {"configured": False, "paper": True, "status": "not_configured"}
+    assert out == {"configured": False, "paper": True, "mode": "paper", "host_ok": True,
+                   "status": "not_configured"}
 
 
 @pytest.mark.asyncio

@@ -29,8 +29,11 @@ def _num(v) -> float | None:
 
 async def fetch_alpaca_status(force: bool = False) -> dict:
     base = alpaca_client.base_url()
+    from app.broker import account_mode
     out = {"configured": alpaca_client.configured(),
-           "paper": alpaca_client.is_paper_url(base)}   # same exact-host rule as the lock
+           "paper": alpaca_client.is_paper_url(base),  # same exact-host rule as the lock
+           "mode": account_mode.mode(),
+           "host_ok": alpaca_client.is_expected_url(base)}
     if not out["configured"]:
         return {**out, "status": "not_configured"}
 

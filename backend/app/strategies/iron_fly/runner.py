@@ -867,10 +867,14 @@ class IronFlyRunner:
                               max_daily_loss_per_contract=p.max_daily_loss_per_contract)
         if sz.quantity == 0:
             return None, f"sizing: {sz.reason}", True
+        from app.broker.account_mode import capped
+        qty = capped("xsp_iron_fly", sz.quantity)   # the live cap, whatever sized it
+        if qty < 1:
+            return None, "sizing: the strategy's cap is 0 (XSP_FLY_MAX_FLIES)", True
         return {"spot": spot.price, "spot_age": age, "body": body, "wings": wings,
                 "widths": (cw, pw), "legs": legs, "quotes": quotes, "mid_credit": mid_c,
                 "natural_credit": nat_c, "max_loss_est": max_loss_est,
-                "qty": sz.quantity, "sizing": sz.__dict__, "equity": equity,
+                "qty": qty, "sizing": sz.__dict__, "equity": equity,
                 "fund": fund, "close": close_eff}, "", False
 
     async def _enter(self, d: date, close_dt: datetime,

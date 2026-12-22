@@ -554,6 +554,11 @@ class QqqSpreadRunner:
             if qty < 1:
                 await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
                 return
+        from app.broker.account_mode import capped
+        qty = capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if qty < 1:
+            await self._finish(sess, "skipped", "the strategy's cap is 0 (QQQ_SPREAD_MAX_SPREADS)")
+            return
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)
         signal, reason = L.first_hour_signal(bars, plan)

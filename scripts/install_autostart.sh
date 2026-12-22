@@ -33,6 +33,11 @@ GUI="gui/$(id -u)"
 # Keep the currently installed host (e.g. LAN 0.0.0.0) unless RUN_WEB_HOST is given.
 CURRENT_HOST="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:RUN_WEB_HOST' "$PLIST" 2>/dev/null || true)"
 HOST="${RUN_WEB_HOST:-${CURRENT_HOST:-127.0.0.1}}"
+# Keep the installed account mode (paper unless SYSTEM MAINTAINENCE set live on the
+# user's OK). A reinstall never switches it; set ALPACA_ACCOUNT_MODE to change it.
+CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null || true)"
+MODE="${ALPACA_ACCOUNT_MODE:-${CURRENT_MODE:-paper}}"
+case "$MODE" in paper|live) ;; *) echo "ALPACA_ACCOUNT_MODE must be paper or live" >&2; exit 1 ;; esac
 # The service always serves `main` from its own worktree (see scripts/run_live.sh).
 # The launcher is copied outside the repo so it works whatever branch ROOT is on.
 LIVE="$ROOT-live"
@@ -62,6 +67,7 @@ cat > "$PLIST" <<PLIST
     <key>TS_REPO</key><string>$ROOT</string>
     <key>TS_LIVE</key><string>$LIVE</string>
     <key>TS_BRANCH</key><string>main</string>
+    <key>ALPACA_ACCOUNT_MODE</key><string>$MODE</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

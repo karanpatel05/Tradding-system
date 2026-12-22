@@ -90,7 +90,9 @@ def _paper_lock_blocked() -> dict | None:
     try:
         ac.trading_base()
     except PaperLockError:
-        logger.error("Order refused: Alpaca base URL is not %s (paper lock)", ac.PAPER_HOST)
+        from app.broker import account_mode
+        logger.error("Order refused: Alpaca base URL is not %s (%s mode lock)",
+                     account_mode.expected_host(), account_mode.mode())
         return {"transmitted": False, "detail": BLOCKED_DETAIL}
     return None
 

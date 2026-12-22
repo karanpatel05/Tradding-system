@@ -81,9 +81,14 @@ def health() -> dict:
 
 
 def _check(updates: dict[str, str]) -> None:
+    from app.broker.account_mode import PROTECTED_KEYS
     for key, val in updates.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             raise ValueError(f"invalid settings key {key!r}")
+        if key.upper() in PROTECTED_KEYS or key.upper().startswith("APCA_LIVE_"):
+            # The account mode and the live keys: the process environment and the user's
+            # own backend/.env.live only, never the settings file (any mode, any route).
+            raise ValueError(f"{key} can't be set here")
         if not isinstance(val, str) or not _VALUE.fullmatch(val):
             raise ValueError(f"invalid characters in the value for {key}: only letters, "
                              f"digits and . _ ~ + / = : - are allowed")

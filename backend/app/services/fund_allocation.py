@@ -230,9 +230,12 @@ async def fund_sizing(key: str, day: date) -> FundSizing | None:
     entry = snap["allocations"].get(key) if snap else None
     if entry is None:
         return None
+    from app.broker.account_mode import capped
+    # The live mode cap (XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS, 1 by default in live):
+    # a maximum, never a minimum; the runners cap their final quantity again.
     return FundSizing(snapshot_date=day, equity=snap["equity"], percent=entry["percent"],
-                      fund=entry["fund"], position=entry["position"], unit=entry["unit"],
-                      per_unit=entry["per_unit"])
+                      fund=entry["fund"], position=capped(key, int(entry["position"])),
+                      unit=entry["unit"], per_unit=entry["per_unit"])
 
 
 async def run_snapshot_scheduler(now_fn=None, sleep=asyncio.sleep) -> None:

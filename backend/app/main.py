@@ -45,6 +45,14 @@ async def lifespan(app: FastAPI):
     from app.engine import trader_lock
     # First: only one backend per database may trade. A second one is an observer.
     await trader_lock.acquire(settings.database_url)
+    if not trader_lock.is_observer():
+        # The account mode (paper unless ALPACA_ACCOUNT_MODE=live): in live mode the keys,
+        # the host, the account and the database stamp must all agree before anything
+        # trades; read-only, before any migration touches the database.
+        from app.broker import account_mode
+        from app.db.base import engine as db_engine
+        if (why := await account_mode.startup_check(db_engine)) is not None:
+            await account_mode.refuse_trading(why)
     try:
         if trader_lock.is_observer():
             # Read-only: no migrations, seeding, recovery, workers or background writers
@@ -109,12 +117,15 @@ async def _alert_observer_start(reason: str) -> None:
 @asynccontextmanager
 async def _trader_services():
     await init_db()
+    from app.broker import account_mode
+    from app.db.base import engine as db_engine
+    await account_mode.stamp_db(db_engine)      # records the mode once (app_meta)
     await seed_strategy_state()
     logger.info("Database initialized")
     logger.info(
-        "Orders -> Alpaca paper (APCA_* keys in backend/.env; live Alpaca is locked in "
-        "code). Market data -> Tastytrade OAuth (API tab or POST /api/auth/connect). "
-        "App boots without either connection."
+        "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
+        "POST /api/auth/connect). App boots without either connection.",
+        account_mode.mode(), account_mode.expected_host()
     )
     await _startup_recovery()
     await _resume_active_workers()
@@ -135,16 +146,19 @@ async def _trader_services():
     # ADR-0014 step 2: the trade_updates stream in shadow mode (log only; trader only).
     from app.broker.trade_stream import run_shadow
     stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
+    # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
+    recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
     try:
         yield
     finally:
+        recheck_task.cancel()
         archive_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
         stream_task.cancel()
         await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             return_exceptions=True)
+                             recheck_task, return_exceptions=True)
         logger.info("Shutting down")
 
 
@@ -251,10 +265,15 @@ async def health() -> dict:
     live service, or an observer; ``settings_reason`` says why), ADR-0008."""
     from app import settings_file
     from app.engine import trader_lock
+    from app.broker import account_mode
     return {
         "status": "ok",
         "app": settings.app_name,
-        "broker": "alpaca-paper",
+        "broker": f"alpaca-{account_mode.mode()}",
+        # paper | live | invalid: FRONTEND's LIVE badge. Never any key, only whether the
+        # live keys are set (live mode).
+        "mode": account_mode.mode(),
+        **({"live_keys_set": account_mode.live_keys_set()} if account_mode.is_live() else {}),
         "live_orders_enabled": settings.enable_live_orders,
         **trader_lock.health(),
         **settings_file.health(),
