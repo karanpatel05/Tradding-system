@@ -92,6 +92,8 @@ function LoginScreen({ originRefused, noPassword }) {
     setError(null);
     try {
       await api.login(password);
+      // Don't keep the password in memory while the page reloads.
+      setPassword("");
       window.location.reload();
     } catch (err) {
       setError(loginErrorText(err));
