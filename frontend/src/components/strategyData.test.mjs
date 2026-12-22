@@ -372,3 +372,16 @@ test("the hold_to_expiry flag decides the expiry label; the label is only a fall
   // No flag and no exit: the "expiry" kind fallback still applies.
   assert.equal(scheduledMinutes([entry, { kind: "expiry", at }]).exitLabel, "Expiry");
 });
+
+test("account MTD/YTD add up the trading strategies' own figures and count gaps", async () => {
+  const { accountPeriods } = await import("./strategyData.js");
+  const out = accountPeriods([
+    { key: "a", ready: true, month_pnl: 100.5, year_pnl: 900 },
+    { key: "b", ready: true, month_pnl: -40, year_pnl: 60 },
+    { key: "soon", ready: false, month_pnl: 999, year_pnl: 999 },
+  ]);
+  assert.deepEqual(out, { month: 60.5, year: 960, missing: 0 });
+  const gap = accountPeriods([{ ready: true, month_pnl: 5, year_pnl: 5 }, { ready: true, month_pnl: null, year_pnl: null }]);
+  assert.deepEqual(gap, { month: 5, year: 5, missing: 1 });
+  assert.deepEqual(accountPeriods([]), { month: null, year: null, missing: 0 });
+});

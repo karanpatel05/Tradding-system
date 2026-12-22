@@ -343,3 +343,18 @@ export function strategyNotices(directory) {
       kind: n.kind || null,
     }));
 }
+
+// The account's realized P&L this month and this year: the strategies' own MTD and YTD
+// figures (New York dates, net of fees) added up, so they match the Strategies page.
+// Not the change in broker equity, which deposits and withdrawals would distort.
+// `missing` counts trading strategies without a figure, so a partial sum can say so.
+export function accountPeriods(strategies) {
+  const trading = (strategies || []).filter((s) => s && s.ready);
+  const month = trading.map((s) => s.month_pnl);
+  const year = trading.map((s) => s.year_pnl);
+  return {
+    month: sumKnown(month),
+    year: sumKnown(year),
+    missing: trading.filter((s) => !Number.isFinite(s.month_pnl) || !Number.isFinite(s.year_pnl)).length,
+  };
+}
