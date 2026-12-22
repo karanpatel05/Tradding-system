@@ -1545,3 +1545,50 @@ async def test_stop_levels_are_logged_to_four_decimals(monkeypatch):
     assert placed and all(re.search(r"stop level \d+\.\d{4} ", m) for m in placed)
     for stop in _stops(alp):
         assert _on_tick(float(stop["stop_price"])) and _on_tick(float(stop["limit_price"]))
+
+
+@pytest.mark.asyncio
+async def test_a_stream_ahead_of_rest_wakes_once_not_every_second(monkeypatch):
+    """CODE REVIEWER #180: the stream says filled at 10:00 but Alpaca's REST still shows
+    the stop working for 10 s. The runner reads it back once on the wake (plus nothing
+    until the poll), logs one wake line, and books the fill at the next poll once REST
+    shows it, never a read per second."""
+    from app.broker import trade_stream
+    from app.services import journal
+    lines = []
+    real_log = journal.log_event
+
+    async def log_event(msg, **kw):
+        lines.append(msg)
+        return await real_log(msg, **kw)
+    monkeypatch.setattr(journal, "log_event", log_event)
+    stream = _Stream()
+    monkeypatch.setattr(trade_stream, "current", lambda: stream)
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    params = replace(live_params(monkeypatch), broker_stop_poll_seconds=5.0)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex).run_session(D))
+    await _run_to(clock, task, at(D, 10, 0))
+    sc = _leg(await store.get_session(KEY, D), "short_call")
+    oid = sc["broker_stop"]["order_id"]
+    q = int(alp.orders[oid]["body"]["qty"])
+    stream.snapshots[oid] = {"order": {"id": oid, "status": "filled", "filled_qty": str(q)},
+                             "event": "fill"}
+    reads = []
+    real_read = ex.read_order
+
+    async def read_order(o):
+        if o == oid:
+            reads.append(clock.now())
+        return await real_read(o)
+    ex.read_order = read_order
+    await _run_to(clock, task, at(D, 10, 0, 10))              # REST still "working"
+    assert len(reads) <= 3                                    # 1 wake + the 5 s polls
+    assert sum(m.startswith("trade stream: broker stop") for m in lines) == 1
+    o = alp.orders[oid]                                       # REST catches up
+    o.update(status="filled", filled_qty=str(q),
+             filled_avg_price=str(sc["broker_stop"]["stop_price"]), triggered=True)
+    await _run_to(clock, task, at(D, 10, 0, 20))
+    assert _leg(await store.get_session(KEY, D), "short_call")["status"] == "stopped"
+    clock.release()
+    await task

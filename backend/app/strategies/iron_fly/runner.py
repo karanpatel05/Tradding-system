@@ -68,6 +68,7 @@ class IronFlyRunner:
         self._alert_prefix = f"{params.ticker.lower()}_fly"
         self._contracts: dict[date, list] = {}
         self._trueup_fail_alerted: date | None = None   # one alert per day on a failed read
+        self._stream_woke: dict = {}   # (day, role) -> (stop order id, what woke it) last used
         # (session_date, role) -> clock time a short leg was first seen past its stop on
         # a usable quote; the stop fires only if it is still past on a check >= the
         # confirm window later (a one-tick stub/spike never fires).
@@ -2961,6 +2962,15 @@ class IronFlyRunner:
                     now_t = self.clock.now()
                     last = self._bs_polled.get(key)
                     woke = self._stream_saw_stop_change(leg)
+                    if woke:
+                        # Once per change: while REST lags the stream the same state would
+                        # wake every 1 s tick (a read + a journal row per leg per second,
+                        # over Alpaca's ~200/min). After one wake the poll takes over.
+                        seen = (leg["broker_stop"].get("order_id"), woke)
+                        if self._stream_woke.get(key) == seen:
+                            woke = None
+                        else:
+                            self._stream_woke[key] = seen
                     if (woke or last is None or (now_t - last).total_seconds()
                             >= p.broker_stop_poll_seconds - 1e-9):
                         self._bs_polled[key] = now_t
