@@ -11,5 +11,5 @@ export default function ModeBadge() {
     document.title = pageTitle(mode);
   }, [mode]);
   const b = modeBadge(health);
-  return <span className={`acct-badge ${b.tone}`} role={b.tone === "live" ? "status" : undefined} title={b.title}>{b.text}</span>;
+  return <span className={`acct-badge ${b.tone}`} role={b.tone === "paper" ? undefined : "status"} title={b.title}>{b.text}</span>;
 }

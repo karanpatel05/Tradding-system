@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { brokerLabel, brokerStatus } from "./accountMode.js";
+import { brokerLabel, brokerStatus, liveOrdersOf } from "./accountMode.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Dashboard header chips separating the two health signals that used to be conflated:
@@ -54,7 +54,7 @@ export default function DataBrokerChips() {
   // Writes are locked to the exact host of the account mode; any other base URL refuses orders.
   const broker = brokerStatus(alp, mode);
 
-  const liveOrders = !!health?.live_orders_enabled;
+  const liveOrders = liveOrdersOf(health);
 
   return (
     <div className="src-chips">
@@ -64,7 +64,7 @@ export default function DataBrokerChips() {
       </span>
       <span className={`pill tiny ${liveOrders ? "down" : "idle"}`}>
         Orders:{" "}
-        {health == null ? "Unknown" : liveOrders ? brokerLabel(mode) : "Simulated"}
+        {liveOrders == null ? "Unknown" : liveOrders ? brokerLabel(mode) : "Simulated"}
       </span>
     </div>
   );

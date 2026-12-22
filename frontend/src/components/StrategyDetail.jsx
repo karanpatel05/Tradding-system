@@ -21,7 +21,7 @@ import {
 import { fundSizing, heldToExpiry, positionText, settlementPending, unitsText } from "./strategyData.js";
 import { HeldNotice } from "./StrategyCard.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
-import { isLive, realMoneyWarning } from "./accountMode.js";
+import { needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -361,7 +361,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
             onSubmit={(e) => {
               e.preventDefault();
               if (!valid || busy) return;
-              if (isLive(mode) && !confirmLive) setConfirmLive(true);
+              if (needsRealMoneyCare(mode) && !confirmLive) setConfirmLive(true);
               else {
                 setConfirmLive(false);
                 onSet();

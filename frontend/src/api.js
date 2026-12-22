@@ -59,12 +59,13 @@ export const api = {
   systemStatus: () => request("/api/system/status"),
   // Order routing (ENABLE_LIVE_ORDERS) state: GET /api/system/status carries
   // live_orders_enabled; older servers only have it on /health (which ADR-0023 trims).
+  // Only a server without the route (404, before #175) falls back to /health; any other
+  // failure (a 401 for an expired login, a 500) is thrown, and the caller shows unknown.
   orderRouting: async () => {
     try {
-      const s = await request("/api/system/status");
-      if (typeof s?.live_orders_enabled === "boolean") return s;
-    } catch {
-      // Older server without the route: fall back below.
+      return await request("/api/system/status");
+    } catch (e) {
+      if (e?.status !== 404) throw e;
     }
     return request("/health");
   },

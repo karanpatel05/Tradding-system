@@ -3,7 +3,7 @@ import { api } from "../api.js";
 import { unitsText } from "./strategyData.js";
 import { usd } from "./strategyUi.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
-import { brokerLabel, isLive, realMoneyWarning } from "./accountMode.js";
+import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 
 const ET = "America/New_York";
 const etTime = (iso) =>
@@ -29,7 +29,7 @@ export default function AllocationTab() {
   const [saveError, setSaveError] = useState(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
-  // Live mode: the split sizes real-money trades, so Save asks once more.
+  // Unless the server says paper, the split may size real-money trades: Save asks once more.
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
 
@@ -197,7 +197,7 @@ export default function AllocationTab() {
             </span>
           ) : (
             <button className={"btn" + (totalOk && (dirty || !data.saved) ? " primary" : "")} disabled={!totalOk || busy}
-              onClick={() => (isLive(mode) ? setConfirmLive(true) : save())}>
+              onClick={() => (needsRealMoneyCare(mode) ? setConfirmLive(true) : save())}>
               {busy ? "Saving…" : "Save"}
             </button>
           )}

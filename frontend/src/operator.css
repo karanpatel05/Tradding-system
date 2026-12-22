@@ -1416,6 +1416,7 @@ select:focus {
   white-space: nowrap;
 }
 .acct-badge.paper { background: var(--surface-2); color: var(--muted); }
+.acct-badge.unknown { background: var(--warn-soft); color: var(--amber); }
 .acct-badge.live {
   background: var(--neg-soft);
   color: var(--neg);

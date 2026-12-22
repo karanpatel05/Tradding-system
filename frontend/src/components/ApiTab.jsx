@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { brokerLabel, realMoneyWarning } from "./accountMode.js";
+import { brokerLabel, liveOrdersOf, realMoneyWarning } from "./accountMode.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Broker tab: Alpaca paper is the broker (orders, account); Tastytrade is market data
@@ -81,7 +81,8 @@ export default function ApiTab({ onChange }) {
       .catch(() => {});
   }, []);
 
-  const liveOn = health?.live_orders_enabled;
+  // null when unknown (no field, or the read failed): shown as unknown, never as off.
+  const liveOn = liveOrdersOf(health);
   const mode = useAccountMode();
   const setLive = async (enabled) => {
     setOrdersMsg(null);
@@ -291,8 +292,8 @@ export default function ApiTab({ onChange }) {
           <p className="muted small">
             {liveOn == null ? "Order-routing status is unavailable" : liveOn ? (
               <>
-                Orders go to your Alpaca <b>{mode}</b> account
-                {mode === "live" ? " (real money)" : " (live trading locked)"}
+                Orders go to your {brokerLabel(mode)} account
+                {mode === "live" ? " (real money)" : mode === "paper" ? " (live trading locked)" : " (account mode unknown)"}
               </>
             ) : (
               "Simulated — orders never leave the app"
