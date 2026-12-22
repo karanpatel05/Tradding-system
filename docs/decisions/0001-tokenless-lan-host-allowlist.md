@@ -1,6 +1,8 @@
 # ADR-0001: Tokenless LAN access, protected by a Host allowlist
 
 Status: Accepted · Date: 2026-11-28 (token removed), 2026-12-01 (Host guard)
+**Amended by [ADR-0023](0023-password-login-for-live.md) (2026-12-21):** live (real-money) mode
+requires a password login, reversing tokenless access for live; paper mode may stay tokenless.
 Source: commit 1285647, PR #21
 
 ## Context
