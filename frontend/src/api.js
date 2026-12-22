@@ -55,6 +55,8 @@ export const api = {
   ttStatus: (probe) => request(`/api/auth/tastytrade${probe ? "?probe=1" : ""}`),
   alpacaStatus: (probe) => request(`/api/auth/alpaca${probe ? "?probe=1" : ""}`),
   health: () => request("/health"),
+  // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
+  systemStatus: () => request("/api/system/status"),
   // Master ENABLE_LIVE_ORDERS gate. Confirmation UX lives in the frontend;
   // the endpoint takes a plain boolean.
   setLiveOrders: (enabled) =>

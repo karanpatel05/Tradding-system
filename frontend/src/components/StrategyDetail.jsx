@@ -20,6 +20,8 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, positionText, settlementPending, unitsText } from "./strategyData.js";
 import { HeldNotice } from "./StrategyCard.jsx";
+import { useAccountMode } from "../hooks/useAccountMode.js";
+import { isLive, realMoneyWarning } from "./accountMode.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -319,6 +321,8 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
 function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet }) {
+  const mode = useAccountMode();
+  const [confirmLive, setConfirmLive] = useState(false);
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
@@ -337,6 +341,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
               <span>Position</span>
               <b>{unitsText(fund.units, fund.unit)}</b>
               <p>{fund.basis === "today" ? "From today's 09:30 snapshot" : fund.basis === "projected" ? "Projected until 09:30" : "\u2014"}</p>
+              {fund.cap != null && <p>Capped at {unitsText(fund.cap, fund.unit)}</p>}
             </div>
           </div>
           {onOpenAllocation && (
@@ -355,7 +360,12 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
             className="sd-size-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (valid && !busy) onSet();
+              if (!valid || busy) return;
+              if (isLive(mode) && !confirmLive) setConfirmLive(true);
+              else {
+                setConfirmLive(false);
+                onSet();
+              }
             }}
           >
             <label htmlFor="sd-alloc-input">New allocation</label>
@@ -371,10 +381,11 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
                 value={alloc}
                 onChange={(e) => setAlloc(e.target.value)}
               />
-              <button type="submit" className={"btn" + (valid ? " primary" : "")} disabled={busy || !valid}>
-                {busy ? "Saving…" : "Update"}
+              <button type="submit" className={"btn" + (confirmLive ? " danger" : valid ? " primary" : "")} disabled={busy || !valid}>
+                {busy ? "Saving…" : confirmLive ? "Confirm (real money)" : "Update"}
               </button>
             </div>
+            {confirmLive && <span className="real-money">{realMoneyWarning(mode, "change this strategy's trading allocation")}</span>}
           </form>
         </>
       )}

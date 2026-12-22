@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { accountModeOf, brokerLabel, brokerStatus } from "./accountMode.js";
+import { brokerLabel, brokerStatus } from "./accountMode.js";
+import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Dashboard header chips separating the two health signals that used to be conflated:
 // Data (which market-data source is actually serving) and Broker (orders), plus the
@@ -11,6 +12,7 @@ export default function DataBrokerChips() {
   const [tt, setTt] = useState(null);
   const [alp, setAlp] = useState(null);
   const [health, setHealth] = useState(null);
+  const mode = useAccountMode();
 
   useEffect(() => {
     const load = () => {
@@ -50,7 +52,6 @@ export default function DataBrokerChips() {
           : "not configured";
 
   // Writes are locked to the exact host of the account mode; any other base URL refuses orders.
-  const mode = accountModeOf(health);
   const broker = brokerStatus(alp, mode);
 
   const liveOrders = !!health?.live_orders_enabled;

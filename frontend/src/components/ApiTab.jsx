@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { brokerLabel, accountModeOf, realMoneyWarning } from "./accountMode.js";
+import { brokerLabel, realMoneyWarning } from "./accountMode.js";
+import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Broker tab: Alpaca paper is the broker (orders, account); Tastytrade is market data
 // only. Shows probe-verified connection state, read-only Tastytrade and Alpaca API status
@@ -81,7 +82,7 @@ export default function ApiTab({ onChange }) {
   }, []);
 
   const liveOn = health?.live_orders_enabled;
-  const mode = accountModeOf(health);
+  const mode = useAccountMode();
   const setLive = async (enabled) => {
     setOrdersMsg(null);
     try {

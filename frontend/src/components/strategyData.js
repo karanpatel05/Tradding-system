@@ -109,6 +109,8 @@ export function fundSizing(detail) {
     unit: sizing.unit_label || "unit",
     basis: sizing.basis ?? null,
     percent: sizing.percent ?? null,
+    // The per-strategy quantity cap (live default 1); units is already min(sizing, cap).
+    cap: Number.isFinite(sizing.rule?.max_units) ? sizing.rule.max_units : null,
   };
 }
 
