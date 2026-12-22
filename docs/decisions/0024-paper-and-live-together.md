@@ -97,7 +97,9 @@ guess):
 **Sockets:** in phase 3 the UI keeps one WebSocket, to the front door (its own account's
 `/ws` and market data). It reads every other account by REST polling: account, positions and
 system status every 5–30 s. So `/acct/{id}/ws` isn't needed in phase 3. If it is added
-later, the proxy passes the 4401/4403 close codes through.
+later, the proxy passes the 4401/4403 close codes through. Polling is one set of requests
+per account. Beyond about 5 accounts, a batched `/api/accounts/summary` on the front door
+would replace it; phase 3 doesn't need it.
 
 **Rejected: one process with an account dimension.** Every one of the account-bound
 modules in the Context above would need an account parameter. That is the highest-risk
@@ -304,16 +306,16 @@ of this is built.
 | 1b | The Tastytrade second-session probe (user-approved, run once by hand) | BACKEND | hours |
 | 2 | The account registry and supervisor; one process per account on 127.0.0.1; the front door's `/api/accounts`, the `/acct/{id}` proxy and the internal token; the duplicate-account check; per-account settings files; quotes from the front door; SYSTEM MAINTAINENCE's restart and checks for every account | BACKEND, SYSTEM MAINTAINENCE | 4–5 days |
 | 3a | Caps in the per-account settings file, editable through the settings API: validation (0..`max_cap`, account running, next entry only), the `settings_audit` table and the live alert; the cap-0 activation refusal; `/api/account/summary` (account today/MTD/YTD, strategies running); tests | BACKEND | 2 days |
-| 3b | The account-scoped client and hooks for N accounts (REST polling for non-front-door accounts); Home (one card per account, live first), the Positions section, the toolbar pills | FRONTEND | ~3 days |
+| 3b | The account-scoped client and hooks for N accounts (REST polling for non-front-door accounts: staggered, paused for not-running accounts, backing off on 503); Home (one card per account, live first), the Positions section, the toolbar pills | FRONTEND | ~3½ days |
 | 3c | Strategies (a chip per account with the real-money confirm, the detail view's account tabs), Allocation (a column per account), Kill per account and Kill all, the not-running and check-failed states | FRONTEND | ~3–4 days |
-| 3d | Cap editing in each account's strategy settings: the real-money confirm with the old and new value, and the History list | FRONTEND | ~½ day |
+| 3d | Cap editing in each account's strategy settings: the real-money confirm with the old and new value, 0..`max_cap` validation, the History list, the 409 link, tests per account kind | FRONTEND | ~1 day |
 
 - 3b–3d can start against the front-door account alone, previewed with a database copy per
   process, before phase 2 lands.
 - Each phase is its own PR with review.
 - Real money stays off (no live process is started) until phases 2 and 3 are reviewed and
   the user gives SYSTEM MAINTAINENCE the OK to start a live account.
-- Total: about 14–16 working days after the login, plus review (FRONTEND's figures: ~6½–7½ days).
+- Total: about 14–16 working days after the login, plus review (FRONTEND's figures: ~7½–8½ days).
 
 ## Risks
 
