@@ -247,7 +247,14 @@ def _file_writes(tree) -> list[int]:
         elif name in ("replace", "rename") and (on_os or (is_attr and len(node.args) == 1)):
             lines.append(node.lineno)            # os.replace(a, b) / Path.replace(b)
         elif name == "open" and on_os:
-            lines.append(node.lineno)            # os.open: flags, conservatively a write
+            # os.open: a write unless its flags name only reading (O_RDONLY, O_NOFOLLOW...);
+            # anything with a write, create, truncate or append flag - or flags it can't
+            # read - is conservatively a write.
+            flags = {n.attr if isinstance(n, ast.Attribute) else getattr(n, "id", "")
+                     for arg in node.args[1:2] for n in ast.walk(arg)}
+            writing = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
+            if not flags or flags & writing or "O_RDONLY" not in flags:
+                lines.append(node.lineno)
         elif name in ("open", "fdopen"):
             # open(path, mode) / os.fdopen(fd, mode); Path.open(mode) has it first.
             pos = 0 if (is_attr and name == "open" and not on_os) else 1
@@ -280,6 +287,15 @@ def test_only_settings_file_can_write_the_settings_file():
         if names_env and _file_writes(tree):
             offenders.append(str(path.relative_to(BACKEND)))
     assert offenders == []
+
+
+def test_the_writer_scan_tells_a_read_only_os_open_from_a_write():
+    import ast
+    read = 'fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))\n'
+    write = 'fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)\n'
+    unknown = 'fd = os.open(path, flags)\n'
+    assert _file_writes(ast.parse(read)) == []
+    assert _file_writes(ast.parse(write)) == [1] and _file_writes(ast.parse(unknown)) == [1]
 
 
 def test_the_writer_scan_would_have_caught_the_old_writer():

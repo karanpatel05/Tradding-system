@@ -35,6 +35,12 @@ LIVE_FLAG = "TS_LIVE_SERVICE"
 READ_ONLY_DETAIL = ("Settings are read-only in this process (not the live service). "
                     "Change them on the live service.")
 
+def is_live_service() -> bool:
+    """The process the live launcher started (``TS_LIVE_SERVICE=1`` in the process
+    environment). The one reader of that flag; also used by ``account_mode``."""
+    return os.environ.get(LIVE_FLAG) == "1"
+
+
 _lock = threading.Lock()
 # A settings line is KEY=value on ONE line: keys are env-var names, values a plain token
 # (OAuth secrets/tokens are base64url/JWT-like; routing is true/false). Anything else,

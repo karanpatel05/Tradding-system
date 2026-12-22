@@ -267,9 +267,10 @@ def password_is_set() -> bool:
 
 async def _live_checks() -> str | None:
     from app.config import get_settings
-    if os.environ.get("TS_LIVE_SERVICE", "").strip() != "1":
-        return ("live mode runs only from the live service launcher (TS_LIVE_SERVICE=1, "
-                "scripts/run_live.sh), never from another checkout")
+    from app.settings_file import is_live_service
+    if not is_live_service():
+        return ("live mode runs only from the live service launcher (scripts/run_live.sh), "
+                "never from another checkout")
     if not password_is_set():
         return "live mode requires a password (ADR-0023): set one with the password CLI"
     key_id, secret, problem = live_keys()
