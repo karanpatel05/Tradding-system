@@ -50,21 +50,21 @@ user chose a password login first.
     - market: `GET /api/market/quotes`, `GET /api/market/status`,
       `GET /api/market/overview`;
     - journal: `GET /api/journal/day`;
-    - strategies: `GET /api/strategies`, `/api/strategies/directory`,
-      `/api/strategies/live-positions`, `/api/strategies/{key}`, `/{key}/record`,
-      `/{key}/performance`, `/{key}/performance/paper`, `/{key}/performance/backtests`,
-      `/{key}/pnl`, `/{key}/position`, `/{key}/positions`, `/{key}/risk`,
-      `/{key}/sessions`, `/{key}/backtest/last`, `/{key}/backtest/reports`,
-      `/{key}/backtest/reports/{report_id}`, `/{key}/backtest/reports/{report_id}/trades`
-      (all under `/api/strategies`).
-  - **Excluded although they are GETs**, because they run or write something:
-    `/{key}/backtest` (runs a backtest and saves it), `/{key}/backtest/stream`, and the
-    report file downloads. Every listed route must be **confirmed read-only by BACKEND's
+    - strategies (all under `/api/strategies`): `GET ""` (the list), `/live-positions`,
+      `/{key}`, `/{key}/record`, `/{key}/performance`, `/{key}/performance/paper`,
+      `/{key}/pnl`, `/{key}/position`, `/{key}/positions`, `/{key}/risk`, and each
+      strategy's sessions route (`/{key}/sessions`, named exactly in BACKEND's PR).
+  - **Excluded although they are GETs:** `/{key}/backtest` (runs a backtest, with external
+    data fetches, and saves it) and `/{key}/backtest/stream` (runs one too). Also left out,
+    though read-only, because monitoring doesn't need them: `/directory`,
+    `/{key}/performance/backtests`, `/{key}/backtest/last` and the backtest reports and
+    their files. Every listed route must be **confirmed read-only by BACKEND's
     test** (no worker started, no refresh, no cache write); a route that fails that is
     removed from the list.
   - **Data exposure (accepted by the PM):** a token holder can read positions, balances
     and equity, account activities (fills and fees), strategy P&L and sessions. **The
-    Alpaca account number and id are masked** in every token response; no keys, tokens or
+    Alpaca account number and id are always masked** in `/api/account` and
+    `/api/account/activities` (as the dashboard already shows them); no keys, tokens or
     session ids are ever returned.
   - **Everything else returns 403, even with the token:** every non-GET, the kill switch,
     settings, order routing, orders, activation, and the WebSocket.
