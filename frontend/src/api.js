@@ -57,6 +57,17 @@ export const api = {
   health: () => request("/health"),
   // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
   systemStatus: () => request("/api/system/status"),
+  // Order routing (ENABLE_LIVE_ORDERS) state: GET /api/system/status carries
+  // live_orders_enabled; older servers only have it on /health (which ADR-0023 trims).
+  orderRouting: async () => {
+    try {
+      const s = await request("/api/system/status");
+      if (typeof s?.live_orders_enabled === "boolean") return s;
+    } catch {
+      // Older server without the route: fall back below.
+    }
+    return request("/health");
+  },
   // Master ENABLE_LIVE_ORDERS gate. Confirmation UX lives in the frontend;
   // the endpoint takes a plain boolean.
   setLiveOrders: (enabled) =>

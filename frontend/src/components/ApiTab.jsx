@@ -76,7 +76,7 @@ export default function ApiTab({ onChange }) {
   const [ordersMsg, setOrdersMsg] = useState(null);
   useEffect(() => {
     api
-      .health()
+      .orderRouting()
       .then(setHealth)
       .catch(() => {});
   }, []);

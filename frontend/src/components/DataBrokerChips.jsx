@@ -25,7 +25,7 @@ export default function DataBrokerChips() {
         .then(setAlp)
         .catch(() => setAlp(null));
       api
-        .health()
+        .orderRouting()
         .then(setHealth)
         .catch(() => setHealth(null));
     };
