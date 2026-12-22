@@ -42,8 +42,9 @@ via the PM).
   - otherwise `XSP_FLY_MAX_FLIES` / `QQQ_SPREAD_MAX_SPREADS` from the environment, if set;
   - otherwise 1 (`DEFAULT_LIVE_CAP`, as today).
 
-  So the switch still starts at 1 / 1, and the environment variables are only the starting
-  value until the first save.
+  So the switch still starts at 1 / 1. The environment variables only seed the cap: they
+  count until the first save, which writes the row, and are never a ceiling. The app never
+  takes `min(environment, row)`.
 - **Paper** (kept only as the rollback path) is unchanged: the environment variable, if
   set, otherwise no cap. Paper ignores the table.
 
@@ -107,9 +108,8 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   The dialog shows the old and new value, and what the fund sizing allows today, for example
   "XSP iron fly: 1 → 2 flies a day, real money (today's allocation sizes 1)". The wording for a lower may be lighter ("This
   reduces size") but it is still a confirmation.
-- **Pending with the user:** whether a lower may skip the confirmation. The proposal is no,
-  to keep one rule. If the user says a lower needs none, only the UI changes: the server
-  still requires `confirm_real_money: true`, and the UI sends it without asking.
+- **Decided (the PM, 2026-12-22):** a lower needs the confirmation too, one rule for both
+  directions. The server requires `confirm_real_money: true` for every live change.
 
 ### 6. The dashboard
 
@@ -133,7 +133,7 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
   - the two tables;
   - `strategy_cap()` reading the row (else the environment value, else 1);
   - the PUT and history routes, with the validation, the audit and the alert;
-  - tests: the clamp, each refusal, no resize of an open position, today versus tomorrow,
+  - tests: row, then environment, then 1; `min(fund sizing, cap)`; each refusal, no resize of an open position, today versus tomorrow,
     and the monitor token's 403.
 - **FRONTEND, ~1 day:** the cap field, the confirmation, the history list and the 409
   reload.
@@ -147,7 +147,6 @@ The endpoint is `PUT /api/strategies/{key}/cap` with the body
 ## The user's answers (2026-12-22, via the PM)
 
 1. **No ceiling:** any whole number from 0 up (section 1).
-
-## Open for the user (via the PM)
-
-1. **Lowering a cap:** whether a lower needs the confirmation (proposed yes).
+2. **Lowering a cap needs the confirmation too** (the PM, 2026-12-22).
+3. **The chart history is copied into the live database at the switch** (the PM's default; the
+   user informed). That is part of the switch checklist, not this ADR.
