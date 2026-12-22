@@ -43,7 +43,10 @@ user chose a password login first.
   GET. Same handling as the refresher's token: generated at install into the process
   environment of the service and of the monitor, rotated by reinstalling, compared in
   constant time, never logged. The switch check for live mode reads `mode: live` there, not
-  from `/health`.
+  from `/health`. SYSTEM MAINTAINENCE and TRADING MONITOR are Claude sessions and never see the
+  token's value: they run a small helper script (BACKEND) that reads the token from its own
+  environment or file and prints only the status response. The token is never echoed, typed
+  inline into a command or pasted into a session.
 - **CSRF and cross-site WebSockets.** SameSite cookies ignore ports, so another app on the same
   host (PaperNest, a dev server) counts as "same-site". Every mutating request **and** the
   WebSocket upgrade therefore also checks the `Origin` (or `Referer`) against the Host
