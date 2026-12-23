@@ -203,20 +203,28 @@ async def kill_switch() -> dict:
 
 async def _stop_mark_failed() -> None:
     """The kill flattened but couldn't persist "stopped": a restart could resume a killed
-    strategy. Journal and alert it (never raising: the rest of the kill must run)."""
+    strategy. Alert first, then journal in the background (the same DB lock may make the
+    journal write wait): never raising, never delaying the rest of the kill."""
     message = ("Kill switch: the strategies could not be marked stopped (the database "
                "failed). Positions were flattened; stop each strategy again before any "
-               "restart, or it may resume.")
-    try:
-        from app.services.journal import log_event
-        await log_event(message, level="error", category="system")
-    except Exception:  # noqa: BLE001
-        logger.exception("journal write failed")
+               "restart, or it may resume, and re-check the positions at the broker (the "
+               "follow-up's re-check may not run).")
     try:
         from app.engine import kill_followup
         kill_followup._alert_soon(message, {"stage": "mark_stopped"})
     except Exception:  # noqa: BLE001
         logger.exception("Kill switch: the stop-mark alert failed")
+    try:
+        import asyncio as _asyncio
+
+        from app.engine import kill_followup
+        from app.services.journal import log_event
+        task = _asyncio.get_running_loop().create_task(
+            log_event(message, level="error", category="system"))
+        kill_followup._bg.add(task)
+        task.add_done_callback(kill_followup._bg.discard)
+    except Exception:  # noqa: BLE001
+        logger.exception("journal write failed")
 
 
 async def _end_entry_waits() -> None:

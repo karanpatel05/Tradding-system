@@ -516,18 +516,20 @@ async def test_a_failed_stop_mark_never_skips_the_rest_of_the_kill(monkeypatch):
 
 
 def test_shutdown_waits_for_a_running_hook_then_cancels(monkeypatch, sent):
+    """Checked inside the loop: asyncio.run's own teardown would cancel leftovers."""
     monkeypatch.setattr(kf, "HOOK_TIMEOUT", 0.01)
-    monkeypatch.setattr(kf, "SHUTDOWN_WAIT", 0.05)
-    quick = Hook("qqq_credit_spread", [[]], delay=0.02)
+    monkeypatch.setattr(kf, "SHUTDOWN_WAIT", 0.3)
+    quick = Hook("qqq_credit_spread", [[]], delay=0.1)     # still running at shutdown
     slow = Hook("other", [[]], delay=5)
     hooks(monkeypatch, quick, slow)
 
     async def run():
         await kf.first_pass(second_pass=False)
         tq, ts = kf._running["qqq_credit_spread"], kf._running["other"]
+        assert not tq.done() and not ts.done()
         await kf.shutdown()
         await asyncio.sleep(0)
-        return tq, ts
-    tq, ts = asyncio.run(run())
-    assert tq.done() and not tq.cancelled()             # given the time to finish
-    assert ts.cancelled()                               # then cancelled
+        return (tq.done() and not tq.cancelled()), ts.cancelled()
+    quick_finished, slow_cancelled = asyncio.run(run())
+    assert quick_finished                                # given the time to finish
+    assert slow_cancelled                                # then cancelled
