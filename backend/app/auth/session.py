@@ -282,8 +282,11 @@ _TOUCH_SECONDS = 60.0
 _FALLBACK_SECONDS = 120.0
 _BUSY_RETRY_SECONDS = 5.0
 _db_busy_until = 0.0
-# Sessions logged out in this process: refused here even if the DB delete failed.
-_revoked: set[str] = set()
+# Sessions whose logout couldn't reach the DB (id hash -> when): refused here meanwhile.
+# Only a session this process knew (cached) is added, so anonymous logouts can't grow it;
+# entries older than the absolute expiry are pruned. The browser keeps its cookie on that
+# 503 and retries, so the row is deleted once the DB answers.
+_revoked: dict[str, float] = {}
 
 
 _table_ready = False
@@ -329,6 +332,7 @@ async def create_session(epoch: str, replaces: str | None = None) -> tuple[str, 
         await db.commit()
     if replaces:
         _session_cache.pop(_hash_id(replaces), None)
+    _session_cache[_hash_id(session_id)] = (epoch, now, now, now)   # a good "read"
     return session_id, _expiry(now, now)
 
 
@@ -356,7 +360,9 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
         try:
             row = await _read_session(key)
         except Exception:  # noqa: BLE001 - a locked or failing DB must not block Kill
-            _db_busy_until = time.time() + _BUSY_RETRY_SECONDS
+            now = time.time()                     # the read itself may have been slow
+            _db_busy_until = now + _BUSY_RETRY_SECONDS
+            usable = cached is not None and now - cached[3] < _FALLBACK_SECONDS
             if not usable:
                 logger.warning("App session check: the session table can't be read")
                 raise SessionStoreBusy() from None
@@ -405,8 +411,9 @@ async def _touch(key: str, now: float) -> bool:
 
 
 async def delete_session(session_id: str | None) -> None:
-    """End a session. It is refused in this process at once, even if the DB delete then
-    fails (the caller answers 503 so the browser retries; the cookie is cleared anyway)."""
+    """End a session. If the DB delete fails, this raises (the caller answers 503 and the
+    browser keeps its cookie to retry), and a session this process knew is refused here
+    meanwhile."""
     if not session_id or len(session_id) > 256:
         return
     from sqlalchemy import delete
@@ -414,12 +421,20 @@ async def delete_session(session_id: str | None) -> None:
     from app.db.base import SessionLocal
     from app.db.models import AppSession
     key = _hash_id(session_id)
-    _session_cache.pop(key, None)
-    _revoked.add(key)
-    await _ensure_table()
-    async with SessionLocal() as db:
-        await db.execute(delete(AppSession).where(AppSession.id_hash == key))
-        await db.commit()
+    known = _session_cache.pop(key, None) is not None
+    try:
+        await _ensure_table()
+        async with SessionLocal() as db:
+            await db.execute(delete(AppSession).where(AppSession.id_hash == key))
+            await db.commit()
+    except BaseException:
+        if known:
+            now = time.time()
+            for old in [k for k, t in _revoked.items() if now - t > ABSOLUTE_SECONDS]:
+                _revoked.pop(old, None)
+            _revoked[key] = now
+        raise
+    _revoked.pop(key, None)
 
 
 # --------------------------------------------------------------------------- client key

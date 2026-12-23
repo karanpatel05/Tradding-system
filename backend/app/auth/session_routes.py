@@ -98,10 +98,12 @@ async def login(request: Request) -> Response:
 async def logout(request: Request) -> Response:
     try:
         await auth.delete_session(request.cookies.get(auth.COOKIE))
-        response = Response(status_code=204)
-    except Exception:  # noqa: BLE001 - refused in this process already; retry for the rest
-        logger.warning("App logout: the session couldn't be deleted (DB busy)")
-        response = _busy()
+    except Exception:  # noqa: BLE001 - e.g. a long DB write lock
+        # Keep the cookie: the browser's retry must carry it, so the row really goes.
+        logger.warning("App logout: the session couldn't be deleted (DB busy); the "
+                       "browser keeps its cookie to retry")
+        return _busy()
+    response = Response(status_code=204)
     response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict",
                            secure=_secure(request))
     return response
