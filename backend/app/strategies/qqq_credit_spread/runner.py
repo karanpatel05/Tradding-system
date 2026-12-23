@@ -2736,6 +2736,9 @@ class QqqSpreadRunner:
             s, l = self._syms(sess)
             sq, lq = await self.broker.leg_quantities(s, l)
             if sq or lq:
+                # Contract with BACKEND's kill_followup (QUIET_MARKER) and FRONTEND: ONLY
+                # this line says "still holds" (its alert waits for the +60 s pass, as the
+                # flatten may still be filling); no close line may contain those words.
                 problems.append(f"QQQ spread {day}: the app's ledger still holds short {sq} / "
                                 f"long {lq} after the kill's flatten")
         return problems

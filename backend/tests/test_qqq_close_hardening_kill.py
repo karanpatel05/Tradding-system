@@ -261,3 +261,38 @@ async def test_two_concurrent_reconciles_never_lose_an_update():
     assert sess["status"] == "closed" and sess["realized_pnl"] == pytest.approx(-5.0)
     assert len(sess["data"]["close_booked"]) == 1
     assert len([c for c in sess["data"]["closes"] if c.get("status") == "filled_found"]) == 1
+
+
+
+# BACKEND's kill_followup holds back only the "still holds" line until its +60 s pass
+# (QUIET_MARKER), and FRONTEND tags every other line as alerted: the ledger line keeps those
+# words; a line about a live or unknown close never has them.
+@pytest.mark.asyncio
+async def test_k1_wording_the_ledger_line_says_still_holds():
+    clock, feed, broker, r = await _killed_at(None)
+    await run_until(r, clock, PLAN.entry + timedelta(hours=2), max_steps=4000)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert len(out) == 1 and "still holds" in out[0]
+
+
+@pytest.mark.asyncio
+async def test_k1_wording_an_unknown_close_line_never_says_still_holds():
+    clock, feed, broker, r = await _killed_at(None, landed="resting", lookup="error",
+                                              listed=False)
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1), max_steps=4000)
+    broker.armed = True
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=4000)
+    _flatten(broker)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out and all("unknown" in p and "still holds" not in p for p in out), out
+
+
+@pytest.mark.asyncio
+async def test_k1_wording_a_still_working_close_line_never_says_still_holds():
+    clock, feed, broker, ours = await _resting_close_and_others()
+
+    async def pending(oid, wait=6.0, step=0.25):
+        return {**broker.orders[oid], "status": "pending_cancel"}
+    broker.cancel_confirmed = pending
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out and all("still working" in p and "still holds" not in p for p in out), out
