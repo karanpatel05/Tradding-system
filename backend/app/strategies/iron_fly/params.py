@@ -22,7 +22,7 @@ class IronFlyParams:
     entry_time: time = time(9, 45)          # ET
     wing_width: float = 10.0                # index points
     stop_mult: float = 1.5                  # per short leg, x its entry fill
-    capital_per_fly: float = 5000.0         # 1 fly per this much equity
+    capital_per_fly: float = 3000.0         # 1 fly per this much equity (2026-12-22; was 5000)
     starting_equity: float = 5000.0         # equity = this + the strategy's realized P&L
     close_before_settlement: bool = False
     flatten_minutes_before_close: float = 2.0   # 15:58 on a 16:00 close

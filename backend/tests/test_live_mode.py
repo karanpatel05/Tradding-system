@@ -1123,7 +1123,7 @@ async def test_a_reduced_size_is_logged(monkeypatch, caplog):
     try:
         clock = SimClock(at(D, 9, 0))
         feed = FakeFeed(clock, flat(600.0))
-        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=6_000,
                       executor=TestExec(feed, clock))
         await runner.run_session(D)
         assert "XSP size capped: 2 -> 1" in caplog.text

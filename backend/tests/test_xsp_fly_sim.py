@@ -344,8 +344,8 @@ async def test_fund_too_small_skips():
                              position=0, unit="fly", per_unit=5000.0)
     clock = SimClock(at(D, 9, 0))
     s = await make(clock, XspFeed(clock, flat()), fund_fn=fund_fn).run_session(D)
-    # Position 0 only reaches the runner for a fund of $0 or less now (minimum rule).
-    assert s["status"] == "skipped" and "no fund to size: $4,000.00" in s["reason"]
+    # A snapshot that sized 0 (a fund of $0 or less, or one made before the minimum rule).
+    assert s["status"] == "skipped" and "fund snapshot sized 0 flies (fund $4,000.00)" in s["reason"]
 
 
 @pytest.mark.asyncio

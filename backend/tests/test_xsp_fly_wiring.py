@@ -47,7 +47,7 @@ def test_registry_lists_xsp_and_not_spy():
     assert KEY in {s.key for s in tracked(registry.list_strategies())}
     text = " ".join([xsp.description, *xsp.rules, xsp.exit_logic]).lower()
     assert "cash" in text and "intrinsic" in text and "no assignment or delivery" in text
-    assert "floor(fund / $5,000)" in text
+    assert "floor(fund / $3,000)" in text
     assert "stop-limit" in text and "never a market order" in text      # capped take-over
 
 
@@ -106,7 +106,7 @@ def test_for_xsp_holds_to_cash_settlement_whatever_the_settings(monkeypatch):
     assert (p.settlement_delay_seconds, p.settlement_timeout_minutes) == (60.0, 60.0)
     # The rest still comes from the shared XSP_FLY_* settings.
     assert p.wing_width == 5.0 and p.max_daily_loss_per_contract == 1200.0
-    assert p.capital_per_fly == 5000.0 and p.mode == "alpaca_paper"
+    assert p.capital_per_fly == 3000.0 and p.mode == "alpaca_paper"
     assert p.validate() == []
     assert not hasattr(IronFlyParams, "for_spy")       # SPY removed (ADR-0013)
     monkeypatch.setattr(s, "xsp_fly_broker_stops", False)          # XSP follows the setting
@@ -149,7 +149,7 @@ def test_build_runner_wires_alpaca_executor_live_feed_and_its_own_fund_fn(monkey
     assert asyncio.run(r.fund_fn(d)) == "stub" and calls == [(KEY, d)]
 
 
-def test_strategy_sizing_previews_floor_fund_over_5000(db, monkeypatch):
+def test_strategy_sizing_previews_floor_fund_over_3000(db, monkeypatch):
     from app.services import fund_allocation as fa
     from app.services import strategy_summary
     from app.strategies.iron_fly import XspIronFlyStrategy
@@ -161,8 +161,8 @@ def test_strategy_sizing_previews_floor_fund_over_5000(db, monkeypatch):
     asyncio.run(fa.save_percents({KEY: 50, "qqq_credit_spread": 50}))
     sz = asyncio.run(XspIronFlyStrategy(IronFlyParams(ticker="XSP")).sizing(None))
     assert sz["method"] == "fund_allocation" and sz["editable"] is False
-    assert sz["basis"] == "projected" and sz["amount"] == 30000.0 and sz["units"] == 6
-    assert sz["unit_label"] == "fly" and sz["rule"]["capital_per_unit"] == 5000.0
+    assert sz["basis"] == "projected" and sz["amount"] == 30000.0 and sz["units"] == 10
+    assert sz["unit_label"] == "fly" and sz["rule"]["capital_per_unit"] == 3000.0
 
 
 # --- startup recovery and the ledger ------------------------------------------------
