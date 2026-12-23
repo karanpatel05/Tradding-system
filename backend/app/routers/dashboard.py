@@ -120,6 +120,14 @@ async def kill_switch() -> dict:
     # The workers are cancelled: end any saved entry wait now, before the ledger reads
     # below, so an error there can't leave a wait that a later Start would resume.
     await _end_entry_waits()
+    # Persist "stopped" now, before anything slow (the K1 follow-up below can take tens of
+    # seconds): a restart in that window must not auto-resume a killed strategy.
+    try:
+        stopped = await _mark_strategies_stopped()
+    except Exception:  # noqa: BLE001 - e.g. a locked DB: the rest of the kill still runs
+        logger.exception("Kill switch: marking the strategies stopped failed")
+        stopped = None
+        await _stop_mark_failed()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -156,6 +164,16 @@ async def kill_switch() -> dict:
             await book()
         except Exception:  # noqa: BLE001 - booking must never break the kill switch
             logger.exception("QQQ share-close booking failed; the expiry pass retries")
+    # K1 (same pattern as ADR-0017's _end_entry_waits above; state-machine row K1):
+    # each strategy reconciles what the flatten left (its own close orders cancelled
+    # or booked at their fill), before the ledger rows are closed below. Problems go into
+    # the reply now; a second pass a minute later alerts what is still unresolved.
+    from app.engine import kill_followup
+    try:
+        followup = await kill_followup.first_pass()
+    except Exception:  # noqa: BLE001 - never break the kill switch
+        logger.exception("Kill follow-up failed to run")
+        followup = kill_followup.could_not_run()
     # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
     # decision): run it just after the open; the five-minute expiry pass runs it too.
     try:
@@ -174,10 +192,39 @@ async def kill_switch() -> dict:
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("QQQ 16:04 classification after the kill could not be scheduled")
     result = report.to_dict()
+    result["followup"] = [line for line, _ in followup]
+    result["followup_alerted"] = [alerted for _, alerted in followup]   # parallel
+    result["followup_recheck"] = kill_followup.second_pass_pending()   # +60 s re-check
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
-    result["strategies_stopped"] = await _mark_strategies_stopped()
+    result["strategies_stopped"] = stopped
     return result
+
+
+async def _stop_mark_failed() -> None:
+    """The kill flattened but couldn't persist "stopped": a restart could resume a killed
+    strategy. Alert first, then journal in the background (the same DB lock may make the
+    journal write wait): never raising, never delaying the rest of the kill."""
+    message = ("Kill switch: the strategies could not be marked stopped (the database "
+               "failed). Positions were flattened; stop each strategy again before any "
+               "restart, or it may resume, and re-check the positions at the broker (the "
+               "follow-up's re-check may not run).")
+    try:
+        from app.engine import kill_followup
+        kill_followup._alert_soon(message, {"stage": "mark_stopped"})
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill switch: the stop-mark alert failed")
+    try:
+        import asyncio as _asyncio
+
+        from app.engine import kill_followup
+        from app.services.journal import log_event
+        task = _asyncio.get_running_loop().create_task(
+            log_event(message, level="error", category="system"))
+        kill_followup._bg.add(task)
+        task.add_done_callback(kill_followup._bg.discard)
+    except Exception:  # noqa: BLE001
+        logger.exception("journal write failed")
 
 
 async def _end_entry_waits() -> None:

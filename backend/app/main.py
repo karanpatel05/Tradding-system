@@ -85,6 +85,11 @@ async def lifespan(app: FastAPI):
         async with _trader_services():
             yield
     finally:
+        try:                                    # K1: drop a pending post-kill re-check
+            from app.engine import kill_followup
+            await kill_followup.shutdown()
+        except Exception:  # noqa: BLE001 - shutdown must still release the lock
+            logger.exception("Kill follow-up shutdown failed")
         if not trader_lock.is_observer():
             # Stop the strategy workers while this process still holds the lock, so a
             # successor can never trade alongside them in the moment between release
