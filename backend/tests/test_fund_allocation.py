@@ -44,6 +44,13 @@ def test_minimum_rule_trades_one_below_a_unit(key):
         assert fa.position_for(none, unit) == 0 and not fa.min_rule_applies(none, unit)
 
 
+def test_xsp_is_one_fly_per_3000_with_one_below():
+    """The user's XSP sizing (2026-12-22): 1 fly per $3,000, and 1 below $3,000."""
+    unit = fa.UNIT_CAPITAL[XSP]
+    assert unit == 3000.0
+    assert [fa.position_for(f, unit) for f in (2999.0, 3000.0, 5999.99, 9000.0)] == [1, 1, 1, 3]
+
+
 def test_compute_marks_the_minimum_rule():
     out = fa.compute(1500.0, {XSP: 50, QQQ: 50})       # $750 each: both below one unit
     assert out[QQQ]["position"] == 1 and out[QQQ]["min_rule"] is True
@@ -53,8 +60,8 @@ def test_compute_marks_the_minimum_rule():
 
 def test_compute_60_40():
     out = fa.compute(100000, {XSP: 60, QQQ: 40})
-    assert out[XSP] == {"percent": 60, "fund": 60000.0, "position": 12, "min_rule": False,
-                        "unit": "fly", "per_unit": 5000.0}
+    assert out[XSP] == {"percent": 60, "fund": 60000.0, "position": 20, "min_rule": False,
+                        "unit": "fly", "per_unit": 3000.0}
     assert out[QQQ]["fund"] == 40000.0 and out[QQQ]["position"] == 40
 
 

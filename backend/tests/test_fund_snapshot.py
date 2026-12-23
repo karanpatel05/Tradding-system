@@ -56,7 +56,7 @@ def test_snapshot_created_once(db, monkeypatch):
         b = await fa.snapshot_for(DAY)
         return a, b
     a, b = asyncio.run(go())
-    assert a["allocations"][XSP]["fund"] == 50000.0 and a["allocations"][XSP]["position"] == 10
+    assert a["allocations"][XSP]["fund"] == 50000.0 and a["allocations"][XSP]["position"] == 16
     assert a["allocations"][QQQ]["fund"] == 50000.0 and a["allocations"][QQQ]["position"] == 50
     assert a["source"] == "on_demand"
     assert b["taken_at"] == a["taken_at"] and len(calls) == 1
@@ -156,7 +156,7 @@ def test_fund_sizing_for_key(db, monkeypatch):
     _equity(monkeypatch, 100000.0)
     s = asyncio.run(fa.fund_sizing(XSP, DAY))
     assert s == fa.FundSizing(snapshot_date=DAY, equity=100000.0, percent=50.0,
-                              fund=50000.0, position=10, unit="fly", per_unit=5000.0)
+                              fund=50000.0, position=16, unit="fly", per_unit=3000.0)
     _equity(monkeypatch, None)
     assert asyncio.run(fa.fund_sizing(XSP, TOMORROW)) is None
 
@@ -178,7 +178,7 @@ def test_small_fund_sizes_one_capped_and_journaled_once(db, monkeypatch):
     assert asyncio.run(fa.fund_sizing(XSP, DAY)).position == 1
     assert sorted(lines) == [
         (QQQ, "Fund $800.00 below the $1,000 unit: sizing 1 spread by the minimum rule"),
-        (XSP, "Fund $800.00 below the $5,000 unit: sizing 1 fly by the minimum rule")]
+        (XSP, "Fund $800.00 below the $3,000 unit: sizing 1 fly by the minimum rule")]
     # A cap of 0 still wins over the minimum rule.
     monkeypatch.setattr(account_mode, "strategy_cap", lambda key: 0)
     assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 0
@@ -192,6 +192,15 @@ def test_two_and_a_half_units_size_two_then_the_cap(db, monkeypatch):
     assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 2
     monkeypatch.setattr(account_mode, "strategy_cap", lambda key: 1)
     assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 1
+
+
+def test_xsp_9000_sizes_three_then_the_cap(db, monkeypatch):
+    from app.broker import account_mode
+    _equity(monkeypatch, 18000.0)                      # $9,000 each: 3 XSP units
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    assert asyncio.run(fa.fund_sizing(XSP, DAY)).position == 3
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: 1)
+    assert asyncio.run(fa.fund_sizing(XSP, DAY)).position == 1
 
 
 def test_no_snapshot_still_skips(db, monkeypatch):

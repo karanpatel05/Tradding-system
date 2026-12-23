@@ -24,7 +24,8 @@ RETRY_SECONDS = 60
 MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
-UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 5000.0, "qqq_credit_spread": 1000.0}
+# XSP: $3,000 per fly (the user, 2026-12-22; was $5,000).
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, "qqq_credit_spread": 1000.0}
 UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", "qqq_credit_spread": "spread"}
 
 

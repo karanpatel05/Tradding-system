@@ -159,7 +159,8 @@ def size_from_position(position: int, fund: float, max_loss: float, *,
                       0, 0)
     by_bp = int(math.floor(fund / max_loss + EPS)) if fund > 0 else 0
     if position < 1:
-        return Sizing(0, f"fund too small: ${fund:,.2f} < $5,000", position, by_bp)
+        # The minimum rule sizes any positive fund to 1, so this is a fund of $0 or less.
+        return Sizing(0, f"no fund to size: ${fund:,.2f}", position, by_bp)
     if by_bp == 0:
         return Sizing(0, f"fund {fund:.0f} < one fly's max loss {max_loss:.0f}", position, 0)
     return Sizing(min(position, by_bp), "", position, by_bp)
