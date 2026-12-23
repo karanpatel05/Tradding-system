@@ -567,6 +567,11 @@ class QqqSpreadRunner:
                 return
         from app.broker.account_mode import capped, note_entry_sized
         sized, qty = qty, capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if waiting and data.get("sized_qty") is not None:
+            # A resumed data wait (after a restart) never trades more than it first sized:
+            # a cap raised meanwhile applies from the next entry, as the dashboard said.
+            qty = min(qty, int(data["sized_qty"]))
+        data["sized_qty"] = qty                              # saved with the wait
         note_entry_sized("qqq_credit_spread", plan.day)      # a later cap change: next entry
         if qty < sized:
             await self._log(f"QQQ size capped: {sized} -> {qty} spread(s) "

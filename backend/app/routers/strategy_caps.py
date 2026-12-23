@@ -67,16 +67,16 @@ async def get_cap(key: str) -> dict:
 @router.put("/{key}/cap")
 async def put_cap(key: str, body: CapBody, request: Request):
     key = _key(key)
+    if body.confirm_real_money is not True:
+        logger.info("Cap change for %s refused: no real-money confirm", key)
+        return JSONResponse({"detail": "Confirm the real-money change "
+                                       "(confirm_real_money: true)"}, status_code=428)
     if not account_mode.is_live():
         # Paper keeps its environment caps (the table is live-only, ADR-0025).
         logger.info("Cap change for %s refused: paper mode", key)
         return JSONResponse({"detail": "Caps are set from the dashboard in live mode only; "
                                        "paper uses XSP_FLY_MAX_FLIES / "
                                        "QQQ_SPREAD_MAX_SPREADS"}, status_code=400)
-    if body.confirm_real_money is not True:
-        logger.info("Cap change for %s refused: no real-money confirm", key)
-        return JSONResponse({"detail": "Confirm the real-money change "
-                                       "(confirm_real_money: true)"}, status_code=428)
     from app.auth import session as app_login
     sid = request.cookies.get(app_login.COOKIE) or ""
     fund = await _fund_units(key)

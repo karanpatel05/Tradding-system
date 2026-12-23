@@ -437,3 +437,31 @@ def test_the_copy_refuses_a_destination_with_trade_history(tmp_path):
                   "VALUES ('2026-12-21', 1, '{}', 'x', '2026-12-21 14:30:00')")
     assert cli.main(["--source", str(backup), "--dest", str(dest), "--copy"]) == 2
     assert cli.main(["--source", str(backup), "--dest", str(backup), "--copy"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_qqq_wait_never_trades_more_than_it_first_sized(monkeypatch):
+    """After a restart mid-wait, do_entry re-sizes: a cap raised meanwhile must not raise
+    today's quantity (the dashboard said "next entry"); a lower still applies."""
+    from tests.test_live_mode import _fresh_qqq_day
+    from tests.test_qqq_fund_sizing import DAY, KEY, PLAN, _runner, fs, run_until
+    from app.strategies.qqq_credit_spread import store
+    for cap, want in ((5, 2), (1, 1)):
+        await _fresh_qqq_day()
+        monkeypatch.setattr(am, "is_live", lambda: True)
+        monkeypatch.setattr(strategy_caps, "refresh", _keep)
+        am.set_db_caps({QQQ: cap})
+        await store.create_session(KEY, DAY, data={"entry_waiting": True, "sized_qty": 2})
+
+        async def fund_fn(d):
+            return fs(5, 5000.0)
+        r, clock, broker = _runner(fund_fn)
+        await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+        assert broker.submits and {o["qty"] for o in broker.submits} == {want}, cap
+
+
+def test_paper_checks_the_confirm_first(monkeypatch):
+    from app.main import app
+    c = TestClient(app, raise_server_exceptions=False)
+    resp = c.put(f"/api/strategies/{XSP}/cap", headers=ORIGIN, json={"cap": 2})
+    assert resp.status_code == 428
