@@ -25,7 +25,10 @@ SUMMARY = "summary.json"
 DAYS_CSV = "xsp_full_backtest_days.csv"
 TRADES_JSON = "xsp_full_backtest_trades.json"
 SCHEMA = 1
-INITIAL_EQUITY = 5000.0          # fixed basis, as QQQ's daily report: one fly on $5,000
+# Fixed basis (one fly a day) and the compounding account both start here (user
+# 2026-12-22: $3,000; display and analysis only, no live effect). The compounding
+# account's own start comes from the published summary (scripts/xsp_full_bt.py).
+INITIAL_EQUITY = 3000.0
 
 COST_MODEL = {
     "schedule_date": "2026-11-17",
@@ -82,7 +85,7 @@ def _max_drawdown_pct(curve: list[dict], start: float) -> float | None:
 
 
 def _fixed_basis(sessions: list[dict], start: float) -> dict:
-    """Performance on QQQ's basis: one fly per day on a fixed $5,000 account."""
+    """Performance on QQQ's basis: one fly per day on a fixed account of ``start``."""
     equity = peak = start
     worst_pct = 0.0
     annual: dict[int, float] = {}
