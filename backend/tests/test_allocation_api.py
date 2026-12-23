@@ -58,9 +58,9 @@ def test_get_default(db, monkeypatch):
     s = _by_key(body)
     assert set(s) == {XSP, QQQ}                               # archived SPY is not listed
     assert s[XSP]["percent"] == 50.0 and s[QQQ]["percent"] == 50.0
-    assert s[XSP]["fund_now"] == 50000.0 and s[XSP]["position_now"] == 10
+    assert s[XSP]["fund_now"] == 50000.0 and s[XSP]["position_now"] == 16
     assert s[QQQ]["position_now"] == 50
-    assert s[XSP]["unit"] == "fly" and s[XSP]["per_unit"] == 5000.0
+    assert s[XSP]["unit"] == "fly" and s[XSP]["per_unit"] == 3000.0
     assert s[XSP]["name"] == "XSP 0DTE Iron Fly" and body["today"] is None and body["next_snapshot_at"]
     assert body["as_of"]
 
