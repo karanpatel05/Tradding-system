@@ -24,6 +24,9 @@ test("cap input: whole numbers of 0 or more, no ceiling", () => {
 test("applies and the confirm step say when it takes effect and what it leaves alone", () => {
   assert.match(appliesText("today's entry"), /today's entry/);
   assert.match(appliesText("next entry"), /next entry/);
+  // Also returned on weekends, holidays and after the close: never claim today's entry started.
+  assert.doesNotMatch(appliesText("next entry"), /already started/);
+  assert.match(appliesText("next entry"), /keeps its size/);
   assert.equal(appliesText(undefined), null);
   const lines = confirmText({ name: "XSP", cap: 1, next: 0, unit: "flies per day", applies: "next entry" });
   assert.match(lines[0], /from 1 fly per day to No new entries/);

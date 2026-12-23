@@ -22,7 +22,7 @@ export function parseCap(input) {
 // The server's "applies" field, as a sentence.
 export function appliesText(applies) {
   if (applies === "today's entry") return "Applies to today's entry";
-  if (applies === "next entry") return "Applies from the next entry (today's has already started)";
+  if (applies === "next entry") return "Applies from the next entry; an entry already sized today keeps its size";
   return null;
 }
 

@@ -1139,7 +1139,7 @@
 /* Daily cap editor (ADR-0025) */
 .sd-cap { margin: 20px 0 16px; padding-top: 16px; border-top: 1px solid var(--border-soft); }
 .sd-cap .real-money { display: grid; gap: 4px; margin-top: 10px; }
-.sd-cap .real-money .btn { justify-self: start; margin-top: 4px; }
+.sd-cap-actions { display: flex; gap: 8px; margin-top: 6px; }
 .sd-cap-line { display: block; }
 .sd-cap-history { margin-top: 12px; font-size: 12px; color: var(--muted); }
 .sd-cap-history summary { cursor: pointer; }
