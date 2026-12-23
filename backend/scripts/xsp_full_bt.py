@@ -43,9 +43,10 @@ WING = 10
 STOP_MULT = 1.5
 MIN_MINUTES = 240
 # The compounding account's starting equity (user 2026-12-22: $3,000) and the capital
-# per fly it sizes with: the live rule (fund_allocation.UNIT_CAPITAL, $3,000 per fly
-# since 2026-12-22), at least 1 while equity covers the day's max loss. Display and
-# analysis only; no live effect. (Live is also capped at 1 fly; this account isn't.)
+# per fly it sizes with: $3,000, the live unit the user chose on 2026-12-22
+# (fund_allocation.UNIT_CAPITAL; that change lands in its own sizing PR). At least 1
+# fly while equity covers the day's max loss; uncapped (live caps at 1). Display and
+# analysis only; no live effect from this file.
 START_EQUITY = 3000.0
 CAPITAL_PER_FLY = 3000.0
 ROLES = ("short_call", "short_put", "long_call", "long_put")
@@ -293,7 +294,8 @@ def equity_curve(rows: list[dict], start: float = START_EQUITY,
         peak = max(peak, eq)
         mdd = min(mdd, eq - peak)
         curve.append({"date": r["date"], "flies": n, "pnl": p, "equity": eq})
-    return {"start": start, "end": eq, "return_pct": round((eq / start - 1) * 100, 2),
+    return {"start": start, "per": per, "end": eq,
+            "return_pct": round((eq / start - 1) * 100, 2),
             "max_drawdown": round(mdd, 2), "max_flies": max((c["flies"] for c in curve), default=0),
             "traded_days": sum(1 for c in curve if c["flies"]),
             "min_equity": min((c["equity"] for c in curve), default=start),

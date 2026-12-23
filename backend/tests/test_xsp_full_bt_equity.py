@@ -1,6 +1,7 @@
 """The XSP full backtest's compounding account starts at $3,000 (user 2026-12-22):
-display and analysis only. Sizing is the live rule: floor(equity / $3,000) flies, at
-least 1 while equity covers the day's max loss; a day it can't cover is skipped."""
+display and analysis only. It sizes floor(equity / $3,000) flies (the live unit the
+user chose, fund_allocation.UNIT_CAPITAL), at least 1 while equity covers the day's max
+loss; a day it can't cover is skipped."""
 from __future__ import annotations
 
 from scripts import xsp_full_bt as bt
@@ -13,7 +14,7 @@ def _day(d, pnl, max_loss=620.0):
 def test_the_account_starts_at_3000_by_default():
     assert bt.START_EQUITY == 3000.0 and bt.CAPITAL_PER_FLY == 3000.0
     eq = bt.equity_curve([_day("2026-01-02", 50.0)])
-    assert eq["start"] == 3000.0 and eq["end"] == 3050.0
+    assert eq["start"] == 3000.0 and eq["per"] == 3000.0 and eq["end"] == 3050.0
     assert eq["curve"][0]["flies"] == 1           # floor(3000/3000)
 
 
@@ -40,3 +41,10 @@ def test_the_cli_start_flag_defaults_to_3000():
     assert '"--start-equity", type=float, default=START_EQUITY' in src
     assert "equity_curve(rows, start=a.start_equity)" in src
     assert isinstance(bt.START_EQUITY, float) and argparse
+
+
+def test_the_report_text_uses_the_summarys_per_fly_not_a_literal():
+    import inspect
+    from scripts import xsp_full_bt_report as rep
+    src = inspect.getsource(rep)
+    assert "per $3,000" not in src and 'eq5.get("per")' in src

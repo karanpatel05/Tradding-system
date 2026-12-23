@@ -137,7 +137,9 @@ def read() -> dict | None:
     initial = eq.get("start")
     lows = [p for p in curve if isinstance(p.get("equity"), (int, float))]
     low = min(lows, key=lambda p: p["equity"]) if lows else None
-    # The compounding account (floor(equity/$5,000) flies) is a separate view, not `performance`.
+    # The compounding account (floor(equity / per) flies; per and start come from the
+    # summary) is a separate view, not `performance`. The keys "equity_5k"/"account_5k"
+    # are historical names kept for the frontend and old summaries, not a $5,000 start.
     account_5k = {
         "start": initial, "end": eq.get("end"), "return_pct": eq.get("return_pct"),
         "max_drawdown_pct": (_max_drawdown_pct(curve, initial)
