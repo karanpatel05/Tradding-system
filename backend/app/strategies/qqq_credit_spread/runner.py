@@ -1681,6 +1681,12 @@ class QqqSpreadRunner:
                         # Left working: its fills so far are recorded (filled_by, at their
                         # own prices) so the deadline's settle books that part as what it
                         # is - never at the limit, never left "unbooked" (CODE REVIEWER).
+                        # KNOWN GAP (a), hold_to_expiry OFF only: a fill landing AFTER this
+                        # poll and before the settle's ledger read is booked at last_limit
+                        # (qty 1: the limit price; qty >= 2: the order can be left
+                        # filled_unbooked, the rest held into expiry). See "Known gaps" in
+                        # docs/qqq-close-hardening-table.md; the fix is the FILL-activities
+                        # redesign, required before the 15:50 close runs with qty > 1.
                         record(o)
                         return done("working_at_deadline", working=oid)
                     final = await self.broker.cancel_confirmed(oid)
@@ -1974,14 +1980,11 @@ class QqqSpreadRunner:
                           f"the lookup failed - no new close is sent until it is resolved; "
                           f"check the {_acct()} account")
 
-    # KNOWN GAP (merged as is, the user 12-23; docs/qqq-close-hardening-table.md "Known
-    # gap"): with hold_to_expiry OFF and a close of more than 1 contract that fills in part,
-    # (a) a part that fills between _work_order's last poll and the settle's ledger read can
-    # leave the day filled_unbooked (no further close: the rest rides to expiry), and (b) a
-    # split fill can be priced at Alpaca's blended average (multi-order works, a lagging
-    # ledger). 1 contract and hold ON are not affected. The fix is to book from Alpaca's FILL
-    # activities instead of rebuilding per-fill prices from averages - before the 15:50 close
-    # is used with qty > 1.
+    # KNOWN GAP (b) - docs/qqq-close-hardening-table.md "Known gaps"; hold_to_expiry OFF only:
+    # a split fill across a re-priced pair (A part-filled and cancelled, W part-booked then
+    # filled more) is priced at W's cumulative average (len(filled_by) != 1 is skipped here).
+    # The follow-up redesign (multi-lot closes booked from Alpaca's per-fill FILL activities)
+    # is required before the 15:50 close is turned back on (hold_to_expiry OFF) with qty > 1.
     @staticmethod
     def _unbooked_part_prices(data: dict, work: dict, net: float,
                               legs: dict) -> tuple[float, dict]:
@@ -2279,6 +2282,10 @@ class QqqSpreadRunner:
             return await self._settle_close_locked(sess, work, label)
 
     async def _settle_close_locked(self, sess: dict, work: dict, label: str) -> str:
+        # KNOWN GAP (a) - "Known gaps" in docs/qqq-close-hardening-table.md: a drop the
+        # ledger shows for fills this work never read (they landed after its last poll) is
+        # priced at last_limit here. hold_to_expiry OFF only; fixed by the FILL-activities
+        # redesign, required before the 15:50 close runs with qty > 1.
         data = sess["data"]
         s, l = self._syms(sess)
         sq, lq = await self.broker.leg_quantities(s, l)
@@ -2314,6 +2321,10 @@ class QqqSpreadRunner:
                             px = {"net": work_net, "legs": work_legs}
                         if px is not None:
                             pxs[oid] = px                 # its cumulative average now
+                    # KNOWN GAP (c), hold_to_expiry OFF, >= 3 lots: on a ledger that lags
+                    # filled_qty this records more than the drop actually booked, so the
+                    # last contract is later priced at the cumulative average. Fixed by the
+                    # FILL-activities redesign (required before qty > 1 with hold OFF).
                     done[oid] = max(int(done.get(oid) or 0), n)
                 if sq == 0 and lq == 0:
                     # Flat: the day is closed in the SAME transaction as its booking - a
