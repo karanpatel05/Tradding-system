@@ -7,6 +7,9 @@ import pytest
 
 from app.engine import kill_followup as kf
 
+_real_schedule = kf.schedule_second_pass
+_real_hooks = kf._hooks
+
 
 class Hook:
     def __init__(self, key, results=None, exc=None, delay=0.0):
@@ -15,14 +18,21 @@ class Hook:
         self.exc = exc
         self.delay = delay
         self.calls = 0
+        self.active = 0
+        self.max_active = 0
 
     async def after_kill_reconcile(self):
         self.calls += 1
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        if self.exc:
-            raise self.exc
-        return self.results[min(self.calls - 1, len(self.results) - 1)]
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if self.exc:
+                raise self.exc
+            return self.results[min(self.calls - 1, len(self.results) - 1)]
+        finally:
+            self.active -= 1
 
 
 @pytest.fixture
@@ -40,65 +50,166 @@ def sent(monkeypatch):
     return out
 
 
+@pytest.fixture(autouse=True)
+def _not_restarted(monkeypatch):
+    async def no(key):
+        return False
+    monkeypatch.setattr(kf, "_restarted", no)
+
+
 def hooks(monkeypatch, *hs):
     monkeypatch.setattr(kf, "_hooks", lambda: list(hs))
+
+
+async def _first(**kw):
+    lines = await kf.first_pass(second_pass=False, **kw)
+    if kf._bg:
+        await asyncio.gather(*list(kf._bg))         # the background alert sends
+    return lines
+
+
+def test_the_timings_are_pinned():
+    assert kf.HOOK_TIMEOUT == 20.0 and kf.SECOND_PASS_DELAY == 60.0
+    assert kf.ALERT_TIMEOUT == 10.0
+
+
+def test_a_hung_alert_gives_up(monkeypatch):
+    async def hang(kind, message, data=None):
+        await asyncio.sleep(3600)
+    from app.services import alerts
+    monkeypatch.setattr(alerts, "send_alert", hang)
+    monkeypatch.setattr(kf, "ALERT_TIMEOUT", 0.05)
+    asyncio.run(asyncio.wait_for(kf._send_alert("x", {}), timeout=2))   # returns, no hang
 
 
 def test_clean_reconcile_reports_nothing(monkeypatch, sent):
     h = Hook("qqq_credit_spread")
     hooks(monkeypatch, h)
-    assert asyncio.run(kf.first_pass(second_pass=False)) == []
+    assert asyncio.run(_first()) == []
     assert h.calls == 1 and sent["alerts"] == [] and sent["journal"] == []
 
 
-def test_first_pass_problems_are_reported_not_alerted(monkeypatch, sent):
+def test_a_ledger_still_holding_waits_for_the_second_pass(monkeypatch, sent):
     """The flatten's own close may still be filling: no alert on the first pass."""
-    hooks(monkeypatch, Hook("qqq_credit_spread", [["the ledger still holds short X"]]))
-    lines = asyncio.run(kf.first_pass(second_pass=False))
-    assert lines == ["qqq_credit_spread: the ledger still holds short X"]
+    hooks(monkeypatch, Hook("qqq_credit_spread",
+                            [["the app's ledger still holds short X / long Y"]]))
+    lines = asyncio.run(_first())
+    assert lines == ["qqq_credit_spread: the app's ledger still holds short X / long Y"]
     assert sent["alerts"] == []
     assert sent["journal"] and "first pass" in sent["journal"][0][0]
 
 
-def test_second_pass_alerts_what_is_still_unresolved(monkeypatch, sent):
-    hooks(monkeypatch, Hook("qqq_credit_spread", [["held"], ["an unknown close order r1"]]))
-    asyncio.run(kf.first_pass(second_pass=False))
-    lines = asyncio.run(kf.second_pass(delay=0))
-    assert lines == ["qqq_credit_spread: an unknown close order r1"]
+@pytest.mark.parametrize("line", ["close ref c1: cancel not confirmed",
+                                  "close ref c2 is unknown (lookup failed)"])
+def test_a_live_or_unknown_close_is_alerted_at_once(monkeypatch, sent, line):
+    hooks(monkeypatch, Hook("qqq_credit_spread", [[line, "the ledger still holds short X"]]))
+    asyncio.run(_first())
     assert len(sent["alerts"]) == 1
     kind, message, data = sent["alerts"][0]
-    assert kind == "kill_followup" and "unknown close order r1" in message
-    assert data["pass"] == 2
+    assert kind == "kill_followup" and line in message and "still holds" not in message
+
+
+def test_second_pass_alerts_what_is_still_unresolved(monkeypatch, sent):
+    hooks(monkeypatch, Hook("qqq_credit_spread", [["still holds"], ["still holds short X"]]))
+    asyncio.run(_first())
+    lines = asyncio.run(kf.second_pass(delay=0))
+    assert lines == ["qqq_credit_spread: still holds short X"]
+    assert len(sent["alerts"]) == 1 and sent["alerts"][0][2]["pass"] == 2
 
 
 def test_second_pass_clean_after_a_filling_flatten_does_not_alert(monkeypatch, sent):
     hooks(monkeypatch, Hook("qqq_credit_spread", [["still holds"], []]))
-    asyncio.run(kf.first_pass(second_pass=False))
+    asyncio.run(_first())
     assert asyncio.run(kf.second_pass(delay=0)) == []
     assert sent["alerts"] == []
     assert "everything reconciled" in sent["journal"][-1][0]
+
+
+def test_the_second_pass_skips_a_strategy_started_again(monkeypatch, sent):
+    h = Hook("qqq_credit_spread", [["still holds"], ["would cancel o2"]])
+    hooks(monkeypatch, h)
+    asyncio.run(_first())
+
+    async def yes(key):
+        return True
+    monkeypatch.setattr(kf, "_restarted", yes)
+    assert asyncio.run(kf.second_pass(delay=0)) == []
+    assert h.calls == 1                                   # never touched the new day
+
+
+@pytest.mark.asyncio
+async def test_restarted_reads_the_worker_and_the_state(monkeypatch):
+    from app.engine.manager import engine_manager
+    monkeypatch.undo()                                    # the real _restarted
+    monkeypatch.setattr(engine_manager, "is_running", lambda key: True)
+    assert await kf._restarted("qqq_credit_spread") is True
 
 
 def test_a_crashing_hook_is_alerted_at_once_and_others_still_run(monkeypatch, sent):
     bad = Hook("qqq_credit_spread", exc=RuntimeError("broker down"))
     good = Hook("other", [["left over"]])
     hooks(monkeypatch, bad, good)
-    lines = asyncio.run(kf.first_pass(second_pass=False))
+    lines = asyncio.run(_first())
     assert good.calls == 1
     assert "other: left over" in lines and any("failed (RuntimeError)" in l for l in lines)
-    assert len(sent["alerts"]) == 1 and "could not check" in sent["alerts"][0][1]
-
-
-def test_a_hung_hook_times_out(monkeypatch, sent):
-    monkeypatch.setattr(kf, "HOOK_TIMEOUT", 0.05)
-    hooks(monkeypatch, Hook("qqq_credit_spread", delay=5))
-    lines = asyncio.run(kf.first_pass(second_pass=False))
-    assert lines == ["qqq_credit_spread: the check timed out after 0 s"]
     assert len(sent["alerts"]) == 1
 
 
+def test_a_hook_raising_cancelled_never_breaks_the_pass(monkeypatch, sent):
+    hooks(monkeypatch, Hook("qqq_credit_spread", exc=asyncio.CancelledError()))
+    lines = asyncio.run(_first())
+    assert lines == ["qqq_credit_spread: the check was cancelled"]
+
+
+def test_a_slow_hook_is_never_cancelled_and_the_next_pass_waits_on_it(monkeypatch, sent):
+    """It may be between a booking's two writes: report it, don't cancel it."""
+    monkeypatch.setattr(kf, "HOOK_TIMEOUT", 0.05)
+    h = Hook("qqq_credit_spread", [["still holds"]], delay=0.2)
+    hooks(monkeypatch, h)
+
+    async def run():
+        first = await kf.first_pass(second_pass=False)
+        task = kf._running["qqq_credit_spread"]
+        assert not task.done() and not task.cancelled()
+        monkeypatch.setattr(kf, "HOOK_TIMEOUT", 1.0)
+        second = await kf.second_pass(delay=0)
+        return first, second, task
+    first, second, task = asyncio.run(run())
+    assert first == ["qqq_credit_spread: the check is still running after 0 s"]
+    assert second == ["qqq_credit_spread: still holds"]
+    assert h.calls == 1 and task.done() and not task.cancelled()   # the same task
+
+
+def test_two_kills_never_reconcile_at_the_same_time(monkeypatch, sent):
+    h = Hook("qqq_credit_spread", [[]], delay=0.05)
+    hooks(monkeypatch, h)
+
+    async def run():
+        await asyncio.gather(kf.first_pass(second_pass=False),
+                             kf.first_pass(second_pass=False))
+    asyncio.run(run())
+    assert h.max_active == 1
+
+
+def test_a_new_kill_cancels_the_pending_second_pass_first(monkeypatch, sent):
+    h = Hook("qqq_credit_spread", [[]], delay=0.05)
+    hooks(monkeypatch, h)
+    monkeypatch.setattr(kf, "schedule_second_pass", _real_schedule)
+
+    async def run():
+        monkeypatch.setattr(kf, "SECOND_PASS_DELAY", 0)
+        await kf.first_pass()                    # schedules a second pass at once
+        pending = kf._second
+        await asyncio.sleep(0.01)                # the second pass is mid-hook now
+        await kf.first_pass(second_pass=False)   # a new kill
+        assert pending.cancelled() or pending.done()
+        await asyncio.sleep(0.1)
+    asyncio.run(run())
+    assert h.max_active == 1
+
+
 def test_the_second_pass_runs_once_a_minute_later(monkeypatch, sent):
-    h = Hook("qqq_credit_spread", [[], ["late"]])
+    h = Hook("qqq_credit_spread", [[], ["still holds X"]])
     hooks(monkeypatch, h)
     monkeypatch.setattr(kf, "schedule_second_pass", _real_schedule)
     waits = []
@@ -111,37 +222,35 @@ def test_the_second_pass_runs_once_a_minute_later(monkeypatch, sent):
         await kf.first_pass()
         await kf._second
     asyncio.run(run())
-    assert kf.SECOND_PASS_DELAY == 60.0 and waits == [60.0] and h.calls == 2
-    assert len(sent["alerts"]) == 1
+    assert waits == [60.0] and h.calls == 2 and len(sent["alerts"]) == 1
 
 
-_real_schedule = kf.schedule_second_pass
+def test_shutdown_drops_the_pending_second_pass(monkeypatch):
+    monkeypatch.setattr(kf, "schedule_second_pass", _real_schedule)
 
-
-def test_a_new_kill_restarts_the_minute(monkeypatch):
     async def run():
-        monkeypatch.setattr(kf, "schedule_second_pass", _real_schedule)
         monkeypatch.setattr(kf, "SECOND_PASS_DELAY", 3600)
         kf.schedule_second_pass()
-        first = kf._second
-        kf.schedule_second_pass()
-        await asyncio.sleep(0)
-        assert first.cancelled() and kf._second is not first
-        kf._second.cancel()
-    asyncio.run(run())
+        pending = kf._second
+        await kf.shutdown()
+        return pending
+    pending = asyncio.run(run())
+    assert pending.cancelled() and kf._second is None
 
 
 def test_the_hook_list_finds_the_qqq_strategy():
     from app.strategies.registry import get_strategy
     qqq = get_strategy("qqq_credit_spread")
     assert callable(getattr(qqq, "after_kill_reconcile", None))
-    assert qqq in _real_hooks()
+    found = _real_hooks()
+    assert qqq in found
+    assert all(callable(getattr(s, "after_kill_reconcile", None)) for s in found)
+    from app.strategies.registry import list_strategies
+    without = [s for s in list_strategies() if not hasattr(s, "after_kill_reconcile")]
+    assert without and not any(s in found for s in without)   # e.g. the XSP fly
 
 
-_real_hooks = kf._hooks
-
-
-def _kill_harness(monkeypatch):
+def _kill_harness(monkeypatch, order):
     from app.engine.manager import engine_manager
     from app.routers import dashboard
 
@@ -154,49 +263,53 @@ def _kill_harness(monkeypatch):
             return {"fully_flat": True}
 
     async def kill_all(flatten=None):
+        order.append("kill_all")
         return Report()
     monkeypatch.setattr(engine_manager, "kill_all", kill_all)
 
     async def nothing(*a, **k):
         return None
-    for name in ("_end_entry_waits", "_mark_strategies_stopped"):
-        monkeypatch.setattr(dashboard, name, nothing)
+    monkeypatch.setattr(dashboard, "_end_entry_waits", nothing)
+
+    async def stopped():
+        order.append("stopped")
+        return ["qqq_credit_spread"]
+    monkeypatch.setattr(dashboard, "_mark_strategies_stopped", stopped)
 
     async def held(**k):
         return set()
     monkeypatch.setattr(dashboard, "_index_legs_still_held", held)
 
     async def closed(**k):
+        order.append("close_open_trades")
         return 0
     monkeypatch.setattr(dashboard, "close_open_trades", closed)
     return dashboard
 
 
 @pytest.mark.asyncio
-async def test_the_kill_switch_reports_the_followup(monkeypatch, sent):
-    dashboard = _kill_harness(monkeypatch)
-    order = []
-    hook = Hook("qqq_credit_spread", [["the ledger still holds short X"]])
-    real = hook.after_kill_reconcile
+async def test_the_kill_switch_stops_then_reconciles_then_closes_the_ledger(monkeypatch,
+                                                                          sent):
+    order, calls = [], []
+    dashboard = _kill_harness(monkeypatch, order)
+    real = kf.first_pass
 
-    async def noted():
+    async def spy(**kw):
+        calls.append(kw)
         order.append("reconcile")
-        return await real()
-    hook.after_kill_reconcile = noted
-
-    async def closed(**k):
-        order.append("close_open_trades")
-        return 0
-    monkeypatch.setattr(dashboard, "close_open_trades", closed)
-    hooks(monkeypatch, hook)
+        return await real(second_pass=False)
+    monkeypatch.setattr(kf, "first_pass", spy)
+    hooks(monkeypatch, Hook("qqq_credit_spread", [["the ledger still holds short X"]]))
     result = await dashboard.kill_switch()
     assert result["followup"] == ["qqq_credit_spread: the ledger still holds short X"]
-    assert order == ["reconcile", "close_open_trades"]     # before the ledger rows close
+    assert result["strategies_stopped"] == ["qqq_credit_spread"]
+    assert order == ["kill_all", "stopped", "reconcile", "close_open_trades"]
+    assert calls == [{}]                         # the default: with its second pass
 
 
 @pytest.mark.asyncio
 async def test_the_kill_switch_survives_a_broken_followup(monkeypatch):
-    dashboard = _kill_harness(monkeypatch)
+    dashboard = _kill_harness(monkeypatch, [])
 
     async def boom(**k):
         raise RuntimeError("x")

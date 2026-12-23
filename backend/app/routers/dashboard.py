@@ -120,6 +120,9 @@ async def kill_switch() -> dict:
     # The workers are cancelled: end any saved entry wait now, before the ledger reads
     # below, so an error there can't leave a wait that a later Start would resume.
     await _end_entry_waits()
+    # Persist "stopped" now, before anything slow (the K1 follow-up below can take tens of
+    # seconds): a restart in that window must not auto-resume a killed strategy.
+    stopped = await _mark_strategies_stopped()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -187,7 +190,7 @@ async def kill_switch() -> dict:
     result["followup"] = followup
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
-    result["strategies_stopped"] = await _mark_strategies_stopped()
+    result["strategies_stopped"] = stopped
     return result
 
 
