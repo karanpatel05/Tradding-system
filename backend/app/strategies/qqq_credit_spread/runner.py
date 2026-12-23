@@ -94,7 +94,8 @@ def _close_u_lock(key: str, day: date) -> _DayLock:
 # from the stored row (the lock serialises the bookings), and keep everything else it holds
 # unsaved (e.g. data.last_resort, set just before _close runs).
 _BOOKING_TOP = ("status", "reason", "realized_pnl")
-_BOOKING_DATA = ("close_unsettled", "close_booked", "closes", "open_qty", "exit_debit",
+_BOOKING_DATA = ("close_unsettled", "close_booked", "close_booked_px", "closes", "open_qty",
+                 "exit_debit",
                  "leg_quantity", "fees", "fees_status", "close_u_alerted",
                  "close_u_after_alerted")
 
@@ -1605,6 +1606,8 @@ class QqqSpreadRunner:
                 fills.append((n, net_fill_price(o, opening), leg_fill_prices(o)))
                 if (o or {}).get("id"):             # per order (PR B: what is booked)
                     out["filled_by"][str(o["id"])] = n
+                    out.setdefault("filled_px", {})[str(o["id"])] = {
+                        "net": net_fill_price(o, opening), "legs": leg_fill_prices(o)}
             return n
 
         def done(status: str, detail: str = "", working: str | None = None) -> dict:
@@ -1675,6 +1678,10 @@ class QqqSpreadRunner:
                     return done("paused", "entries paused by Pause/Stop")
                 if self.clock.now() >= deadline:
                     if not cancel_at_deadline:
+                        # Left working: its fills so far are recorded (filled_by, at their
+                        # own prices) so the deadline's settle books that part as what it
+                        # is - never at the limit, never left "unbooked" (CODE REVIEWER).
+                        record(o)
                         return done("working_at_deadline", working=oid)
                     final = await self.broker.cancel_confirmed(oid)
                     if opening and (final is None or order_status(final) not in TERMINAL):
@@ -1968,6 +1975,32 @@ class QqqSpreadRunner:
                           f"check the {_acct()} account")
 
     @staticmethod
+    def _unbooked_part_prices(data: dict, work: dict, net: float,
+                              legs: dict) -> tuple[float, dict]:
+        """A single close order booked in part before (``b`` of its fills, at its average
+        then) has filled more since: Alpaca's averages are cumulative over all its fills, so
+        the new part is priced as (n x avg_now - b x avg_booked) / (n - b), per leg and net
+        (as sweep_price) - never the blended average (CODE REVIEWER on #188)."""
+        fb = work.get("filled_by") or {}
+        if len(fb) != 1:
+            return net, legs
+        oid, n = next(iter(fb.items()))
+        n, b = int(n or 0), int(_booked_map(data).get(str(oid)) or 0)
+        then = (data.get("close_booked_px") or {}).get(str(oid))
+        now = (work.get("filled_px") or {}).get(str(oid))
+        if not (0 < b < n and then and now):
+            return net, legs
+
+        def part(avg_now, avg_then):
+            if avg_now is None or avg_then is None:
+                return None
+            return round((n * float(avg_now) - b * float(avg_then)) / (n - b), 4)
+        new_legs = {sym: v for sym, px in (now.get("legs") or {}).items()
+                    if (v := part(px, (then.get("legs") or {}).get(sym))) is not None}
+        new_net = part(now.get("net"), then.get("net"))
+        return (new_net if new_net is not None else net), (new_legs or legs)
+
+    @staticmethod
     def _close_booked(data: dict, oid: str, filled: int | None = None) -> bool:
         """True once _settle_close booked this close order's fills - all ``filled`` of them
         (a close booked 1 of 2 that filled the rest later is not booked: CODE REVIEWER)."""
@@ -2249,6 +2282,8 @@ class QqqSpreadRunner:
             return await self._close_unpriced(sess, sq, lq)
         if net is None:
             net = round(legs.get(s, 0.0) - legs.get(l, 0.0), 4)
+        work_net, work_legs = net, dict(legs)          # the order's cumulative prices
+        net, legs = self._unbooked_part_prices(data, work, net, legs)
         exit_prices = {"sell": legs.get(s, net), "buy": legs.get(l, 0.0 if s not in legs
                                                                  else max(0.0, legs[s] - net))}
         before = int(data.get("open_qty") or 0)
@@ -2261,8 +2296,16 @@ class QqqSpreadRunner:
                 # PR B: the close orders whose fills this booked - the resolver never
                 # books them again (a work record's fill price alone is no proof).
                 done = _booked_map(data)
+                pxs = data.setdefault("close_booked_px", {})
+                fb = work.get("filled_by") or {}
                 for oid in ids:
-                    n = int((work.get("filled_by") or {}).get(oid) or 0)
+                    n = int(fb.get(oid) or 0)
+                    if n > int(done.get(oid) or 0):
+                        px = (work.get("filled_px") or {}).get(oid)
+                        if px is None and len(fb) == 1:   # one order: the work's own prices
+                            px = {"net": work_net, "legs": work_legs}
+                        if px is not None:
+                            pxs[oid] = px                 # its cumulative average now
                     done[oid] = max(int(done.get(oid) or 0), n)
                 if sq == 0 and lq == 0:
                     # Flat: the day is closed in the SAME transaction as its booking - a
@@ -2312,7 +2355,9 @@ class QqqSpreadRunner:
         rec = {"stage": "final", "status": "filled_found", "filled": filled_qty(o),
                "order_ids": [oid] if oid else [], "fill_price": net_fill_price(o, False),
                "leg_prices": leg_fill_prices(o), "last_limit": None,
-               "filled_by": {oid: filled_qty(o)} if oid else {}}
+               "filled_by": {oid: filled_qty(o)} if oid else {},
+               "filled_px": ({oid: {"net": net_fill_price(o, False),
+                                    "legs": leg_fill_prices(o)}} if oid else {})}
         data.setdefault("closes", []).append(rec)
         return rec
 
@@ -2471,7 +2516,11 @@ class QqqSpreadRunner:
             result = await self._settle_close(sess, {
                 **work, "fill_price": net_fill_price(o, False), "leg_prices": leg_fill_prices(o),
                 "filled_by": {**(work.get("filled_by") or {}),
-                              **({str(oid): filled_qty(o)} if oid and o else {})}}, "final")
+                              **({str(oid): filled_qty(o)} if oid and o else {})},
+                "filled_px": {**(work.get("filled_px") or {}),
+                              **({str(oid): {"net": net_fill_price(o, False),
+                                             "legs": leg_fill_prices(o)}} if oid and o else {})}},
+                "final")
             if result == "unpriced":
                 await self.clock.sleep(self.p.reprice_seconds)   # never spin (C9)
             return
@@ -2625,7 +2674,10 @@ class QqqSpreadRunner:
                 await self._settle_close(sess, {
                     **work, "fill_price": net_fill_price(final, False),
                     "leg_prices": leg_fill_prices(final),
-                    "filled_by": {**(work.get("filled_by") or {}), str(oid): filled_qty(final)}},
+                    "filled_by": {**(work.get("filled_by") or {}), str(oid): filled_qty(final)},
+                    "filled_px": {**(work.get("filled_px") or {}),
+                                  str(oid): {"net": net_fill_price(final, False),
+                                             "legs": leg_fill_prices(final)}}},
                     "final")
                 if sess["status"] not in HOLDING:
                     return
