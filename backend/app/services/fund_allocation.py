@@ -24,7 +24,8 @@ RETRY_SECONDS = 60
 MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
-UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 5000.0, "qqq_credit_spread": 1000.0}
+# XSP: $3,000 per fly (the user, 2026-12-22; was $5,000).
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, "qqq_credit_spread": 1000.0}
 UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", "qqq_credit_spread": "spread"}
 
 
@@ -39,8 +40,19 @@ def listed_keys() -> list[str]:
             if s.key in UNIT_CAPITAL and not getattr(s, "archived", False)]
 
 
+def min_rule_applies(fund: float, unit_capital: float) -> bool:
+    """The user's minimum rule (2026-12-22): a positive fund below one unit still
+    trades 1 unit, instead of 0."""
+    return 0 < round(fund, 2) < unit_capital
+
+
 def position_for(fund: float, unit_capital: float) -> int:
-    return int(math.floor(round(fund, 2) / unit_capital + 1e-9))
+    """floor(fund / unit); 1 when a positive fund is below one unit (the minimum
+    rule, never more than 1); 0 when the fund is 0 or less. The live cap applies
+    afterwards (fund_sizing / the runners)."""
+    if min_rule_applies(fund, unit_capital):
+        return 1
+    return max(0, int(math.floor(round(fund, 2) / unit_capital + 1e-9)))
 
 
 def compute(equity: float, percents: dict[str, float]) -> dict[str, dict]:
@@ -49,8 +61,19 @@ def compute(equity: float, percents: dict[str, float]) -> dict[str, dict]:
         fund = round(equity * percent / 100, 2)
         out[key] = {"percent": percent, "fund": fund,
                     "position": position_for(fund, UNIT_CAPITAL[key]),
+                    "min_rule": min_rule_applies(fund, UNIT_CAPITAL[key]),
                     "unit": UNIT_LABEL[key], "per_unit": UNIT_CAPITAL[key]}
     return out
+
+
+async def _journal_min_rule(allocations: dict[str, dict]) -> None:
+    """One journal line per strategy the minimum rule sized, when the snapshot is made."""
+    from app.services.journal import log_event
+    for key, entry in allocations.items():
+        if entry.get("min_rule"):
+            await log_event(f"Fund ${entry['fund']:,.2f} below the ${entry['per_unit']:,.0f} unit: "
+                            f"sizing 1 {entry['unit']} by the minimum rule",
+                            category="decision", strategy_key=key)
 
 
 def default_percents(keys: list[str]) -> dict[str, float]:
@@ -166,12 +189,19 @@ async def snapshot_for(day: date, *, source: str = "on_demand") -> dict | None:
         return None
     percents, _saved = await get_percents()
     allocations = compute(equity, percents)
+    created = False
     try:
         async with session_scope() as db:
             db.add(FundSnapshot(session_date=day, equity=equity, allocations=allocations,
                                 taken_at=datetime.now(timezone.utc), source=source))
+        created = True
     except IntegrityError:
         pass  # another caller won the race; read its row below
+    if created:
+        try:
+            await _journal_min_rule(allocations)
+        except Exception:  # noqa: BLE001 - the snapshot stands without its journal line
+            logger.warning("fund allocation: minimum-rule journal line failed", exc_info=True)
     row = await _existing(day)
     if row is None:
         logger.warning("fund allocation: snapshot for %s missing after an insert conflict", day)
@@ -216,6 +246,13 @@ async def _refresh_caps() -> None:
     """The dashboard's saved live caps (ADR-0025), read fresh before any sizing."""
     from app.services import strategy_caps
     await strategy_caps.refresh()
+
+
+async def caps_for_display(keys) -> dict[str, int | None]:
+    """The live cap per strategy as it stands, for the allocation view only (read-only:
+    it never sizes or limits an order). The saved caps are read fresh first."""
+    await _refresh_caps()
+    return {key: _cap(key) for key in keys}
 
 
 async def fund_units(key: str, day: date) -> int | None:

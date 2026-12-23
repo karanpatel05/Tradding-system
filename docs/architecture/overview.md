@@ -357,8 +357,9 @@ runner's 15:50 flat exit.
 - `run_snapshot_scheduler` reads Alpaca equity at **09:30 ET** on each trading day. It
   freezes `fund = equity × percent` and the whole-unit position for each strategy. The
   write is a get-or-create, unique per day.
-- Position = `floor(fund / UNIT_CAPITAL)`, with XSP at $5,000 per fly and QQQ at $1,000
-  per spread. Each runner gets it through `fund_fn = fund_sizing(key, day)`. The iron fly
+- Position = `floor(fund / UNIT_CAPITAL)`, with XSP at $3,000 per fly and QQQ at $1,000
+  per spread. A positive fund below one unit sizes 1. For QQQ, that 1 spread trades only
+  if the fund covers its max loss. Each runner gets it through `fund_fn = fund_sizing(key, day)`. The iron fly
   still applies its max-loss, buying-power and daily-loss checks, which can only lower
   the size.
 - If equity can't be read, no snapshot is written. The strategy retries inside its entry

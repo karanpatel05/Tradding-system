@@ -35,13 +35,20 @@ async def _body() -> dict:
     percents, saved = await fa.get_percents()
     equity = await fa._preview_equity()
     sizing = fa.compute(equity, percents) if equity is not None else {}
+    caps = await fa.caps_for_display(percents)
     strategies = []
     for key, percent in percents.items():
         now = sizing.get(key)
+        cap = caps.get(key)                      # the live cap; None when there is none
+        position = now["position"] if now else None
         strategies.append({
             "key": key, "name": get_strategy(key).name, "percent": percent,
             "fund_now": now["fund"] if now else None,
-            "position_now": now["position"] if now else None,
+            "position_now": position,
+            "min_rule": now["min_rule"] if now else None,
+            "cap": cap,
+            "position_capped": (None if position is None
+                                else position if cap is None else min(position, cap)),
             "unit": fa.UNIT_LABEL[key], "per_unit": fa.UNIT_CAPITAL[key],
         })
     return {

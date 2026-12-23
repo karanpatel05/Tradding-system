@@ -593,6 +593,7 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", why)
             return
         data = sess["data"]
+        min_rule_fund = None           # the fund when the snapshot sized 1 by the minimum rule
         if self.fund_fn is not None:
             # Live: the snapshot position, no max_contracts cap.
             deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
@@ -629,6 +630,8 @@ class QqqSpreadRunner:
                 await self._finish(sess, "skipped",
                                    f"fund too small: ${f.fund:,.2f} < ${f.per_unit:,.0f}")
                 return
+            if 0 < float(f.fund) < float(f.per_unit):
+                min_rule_fund = float(f.fund)   # checked against the max loss at entry
         else:
             from app.broker.account_mode import is_live
             if is_live():
@@ -760,6 +763,22 @@ class QqqSpreadRunner:
                     limit_credit=first.get("natural_limit", credit),
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
+        if min_rule_fund is not None:
+            # The minimum rule (1 spread below one $1,000 unit) trades only when the fund
+            # covers one spread's WORST-CASE max loss (the PM, for the user, 12-23): at the
+            # lowest credit the entry walk may accept (min_credit, never at the first
+            # order's credit - a later try can fill lower), plus the fees of opening and
+            # closing it: (width - min_credit) x 100 + 4 fills' fees (~$98.16).
+            max_loss = round((L.WIDTH - float(self.p.min_credit)) * 100
+                             + 4 * float(self.p.fees_per_contract), 2)
+            data["min_rule"] = {"fund": min_rule_fund, "max_loss": max_loss,
+                                "min_credit": round(float(self.p.min_credit), 2),
+                                "first_credit": round(float(credit), 2)}
+            if min_rule_fund < max_loss:
+                why = (f"fund too small to cover one spread's max loss "
+                       f"(${min_rule_fund:,.2f} < ${max_loss:,.2f})")
+                await self._finish(sess, "skipped", why)    # journals the skip and why
+                return
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
         # below the signal's natural are accepted.

@@ -20,7 +20,7 @@ Date: 2026-12-03 (merged) · Source: PR #36, with #37, #39, #40 and #41 for the 
   - 09:45 ET entry, at the money, with 10-point wings;
   - a 1.5× ask stop on each short, with the stub-quote guard;
   - held to settlement;
-  - `floor(fund / $5,000)` flies.
+  - `floor(fund / $5,000)` flies (now $3,000 per fly, 1 below $3,000: 2026-12-22, ADR-0004).
 
   Surviving legs are booked at intrinsic value against the XSP settlement value. The
   value is read 60 s after the close and retried for 60 min; an unsettled day is booked
