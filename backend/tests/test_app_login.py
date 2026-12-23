@@ -1281,7 +1281,11 @@ def test_a_busy_logout_is_finished_by_the_server_without_a_browser_retry(monkeyp
     assert _row_exists(sid)
     monkeypatch.setattr(auth, "_delete_rows", real)              # the lock clears
     auth._session_cache.clear()
+    scheduled = []
+    monkeypatch.setattr(auth, "_schedule_flush", lambda: scheduled.append(1))
     assert other.get("/api/system/status").status_code == 200    # any good read
+    assert scheduled                                             # starts the retry
+    assert asyncio.run(auth.flush_revoked()) is True             # (what the task runs)
     assert not _row_exists(sid) and auth._revoked == {}
     auth.reset_state()                                           # a restart
     bare = TestClient(app, raise_server_exceptions=False)
@@ -1360,3 +1364,107 @@ def test_the_bound_is_measured_after_a_slow_failed_read(monkeypatch, client, pas
         raise RuntimeError("database is locked")
     monkeypatch.setattr(auth, "_read_session", slow_locked)
     assert client.get("/api/system/status").status_code == 503
+
+
+
+# --------------------------------------------------------------------------- review round 5
+
+def test_a_second_logout_under_a_lock_never_unrevokes(monkeypatch, client, password):
+    """#182 retries a 503 logout: the retry must not undo the first one's refusal."""
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    key = auth._hash_id(sid)
+
+    async def locked(keys):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_delete_rows", locked)
+    monkeypatch.setattr(auth, "_schedule_flush", lambda: None)
+    assert client.post("/api/session/logout", headers=ORIGIN).status_code == 503
+    first = auth._revoked[key]
+    assert client.post("/api/session/logout", headers=ORIGIN).status_code == 503
+    assert auth._revoked[key] == first                     # still refused, not re-dated
+    bare = TestClient(client.app, raise_server_exceptions=False)
+    assert bare.get("/api/system/status",
+                    headers={"Cookie": f"{auth.COOKIE}={sid}"}).status_code == 401
+
+
+def test_concurrent_logouts_of_one_session_keep_it_refused(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+
+    async def locked(keys):
+        await asyncio.sleep(0.01)
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_delete_rows", locked)
+    monkeypatch.setattr(auth, "_schedule_flush", lambda: None)
+
+    async def both():
+        return await asyncio.gather(auth.delete_session(sid), auth.delete_session(sid),
+                                    return_exceptions=True)
+    asyncio.run(both())
+    assert auth._hash_id(sid) in auth._revoked and auth._deleting == {}
+    assert asyncio.run(auth.validate_session(sid)) is None
+
+
+def test_a_pending_logout_never_delays_a_request(monkeypatch, client, password):
+    """No flush inline: a stale read with logouts pending returns at once."""
+    login(client)
+    auth._revoked["pending"] = time.time()
+
+    async def slow(keys):
+        await asyncio.sleep(1.0)                 # e.g. the DB's busy timeout
+        return 0
+    monkeypatch.setattr(auth, "_delete_rows", slow)
+    auth._session_cache.clear()
+    started = time.monotonic()
+    assert client.get("/api/system/status").status_code == 200
+    assert time.monotonic() - started < 0.5
+
+
+def test_a_read_that_straddled_the_delete_is_refused_and_dropped(client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    key = auth._hash_id(sid)
+    asyncio.run(auth.delete_session(sid))
+    auth._session_cache[key] = ("x", 0.0, time.time(), time.time())   # late re-cache
+    assert asyncio.run(auth.validate_session(sid)) is None
+    assert key not in auth._session_cache
+
+
+def test_pruning_ended_entries_drops_their_cache_too():
+    auth._ended["old"] = time.time() - auth._ENDED_SECONDS - 1
+    auth._session_cache["old"] = ("x", 0.0, 0.0, time.time())
+    auth._mark_ended(["new"])
+    assert "old" not in auth._ended and "old" not in auth._session_cache
+    assert list(auth._ended) == ["new"]
+
+
+def test_anonymous_logouts_leave_no_trace(client, password):
+    anon = TestClient(client.app, raise_server_exceptions=False)
+    for i in range(20):
+        assert anon.post("/api/session/logout", headers={
+            **ORIGIN, "Cookie": f"{auth.COOKIE}=random-{i}"}).status_code == 204
+    assert auth._ended == {} and auth._revoked == {} and auth._deleting == {}
+
+
+def test_the_background_retry_pauses_between_tries(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    pauses = []
+
+    async def pause(seconds):
+        pauses.append(seconds)
+        if len(pauses) >= 3:
+            auth._revoked.clear()                # stop the loop
+    monkeypatch.setattr(auth, "_sleep", pause)
+
+    async def locked(keys):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_delete_rows", locked)
+
+    async def run():
+        with pytest.raises(RuntimeError):
+            await auth.delete_session(sid)
+        await auth._flush_task
+    asyncio.run(run())
+    assert pauses and all(p == auth._FLUSH_RETRY_SECONDS == 5.0 for p in pauses)
