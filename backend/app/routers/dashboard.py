@@ -163,12 +163,12 @@ async def kill_switch() -> dict:
     # each strategy reconciles what the flatten left (its own close orders cancelled
     # or booked at their fill), before the ledger rows are closed below. Problems go into
     # the reply now; a second pass a minute later alerts what is still unresolved.
+    from app.engine import kill_followup
     try:
-        from app.engine import kill_followup
         followup = await kill_followup.first_pass()
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("Kill follow-up failed to run")
-        followup = ["kill_followup: the follow-up could not run"]
+        followup = kill_followup.could_not_run()
     # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
     # decision): run it just after the open; the five-minute expiry pass runs it too.
     try:
@@ -187,7 +187,8 @@ async def kill_switch() -> dict:
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("QQQ 16:04 classification after the kill could not be scheduled")
     result = report.to_dict()
-    result["followup"] = followup
+    result["followup"] = [line for line, _ in followup]
+    result["followup_alerted"] = [alerted for _, alerted in followup]   # parallel
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
     result["strategies_stopped"] = stopped

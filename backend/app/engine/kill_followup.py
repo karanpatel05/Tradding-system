@@ -141,8 +141,10 @@ def _alert_soon(message: str, data: dict) -> None:
     task.add_done_callback(_bg.discard)
 
 
-async def first_pass(*, second_pass: bool = True) -> list[str]:
-    """Run the hooks now; returns the lines for the kill reply ([] = clean)."""
+async def first_pass(*, second_pass: bool = True) -> list[tuple[str, bool]]:
+    """Run the hooks now; returns (line, alerted) pairs for the kill reply ([] = clean).
+    ``alerted`` says the line was alerted now (a live or unknown order, a crash or a
+    timeout); a "still holds" line is not, and waits for the second pass."""
     cancel_second_pass()                 # before any hook runs: one reconcile at a time
     try:
         problems, failures = await _run_pass(skip_restarted=False)
@@ -156,13 +158,32 @@ async def first_pass(*, second_pass: bool = True) -> list[str]:
                        {"problems": problems, "failures": failures, "pass": 1})
     urgent = {k: [p for p in ps if QUIET_MARKER not in p] for k, ps in problems.items()}
     urgent = {k: ps for k, ps in urgent.items() if ps}
-    if urgent or failures:
+    alerted = set(_lines(urgent, failures))
+    if alerted:
         _alert_soon("After the kill switch: " + "; ".join(_lines(urgent, failures))
                     + ". An order may still be live: check the broker.",
                     {"problems": urgent, "failures": failures, "pass": 1})
     if second_pass:
         schedule_second_pass()
-    return lines
+    return [(line, line in alerted) for line in lines]
+
+
+FALLBACK_LINE = "kill_followup: the follow-up could not run"
+
+
+def could_not_run() -> list[tuple[str, bool]]:
+    """The kill switch's own fallback when first_pass itself raised: alerted, and the
+    second pass is still scheduled (it may work a minute later)."""
+    try:
+        _alert_soon("After the kill switch the follow-up could not run: check the "
+                    "positions and orders at the broker.", {"pass": 1})
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill follow-up fallback alert failed")
+    try:
+        schedule_second_pass()
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill follow-up: the second pass could not be scheduled")
+    return [(FALLBACK_LINE, True)]
 
 
 async def second_pass(delay: float | None = None) -> list[str]:

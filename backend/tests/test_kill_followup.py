@@ -62,10 +62,17 @@ def hooks(monkeypatch, *hs):
 
 
 async def _first(**kw):
-    lines = await kf.first_pass(second_pass=False, **kw)
+    pairs = await kf.first_pass(second_pass=False, **kw)
     if kf._bg:
         await asyncio.gather(*list(kf._bg))         # the background alert sends
-    return lines
+    return [line for line, _ in pairs]
+
+
+async def _pairs(**kw):
+    pairs = await kf.first_pass(second_pass=False, **kw)
+    if kf._bg:
+        await asyncio.gather(*list(kf._bg))
+    return pairs
 
 
 def test_the_timings_are_pinned():
@@ -87,6 +94,16 @@ def test_clean_reconcile_reports_nothing(monkeypatch, sent):
     hooks(monkeypatch, h)
     assert asyncio.run(_first()) == []
     assert h.calls == 1 and sent["alerts"] == [] and sent["journal"] == []
+
+
+def test_each_line_says_whether_it_was_alerted(monkeypatch, sent):
+    hooks(monkeypatch, Hook("qqq_credit_spread", [["the ledger still holds X",
+                                                    "close order o1 is still working"]]),
+          Hook("other", exc=RuntimeError("x")))
+    pairs = asyncio.run(_pairs())
+    assert pairs == [("qqq_credit_spread: the ledger still holds X", False),
+                     ("qqq_credit_spread: close order o1 is still working", True),
+                     ("other: the check failed (RuntimeError)", True)]
 
 
 def test_a_ledger_still_holding_waits_for_the_second_pass(monkeypatch, sent):
@@ -168,7 +185,7 @@ def test_a_slow_hook_is_never_cancelled_and_the_next_pass_waits_on_it(monkeypatc
     hooks(monkeypatch, h)
 
     async def run():
-        first = await kf.first_pass(second_pass=False)
+        first = [line for line, _ in await kf.first_pass(second_pass=False)]
         task = kf._running["qqq_credit_spread"]
         assert not task.done() and not task.cancelled()
         monkeypatch.setattr(kf, "HOOK_TIMEOUT", 1.0)
@@ -299,9 +316,12 @@ async def test_the_kill_switch_stops_then_reconciles_then_closes_the_ledger(monk
         order.append("reconcile")
         return await real(second_pass=False)
     monkeypatch.setattr(kf, "first_pass", spy)
-    hooks(monkeypatch, Hook("qqq_credit_spread", [["the ledger still holds short X"]]))
+    hooks(monkeypatch, Hook("qqq_credit_spread", [["the ledger still holds short X",
+                                                    "close order o1 state unknown"]]))
     result = await dashboard.kill_switch()
-    assert result["followup"] == ["qqq_credit_spread: the ledger still holds short X"]
+    assert result["followup"] == ["qqq_credit_spread: the ledger still holds short X",
+                                  "qqq_credit_spread: close order o1 state unknown"]
+    assert result["followup_alerted"] == [False, True]          # explicit, not wording
     assert result["strategies_stopped"] == ["qqq_credit_spread"]
     assert order == ["kill_all", "stopped", "reconcile", "close_open_trades"]
     assert calls == [{}]                         # the default: with its second pass
@@ -314,9 +334,20 @@ async def test_the_kill_switch_survives_a_broken_followup(monkeypatch):
     async def boom(**k):
         raise RuntimeError("x")
     monkeypatch.setattr(kf, "first_pass", boom)
+    scheduled = []
+    monkeypatch.setattr(kf, "schedule_second_pass", lambda: scheduled.append(1))
+    sent = []
+
+    async def alert(kind, message, data=None):
+        sent.append(kind)
+    from app.services import alerts
+    monkeypatch.setattr(alerts, "send_alert", alert)
     result = await dashboard.kill_switch()
+    await asyncio.gather(*list(kf._bg))
     assert result["followup"] == ["kill_followup: the follow-up could not run"]
+    assert result["followup_alerted"] == [True]
     assert result["fully_flat"] is True
+    assert sent == ["kill_followup"] and scheduled == [1]   # alerted, re-checked later
 
 
 def test_the_followup_itself_never_touches_the_broker():
