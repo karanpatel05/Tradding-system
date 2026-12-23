@@ -103,4 +103,18 @@ def account_status() -> dict:
         out["entries_blocked"] = block
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()
+    out["tastytrade"] = _tastytrade_state()
+    return out
+
+
+def _tastytrade_state() -> dict:
+    """The Tastytrade (market data) connection, from the cached probe only: never a live
+    request, never a secret (for the monitor's pre-open check; /api/auth/status isn't on
+    its read-only list)."""
+    from app.broker import status as bs
+    result = bs._cache.get("result")
+    ready = bs.is_ready_cached()
+    out = {"connected": ready, "conn_state": "ready" if ready else "disconnected"}
+    if not ready:
+        out["reason"] = bs.explain(result) or bs.config_problem()
     return out

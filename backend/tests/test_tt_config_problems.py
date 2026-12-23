@@ -94,3 +94,30 @@ def test_saving_a_value_with_a_quote_is_refused(env, monkeypatch):
     """The save route never writes a quote: the settings writer refuses it (422)."""
     with pytest.raises(ValueError):
         settings_file._check({"TT_PROVIDER_SECRET": "ab'cd"})
+
+
+def test_system_status_carries_the_tastytrade_state(env, monkeypatch):
+    """For the monitor token's pre-open check (on its list), from the cache only."""
+    from app.main import app
+    from app.broker import status as st2
+    monkeypatch.setitem(st2._cache, "result",
+                        "rejected: {'error_code': 'invalid_grant', 'error_description': "
+                        "'Grant revoked'}")
+    body = TestClient(app).get("/api/system/status").json()["tastytrade"]
+    assert body["connected"] is False and body["conn_state"] == "disconnected"
+    assert "grant was revoked" in body["reason"]
+    monkeypatch.setitem(st2._cache, "result", "ok")
+    assert TestClient(app).get("/api/system/status").json()["tastytrade"] == {
+        "connected": True, "conn_state": "ready"}
+
+
+def test_system_status_never_probes(env, monkeypatch):
+    from app.main import app
+    calls = []
+
+    async def probe(force=False):
+        calls.append(1)
+    monkeypatch.setattr(st, "probe", probe)
+    monkeypatch.setattr(st, "_do_probe", probe)
+    TestClient(app).get("/api/system/status")
+    assert calls == []
