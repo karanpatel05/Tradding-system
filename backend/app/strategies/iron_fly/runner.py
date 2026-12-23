@@ -1052,6 +1052,10 @@ class IronFlyRunner:
         if row is not None and (row.get("reconciliation") or {}).get("entry_waiting"):
             rec["entry_waiting"] = dict(row["reconciliation"]["entry_waiting"],
                                         cleared=_iso(self.clock.now()))
+        from app.broker.account_mode import note_entry_sized
+        # The quantity is fixed from here (re-plans during a wait re-apply the cap): a cap
+        # change saved after this point applies from the next entry (ADR-0025).
+        note_entry_sized(self.key, d)
         fields = dict(status="entering", reason="", mode=self.p.mode, ticker=self.p.ticker,
                       expiry=d, close_time=plan["close"], spot_at_entry=plan["spot"],
                       body_strike=plan["body"], contracts=plan["qty"],

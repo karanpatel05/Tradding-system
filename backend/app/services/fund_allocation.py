@@ -212,10 +212,32 @@ def _capped_units(key: str, units: int) -> int:
     return capped(key, int(units))
 
 
+async def _refresh_caps() -> None:
+    """The dashboard's saved live caps (ADR-0025), read fresh before any sizing."""
+    from app.services import strategy_caps
+    await strategy_caps.refresh()
+
+
+async def fund_units(key: str, day: date) -> int | None:
+    """What the allocation alone sizes today (uncapped): today's snapshot, else a
+    projection from Alpaca equity. For the cap dialog and its audit row (context only)."""
+    snap = await today_snapshot(day)
+    if snap:
+        entry = snap["allocations"].get(key)
+    else:
+        entry, equity = None, await _preview_equity()
+        if equity is not None:
+            percents, _saved = await get_percents()
+            if key in percents:
+                entry = compute(equity, percents)[key]
+    return int(entry["position"]) if entry else None
+
+
 async def preview_sizing(key: str, day: date) -> dict:
     """Read-only sizing preview for the Strategies screen. Never creates a snapshot.
     Today's snapshot wins once it exists (even if it lacks ``key``); otherwise a live
     preview from Alpaca equity (30 s cache) and the current percentages."""
+    await _refresh_caps()
     snap = await today_snapshot(day)
     if snap:
         entry, equity, basis = snap["allocations"].get(key), snap["equity"], "today"
@@ -242,6 +264,7 @@ async def fund_sizing(key: str, day: date) -> FundSizing | None:
     entry = snap["allocations"].get(key) if snap else None
     if entry is None:
         return None
+    await _refresh_caps()                 # a cap saved from the dashboard counts at once
     from app.broker.account_mode import capped
     # The live mode cap (XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS, 1 by default in live):
     # a maximum, never a minimum; the runners cap their final quantity again.
