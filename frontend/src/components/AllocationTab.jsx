@@ -28,7 +28,7 @@ function PositionText({ sized, row }) {
   const qqq = row.key === "qqq_credit_spread";
   const title = [
     minRule ? `The fund is below one ${row.unit} ($${row.per_unit.toLocaleString("en-US")}): the minimum rule sizes 1` : null,
-    minRule && qqq ? "QQQ trades it only if the fund covers one spread's max loss at entry; otherwise 0" : null,
+    minRule && qqq ? "1 spread if the fund covers one spread's max loss (else 0)" : null,
     capped ? `Capped by the live cap (${capOf(row)})` : null,
   ].filter(Boolean).join(". ");
   return (

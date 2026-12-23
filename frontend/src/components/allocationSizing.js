@@ -4,8 +4,8 @@
 // - a positive fund below one unit sizes 1 (the minimum rule);
 // - otherwise floor(fund / unit);
 // - then never more than the live cap, when there is one.
-// QQQ's minimum-rule spread trades only if the fund covers one spread's max loss at the
-// credit actually sent, which isn't known until entry: the tab says so.
+// QQQ's minimum-rule spread trades only if the fund covers one spread's max loss (checked
+// at the worst credit; the threshold depends on width and fees, so it isn't hard-coded).
 export const fundFor = (equity, percent) => Math.round(equity * percent) / 100;
 
 export function minRuleApplies(fund, perUnit) {
