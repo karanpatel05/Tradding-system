@@ -149,3 +149,25 @@ def test_get_never_creates_snapshot(db, monkeypatch):
 def test_host_guard_applies(db):
     r = _client().get("/api/allocation", headers={"Host": "evil.example"})
     assert r.status_code == 400
+
+
+def test_rows_carry_the_minimum_rule_and_the_live_cap(db, monkeypatch):
+    """$1,600 at 50/50 = $800 each: both below a unit, so 1 by the minimum rule. The row
+    also gives the live cap and the capped quantity, so the UI doesn't redo the math."""
+    from app.broker import account_mode
+    _equity(monkeypatch, 1600.0)
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    s = _by_key(_client().get("/api/allocation").json())
+    assert (s[QQQ]["position_now"], s[QQQ]["min_rule"], s[QQQ]["cap"],
+            s[QQQ]["position_capped"]) == (1, True, None, 1)
+    assert (s[XSP]["position_now"], s[XSP]["min_rule"]) == (1, True)
+
+
+def test_rows_apply_the_live_cap(db, monkeypatch):
+    from app.broker import account_mode
+    _equity(monkeypatch, 100000.0)
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: {QQQ: 1, XSP: 0}[key])
+    s = _by_key(_client().get("/api/allocation").json())
+    assert (s[QQQ]["position_now"], s[QQQ]["min_rule"], s[QQQ]["cap"],
+            s[QQQ]["position_capped"]) == (50, False, 1, 1)
+    assert (s[XSP]["position_now"], s[XSP]["cap"], s[XSP]["position_capped"]) == (16, 0, 0)

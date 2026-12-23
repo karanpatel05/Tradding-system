@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.broker import account_mode
 from app.services import fund_allocation as fa
 from app.services import market
 from app.services.journal import log_event
@@ -38,10 +39,16 @@ async def _body() -> dict:
     strategies = []
     for key, percent in percents.items():
         now = sizing.get(key)
+        cap = account_mode.strategy_cap(key)                  # the live cap; None when there is none
+        position = now["position"] if now else None
         strategies.append({
             "key": key, "name": get_strategy(key).name, "percent": percent,
             "fund_now": now["fund"] if now else None,
-            "position_now": now["position"] if now else None,
+            "position_now": position,
+            "min_rule": now["min_rule"] if now else None,
+            "cap": cap,
+            "position_capped": (None if position is None
+                                else position if cap is None else min(position, cap)),
             "unit": fa.UNIT_LABEL[key], "per_unit": fa.UNIT_CAPITAL[key],
         })
     return {
