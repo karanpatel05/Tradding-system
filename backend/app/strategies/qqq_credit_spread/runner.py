@@ -99,6 +99,15 @@ _BOOKING_DATA = ("close_unsettled", "close_booked", "closes", "open_qty", "exit_
                  "close_u_after_alerted")
 
 
+def _booked_map(data: dict) -> dict[str, int]:
+    """data.close_booked: close order id -> the quantity of its fills booked (a list from an
+    earlier version reads as fully booked)."""
+    b = data.get("close_booked")
+    if isinstance(b, list):
+        b = data["close_booked"] = {str(i): 10**6 for i in b}
+    return data.setdefault("close_booked", {}) if b is None else b
+
+
 def _refresh_in_place(sess: dict, fresh: dict | None) -> None:
     """Take the booking fields of the stored session into the caller's copy, in place
     (the same ``data`` dict: callers hold ``data = sess["data"]``)."""
@@ -1580,7 +1589,7 @@ class QqqSpreadRunner:
         price, info = _pricing(price)
         out = {"status": "rejected", "filled": 0, "order_ids": [], "reprices": [],
                "fill_price": None, "leg_prices": {}, "last_limit": round(price, 2),
-               "tries": []}
+               "tries": [], "filled_by": {}}
 
         def sent_try(attempt: int, oid: str, info: dict) -> None:
             out["tries"].append({"attempt": attempt, "order_id": oid,
@@ -1594,6 +1603,8 @@ class QqqSpreadRunner:
             n = filled_qty(o)
             if n > 0:
                 fills.append((n, net_fill_price(o, opening), leg_fill_prices(o)))
+                if (o or {}).get("id"):             # per order (PR B: what is booked)
+                    out["filled_by"][str(o["id"])] = n
             return n
 
         def done(status: str, detail: str = "", working: str | None = None) -> dict:
@@ -1957,9 +1968,13 @@ class QqqSpreadRunner:
                           f"check the {_acct()} account")
 
     @staticmethod
-    def _close_booked(data: dict, oid: str) -> bool:
-        """True once _settle_close booked this close order's fills."""
-        return str(oid) in (data.get("close_booked") or [])
+    def _close_booked(data: dict, oid: str, filled: int | None = None) -> bool:
+        """True once _settle_close booked this close order's fills - all ``filled`` of them
+        (a close booked 1 of 2 that filled the rest later is not booked: CODE REVIEWER)."""
+        booked = _booked_map(data).get(str(oid))
+        if booked is None:
+            return False
+        return filled is None or int(filled) <= int(booked)
 
     async def _resolve_close_unsettled(self, sess: dict) -> tuple[str, list[str]]:
         """Under the day's lock, on the stored session (refreshed in place when the lock is
@@ -2021,7 +2036,7 @@ class QqqSpreadRunner:
                 unknown = True
                 continue
             if order_status(o) in TERMINAL_UNFILLED | {"filled"}:
-                if filled_qty(o) > 0 and not self._close_booked(data, m["id"]):
+                if filled_qty(o) > 0 and not self._close_booked(data, m["id"], filled_qty(o)):
                     # The member stays in close_unsettled until the booking is recorded
                     # (close_booked, in _settle_close's own save): a failed ledger read or a
                     # lagging ledger never drops a filled close unbooked (CODE REVIEWER).
@@ -2031,7 +2046,7 @@ class QqqSpreadRunner:
                     except BaseException:
                         data["closes"].remove(rec)
                         raise
-                    if not self._close_booked(data, m["id"]):
+                    if not self._close_booked(data, m["id"], filled_qty(o)):
                         data["closes"].remove(rec)        # the ledger lags: next pass
                         m["state"] = "filled_unbooked"
                         unknown = True                    # no new close beside it (I4)
@@ -2245,10 +2260,10 @@ class QqqSpreadRunner:
                 data["open_qty"] = now_open
                 # PR B: the close orders whose fills this booked - the resolver never
                 # books them again (a work record's fill price alone is no proof).
-                done_ids = data.setdefault("close_booked", [])
+                done = _booked_map(data)
                 for oid in ids:
-                    if str(oid) not in done_ids:
-                        done_ids.append(str(oid))
+                    n = int((work.get("filled_by") or {}).get(oid) or 0)
+                    done[oid] = max(int(done.get(oid) or 0), n)
                 if sq == 0 and lq == 0:
                     # Flat: the day is closed in the SAME transaction as its booking - a
                     # cancel or crash can't leave it "closing" with the P&L already booked.
@@ -2265,10 +2280,11 @@ class QqqSpreadRunner:
             if hasattr(self.store, "close_legs_and_save"):
                 # The leg rows and the session's booking in ONE transaction (CODE
                 # REVIEWER): never the legs booked and the session not. Refused when the
-                # stored row is expiry-booked or already booked one of these orders (by
-                # another path): then the caller's copy becomes the stored one.
-                if await self.store.close_legs_and_save(sess, *args, apply, booked_ids=ids,
-                                                        **kw) is None:
+                # stored row is expiry-booked, or its open_qty is no longer this copy's
+                # "before" (another path booked this drop): the caller then takes the
+                # stored booking.
+                if await self.store.close_legs_and_save(sess, *args, apply,
+                                                        expected_open=before, **kw) is None:
                     _refresh_in_place(sess, await self.store.get_session(
                         self.key, sess["session_date"]))
                     return sess.get("status") or "stale"
@@ -2295,7 +2311,8 @@ class QqqSpreadRunner:
         oid = str((o or {}).get("id") or "")
         rec = {"stage": "final", "status": "filled_found", "filled": filled_qty(o),
                "order_ids": [oid] if oid else [], "fill_price": net_fill_price(o, False),
-               "leg_prices": leg_fill_prices(o), "last_limit": None}
+               "leg_prices": leg_fill_prices(o), "last_limit": None,
+               "filled_by": {oid: filled_qty(o)} if oid else {}}
         data.setdefault("closes", []).append(rec)
         return rec
 
@@ -2408,6 +2425,8 @@ class QqqSpreadRunner:
                                "still prevents a repeat", label, exc_info=True)
 
     async def _watch_once(self, plan: L.SessionPlan, sess: dict, now: datetime) -> None:
+        if sess["status"] not in HOLDING:
+            return                 # booked closed (e.g. by the resolver): nothing to watch
         s, l = self._syms(sess)
         sq, lq = await self.broker.leg_quantities(s, l)
         if min(sq, lq) < int(sess["data"].get("open_qty") or 0) or (sq == 0 and lq == 0):
@@ -2449,8 +2468,10 @@ class QqqSpreadRunner:
                 await self.clock.sleep(self.p.reprice_seconds)
                 return
             o = await self.broker.get_order(oid) if oid else None
-            result = await self._settle_close(sess, {**work, "fill_price": net_fill_price(o, False),
-                                                     "leg_prices": leg_fill_prices(o)}, "final")
+            result = await self._settle_close(sess, {
+                **work, "fill_price": net_fill_price(o, False), "leg_prices": leg_fill_prices(o),
+                "filled_by": {**(work.get("filled_by") or {}),
+                              **({str(oid): filled_qty(o)} if oid and o else {})}}, "final")
             if result == "unpriced":
                 await self.clock.sleep(self.p.reprice_seconds)   # never spin (C9)
             return
@@ -2601,8 +2622,11 @@ class QqqSpreadRunner:
                 return
             work.pop("working_order_id", None)
             if filled_qty(final) > 0:
-                await self._settle_close(sess, {**work, "fill_price": net_fill_price(final, False),
-                                                "leg_prices": leg_fill_prices(final)}, "final")
+                await self._settle_close(sess, {
+                    **work, "fill_price": net_fill_price(final, False),
+                    "leg_prices": leg_fill_prices(final),
+                    "filled_by": {**(work.get("filled_by") or {}), str(oid): filled_qty(final)}},
+                    "final")
                 if sess["status"] not in HOLDING:
                     return
         if not data.get("last_resort"):
