@@ -1468,3 +1468,53 @@ def test_the_background_retry_pauses_between_tries(monkeypatch, client, password
         await auth._flush_task
     asyncio.run(run())
     assert pauses and all(p == auth._FLUSH_RETRY_SECONDS == 5.0 for p in pauses)
+
+
+def test_a_retry_task_stranded_in_a_closed_loop_is_replaced(monkeypatch):
+    async def never():
+        await asyncio.sleep(3600)
+
+    async def strand():
+        auth._flush_task = asyncio.get_running_loop().create_task(never())
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(strand())
+    loop.close()                                   # the task never ran, never finished
+    stranded = auth._flush_task
+    auth._revoked["k"] = time.time()
+
+    async def ok(keys):
+        return 0
+
+    async def run():
+        monkeypatch.setattr(auth, "_delete_rows", ok)
+        auth._schedule_flush()
+        assert auth._flush_task is not stranded
+        await auth._flush_task
+    asyncio.run(run())
+    assert auth._revoked == {}
+
+
+def test_a_read_in_flight_across_a_logout_is_refused_itself(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    key = auth._hash_id(sid)
+    real_read = auth._read_session
+    auth._session_cache.clear()
+
+    async def run():
+        gate = asyncio.Event()
+
+        async def slow_read(k):
+            row = await real_read(k)          # the row as it was before the delete
+            await gate.wait()
+            return row
+        monkeypatch.setattr(auth, "_read_session", slow_read)
+        poll = asyncio.create_task(auth.validate_session(sid))
+        await asyncio.sleep(0.05)
+        await auth.delete_session(sid)
+        gate.set()
+        during = await poll
+        monkeypatch.setattr(auth, "_read_session", real_read)
+        return during, key in auth._session_cache, await auth.validate_session(sid)
+    during, cached, after = asyncio.run(run())
+    assert during is None and not cached and after is None
