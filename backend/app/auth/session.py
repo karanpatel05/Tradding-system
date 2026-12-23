@@ -136,6 +136,11 @@ class _Record:
     epoch: str
 
 
+def _scrypt_memory(n: int, r: int, p: int) -> int:
+    """scrypt's memory need, as OpenSSL counts it against ``maxmem`` (with headroom)."""
+    return 128 * r * (n + p + 2)
+
+
 def _scrypt(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p,
                           maxmem=_SCRYPT_MAXMEM, dklen=32)
@@ -151,6 +156,9 @@ def _parse(raw: bytes) -> _Record:
     # bounded, so a planted file can't make every login burn the CPU
     if not (2 ** 14 <= n <= 2 ** 20 and n & (n - 1) == 0 and 1 <= r <= 16 and 1 <= p <= 4):
         raise ValueError("cost out of range")
+    if _scrypt_memory(n, r, p) > _SCRYPT_MAXMEM:
+        # hashlib would refuse it at every login (no one could log in, Kill included)
+        raise ValueError("cost needs more memory than the check allows")
     salt = base64.b64decode(data["salt"], validate=True)
     digest = base64.b64decode(data["hash"], validate=True)
     epoch = data["epoch"]
@@ -193,6 +201,8 @@ def current_epoch() -> str | None:
 
 def set_password(password: str) -> None:
     """The CLI's only write. A new epoch ends every existing session."""
+    if _scrypt_memory(_SCRYPT_N, _SCRYPT_R, _SCRYPT_P) > _SCRYPT_MAXMEM:
+        raise ValueError("the scrypt cost needs more memory than a login may use")
     if not isinstance(password, str) or not (
             MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH):
         raise ValueError(f"the password must be {MIN_PASSWORD_LENGTH} to "
@@ -252,6 +262,11 @@ def _hash_id(session_id: str) -> str:
 @dataclass
 class SessionInfo:
     expires_at: float
+
+
+class SessionStoreBusy(Exception):
+    """The session table couldn't be read (e.g. a long write lock) and nothing is cached:
+    the caller answers 503 (retry), never 401 (which would send the user to log in)."""
 
 
 # id hash -> (epoch, created_at, last_seen, checked_at): spares a DB read per request
@@ -319,23 +334,54 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
     if cached and now - cached[3] < _CACHE_SECONDS:
         s_epoch, created, last_seen, _ = cached
     else:
-        from app.db.base import SessionLocal
-        from app.db.models import AppSession
-        await _ensure_table()
-        async with SessionLocal() as db:
-            row = await db.get(AppSession, key)
+        try:
+            row = await _read_session(key)
+        except Exception:  # noqa: BLE001 - a locked or failing DB must not block Kill
+            if cached is None:
+                logger.warning("App session check: the session table can't be read")
+                raise SessionStoreBusy() from None
+            logger.warning("App session check: the session table can't be read; using "
+                           "the last check of this session")
+            s_epoch, created, last_seen, _ = cached
+        else:
             if row is None:
                 _session_cache.pop(key, None)
                 return None
-            s_epoch, created, last_seen = row.epoch, row.created_at, row.last_seen
+            s_epoch, created, last_seen = row
             if (s_epoch == epoch and now - last_seen > _TOUCH_SECONDS
                     and now < _expiry(created, last_seen)):
-                row.last_seen = last_seen = now
-                await db.commit()
-        _session_cache[key] = (s_epoch, created, last_seen, now)
+                if await _touch(key, now):
+                    last_seen = now
+            _session_cache[key] = (s_epoch, created, last_seen, now)
     if s_epoch != epoch or now >= _expiry(created, last_seen):
         return None
     return SessionInfo(expires_at=_expiry(created, last_seen))
+
+
+async def _read_session(key: str) -> tuple[str, float, float] | None:
+    from app.db.base import SessionLocal
+    from app.db.models import AppSession
+    await _ensure_table()
+    async with SessionLocal() as db:
+        row = await db.get(AppSession, key)
+        return None if row is None else (row.epoch, row.created_at, row.last_seen)
+
+
+async def _touch(key: str, now: float) -> bool:
+    """Best effort: record the session's use (idle expiry). A busy DB only skips it."""
+    from sqlalchemy import update
+
+    from app.db.base import SessionLocal
+    from app.db.models import AppSession
+    try:
+        async with SessionLocal() as db:
+            await db.execute(update(AppSession).where(AppSession.id_hash == key)
+                             .values(last_seen=now))
+            await db.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("App session check: couldn't record the session's use (DB busy)")
+        return False
 
 
 async def delete_session(session_id: str | None) -> None:
@@ -371,13 +417,17 @@ def _is_loopback(addr: str) -> bool:
 
 
 def client_key(scope) -> str:
-    """The peer address, or the rightmost X-Forwarded-For entry only when the peer is
-    the local proxy (com.tradingsystem.wifi on 127.0.0.1 appends the real client)."""
+    """The peer address, or, only when the peer is the local proxy (com.tradingsystem.wifi
+    on 127.0.0.1), the last X-Forwarded-For entry: the one the proxy appended. With
+    several XFF headers that is the LAST header's rightmost entry (earlier headers and
+    entries are the client's own). uvicorn (--forwarded-allow-ips 127.0.0.1) already
+    rewrites ``scope["client"]`` for a single header; this covers the rest."""
     peer = (scope.get("client") or ("", 0))[0] or "unknown"
     if _is_loopback(peer):
-        xff = _header(scope, b"x-forwarded-for")
-        if xff:
-            last = xff.split(",")[-1].strip()
+        values = [v.decode("latin-1") for k, v in scope.get("headers") or []
+                  if k == b"x-forwarded-for"]
+        if values:
+            last = values[-1].split(",")[-1].strip()
             if last:
                 return last[:64]
     return peer

@@ -25,17 +25,19 @@ _DAY = r"\d{4}-\d{2}-\d{2}"
 def _pattern(template: str) -> re.Pattern:
     keys = "|".join(sorted(app_login.MONITOR_KEYS))
     out = re.escape(template).replace(r"\{key\}", f"(?:{keys})").replace(r"\{day\}", _DAY)
-    return re.compile(f"^{out}$")
+    return re.compile(out)
 
 
 ALLOWED = [_pattern(t) for t in sorted(app_login.MONITOR_ROUTES)]
 
 
 def allowed(path: str) -> bool:
+    if not path.isprintable() or any(c.isspace() for c in path):
+        return False                  # urlsplit would silently drop a newline or tab
     parts = urlsplit(path)
     if parts.scheme or parts.netloc or parts.fragment:
         return False
-    return any(p.match(parts.path) for p in ALLOWED)
+    return any(p.fullmatch(parts.path) for p in ALLOWED)
 
 
 def _local(base: str) -> bool:
