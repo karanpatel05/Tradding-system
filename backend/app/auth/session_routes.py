@@ -16,8 +16,12 @@ router = APIRouter(prefix="/api/session", tags=["session"])
 
 
 def _secure(request: Request) -> bool:
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    return proto.split(",")[0].strip().lower() == "https"
+    return auth.request_scheme(request.scope) == "https"
+
+
+def _busy() -> JSONResponse:
+    return JSONResponse({"detail": "The login store is busy; try again"}, status_code=503,
+                        headers={"Retry-After": "1"})
 
 
 def _iso(ts: float) -> str:
@@ -32,8 +36,7 @@ async def session_state(request: Request):
         info = await auth.validate_session(request.cookies.get(auth.COOKIE)) \
             if state == "set" else None
     except auth.SessionStoreBusy:
-        return JSONResponse({"detail": "The login check is busy; try again"},
-                            status_code=503, headers={"Retry-After": "1"})
+        return _busy()
     out = {"authenticated": info is not None, "required": auth.auth_required(),
            "password_set": state == "set"}
     if info is not None:
@@ -78,8 +81,12 @@ async def login(request: Request) -> Response:
     if epoch is None:
         logger.warning("App login failed from %s (%d in a row)", key, count)
         return JSONResponse({"detail": "Wrong password"}, status_code=401)
-    session_id, expires = await auth.create_session(
-        epoch, replaces=request.cookies.get(auth.COOKIE))
+    try:
+        session_id, expires = await auth.create_session(
+            epoch, replaces=request.cookies.get(auth.COOKIE))
+    except Exception:  # noqa: BLE001 - e.g. a long DB write lock
+        logger.warning("App login from %s: the session couldn't be saved (DB busy)", key)
+        return _busy()
     logger.info("App login from %s", key)
     response = Response(status_code=204)
     response.set_cookie(auth.COOKIE, session_id, max_age=auth.ABSOLUTE_SECONDS, path="/",
@@ -89,8 +96,12 @@ async def login(request: Request) -> Response:
 
 @router.post("/logout", status_code=204)
 async def logout(request: Request) -> Response:
-    await auth.delete_session(request.cookies.get(auth.COOKIE))
-    response = Response(status_code=204)
+    try:
+        await auth.delete_session(request.cookies.get(auth.COOKIE))
+        response = Response(status_code=204)
+    except Exception:  # noqa: BLE001 - refused in this process already; retry for the rest
+        logger.warning("App logout: the session couldn't be deleted (DB busy)")
+        response = _busy()
     response.delete_cookie(auth.COOKIE, path="/", httponly=True, samesite="strict",
                            secure=_secure(request))
     return response

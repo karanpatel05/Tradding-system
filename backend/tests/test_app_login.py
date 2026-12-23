@@ -25,6 +25,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.auth import login_guard
 from app.auth import session as auth
 
+DEFAULT_SCRYPT_N = auth._SCRYPT_N        # read at import, before the _fast_scrypt fixture
 PASSWORD = "correct horse battery staple"
 ORIGIN = {"Origin": "http://testserver"}
 PARAMS = {"key": "xsp_iron_fly", "day": "2026-12-21", "report_id": "r1",
@@ -891,7 +892,8 @@ def base64_decode(text):
 
 
 def test_the_default_scrypt_cost(monkeypatch):
-    monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 15)                   # undo _fast_scrypt
+    assert DEFAULT_SCRYPT_N == 2 ** 15                                # the shipped cost
+    monkeypatch.setattr(auth, "_SCRYPT_N", DEFAULT_SCRYPT_N)          # undo _fast_scrypt
     auth.set_password(PASSWORD)
     stored = json.loads((auth.secrets_dir() / auth.PASSWORD_FILE).read_text())
     assert (stored["n"], stored["r"], stored["p"]) == (2 ** 15, 8, 1)
@@ -954,3 +956,213 @@ def test_a_nul_in_the_spa_path_is_not_a_500(tmp_path):
 def test_monitor_get_refuses_a_trailing_newline():
     from scripts import monitor_get as cli
     assert not cli.allowed("/api/system/status\n")
+
+
+
+# --------------------------------------------------------------------------- review round 2
+
+def _lock_reads(monkeypatch):
+    async def locked(*args, **kwargs):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_read_session", locked)
+
+
+def test_the_busy_fallback_is_bounded(monkeypatch, client, password):
+    login(client)
+    assert client.get("/api/system/status").status_code == 200        # a good read
+    _lock_reads(monkeypatch)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+    assert client.get("/api/system/status").status_code == 200        # within the grace
+    real = time.time
+    monkeypatch.setattr(auth.time, "time", lambda: real() + auth._FALLBACK_SECONDS + 1)
+    resp = client.get("/api/system/status")
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+
+
+def test_the_busy_fallback_still_checks_the_epoch(monkeypatch, client, password):
+    login(client)
+    assert client.get("/api/system/status").status_code == 200
+    _lock_reads(monkeypatch)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(auth, "current_epoch", lambda: "f" * 32)   # a new password
+    assert client.get("/api/system/status").status_code == 401
+
+
+def test_the_busy_fallback_still_checks_the_expiry(monkeypatch, client, password):
+    login(client)
+    assert client.get("/api/system/status").status_code == 200
+    key = next(iter(auth._session_cache))
+    epoch, created, seen, read = auth._session_cache[key]
+    auth._session_cache[key] = (epoch, created, seen - auth.IDLE_SECONDS - 1, read)
+    _lock_reads(monkeypatch)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+    assert client.get("/api/system/status").status_code == 401
+
+
+def test_a_busy_db_is_not_retried_on_every_request(monkeypatch, client, password):
+    login(client)
+    assert client.get("/api/system/status").status_code == 200
+    calls = []
+
+    async def locked(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_read_session", locked)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+    for _ in range(5):
+        assert client.get("/api/system/status").status_code == 200
+    assert len(calls) == 1                              # then the busy window answers
+
+
+def test_the_session_route_is_503_when_busy(monkeypatch, client, password):
+    login(client)
+    auth._session_cache.clear()
+    _lock_reads(monkeypatch)
+    resp = client.get("/api/session")
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+
+
+def test_a_websocket_upgrade_is_1013_when_busy_and_4401_without_a_session(
+        monkeypatch, client, password):
+    login(client)
+    assert ws_close_code(TestClient(client.app), "/ws", **ORIGIN) == 4401
+    auth._session_cache.clear()
+    _lock_reads(monkeypatch)
+    assert ws_close_code(client, "/ws", **ORIGIN) == 1013
+
+
+def _ticks(ws, n):
+    for _ in range(n):
+        message = ws.receive()
+        if message["type"] == "websocket.close":
+            return message["code"]
+    return None
+
+
+def test_a_busy_recheck_within_the_grace_keeps_the_websocket_open(monkeypatch, client,
+                                                                   password):
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 0.02)
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    small = TestClient(_ws_app())
+    with small.websocket_connect("/ws", headers={"Cookie": f"{auth.COOKIE}={sid}",
+                                                 **ORIGIN}) as ws:
+        assert ws.receive_text() == "tick"
+        _lock_reads(monkeypatch)
+        monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+        assert _ticks(ws, 40) is None                    # several busy re-checks pass
+
+
+def test_a_websocket_closes_once_the_db_stays_unreadable(monkeypatch, client, password):
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 0.02)
+    monkeypatch.setattr(auth, "_FALLBACK_SECONDS", 0.1)
+    monkeypatch.setattr(auth, "_BUSY_RETRY_SECONDS", 0.0)
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    small = TestClient(_ws_app())
+    with small.websocket_connect("/ws", headers={"Cookie": f"{auth.COOKIE}={sid}",
+                                                 **ORIGIN}) as ws:
+        assert ws.receive_text() == "tick"
+        _lock_reads(monkeypatch)
+        monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+        assert _ticks(ws, 2000) == 1013
+
+
+def test_a_websocket_closes_at_its_expiry_whatever_the_db_says(monkeypatch, client,
+                                                               password):
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 30.0)    # no re-check due
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    real = auth.validate_session
+
+    async def short(session_id):
+        info = await real(session_id)
+        return info and auth.SessionInfo(expires_at=time.time() + 0.1)
+    monkeypatch.setattr(auth, "validate_session", short)
+    small = TestClient(_ws_app())
+    with small.websocket_connect("/ws", headers={"Cookie": f"{auth.COOKIE}={sid}",
+                                                 **ORIGIN}) as ws:
+        assert _ticks(ws, 2000) == 4401
+
+
+def test_the_websocket_recheck_interval_is_30s():
+    assert login_guard.WS_RECHECK_SECONDS == 30.0
+
+
+def test_after_the_close_the_app_can_send_nothing(monkeypatch, client, password):
+    """guarded_send refuses once closed, and the app task is cancelled."""
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 0.02)
+    sent = {"n": 0, "after": 0, "closed": False}
+    small = FastAPI()
+
+    @small.websocket("/ws")
+    async def ws_route(websocket: WebSocket):
+        await websocket.accept()
+        while True:
+            try:
+                await websocket.send_text("tick")
+            except RuntimeError:
+                sent["after"] += 1
+                raise
+            sent["n"] += 1
+            await asyncio.sleep(0.01)
+
+    small.add_middleware(login_guard.AppLoginMiddleware)
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    with TestClient(small).websocket_connect(
+            "/ws", headers={"Cookie": f"{auth.COOKIE}={sid}", **ORIGIN}) as ws:
+        assert ws.receive_text() == "tick"
+        asyncio.run(auth.delete_session(sid))
+        assert _ticks(ws, 2000) == 4401
+        count = sent["n"]
+        time.sleep(0.1)
+        assert sent["n"] == count                         # nothing sent after the close
+
+
+def test_logout_during_a_lock_clears_the_cookie_and_refuses_the_session(monkeypatch, client,
+                                                                        password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    from app.db import base
+
+    def locked(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(base, "SessionLocal", locked)
+    resp = client.post("/api/session/logout", headers=ORIGIN)
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+    assert f"{auth.COOKIE}=" in resp.headers["set-cookie"] and "Max-Age=0" in \
+        resp.headers["set-cookie"]
+    bare = TestClient(client.app, raise_server_exceptions=False)
+    assert bare.get("/api/system/status",
+                    headers={"Cookie": f"{auth.COOKIE}={sid}"}).status_code == 401
+
+
+def test_login_during_a_lock_is_503(monkeypatch, client, password):
+    async def locked(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "create_session", locked)
+    resp = login(client)
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+
+
+def test_x_forwarded_proto_counts_only_from_the_local_proxy(app, password):
+    lan = TestClient(app, client=("192.168.1.66", 1), raise_server_exceptions=False)
+    head = {"X-Forwarded-Proto": "https", "Origin": "https://testserver"}
+    assert lan.post("/api/session/login", json={"password": PASSWORD},
+                    headers=head).status_code == 403          # XFP ignored: http here
+    local = TestClient(app, client=("127.0.0.1", 1), raise_server_exceptions=False)
+    resp = local.post("/api/session/login", json={"password": PASSWORD}, headers=head)
+    assert resp.status_code == 204 and "Secure" in resp.headers["set-cookie"]
+
+
+def test_parse_refuses_n_too_large_for_r(password):
+    path = auth.secrets_dir() / auth.PASSWORD_FILE
+    stored = json.loads(path.read_text())
+    path.write_text(json.dumps({**stored, "n": 2 ** 16, "r": 1}))
+    os.chmod(path, 0o600)
+    assert auth.password_state() == "invalid"
+
+
+def test_the_client_key_is_capped_even_from_uvicorn():
+    assert len(auth.client_key({"client": ("x" * 300, 1), "headers": []})) == 64
