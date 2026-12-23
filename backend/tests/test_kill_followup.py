@@ -204,3 +204,20 @@ async def test_the_kill_switch_survives_a_broken_followup(monkeypatch):
     result = await dashboard.kill_switch()
     assert result["followup"] == ["kill_followup: the follow-up could not run"]
     assert result["fully_flat"] is True
+
+
+def test_the_followup_itself_never_touches_the_broker():
+    """ARCHITECT's K1 contract: the kill path's follow-up only calls the strategies'
+    hooks (which cancel or book only their own tagged closes, tested in #188's
+    test_qqq_close_hardening_kill.py) and alerts. It submits and cancels nothing itself."""
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(kf.__file__).read_text())
+    imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    imported |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert not any(m.startswith(("app.broker", "app.strategies.qqq_credit_spread.broker"))
+                   for m in imported), imported
+    called = {n.func.attr for n in ast.walk(tree)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+    assert not called & {"submit", "submit_order", "place_order", "cancel", "cancel_order",
+                         "replace_order", "close_position", "flatten_all"}, called
