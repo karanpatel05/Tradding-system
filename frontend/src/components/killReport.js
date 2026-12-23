@@ -1,32 +1,48 @@
 // What the kill switch's reply means, for the banner under Emergency stop.
-// "Fully flat" only when the broker reports zero exposure AND the follow-up (#189, K1)
-// found nothing left to resolve. A follow-up line means something still needs a look,
-// whatever fully_flat says. The follow-up's second pass (about a minute later) is not in
-// the reply: it goes to the journal and alerts.
+// "Fully flat" only when the broker reports zero exposure (fully_flat === true) AND the
+// follow-up (#189, K1) found nothing to resolve. Any follow-up line means something still
+// needs a look, whatever fully_flat says. Lines are shown as the server wrote them; one
+// is tagged "alerted" only when the server says so (followup_alerted), never from its
+// wording. The note says "re-checked" only when the server says a re-check is scheduled.
+const UNEXPECTED = "The follow-up came back in an unexpected format; check the broker's positions and orders.";
+
 export function killSummary(report) {
   if (!report) return null;
   if (report.error) return { tone: "error", headline: `Kill failed: ${report.error}`, lines: [], note: null };
-  const hasFollowup = Array.isArray(report.followup);
-  const followup = hasFollowup ? report.followup.map(String).filter(Boolean) : [];
+  const present = report.followup !== undefined && report.followup !== null;
+  const raw = present ? (Array.isArray(report.followup) ? report.followup : null) : [];
+  const alertedOk = Array.isArray(report.followup_alerted) && raw !== null
+    && report.followup_alerted.length === raw.length;
+  const lines = [];
+  (raw === null ? [UNEXPECTED] : raw).forEach((line, i) => {
+    const text = raw === null ? line : String(line);
+    if (!text) return;
+    lines.push({ text, alerted: alertedOk && report.followup_alerted[i] === true });
+  });
   const flat = report.fully_flat === true;
   let tone = "ok";
   let headline = "✓ Zero exposure — fully flat.";
-  if (followup.length) {
+  if (lines.length) {
     tone = "warn";
     headline = flat
       ? "⚠ After the kill, still being checked:"
-      : "⚠ Not fully flat. After the kill, still being checked:";
+      : "⚠ Not flat. After the kill, still being checked:";
   } else if (!flat) {
     tone = "warn";
-    headline = "⚠ Partial: not fully flat.";
+    headline = "⚠ Partial: exposure remains.";
   }
-  // Shown with follow-up lines: a "still holds" line alone may just be the flatten
-  // still filling; the second pass re-checks it, and urgent items are alerted.
-  const note = followup.length
-    ? "A \"still holds\" line on its own may mean the flatten is still filling; it is re-checked about a minute later, and urgent items are also alerted."
-    : null;
-  // Each line as-is; anything but "still holds" (the flatten may still be filling) has
-  // already been alerted by the server, since an order may still be live.
-  const lines = followup.map((text) => ({ text, alerted: !/still holds/i.test(text) }));
+  let note = null;
+  if (lines.length) {
+    note = report.followup_recheck === true
+      ? "A line may clear as the flatten fills; the server re-checks about a minute later and alerts what is still unresolved."
+      : "A line may clear as the flatten fills. Check Alerts and the Journal, and the broker's positions and orders if in doubt.";
+  }
   return { tone, headline, lines, note };
+}
+
+// The flatten part of the banner: its error when it failed, else its detail.
+export function flattenText(flatten) {
+  if (!flatten?.attempted) return null;
+  if (flatten.ok === false && flatten.error) return flatten.error;
+  return flatten.detail || flatten.error || null;
 }

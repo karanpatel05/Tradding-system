@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { realMoneyWarning } from "./accountMode.js";
-import { killSummary } from "./killReport.js";
+import { flattenText, killSummary } from "./killReport.js";
 
 // Prominent emergency control. Cancels all strategy workers and flattens all
 // positions. Shows the structured report so the user sees whether exposure
@@ -70,9 +70,7 @@ export default function KillSwitch() {
             </ul>
           )}{" "}
           Cancelled {report.tasks_cancelled?.length ?? 0} worker(s).
-          {report.flatten?.attempted && (
-            <> Flatten: {report.flatten.detail || report.flatten.error}.</>
-          )}
+          {flattenText(report.flatten) && <> Flatten: {flattenText(report.flatten)}.</>}
           {Object.keys(report.tasks_failed || {}).length > 0 && (
             <> Failed: {Object.keys(report.tasks_failed).join(", ")}.</>
           )}
