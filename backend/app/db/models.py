@@ -347,3 +347,44 @@ class FundSnapshot(Base):
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     allocations: Mapped[dict] = mapped_column(JSON, default=dict)
     source: Mapped[str] = mapped_column(String(16), default="on_demand")
+
+
+class AppSession(Base):
+    """An app login session (ADR-0023). Only the SHA-256 of the cookie's random id is
+    stored; ``epoch`` ties it to the password it was made under (times: Unix seconds)."""
+
+    __tablename__ = "app_sessions"
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    epoch: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[float] = mapped_column(Float)
+    last_seen: Mapped[float] = mapped_column(Float)
+
+
+class StrategyCap(Base):
+    """A strategy's live daily quantity cap, set from the dashboard (ADR-0025). No row:
+    the environment's XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS, else 1. Paper ignores it."""
+
+    __tablename__ = "strategy_caps"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    cap: Mapped[int] = mapped_column(BigInteger)     # no ceiling: up to a SQL BIGINT
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class SettingsAudit(Base):
+    """One dashboard change to a live setting (ADR-0025), written in the same transaction
+    as the change. ``session`` is a short prefix of the login session's stored hash
+    (never the id); ``client`` the login's client key (ADR-0023)."""
+
+    __tablename__ = "settings_audit"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    setting: Mapped[str] = mapped_column(String(64), index=True)
+    old: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    new: Mapped[int] = mapped_column(BigInteger)
+    fund_units: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    session: Mapped[str] = mapped_column(String(16), default="")
+    client: Mapped[str] = mapped_column(String(64), default="")
+    source: Mapped[str] = mapped_column(String(16), default="dashboard")
