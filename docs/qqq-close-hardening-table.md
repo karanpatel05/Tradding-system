@@ -153,6 +153,14 @@ Four of these are design decisions (below).
   `filled_unbooked`, which blocks a new close (one would over-close), and after-close retries
   instead of giving a verdict. Their surviving mutants (M07, M11, M13, M33, M46, M60) are
   pinned by `_review_cr188_*.py`.
-- **Tests:** `tests/test_qqq_close_hardening_*.py` (69). Each change was mutation-checked; the
+- **CODE REVIEWER on #189.**
+  - The close's booking is one transaction: `store.close_legs_and_save` writes the leg rows
+    and the session (P&L, open_qty, `close_booked`) together. A cancel or crash between the
+    two writes, for example a kill hook's timeout, can no longer leave the legs booked and the
+    session not, after which the next pass booked $0.
+  - Two concurrent reconciles of a day (two kill presses, or one beside the kill's 16:04
+    one-shot) are serialised by a per-day lock, with the session re-read inside it, so no
+    update is lost.
+- **Tests:** `tests/test_qqq_close_hardening_*.py` (72). Each change was mutation-checked; the
   one survivor left (dropping the in-memory record when a booking raises) is equivalent: no
   caller saves after the exception.

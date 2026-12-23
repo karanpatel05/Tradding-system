@@ -229,6 +229,39 @@ def _original(originals: dict | None, tid) -> int | None:
     return int(value) if value is not None else None
 
 
+async def _close_legs_in(s, trade_ids: dict, exit_prices: dict[str, float], now: datetime,
+                         remaining: dict[str, int] | None, originals: dict | None,
+                         fee_per_contract: float) -> float:
+    """The leg rows' close inside the caller's transaction ``s`` (see close_leg_trades)."""
+    booked = 0.0
+    for side, tid in (trade_ids or {}).items():
+        tr = await s.get(TradeRecord, tid)
+        if tr is None or tr.status != "open":
+            continue
+        px = exit_prices.get(side)
+        if px is None:
+            continue
+        left = int((remaining or {}).get(side, 0))
+        closed_qty = int(tr.quantity or 0) - left
+        if closed_qty <= 0:
+            continue
+        sign = 1 if side == "sell" else -1     # short leg profits when exit < entry
+        pnl = round(sign * ((tr.entry_price or 0) - px) * closed_qty * 100, 2)
+        booked += pnl
+        if left > 0:
+            if originals is not None and tr.pnl is None:
+                originals.setdefault(str(tid), int(tr.quantity or 0))
+            tr.quantity = float(left)
+            tr.pnl = round((tr.pnl or 0) + pnl, 2)
+            continue
+        original = _original(originals, tid)
+        fee = row_fee(fee_per_contract, int(tr.quantity or 0), tr.pnl is not None,
+                      original, final_fill=True)
+        booked -= fee
+        _finish_leg(tr, px, pnl, now.astimezone(timezone.utc), original, fee)
+    return round(booked, 2)
+
+
 async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: datetime,
                            remaining: dict[str, int] | None = None,
                            originals: dict | None = None,
@@ -241,34 +274,34 @@ async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: 
     each trade id to the row's own quantity before its first partial close; the final
     close restores that quantity with the blended exit (see ``_finish_leg``), net of the
     row's ADR-0012 fee estimate (``row_fee``), which the returned P&L includes."""
-    booked = 0.0
     async with session_scope() as s:
-        for side, tid in (trade_ids or {}).items():
-            tr = await s.get(TradeRecord, tid)
-            if tr is None or tr.status != "open":
-                continue
-            px = exit_prices.get(side)
-            if px is None:
-                continue
-            left = int((remaining or {}).get(side, 0))
-            closed_qty = int(tr.quantity or 0) - left
-            if closed_qty <= 0:
-                continue
-            sign = 1 if side == "sell" else -1     # short leg profits when exit < entry
-            pnl = round(sign * ((tr.entry_price or 0) - px) * closed_qty * 100, 2)
-            booked += pnl
-            if left > 0:
-                if originals is not None and tr.pnl is None:
-                    originals.setdefault(str(tid), int(tr.quantity or 0))
-                tr.quantity = float(left)
-                tr.pnl = round((tr.pnl or 0) + pnl, 2)
-                continue
-            original = _original(originals, tid)
-            fee = row_fee(fee_per_contract, int(tr.quantity or 0), tr.pnl is not None,
-                          original, final_fill=True)
-            booked -= fee
-            _finish_leg(tr, px, pnl, now.astimezone(timezone.utc), original, fee)
-    return round(booked, 2)
+        return await _close_legs_in(s, trade_ids, exit_prices, now, remaining, originals,
+                                    fee_per_contract)
+
+
+async def close_legs_and_save(sess: dict, trade_ids: dict, exit_prices: dict[str, float],
+                              now: datetime, apply, remaining: dict[str, int] | None = None,
+                              originals: dict | None = None,
+                              fee_per_contract: float = 0.0) -> float | None:
+    """close_leg_trades and the session's save in ONE transaction (CODE REVIEWER on
+    #188/#189): ``apply(booked)`` updates the session dict (its P&L, open_qty, the booked
+    close ids) and that is written with the leg rows, so a cancel or crash can never leave
+    the legs booked and the session not (the next pass would book $0). None (and nothing
+    written) when the row is expiry-booked and the copy is stale, as save() refuses."""
+    async with session_scope() as s:
+        row = await s.get(QqqSpreadSession, sess["id"])
+        if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
+            logger.warning("QQQ session %s: not booking a close over %s from a stale copy",
+                           row.session_date, row.status)
+            return None
+        booked = await _close_legs_in(s, trade_ids, exit_prices, now, remaining, originals,
+                                      fee_per_contract)
+        apply(booked)
+        row.status = sess["status"]
+        row.reason = sess.get("reason") or ""
+        row.data = copy.deepcopy(sess.get("data") or {})
+        row.realized_pnl = sess.get("realized_pnl")
+    return booked
 
 
 async def close_leg_trades_unpriced(trade_ids: dict, now: datetime) -> None:
