@@ -296,7 +296,7 @@ app.include_router(allocation_router)
 app.include_router(strategy_caps_router)
 
 
-@app.get("/health", tags=["system"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])
 async def health() -> dict:
     """The open liveness probe (no login, ADR-0023): only ``status`` and the booleans
     ``trader`` (false when this backend is an observer) and ``settings_writable``

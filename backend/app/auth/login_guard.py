@@ -1,7 +1,8 @@
 """Require the app login on every route and the WebSocket (ADR-0023).
 
-Runs right after the Host guard, before CORS, the origin check and any route. When no
-login is required (paper mode, no password) it lets everything through unchanged.
+Order (outermost first): the Host guard, CORS, this guard, the observer check, the
+origin check, the routes. When no login is required (paper mode, no password) it lets
+everything through unchanged.
 
 When one is required:
 
@@ -18,10 +19,17 @@ When one is required:
   ``X-Monitor-Token`` only on the exact ``MONITOR_ROUTES`` (rate-limited); a valid
   token anywhere else gets 403, a wrong one 401. Neither works on the WebSocket.
 
+An open WebSocket is re-checked every ``WS_RECHECK_SECONDS`` and closed with 4401 once
+its session ends (logout, a password change, expiry). Sessions are cached for 10 s per
+process, so a logout in another process takes effect here within about 10 s.
+
 No loopback exemption: the LAN proxy forwards from 127.0.0.1.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import math
 from urllib.parse import urlsplit
 
@@ -30,6 +38,9 @@ from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth import session as auth
+
+logger = logging.getLogger(__name__)
+WS_RECHECK_SECONDS = 30.0
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 PUBLIC_ROUTES = frozenset({
@@ -42,17 +53,11 @@ FRONTEND_ROUTE_NAMES = frozenset({"spa_index", "assets"})   # app/static.py
 
 
 def _cookie(scope: Scope, name: str) -> str | None:
-    from http.cookies import CookieError, SimpleCookie
+    """The same lenient parser as ``request.cookies``: a neighbour app's odd cookie on
+    this host (cookies ignore ports) must never hide the session cookie."""
+    from starlette.requests import cookie_parser
     raw = auth._header(scope, b"cookie")
-    if not raw:
-        return None
-    jar = SimpleCookie()
-    try:
-        jar.load(raw)
-    except CookieError:
-        return None
-    morsel = jar.get(name)
-    return morsel.value if morsel else None
+    return cookie_parser(raw).get(name) if raw else None
 
 
 def match_route(scope: Scope) -> tuple[object | None, dict]:
@@ -85,7 +90,11 @@ def origin_ok(scope: Scope) -> bool:
     if parts.scheme not in ("http", "https", "ws", "wss") or not parts.netloc:
         return False
     host = (auth._header(scope, b"host") or "").strip().lower()
-    if host and parts.netloc.lower() == host:
+    web = {"ws": "http", "wss": "https"}
+    proto = auth._header(scope, b"x-forwarded-proto")
+    expected = (proto.split(",")[0].strip().lower() if proto
+                else web.get(scope.get("scheme", "http"), scope.get("scheme", "http")))
+    if host and parts.netloc.lower() == host and web.get(parts.scheme, parts.scheme) == expected:
         return True
     from app.config import get_settings
     return f"{parts.scheme}://{parts.netloc}".lower() in {
@@ -121,8 +130,8 @@ class AppLoginMiddleware:
             return
 
         method = scope.get("method", "GET").upper()
-        if method == "OPTIONS":                   # CORS preflight (CORSMiddleware answers)
-            await self.app(scope, receive, send)
+        if method == "OPTIONS" and auth._header(scope, b"access-control-request-method"):
+            await self.app(scope, receive, send)  # a CORS preflight (CORSMiddleware answers)
             return
         route, params = match_route(scope)
         template = getattr(route, "path", None)
@@ -141,7 +150,12 @@ class AppLoginMiddleware:
                               refresher, monitor)
             return
 
-        info = await auth.validate_session(_cookie(scope, auth.COOKIE))
+        try:
+            info = await auth.validate_session(_cookie(scope, auth.COOKIE))
+        except auth.SessionStoreBusy:
+            await _deny(scope, receive, send, 503, "The login check is busy; try again",
+                        headers={"Retry-After": "1"})
+            return
         if info is None:
             await _deny(scope, receive, send, 401, "Login required")
             return
@@ -186,7 +200,64 @@ class AppLoginMiddleware:
         if not origin_ok(scope):
             await _close_ws(receive, send, 4403)
             return
-        if await auth.validate_session(_cookie(scope, auth.COOKIE)) is None:
+        sid = _cookie(scope, auth.COOKIE)
+        try:
+            ok = await auth.validate_session(sid) is not None
+        except auth.SessionStoreBusy:
+            await _close_ws(receive, send, 1013)      # "try again later"
+            return
+        if not ok:
             await _close_ws(receive, send, 4401)
             return
-        await self.app(scope, receive, send)
+        await _watched(self.app, scope, receive, send, sid)
+
+
+async def _still_valid(sid: str | None) -> bool:
+    try:
+        return await auth.validate_session(sid) is not None
+    except auth.SessionStoreBusy:
+        return True                    # a busy DB never cuts a live stream; checked again
+
+
+async def _watched(app: ASGIApp, scope: Scope, receive: Receive, send: Send,
+                   sid: str | None) -> None:
+    """Run the WebSocket app; close it with 4401 once its session ends."""
+    state = {"accepted": False, "closed": False}
+
+    async def guarded_send(message) -> None:
+        if state["closed"]:
+            raise RuntimeError("the WebSocket was closed: the login ended")
+        if message.get("type") == "websocket.accept":
+            state["accepted"] = True
+        elif message.get("type") == "websocket.close":
+            state["closed"] = True
+        await send(message)
+
+    async def watch() -> None:
+        while True:
+            await asyncio.sleep(WS_RECHECK_SECONDS)
+            if state["closed"]:
+                return
+            if not await _still_valid(sid):
+                logger.info("Closing a WebSocket: its login ended")
+                if state["accepted"] and not state["closed"]:
+                    state["closed"] = True
+                    with contextlib.suppress(Exception):
+                        await send({"type": "websocket.close", "code": 4401})
+                return
+
+    app_task = asyncio.ensure_future(app(scope, receive, guarded_send))
+    watcher = asyncio.ensure_future(watch())
+    try:
+        done, _ = await asyncio.wait({app_task, watcher},
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if app_task not in done:
+            app_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, RuntimeError):
+            await app_task
+    finally:
+        for task in (watcher, app_task):
+            if not task.done():
+                task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher

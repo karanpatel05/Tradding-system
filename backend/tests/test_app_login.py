@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Mount, Route
@@ -660,3 +660,297 @@ def test_the_refresh_installer_creates_the_refresher_token(tmp_path):
     assert mod.ensure_refresher_token(library) is False
     assert mod.ensure_refresher_token(library, rotate=True) is True
     assert token_path.read_text().strip() != token
+
+
+# --------------------------------------------------------------------------- review #1
+
+def test_a_neighbour_apps_odd_cookie_never_hides_the_session(client, password):
+    """Cookies ignore ports: PaperNest or a dev server on this host can set cookies that
+    the stdlib parser chokes on. The guard must still see ts_session (Kill included)."""
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    for neighbour in ('pn={"x":1,"y":2}', "theme=dark mode", 'q="unterminated', "b=a\\b"):
+        cookie = f"{neighbour}; {auth.COOKIE}={sid}"
+        bare = TestClient(client.app, raise_server_exceptions=False)
+        assert bare.get("/api/system/status", headers={"Cookie": cookie}).status_code == 200
+        assert bare.post("/api/kill", headers={**ORIGIN, "Cookie": cookie}).status_code \
+            not in (401, 403)
+        assert ws_close_code(bare, "/ws", Cookie=cookie, **ORIGIN) != 4401
+
+
+def test_a_locked_session_table_never_blocks_a_logged_in_request(monkeypatch, client,
+                                                                 password):
+    """The touch is best effort, and a failed read falls back to this session's last
+    check: a long write lock never turns Kill into a 500."""
+    login(client)
+    assert client.get("/api/system/status").status_code == 200       # cached now
+
+    async def locked(*args, **kwargs):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_read_session", locked)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)                  # force a re-read
+    assert client.get("/api/system/status").status_code == 200
+    auth._session_cache.clear()                                       # nothing cached:
+    resp = client.get("/api/system/status")
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"  # retry, not 401
+
+
+def test_a_failed_touch_still_admits_the_request(monkeypatch, client, password):
+    login(client)
+    auth._session_cache.clear()
+    monkeypatch.setattr(auth, "_TOUCH_SECONDS", -1.0)                # every check touches
+
+    class Boom:
+        def __init__(self, *a, **k):
+            raise RuntimeError("database is locked")
+    from app.db import base
+    real = base.SessionLocal
+    calls = {"n": 0}
+
+    def session_local(*a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:            # the read works, the touch's write fails
+            raise RuntimeError("database is locked")
+        return real(*a, **k)
+    monkeypatch.setattr(base, "SessionLocal", session_local)
+    assert client.get("/api/system/status").status_code == 200
+
+
+# --------------------------------------------------------------------------- review #3
+
+def test_a_scrypt_cost_hashlib_would_refuse_is_an_unusable_file(password):
+    path = auth.secrets_dir() / auth.PASSWORD_FILE
+    stored = json.loads(path.read_text())
+    for n, r in ((2 ** 16, 8), (2 ** 15, 16)):
+        path.write_text(json.dumps({**stored, "n": n, "r": r}))
+        os.chmod(path, 0o600)
+        assert auth.password_state() == "invalid", (n, r)
+        assert auth.password_is_set() is False
+    # the real default cost fits, and hashlib agrees at the limit
+    assert auth._scrypt_memory(2 ** 15, 8, 1) <= auth._SCRYPT_MAXMEM
+    import hashlib
+    hashlib.scrypt(b"x", salt=b"s" * 16, n=2 ** 15, r=8, p=1, maxmem=auth._SCRYPT_MAXMEM)
+
+
+def test_set_password_refuses_a_cost_over_the_memory_limit(monkeypatch):
+    monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 16)
+    with pytest.raises(ValueError):
+        auth.set_password(PASSWORD)
+    assert auth.password_state() == "unset"
+
+
+# --------------------------------------------------------------------------- review #4
+
+def _ws_app():
+    small = FastAPI()
+
+    @small.websocket("/ws")
+    async def ws(websocket: WebSocket):
+        await websocket.accept()
+        while True:
+            await websocket.send_text("tick")
+            await asyncio.sleep(0.01)
+
+    small.add_middleware(login_guard.AppLoginMiddleware)
+    return small
+
+
+def test_an_open_websocket_closes_when_its_login_ends(monkeypatch, client, password):
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 0.05)
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    for end in ("logout", "password change"):
+        auth.reset_state()
+        if end == "password change":
+            auth.set_password(PASSWORD)
+            login(client)
+            sid = client.cookies.get(auth.COOKIE)
+        small = TestClient(_ws_app())
+        with small.websocket_connect("/ws", headers={"Cookie": f"{auth.COOKIE}={sid}",
+                                                     **ORIGIN}) as ws:
+            assert ws.receive_text() == "tick"
+            if end == "logout":
+                asyncio.run(auth.delete_session(sid))
+            else:
+                auth.set_password("a brand new password")
+            code = None
+            for _ in range(500):
+                message = ws.receive()
+                if message["type"] == "websocket.close":
+                    code = message["code"]
+                    break
+            assert code == 4401, end
+
+
+def test_an_open_websocket_stays_open_while_its_login_is_valid(monkeypatch, client,
+                                                                password):
+    monkeypatch.setattr(login_guard, "WS_RECHECK_SECONDS", 0.02)
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    small = TestClient(_ws_app())
+    with small.websocket_connect("/ws", headers={"Cookie": f"{auth.COOKIE}={sid}",
+                                                 **ORIGIN}) as ws:
+        for _ in range(30):                        # several re-checks pass
+            assert ws.receive_text() == "tick"
+
+
+# --------------------------------------------------------------------------- review #5
+
+def test_two_x_forwarded_for_headers_use_the_proxys_entry():
+    scope = {"client": ("127.0.0.1", 1), "headers": [
+        (b"x-forwarded-for", b"100.64.0.7"),                       # the client's own
+        (b"x-forwarded-for", b"100.64.0.8, 192.168.1.66")]}          # the proxy appended
+    assert auth.client_key(scope) == "192.168.1.66"
+
+
+def test_run_web_trusts_forwarded_headers_only_from_loopback():
+    text = (Path(__file__).resolve().parents[2] / "scripts" / "run_web.sh").read_text()
+    assert '--forwarded-allow-ips "127.0.0.1,::1"' in text
+
+
+# --------------------------------------------------------------------------- review #6
+
+def test_logout_deletes_the_server_side_session(client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    assert client.post("/api/session/logout", headers=ORIGIN).status_code == 204
+    bare = TestClient(client.app, raise_server_exceptions=False)
+    assert bare.get("/api/system/status",
+                    headers={"Cookie": f"{auth.COOKIE}={sid}"}).status_code == 401
+
+
+def test_the_websocket_origin_check_includes_the_port(client, password):
+    login(client)
+    assert ws_close_code(client, "/ws", Origin="http://testserver:3000") == 4403
+    assert ws_close_code(client, "/ws", Origin="https://testserver") == 4403   # scheme
+
+
+def test_login_and_logout_need_our_origin(client, password):
+    assert client.post("/api/session/login", json={"password": PASSWORD}).status_code == 403
+    assert login(client).status_code == 204
+    assert client.post("/api/session/logout").status_code == 403
+    assert client.post("/api/session/logout",
+                       headers={"Origin": "http://evil.example"}).status_code == 403
+    assert client.get("/api/system/status").status_code == 200        # still logged in
+
+
+def test_parallel_guesses_from_one_key_get_429(client, password):
+    key = "testclient"
+    auth.begin_attempt(key)                                            # one in flight
+    assert auth.retry_after(key) == 1.0
+    assert login(client, "wrong password!!").status_code == 429
+    auth.end_attempt(key, ok=False)
+
+
+def test_an_observer_still_accepts_login_and_logout(monkeypatch, client, password):
+    from app.engine import trader_lock
+    monkeypatch.setattr(trader_lock, "is_observer", lambda: True)
+    assert login(client).status_code == 204
+    assert client.post("/api/kill", headers=ORIGIN).status_code == 503
+    assert client.post("/api/session/logout", headers=ORIGIN).status_code == 204
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604, 0o660])
+def test_a_secrets_file_others_can_read_is_refused(mode, password):
+    path = auth.secrets_dir() / auth.PASSWORD_FILE
+    os.chmod(path, mode)
+    assert auth.password_state() == "invalid"
+    auth.install_token(auth.MONITOR_TOKEN_FILE)
+    token_path = auth.secrets_dir() / auth.MONITOR_TOKEN_FILE
+    token = token_path.read_text().strip()
+    os.chmod(token_path, mode)
+    assert auth.token_matches(auth.MONITOR_TOKEN_FILE, token) is False
+
+
+def test_a_secrets_file_owned_by_someone_else_is_refused(monkeypatch, password):
+    me = os.getuid()
+    monkeypatch.setattr(auth.os, "getuid", lambda: me + 1)
+    assert auth.password_state() == "invalid"
+
+
+def test_a_short_token_is_refused():
+    path = auth.secrets_dir() / auth.MONITOR_TOKEN_FILE
+    auth.write_private(path, b"x" * 31 + b"\n")
+    assert auth.token_matches(auth.MONITOR_TOKEN_FILE, "x" * 31) is False
+    auth.write_private(path, b"y" * 32 + b"\n")
+    assert auth.token_matches(auth.MONITOR_TOKEN_FILE, "y" * 32) is True
+
+
+def test_every_password_gets_its_own_salt():
+    auth.set_password(PASSWORD)
+    first = json.loads((auth.secrets_dir() / auth.PASSWORD_FILE).read_text())
+    auth.set_password(PASSWORD)
+    second = json.loads((auth.secrets_dir() / auth.PASSWORD_FILE).read_text())
+    assert first["salt"] != second["salt"] and first["hash"] != second["hash"]
+    assert len(base64_decode(first["salt"])) == 16
+
+
+def base64_decode(text):
+    import base64
+    return base64.b64decode(text)
+
+
+def test_the_default_scrypt_cost(monkeypatch):
+    monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 15)                   # undo _fast_scrypt
+    auth.set_password(PASSWORD)
+    stored = json.loads((auth.secrets_dir() / auth.PASSWORD_FILE).read_text())
+    assert (stored["n"], stored["r"], stored["p"]) == (2 ** 15, 8, 1)
+
+
+def test_comparisons_are_constant_time(monkeypatch, password):
+    calls = []
+    real = auth.hmac.compare_digest
+
+    def spy(a, b):
+        calls.append(1)
+        return real(a, b)
+    monkeypatch.setattr(auth.hmac, "compare_digest", spy)
+    auth.install_token(auth.MONITOR_TOKEN_FILE)
+    auth.token_matches(auth.MONITOR_TOKEN_FILE, "z" * 43)
+    asyncio.run(auth.verify_password("wrong password!!"))
+    assert len(calls) == 2
+
+
+def test_session_ids_are_long_and_random(password):
+    epoch = auth.current_epoch()
+    ids = {asyncio.run(auth.create_session(epoch))[0] for _ in range(5)}
+    assert len(ids) == 5 and all(len(i) >= 43 for i in ids)
+
+
+# --------------------------------------------------------------------------- review #7
+
+def test_an_over_long_password_is_never_echoed(client, password):
+    long = "p" * 5000
+    for body in ({"password": long}, {"password": 12345}, {"pw": long}, ["x"]):
+        resp = client.post("/api/session/login", json=body, headers=ORIGIN)
+        assert resp.status_code == 422
+        assert long not in resp.text and "12345" not in resp.text
+        assert "input" not in resp.json()
+
+
+# --------------------------------------------------------------------------- nits
+
+def test_head_health_works(client, password):
+    assert client.head("/health").status_code == 200
+
+
+def test_only_a_real_cors_preflight_passes_the_guard(client, password):
+    assert client.options("/api/system/status").status_code == 401
+    pre = client.options("/api/system/status", headers={
+        "Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"})
+    assert pre.status_code == 200
+
+
+def test_a_nul_in_the_spa_path_is_not_a_500(tmp_path):
+    from app.static import mount_frontend
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("index")
+    small = FastAPI()
+    mount_frontend(small, str(dist))
+    assert TestClient(small).get("/a%00b").text == "index"
+
+
+def test_monitor_get_refuses_a_trailing_newline():
+    from scripts import monitor_get as cli
+    assert not cli.allowed("/api/system/status\n")

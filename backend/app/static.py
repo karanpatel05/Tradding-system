@@ -29,8 +29,12 @@ def mount_frontend(app: FastAPI, dist_dir: str) -> None:
         # API/WS are matched by earlier routers; guard just in case.
         if full_path.startswith(("api/", "ws")):
             raise HTTPException(status_code=404)
-        candidate = (dist / full_path).resolve()
-        # Never outside dist: a raw "/../x" path reaches here un-normalized.
-        if full_path and candidate.is_relative_to(root) and candidate.is_file():
+        try:
+            candidate = (dist / full_path).resolve()
+            # Never outside dist: a raw "/../x" path reaches here un-normalized.
+            serve = bool(full_path) and candidate.is_relative_to(root) and candidate.is_file()
+        except (ValueError, OSError):             # e.g. an embedded NUL
+            serve = False
+        if serve:
             return FileResponse(str(candidate))   # e.g. favicon, vite.svg
         return FileResponse(str(index))           # SPA fallback
