@@ -56,7 +56,7 @@ async def _updated_at(key: str) -> str | None:
     from app.db.models import StrategyCap
     async with SessionLocal() as db:
         row = await db.get(StrategyCap, key)
-    return row.updated_at.isoformat() if row and row.updated_at else None
+    return strategy_caps.iso_utc(row.updated_at) if row else None
 
 
 @router.get("/{key}/cap")

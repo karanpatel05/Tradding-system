@@ -106,8 +106,15 @@ async def history(key: str, limit: int = 50) -> list[dict]:
             select(SettingsAudit).where(SettingsAudit.setting == f"cap.{key}")
             .order_by(SettingsAudit.at.desc(), SettingsAudit.id.desc()).limit(limit)
         )).scalars().all()
-    return [{"at": r.at.isoformat() if r.at else None, "old": r.old, "new": r.new,
+    return [{"at": iso_utc(r.at), "old": r.old, "new": r.new,
              "fund_units": r.fund_units, "source": r.source} for r in rows]
+
+
+def iso_utc(dt: datetime | None) -> str | None:
+    """ISO time with its UTC offset: SQLite hands stored times back without a zone."""
+    if dt is None:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
 
 
 def describe(key: str, cap: int | None) -> str:

@@ -186,6 +186,9 @@ def test_a_change_is_saved_audited_journaled_and_alerted(client, alerts):
     history = client.get(f"/api/strategies/{XSP}/cap/history").json()
     assert history[0]["old"] == 1 and history[0]["new"] == 2
     assert history[0]["source"] == "dashboard" and "session" not in history[0]
+    # times carry their UTC offset (SQLite returns them zone-less)
+    assert history[0]["at"].endswith("+00:00")
+    assert client.get(f"/api/strategies/{XSP}/cap").json()["updated_at"].endswith("+00:00")
 
 
 def test_a_large_cap_and_zero_are_accepted(client, alerts):
