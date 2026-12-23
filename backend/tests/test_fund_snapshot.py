@@ -161,6 +161,44 @@ def test_fund_sizing_for_key(db, monkeypatch):
     assert asyncio.run(fa.fund_sizing(XSP, TOMORROW)) is None
 
 
+def test_small_fund_sizes_one_capped_and_journaled_once(db, monkeypatch):
+    """Minimum rule through the live path: fund_sizing gives 1 below the unit, the live
+    cap still applies, and the snapshot journals the reason once per strategy."""
+    from app.broker import account_mode
+    from app.services import journal
+    _equity(monkeypatch, 1600.0)                       # $800 each at the default 50/50
+    lines = []
+
+    async def log_event(message, **kw):
+        lines.append((kw.get("strategy_key"), message))
+    monkeypatch.setattr(journal, "log_event", log_event)
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    q = asyncio.run(fa.fund_sizing(QQQ, DAY))
+    assert q.fund == 800.0 and q.position == 1
+    assert asyncio.run(fa.fund_sizing(XSP, DAY)).position == 1
+    assert sorted(lines) == [
+        (QQQ, "Fund $800.00 below the $1,000 unit: sizing 1 spread by the minimum rule"),
+        (XSP, "Fund $800.00 below the $5,000 unit: sizing 1 fly by the minimum rule")]
+    # A cap of 0 still wins over the minimum rule.
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: 0)
+    assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 0
+    assert len(lines) == 2                             # the existing snapshot is reused
+
+
+def test_two_and_a_half_units_size_two_then_the_cap(db, monkeypatch):
+    from app.broker import account_mode
+    _equity(monkeypatch, 5000.0)                       # $2,500 each: 2.5 QQQ units
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 2
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: 1)
+    assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 1
+
+
+def test_no_snapshot_still_skips(db, monkeypatch):
+    _equity(monkeypatch, None)                         # equity unavailable: no snapshot
+    assert asyncio.run(fa.fund_sizing(QQQ, DAY)) is None
+
+
 def test_scheduler_takes_at_0930_and_retries(db, monkeypatch):
     clock = {"now": datetime(2026, 12, 2, 9, 0, tzinfo=ET)}
     calls = _equity(monkeypatch, None, 100000.0)

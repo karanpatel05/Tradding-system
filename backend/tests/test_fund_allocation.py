@@ -27,14 +27,33 @@ def db(tmp_path, monkeypatch):
 def test_position_floors():
     assert fa.position_for(4999.99, 1000) == 4
     assert fa.position_for(5000.0, 5000) == 1
-    assert fa.position_for(4999.99, 5000) == 0
     assert fa.position_for(40000, 1000) == 40
     assert fa.position_for(0, 1000) == 0
 
 
+@pytest.mark.parametrize("key", [QQQ, XSP])
+def test_minimum_rule_trades_one_below_a_unit(key):
+    """The user's rule (2026-12-22): a positive fund below one unit trades 1, not 0;
+    at or above the unit it's the usual floor; never more than 1 from the rule."""
+    unit = fa.UNIT_CAPITAL[key]
+    assert fa.position_for(unit - 0.01, unit) == 1 and fa.min_rule_applies(unit - 0.01, unit)
+    assert fa.position_for(0.01, unit) == 1
+    assert fa.position_for(unit, unit) == 1 and not fa.min_rule_applies(unit, unit)
+    assert fa.position_for(2.5 * unit, unit) == 2 and not fa.min_rule_applies(2.5 * unit, unit)
+    for none in (0, -5.0):
+        assert fa.position_for(none, unit) == 0 and not fa.min_rule_applies(none, unit)
+
+
+def test_compute_marks_the_minimum_rule():
+    out = fa.compute(1500.0, {XSP: 50, QQQ: 50})       # $750 each: both below one unit
+    assert out[QQQ]["position"] == 1 and out[QQQ]["min_rule"] is True
+    assert out[XSP]["position"] == 1 and out[XSP]["min_rule"] is True
+    assert fa.compute(100000, {QQQ: 100})[QQQ]["min_rule"] is False
+
+
 def test_compute_60_40():
     out = fa.compute(100000, {XSP: 60, QQQ: 40})
-    assert out[XSP] == {"percent": 60, "fund": 60000.0, "position": 12,
+    assert out[XSP] == {"percent": 60, "fund": 60000.0, "position": 12, "min_rule": False,
                         "unit": "fly", "per_unit": 5000.0}
     assert out[QQQ]["fund"] == 40000.0 and out[QQQ]["position"] == 40
 
