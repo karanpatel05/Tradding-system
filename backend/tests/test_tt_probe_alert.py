@@ -47,7 +47,8 @@ def test_a_revoked_login_alerts_at_once_and_says_what_to_do(sent):
     feed("ok", GRANT)
     assert len(sent) == 1
     kind, message = sent[0]
-    assert kind == "tastytrade_rejected" and "Re-authorize" in message and "API tab" in message
+    assert kind == "tastytrade_rejected" and "API tab" in message
+    assert "grant was revoked or expired" in message        # what is wrong, plainly
 
 
 def test_the_same_state_never_alerts_twice(sent):
@@ -75,7 +76,7 @@ def test_recovery_after_an_alert_is_alerted_once(sent):
 
 def test_an_outage_then_a_revoked_login_alerts_both(sent):
     feed("ok", OUTAGE, OUTAGE, GRANT)
-    assert len(sent) == 2 and "Re-authorize" in sent[1][1]
+    assert len(sent) == 2 and "grant was revoked" in sent[1][1]
 
 
 def test_rejected_at_startup_alerts_too(sent):

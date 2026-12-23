@@ -56,10 +56,14 @@ _alert_tasks: set[asyncio.Task] = set()
 
 
 def result_kind(result: str | None) -> str | None:
-    """None (not configured), "ok", "grant" (the stored login revoked) or "error"."""
+    """None (not configured), "ok", "grant" (a login the user must fix: revoked, a
+    mismatched secret, an unreadable setting) or "error"."""
     if result is None or result == "ok":
         return result
-    return "grant" if "invalid_grant" in result else "error"
+    if ("invalid_grant" in result or "invalid_client" in result
+            or _UNPARSABLE in result):
+        return "grant"
+    return "error"
 
 
 def _note_result(result: str | None) -> None:
@@ -76,14 +80,13 @@ def _note_result(result: str | None) -> None:
         return
     _alert["streak"] += 1
     if kind == "grant":
-        message = ("Tastytrade rejected the app's stored login (the authorization was "
-                   "deactivated or expired). Re-authorize Tastytrade in the dashboard's "
-                   "API tab: until then there is no market data, so XSP and QQQ entries "
-                   "wait and send no order.")
+        message = ("Tastytrade login rejected: " + (explain(result) or "") + " Fix it in "
+                   "the dashboard's API tab: until then there is no market data, so XSP "
+                   "and QQQ entries wait and send no order.")
     elif _alert["streak"] >= ERROR_STREAK:
-        message = ("Tastytrade is not answering normally (" + result.removeprefix(
-            "rejected: ")[:120] + "). Market data is unavailable, so entries wait and "
-            "send no order; it is re-checked every few minutes.")
+        message = ((explain(result) or "Tastytrade is not answering normally.") + " Market "
+                   "data is unavailable, so entries wait and send no order; it is "
+                   "re-checked every few minutes.")
     else:
         return
     if _alert["alerted"] == kind:
@@ -113,11 +116,54 @@ def _send(kind: str, message: str, level: str) -> None:
     task.add_done_callback(_alert_tasks.discard)
 
 
+TT_KEYS = frozenset({"TT_PROVIDER_SECRET", "TT_REFRESH_TOKEN"})
+_UNPARSABLE = "unparsable in .env"
+
+
+def config_problem() -> str | None:
+    """Why the Tastytrade pair isn't configured, in words (None when it is). Names the
+    setting, never its value."""
+    from app import settings_file
+    from app.config import get_settings
+    s = get_settings()
+    if s.tt_provider_secret and s.tt_refresh_token:
+        return None
+    bad = settings_file.unparsable_keys(TT_KEYS)
+    if bad:
+        return (f"{' and '.join(sorted(bad))} {_UNPARSABLE} (a quote or other character "
+                "the settings reader can't parse): re-save it from the API tab")
+    missing = [n for n, v in (("the Tastytrade client secret (TT_PROVIDER_SECRET)",
+                               s.tt_provider_secret),
+                              ("the refresh token (TT_REFRESH_TOKEN)", s.tt_refresh_token))
+               if not v]
+    return " and ".join(missing) + " missing in .env: save them from the API tab"
+
+
+def explain(result: str | None) -> str | None:
+    """A rejected probe in plain words (None when ok or not configured)."""
+    if result is None or result == "ok":
+        return None
+    if _UNPARSABLE in result:
+        return result.removeprefix("rejected: ")
+    if "invalid_client" in result:
+        return ("Client secret mismatch: the secret doesn't match the refresh token's "
+                "OAuth app. Save the client secret of the same app the grant was made in.")
+    if "invalid_grant" in result:
+        return ("The refresh token's grant was revoked or expired: create ONE new grant in "
+                "Tastytrade's OAuth app and save its refresh token (don't regenerate after).")
+    if result == TIMEOUT_RESULT:
+        return "Tastytrade didn't answer in time."
+    return "Tastytrade is not answering normally (" + result.removeprefix(
+        "rejected: ")[:120] + ")."
+
+
 async def _do_probe(force: bool) -> str | None:
     from app.config import get_settings
     s = get_settings()
     if not (s.tt_provider_secret and s.tt_refresh_token):
-        return None
+        problem = config_problem()
+        # Present but unreadable is a broken setting (alerted); never set is just "off".
+        return f"rejected: {problem}" if problem and _UNPARSABLE in problem else None
     try:
         from app.tastytrade.session import get_tt_session
         sess = await get_tt_session()

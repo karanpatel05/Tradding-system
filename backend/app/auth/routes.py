@@ -30,6 +30,7 @@ class ConnectionStatus(BaseModel):
     account: str = ""
     accounts: list[str] = []
     detail: str | None = None
+    reason: str | None = None        # why not connected, in plain words (never a value)
     conn_state: str = "disconnected"
     # Kept for clients using the original status response.
     safe_mode: bool = False
@@ -42,10 +43,14 @@ async def _status() -> ConnectionStatus:
     # No account here: this is the Tastytrade (market data) badge, polled every few
     # seconds. The masked Alpaca account is on GET /api/auth/alpaca (cached).
     ready = is_ready_cached()
+    from app.broker import status as _bs
+    reason = None if ready else (_bs.explain(result) or _bs.config_problem())
+    if detail is None and not ready:
+        detail = _bs.config_problem()      # e.g. "unparsable in .env", not just None
     return ConnectionStatus(
         connected=ready,
         host=None, port=None, client_id=None,
-        account="", accounts=[], detail=detail,
+        account="", accounts=[], detail=detail, reason=reason,
         conn_state="ready" if ready else "disconnected",
     )
 
@@ -78,11 +83,13 @@ class TTCredsBody(BaseModel):
 
 
 def _tt_state() -> dict:
+    from app.broker import status as _bstatus
     from app.marketdata.facade import data_status
     s = get_settings()
     return {"configured": bool(s.tt_provider_secret and s.tt_refresh_token),
             "has_secret": bool(s.tt_provider_secret),
             "has_refresh": bool(s.tt_refresh_token),
+            "problem": _bstatus.config_problem(),      # names a setting, never a value
             **data_status()}
 
 
