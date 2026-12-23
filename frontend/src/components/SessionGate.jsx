@@ -47,12 +47,12 @@ export default function SessionGate({ children }) {
 
   const [logoutFailed, setLogoutFailed] = useState(false);
   const logout = useCallback(async () => {
-    setLogoutFailed(false);
+    // No reset here: a retry from the logged-out screen must not flash the app back.
     if (await logoutWithRetry(() => api.logout())) {
       // A fresh page drops every socket and cached figure from the old session.
       window.location.reload();
     } else {
-      // The session may still be valid: don't show the login screen as if it ended.
+      // Hide the app here, but don't imply the session ended on the server: it may not have.
       setLogoutFailed(true);
     }
   }, []);
@@ -69,13 +69,11 @@ export default function SessionGate({ children }) {
       </div>
     );
   }
+  if (logoutFailed) return <LogoutUnfinished onRetry={logout} />;
   if (needsLogin(state)) return <LoginScreen originRefused={originRefused} noPassword={state.passwordSet === false} />;
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
       {!state.required && state.passwordSet === false && <NoPasswordBanner />}
-      {logoutFailed && (
-        <p className="banner error" role="alert">Logout didn't finish; try again.</p>
-      )}
       {originRefused && (
         <p className="banner error login-origin" role="alert">
           The server refused this address (origin check). Open the app from its usual address.
@@ -136,6 +134,35 @@ function LoginScreen({ originRefused, noPassword }) {
           {busy ? "Logging in…" : "Log in"}
         </button>
       </form>
+    </div>
+  );
+}
+
+// Shown when a logout didn't go through: the app is hidden on this screen, but the
+// session may still be valid on the server, so say so and offer to try again.
+function LogoutUnfinished({ onRetry }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="login-wrap">
+      <div className="card login-card" role="alert" aria-label="Logout didn't finish">
+        <h1>Trading System</h1>
+        <p>Logout didn't finish — try again.</p>
+        <p className="muted small">
+          The app is hidden on this screen, but your session may still be active on the server until a
+          logout goes through.
+        </p>
+        <button
+          className="btn primary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await onRetry();
+            setBusy(false);
+          }}
+        >
+          {busy ? "Logging out…" : "Try logging out again"}
+        </button>
+      </div>
     </div>
   );
 }
