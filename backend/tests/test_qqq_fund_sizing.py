@@ -249,3 +249,55 @@ async def test_qqq_entry_block_during_retries_skips_after_success():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and sess["reason"] == "guard now blocking"
     assert broker.submits == []
+
+
+# The minimum rule's floor (the PM, for the user, 12-22): below one $1,000 unit QQQ sizes
+# 1 spread only when the fund covers that spread's max loss at the credit actually sent:
+# (width - credit) x 100 + 4 fills' fees. The mid entry here sends 0.25 -> $75.00.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fund", [800.0, 75.0])
+async def test_min_rule_a_fund_covering_one_max_loss_trades_one(fund):
+    async def fund_fn(d):
+        return fs(1, fund)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert broker.submits and broker.submits[0]["qty"] == 1
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["min_rule"] == {"fund": fund, "max_loss": 75.0, "credit": 0.25}
+
+
+@pytest.mark.asyncio
+async def test_min_rule_a_fund_below_one_max_loss_skips_with_no_order():
+    async def fund_fn(d):
+        return fs(1, 50.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped"
+    assert sess["reason"] == ("fund too small to cover one spread's max loss "
+                              "($50.00 < $75.00)")
+    assert broker.submits == [] and r.alerts == []
+    assert any("fund too small to cover one spread's max loss" in m for m in r.journal)
+
+
+@pytest.mark.asyncio
+async def test_min_rule_the_max_loss_counts_the_fees():
+    async def fund_fn(d):
+        return fs(1, 75.10)
+    clock = FakeClock(PLAN.open + timedelta(minutes=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, fees_per_contract=0.04)      # 4 fills x $0.04
+    r.fund_fn = fund_fn
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "($75.10 < $75.16)" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_min_rule_does_not_apply_at_or_above_one_unit():
+    async def fund_fn(d):
+        return fs(1, 1000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert broker.submits and "min_rule" not in (await store.get_session(KEY, DAY))["data"]
