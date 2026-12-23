@@ -21,7 +21,7 @@ import {
 import { fundSizing, heldToExpiry, positionText, settlementPending, unitsText } from "./strategyData.js";
 import { HeldNotice } from "./StrategyCard.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
-import { needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
+import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 
 const timeOf = (iso) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
@@ -405,7 +405,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
       {summary && !isOptions(summary) && (
         <p className="strat-caption">
           Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
-          Alpaca paper only when <code>ENABLE_LIVE_ORDERS</code> is set server-side, otherwise they are simulated in the app.
+          the {brokerLabel(mode)} account only when <code>ENABLE_LIVE_ORDERS</code> is set server-side, otherwise they are simulated in the app.
         </p>
       )}
     </section>

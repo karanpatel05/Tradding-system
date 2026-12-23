@@ -269,7 +269,7 @@ export default function ApiTab({ onChange }) {
             </div>
           )}
           <p className="muted small">
-            Alpaca supplies paper execution and account balances. Keys are read
+            Alpaca supplies order execution and account balances. Keys are read
             from <code>APCA_API_KEY_ID</code> / <code>APCA_API_SECRET_KEY</code>{" "}
             in <code>backend/.env</code>.
           </p>
