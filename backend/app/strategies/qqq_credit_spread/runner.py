@@ -1697,8 +1697,8 @@ class QqqSpreadRunner:
         try:
             if track is not None:      # inside the try: a stop here still cancels it
                 await track({"id": oid, "ref": sent.get("ref"), "state": "resting"})
-            if absorbed is not None and on_refused is not None:
-                await on_refused(absorbed)       # counted / paced, the close resting
+            if absorbed is not None and on_refused is not None:   # counted / paced
+                await on_refused({**absorbed, "kept_id": oid, "kept_limit": round(price, 2)})
             absorbed = None
             while True:
                 left = (deadline - self.clock.now()).total_seconds()
@@ -1811,7 +1811,8 @@ class QqqSpreadRunner:
                 if track is not None:
                     await track({"id": oid, "ref": sent.get("ref"), "state": "resting"})
                 if absorbed is not None and on_refused is not None:
-                    await on_refused(absorbed)
+                    await on_refused({**absorbed, "kept_id": oid,
+                                      "kept_limit": round(price, 2)})
                 absorbed = None
                 replaced_at = self.clock.now()
                 sent_try(attempt, oid, info)
@@ -1862,9 +1863,9 @@ class QqqSpreadRunner:
                             f"re-pricing paused {CLOSE_REJECT_BACKOFF[0]:.0f} s",
                             level="warning")
             return
-        await self._rejected_close(sess, {"detail": (
-            f"{r.get('detail') or 'refused'} at {r.get('limit')}; the close stays working "
-            f"at the previous limit")}, s, l)
+        await self._rejected_close(
+            sess, {"detail": f"{r.get('detail') or 'refused'} at {r.get('limit')}"}, s, l,
+            working=(r.get("kept_id"), r.get("kept_limit")))
 
     # ------------------------------------------------------------------ closes
     @staticmethod
@@ -2257,11 +2258,13 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         return ("unknown" if unknown else "ok"), resting
 
-    async def _rejected_close(self, sess: dict, work: dict, s: str, l: str) -> bool:
+    async def _rejected_close(self, sess: dict, work: dict, s: str, l: str, *,
+                              working: tuple | None = None) -> bool:
         """A close Alpaca refused. "position intent mismatch ... inferred *_to_open"
         means the account no longer holds the position: confirm with the account and
         stop for good. Any other rejection backs off and is capped. True when the
-        spread turned out to be closed outside the app."""
+        spread turned out to be closed outside the app. ``working`` (id, limit): a
+        close of ours still rests (a refused re-price the old-limit resend absorbed)."""
         detail = str(work.get("detail") or "")
         # Count it and set the backoff FIRST: nothing after this (an account re-check
         # that times out or hits a 429) may skip the cap.
@@ -2279,17 +2282,30 @@ class QqqSpreadRunner:
                     await self._closed_outside(sess, lsq, llq)
                     return True
             # Unreadable or not flat: "flat not confirmed", so the backoff applies.
+        kept = (f"; the close {working[0]} stays working at {working[1]:.2f}"
+                if working and working[0] and working[1] is not None else "")
         await self._log(f"QQQ close rejected ({self._close_rejects}/{CLOSE_MAX_REJECTS}): "
-                        f"{detail}; next try in {wait:.0f} s", level="warning")
+                        f"{detail}{kept}; next try in {wait:.0f} s", level="warning")
         if self._close_rejects >= CLOSE_MAX_REJECTS and not self._close_cap_alerted:
             self._close_cap_alerted = True
             sess["data"]["close_abandoned"] = {"at": self.clock.now().isoformat(),
                                                "rejects": self._close_rejects, "detail": detail}
             await self.store.save(sess)
-            await self._alert(f"QQQ close ABANDONED after {self._close_rejects} rejections "
-                              f"({detail}): no more re-attempts today - holding to expiry, "
-                              f"the after-close check classifies and books it; close by hand "
-                              f"if you want it flat")
+            if kept:
+                # Never "close by hand" alone while our close still works: a hand close
+                # beside it could close twice (review, B2a).
+                await self._alert(
+                    f"QQQ close ABANDONED after {self._close_rejects} rejections "
+                    f"({detail}): no more re-prices today - the close {working[0]} at "
+                    f"{working[1]:.2f} debit stays working until the bell and is booked if "
+                    f"it fills; otherwise the spread is held to expiry and the after-close "
+                    f"check classifies and books it. To close by hand, cancel "
+                    f"{working[0]} first ({_acct()})")
+            else:
+                await self._alert(f"QQQ close ABANDONED after {self._close_rejects} "
+                                  f"rejections ({detail}): no more re-attempts today - "
+                                  f"holding to expiry, the after-close check classifies and "
+                                  f"books it; close by hand if you want it flat")
         return False
 
     async def _book_broker_liquidation(self, sess: dict, s: str, l: str,

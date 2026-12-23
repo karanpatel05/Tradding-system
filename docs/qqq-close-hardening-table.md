@@ -269,3 +269,20 @@ holes, and both are fixed:
   Before the fix, a price Alpaca kept refusing caused about 135 silent cancel, refuse and
   resend cycles from 15:55 to the bell, and about 90 from 15:50 to 15:55. Nothing was
   counted or alerted. Pinned in `test_qqq_close_hardening_b2a_review.py`.
+- **C7d while a close still works.** An absorbed 422 can now reach the cap while the
+  old-limit close still rests. In that case the ABANDONED alert names that order and its
+  limit, says it stays working until the bell, and says to cancel it before closing by
+  hand. It never says "close by hand" on its own, because a hand close beside it could
+  close twice. If that order then fills, the day is booked `closed` at the order's own
+  prices and is never classified as held.
+- **Random interleaving probe (160 runs: 80 seeds × qty 1/2).** 159 of 160 passed on
+  the fix. The one exception, seed 47 qty 2, is known gap (a). The extra listing read
+  before the cancel shifts the seeded draws, so that seed now runs a different scenario:
+  1. A lost reply.
+  2. The order lands and is adopted.
+  3. It fills 1 of 2.
+  4. Every ledger read times out from then on.
+
+  That leaves the order `filled_unbooked`. `close_unsettled` stays unknown, so nothing
+  more is sent (I4), and the rest is held into the bell. The cause is the qty ≥ 2 booking
+  that the FILL-activities redesign fixes. It is not a B2a send-path issue.

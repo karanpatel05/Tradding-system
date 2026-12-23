@@ -14,7 +14,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from tests.test_qqq_close_hardening_b2a_c7 import _step_checked, open_day
+from tests.test_qqq_close_hardening_b2a_c7 import _step_checked, fill_at, open_day
 from tests.test_qqq_spread_runner import DAY, KEY, PLAN, SHORT, run_until, store
 from tests.test_qqq_spread_runner import clean_db  # noqa: F401
 
@@ -131,7 +131,11 @@ async def test_r2_refused_takeable_counts_backs_off_and_abandons():
     assert len(rejected) == 4 and "stays working" in rejected[0]
     assert [round(float(o["price"]), 2) for o in broker.resting_closes()] == [round(old, 2)]
     ab = [a for a in r.alerts if "ABANDONED" in a]
+    kept = broker.resting_closes()[0]["id"]
     assert len(ab) == 1 and "after 4 rejections" in ab[0]
+    # A close of ours still works: never "close by hand" alone (a hand close beside it
+    # could close twice) - name it and say to cancel it first.
+    assert f"cancel {kept} first" in ab[0] and "stays working until the bell" in ab[0]
     await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=20000)
     sess = await store.get_session(KEY, DAY)
     assert sess["data"].get("close_abandoned")
@@ -217,3 +221,28 @@ async def test_r3_absorbed_429_is_never_counted_and_paces_repricing():
     assert tries <= span / CLOSE_REJECT_BACKOFF[0] + 1, tries
     assert not [a for a in r.alerts if "ABANDONED" in a]
     assert any("rate-limited by Alpaca (429)" in m for m in r.journal)
+
+
+@pytest.mark.asyncio
+async def test_r2_abandoned_then_the_resting_close_fills_books_it_closed():
+    """Abandoned at the cap with the old-limit close still working; it fills at 15:58:
+    the day is booked closed at THAT order's own prices - never classified as held to
+    expiry (the after-close hold branch keys on close_abandoned, only while holding)."""
+    clock, feed, broker, r = await open_day(hold_closes=True)
+    await _to_last_resort(r, clock)
+    old = float(broker.resting_closes()[0]["price"])
+    _refuse_close_unless(broker, clock, old, since=PLAN.close_deadline)
+    t_fill = PLAN.close_deadline + timedelta(minutes=3)
+    while clock.now() < t_fill:
+        await r.step()
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"].get("close_abandoned") and sess["status"] in ("open", "closing")
+    [o] = broker.resting_closes()
+    fill_at(broker, o)                           # 0.30 / 0.10: a 0.20 debit, not the limit
+    await run_until(r, clock, PLAN.close + timedelta(minutes=6), max_steps=20000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed", (sess["status"], sess["reason"])
+    assert broker.held() == 0
+    # 0.25 credit - 0.20 debit = 0.05 x 100, less fees: booked at the fill, not 0.25
+    assert sess["realized_pnl"] == pytest.approx(5.0, abs=1.0)
+    assert not sess["data"].get("after_close_alerted")
