@@ -151,3 +151,22 @@ async def test_q3_fill_between_last_poll_and_ledger_read(restart):
     assert end["status"] == "closed", (end["status"], end["reason"])
     # W's contract was bought back at short 0.40: its record must say so (not the limit)
     assert end["data"]["close_booked"].get(broker.W) == 1, end["data"]["close_booked"]
+
+
+@pytest.mark.xfail(strict=True, reason=GAP + "(a), 1 contract: no stuck day, but a fill in that "
+                   "gap is booked at the limit price, not the fill")
+@pytest.mark.asyncio
+async def test_q3_one_contract_a_fill_in_that_gap_is_booked_at_its_fill():
+    """q3 with qty 1: the day closes (no filled_unbooked, nothing held into expiry), but the
+    contract's exit is booked at last_limit, not its own fill (0.30 = short 0.40 - long 0.10)."""
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = RaceB(feed)
+    r = make(clock, feed, broker, max_contracts=1)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    broker.hold = True
+    await run_until(r, clock, PLAN.close + timedelta(minutes=30), max_steps=8000)
+    end, tr = await _dump("END-1")
+    assert broker.raced
+    assert end["status"] == "closed", (end["status"], end["reason"])    # no stuck day
+    assert end["data"]["exit_debit"] == pytest.approx(0.30), end["data"].get("exit_debit")
