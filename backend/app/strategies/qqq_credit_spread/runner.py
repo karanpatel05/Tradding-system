@@ -2640,6 +2640,43 @@ class QqqSpreadRunner:
         sess = await self.store.get_session(self.key, plan.day)
         return sess["status"] if sess else "no_session"
 
+    async def after_kill_reconcile(self, day: date) -> list[str]:
+        """K1 (PR B): after the kill switch's flatten (dashboard.kill_switch, ADR-0017's
+        kill hook), reconcile this day's QQQ session; the worker was cancelled. Acts only
+        on the day's OWN close orders (tagged, in close_unsettled): one still working is
+        cancel-confirmed, one that filled is booked at its own fill. Before the bell it
+        re-reads the ledger: anything the app still holds is a problem (after the bell a
+        held spread is the hold-to-expiry case, not a leftover). Returns what it could not
+        resolve, as plain text; [] when clean. No new orders."""
+        sess = await self.store.get_session(self.key, day)
+        if not sess or not (sess.get("data") or {}).get("signal"):
+            return []
+        data = sess["data"]
+        problems: list[str] = []
+        if data.get("close_unsettled"):
+            for m in data["close_unsettled"]:
+                m.pop("next", None)                       # look every one up now
+            state, resting = await self._resolve_close_unsettled(sess)
+            for rid in resting:
+                final = await self.broker.cancel_confirmed(rid)
+                if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
+                    problems.append(f"QQQ close order {rid} is still working after the kill "
+                                    f"(its cancel is not confirmed)")
+            if resting:
+                await self._resolve_close_unsettled(sess)  # a fill is booked at its price
+            for m in sess["data"].get("close_unsettled") or []:
+                if m.get("state") == "unknown":
+                    problems.append(f"QQQ close order {m.get('id') or 'ref ' + str(m.get('ref'))} "
+                                    f"state unknown after the kill (the lookup failed)")
+        plan = self.plan(day)
+        if plan is not None and self.clock.now() < plan.close and sess["status"] != "skipped":
+            s, l = self._syms(sess)
+            sq, lq = await self.broker.leg_quantities(s, l)
+            if sq or lq:
+                problems.append(f"QQQ spread {day}: the app's ledger still holds short {sq} / "
+                                f"long {lq} after the kill's flatten")
+        return problems
+
     async def _hold_transient(self, plan: L.SessionPlan, exc: Exception | None) -> None:
         """A failed Alpaca read while holding (the watch, or the 16:04 step): back off and
         retry quietly; one alert only after WATCH_ALERT_AFTER of failures - never at once

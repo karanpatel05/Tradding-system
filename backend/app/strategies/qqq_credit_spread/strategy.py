@@ -253,6 +253,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         self._kill_classify_task = task                # keep a reference while it runs
         return task
 
+    async def after_kill_reconcile(self) -> list[str]:
+        """K1 (PR B), called by the kill switch after flatten_all (BACKEND's kill path,
+        with a timeout and a second pass): reconcile today's QQQ session - the app's own
+        close orders resolved (cancelled if working, booked if filled), the ledger
+        re-read before the bell. Returns the problems it could not resolve ([] = clean)."""
+        from app.services.strategy_summary import today_et
+        return await self.build_runner().after_kill_reconcile(today_et())
+
     def build_runner(self):
         from app.services.alerts import send_alert
         from app.services.journal import log_event

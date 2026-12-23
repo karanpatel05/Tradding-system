@@ -117,5 +117,13 @@ Four of these are design decisions (below).
 - **No evidence, no price.** A lost close still unknown when the ledger drops stays `closing`,
   alerted once, and is never booked at `last_limit`. One that turned out not to have landed
   while the ledger dropped goes to `_close_unpriced` (an alert; booked by hand).
-- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py` and `_restart.py`
-  (35). Each B1 change was mutation-checked: 18 mutants, all caught.
+- **K1 (moved into B1 by the PM: it runs every day, hold on or off).** The QQQ side is
+  `QqqCreditSpreadStrategy.after_kill_reconcile() -> list[str]` (it calls
+  `runner.after_kill_reconcile(day)`). BACKEND's kill path calls it after `flatten_all`
+  (ADR-0017's kill hook) with a timeout and a second pass about 60 s later. It acts only on the
+  day's own close orders in `close_unsettled`: one still working is cancel-confirmed, one that
+  filled is booked at its own fill. Before the bell it re-reads the ledger, and anything still
+  held is a problem; after the bell a held spread is the hold-to-expiry case. It returns the
+  problems it can't resolve, and sends no new orders.
+- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py`, `_restart.py` and
+  `_kill.py` (42). Each change was mutation-checked: 24 mutants, all caught.
