@@ -368,7 +368,7 @@ class StrategyCap(Base):
     __tablename__ = "strategy_caps"
 
     key: Mapped[str] = mapped_column(String(32), primary_key=True)
-    cap: Mapped[int] = mapped_column(Integer)
+    cap: Mapped[int] = mapped_column(BigInteger)     # no ceiling: up to a SQL BIGINT
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -382,9 +382,9 @@ class SettingsAudit(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     setting: Mapped[str] = mapped_column(String(64), index=True)
-    old: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    new: Mapped[int] = mapped_column(Integer)
-    fund_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    old: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    new: Mapped[int] = mapped_column(BigInteger)
+    fund_units: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     session: Mapped[str] = mapped_column(String(16), default="")
     client: Mapped[str] = mapped_column(String(64), default="")
     source: Mapped[str] = mapped_column(String(16), default="dashboard")

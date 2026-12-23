@@ -581,3 +581,53 @@ def test_the_copy_refuses_while_a_backend_holds_the_live_db(tmp_path):
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
     assert cli.main(["--source", str(backup), "--dest", str(live_db), "--copy"]) == 0
+
+
+# --------------------------------------------------------------------------- review round 3
+
+def test_the_integer_bounds_are_exact(client):
+    assert put(client, XSP, 2 ** 63, 1).status_code == 422              # M11
+    assert put(client, XSP, 2, 2 ** 63).status_code == 422              # M12
+
+
+def test_applies_at_exactly_the_close_is_next_entry(monkeypatch, live):    # M16
+    from app.services import market
+    close = datetime(2026, 12, 21, 16, 0, tzinfo=NY)
+    monkeypatch.setattr(market, "regular_session_close", lambda d: close)
+    _at(monkeypatch, 2026, 12, 21, 16, 0)
+    assert asyncio.run(strategy_caps.applies(XSP)) == "next entry"
+
+
+def test_the_copy_releases_the_lock_and_needs_the_folder(tmp_path):        # M18
+    import fcntl
+    import os
+    from scripts import copy_chart_history as cli
+    backup, live_db = tmp_path / "trading.db.bak", tmp_path / "trading-live.db"
+    _make_backup(backup)
+    assert cli.main(["--source", str(backup), "--dest", str(live_db), "--copy"]) == 0
+    fd = os.open(os.path.realpath(live_db) + ".trader.lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                  # free again
+    finally:
+        os.close(fd)
+    assert cli.main(["--source", str(backup), "--dest",
+                     str(tmp_path / "missing" / "trading-live.db")]) == 2
+
+
+def test_an_integrity_error_that_is_not_a_race_is_an_error(monkeypatch, live, alerts,
+                                                           caplog):
+    """An IntegrityError while the cap is still what the user expected is a real failure
+    (logged, a 500), not a 409 "changed meanwhile"."""
+    from sqlalchemy.exc import IntegrityError
+    from app.db import models
+
+    class Clash(models.SettingsAudit):
+        __abstract__ = True
+
+        def __init__(self, *a, **k):
+            raise IntegrityError("INSERT", {}, Exception("constraint"))
+    monkeypatch.setattr(models, "SettingsAudit", Clash)
+    with pytest.raises(IntegrityError):
+        asyncio.run(strategy_caps.set_cap(XSP, 2, 1, session="", client="", fund_units=None))
+    monkeypatch.undo()
+    assert "failed" in caplog.text and asyncio.run(_db_row(XSP)) is None

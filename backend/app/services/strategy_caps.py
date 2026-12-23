@@ -166,8 +166,15 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
                                      fund_units=fund_units, session=session[:16],
                                      client=client[:64], source="dashboard"))
                 await db.commit()
-        except IntegrityError:
-            raise CapConflict(await _current(key)) from None
+        except IntegrityError as exc:
+            current = await _current(key)
+            if current == expected:
+                # Not another writer's change: a real failure (e.g. the audit insert)
+                logger.error("Saving the %s cap failed: %s", key, type(exc).__name__)
+                raise
+            logger.warning("Saving the %s cap lost a race to another writer (now %s)",
+                           key, current)
+            raise CapConflict(current) from None
         await refresh()
     message = (f"{LABEL[key]} cap {old if old is not None else 'none'} → {cap} a day "
                f"(dashboard; applies at the next sizing, open positions unchanged)")

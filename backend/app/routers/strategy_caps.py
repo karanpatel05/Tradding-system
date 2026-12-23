@@ -17,8 +17,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
-# The storage limit of a SQL INTEGER (SQLite and Postgres BIGINT), not a policy ceiling:
-# the user chose no ceiling (ADR-0025).
+# The storage limit of the cap columns (BIGINT on Postgres, INTEGER on SQLite: both
+# 64-bit), not a policy ceiling: the user chose no ceiling (ADR-0025).
 INT_MAX = 2 ** 63 - 1
 
 

@@ -140,21 +140,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.source.resolve() == args.dest.resolve():
         print("Refused: the source and the destination are the same file.", file=sys.stderr)
         return 2
-    counts, problems = check(args.source, args.dest)
-    for p in problems:
-        print(f"Refused: {p}.", file=sys.stderr)
-    if problems:
+    if not args.dest.parent.is_dir():
+        print(f"Refused: no folder {args.dest.parent} for the destination.", file=sys.stderr)
         return 2
-    print("Source rows: " + ", ".join(f"{t} {n}" for t, n in counts.items()))
-    if not args.copy:
-        print("Dry run: nothing copied (add --copy).")
-        return 0
+    # The lock first, so the destination can't change (or a backend start) between the
+    # checks and the copy.
     lock = hold_trader_lock(args.dest)
     if lock is None:
         print("Refused: a backend is running on the destination database (its trader lock "
               "is held). Stop the service first.", file=sys.stderr)
         return 2
     try:
+        counts, problems = check(args.source, args.dest)
+        for p in problems:
+            print(f"Refused: {p}.", file=sys.stderr)
+        if problems:
+            return 2
+        print("Source rows: " + ", ".join(f"{t} {n}" for t, n in counts.items()))
+        if not args.copy:
+            print("Dry run: nothing copied (add --copy).")
+            return 0
         got = copy(args.source, args.dest)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
