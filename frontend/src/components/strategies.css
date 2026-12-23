@@ -1135,6 +1135,7 @@
 /* App-wide strategy notices (e.g. QQQ shares open after a pin day, ADR-0022). */
 .strategy-notices { display: grid; gap: 8px; margin: 0 0 12px; }
 .strategy-notices .banner { margin: 0; }
+.alloc-note { color: var(--muted); font-size: 11px; font-weight: 400; }
 
 /* Daily cap editor (ADR-0025) */
 .sd-cap { margin: 20px 0 16px; padding-top: 16px; border-top: 1px solid var(--border-soft); }
