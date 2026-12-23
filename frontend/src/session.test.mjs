@@ -63,3 +63,19 @@ test("logout retries on 503 with Retry-After, treats 401 as done, reports failur
   assert.equal(await logoutWithRetry(fails(1, 401), { sleep }), true);
   assert.equal(await logoutWithRetry(fails(1, 500), { sleep }), false);
 });
+
+test("logout waits: Retry-After capped at 5 s; 1 s when missing or 0", async () => {
+  const { logoutWithRetry } = await import("./session.js");
+  const run = async (retryAfter) => {
+    const waits = [];
+    let left = 1;
+    await logoutWithRetry(async () => { if (left-- > 0) throw Object.assign(new Error("busy"), { status: 503, retryAfter }); },
+      { sleep: async (ms) => { waits.push(ms); } });
+    return waits;
+  };
+  assert.deepEqual(await run(30), [5000]);
+  assert.deepEqual(await run(undefined), [1000]);
+  assert.deepEqual(await run(0), [1000]);
+  assert.deepEqual(await run(NaN), [1000]);
+  assert.deepEqual(await run(3), [3000]);
+});
