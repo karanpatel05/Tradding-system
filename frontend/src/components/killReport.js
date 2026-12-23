@@ -25,5 +25,8 @@ export function killSummary(report) {
   const note = followup.length
     ? "A \"still holds\" line on its own may mean the flatten is still filling; it is re-checked about a minute later, and urgent items are also alerted."
     : null;
-  return { tone, headline, lines: followup, note };
+  // Each line as-is; anything but "still holds" (the flatten may still be filling) has
+  // already been alerted by the server, since an order may still be live.
+  const lines = followup.map((text) => ({ text, alerted: !/still holds/i.test(text) }));
+  return { tone, headline, lines, note };
 }

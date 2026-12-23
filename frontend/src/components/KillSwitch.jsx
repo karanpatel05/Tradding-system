@@ -61,7 +61,12 @@ export default function KillSwitch() {
           {summary.headline}
           {summary.lines.length > 0 && (
             <ul className="kill-followup">
-              {summary.lines.map((line, i) => <li key={i}>{line}</li>)}
+              {summary.lines.map((line, i) => (
+                <li key={i}>
+                  {line.text}
+                  {line.alerted && <span className="kill-followup-tag"> · alerted</span>}
+                </li>
+              ))}
             </ul>
           )}{" "}
           Cancelled {report.tasks_cancelled?.length ?? 0} worker(s).

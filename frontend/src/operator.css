@@ -1469,3 +1469,4 @@ select:focus {
 .overview-head-actions { display: flex; gap: 8px; }
 .kill-followup { margin: 6px 0; padding-left: 18px; font-family: var(--num); font-size: 12px; }
 .kill-followup-note { display: block; margin-top: 6px; font-size: 12px; opacity: 0.85; }
+.kill-followup-tag { font-weight: 600; }
