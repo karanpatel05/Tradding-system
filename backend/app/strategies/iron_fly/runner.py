@@ -68,6 +68,7 @@ class IronFlyRunner:
         self._alert_prefix = f"{params.ticker.lower()}_fly"
         self._contracts: dict[date, list] = {}
         self._trueup_fail_alerted: date | None = None   # one alert per day on a failed read
+        self._stream_woke: dict = {}   # (day, role) -> (stop order id, what woke it) last used
         # (session_date, role) -> clock time a short leg was first seen past its stop on
         # a usable quote; the stop fires only if it is still past on a check >= the
         # confirm window later (a one-tick stub/spike never fires).
@@ -1121,7 +1122,7 @@ class IronFlyRunner:
         await self._log(
             f"{d}: ENTERED x{qty}: net credit {net:.2f} (mid {plan['mid_credit']:.2f}, "
             f"slippage {plan['mid_credit'] - net:+.2f}); max loss ${s['max_loss']:.0f}; "
-            f"stops C {s['legs'][0]['stop_level']:.2f} / P {s['legs'][1]['stop_level']:.2f}",
+            f"stops C {s['legs'][0]['stop_level']:.4f} / P {s['legs'][1]['stop_level']:.4f}",
             category="trade",
             data={"net_credit": net, "mid_credit": plan["mid_credit"],
                   "slippage_vs_mid": round(plan["mid_credit"] - net, 4),
@@ -1202,7 +1203,7 @@ class IronFlyRunner:
             await self._log(
                 f"broker stop {'re-' if history else ''}placed for {leg['role']}: buy_to_close "
                 f"x{qty} STOP {price:.2f} LIMIT {limit:.2f} (stop level "
-                f"{leg['stop_level']:.2f} - {self.p.broker_stop_offset:.2f}; limit capped "
+                f"{leg['stop_level']:.4f} - {self.p.broker_stop_offset:.2f}; limit capped "
                 f"+{limit - float(leg['stop_level']):.2f})", category="trade",
                 data={k: v for k, v in leg["broker_stop"].items() if k != "history"})
         elif res.status == "unknown":
@@ -1574,6 +1575,35 @@ class IronFlyRunner:
             self._backstop_since.pop(key, None)
             await self._place_broker_stop(s, leg)
 
+    def _stream_saw_stop_change(self, leg: dict) -> str | None:
+        """The trade stream (the shadow listener, read-only) has an event for this leg's
+        resting broker stop that the runner hasn't booked: a fill beyond what's recorded,
+        or a terminal status. Then the stop is read back now (REST, authoritative), not
+        at the next broker_stop_poll_seconds. Returns what it saw, or None. Never acts
+        on the stream's data itself."""
+        bs = leg.get("broker_stop") or {}
+        if bs.get("status") != "working" or not bs.get("order_id"):
+            return None
+        try:
+            from app.broker import trade_stream
+            ts = trade_stream.current()
+            snap = ts.snapshots.get(str(bs["order_id"])) if ts is not None else None
+        except Exception:  # noqa: BLE001 - the stream is an accelerator only
+            return None
+        if not snap:
+            return None
+        o = snap.get("order") or {}
+        try:
+            filled = int(float(o.get("filled_qty") or 0))
+        except (TypeError, ValueError):
+            filled = 0
+        if filled > int(bs.get("recorded") or 0):
+            return f"filled {filled}"
+        status = str(o.get("status") or "")
+        if status in ("canceled", "expired", "rejected", "done_for_day", "replaced"):
+            return status
+        return None
+
     async def _sync_broker_stop(self, s: dict, leg: dict) -> str:
         """Read a resting broker stop back from Alpaca and book any new fill at Alpaca's
         price. Returns its status (working / filled / canceled / expired / ... /
@@ -1606,7 +1636,7 @@ class IronFlyRunner:
             px = float(leg["exit_price"])
             await self._log(
                 f"STOPPED {leg['role']} x{leg['qty']} @ {px:.2f} by the broker stop "
-                f"(STOP {bs.get('stop_price')}, stop level {leg['stop_level']:.2f}, slippage vs "
+                f"(STOP {bs.get('stop_price')}, stop level {leg['stop_level']:.4f}, slippage vs "
                 f"stop level {px - leg['stop_level']:+.2f}); leg P&L ${leg['pnl']:.2f}. Other "
                 "legs unchanged.", category="trade",
                 data={"role": leg["role"], "fill": px, "stop_level": leg["stop_level"],
@@ -2611,7 +2641,7 @@ class IronFlyRunner:
         quote = "none" if q is None else f"{q.bid}/{q.ask} (age {q.age(now)}s)"
         msg = (f"stop for {leg['role']} {leg['symbol']} held back for "
                f"{(now - since).total_seconds():.0f}s: {reason}; quote {quote}, stop "
-               f"{leg['stop_level']:.2f}. Check the leg; the guard is not acting on it.")
+               f"{leg['stop_level']:.4f}. Check the leg; the guard is not acting on it.")
         await self._log(msg, level="warning")
         await self._alert(f"{self._alert_prefix}_stop_held", f"{self.p.ticker} fly: {msg}")
 
@@ -2641,7 +2671,7 @@ class IronFlyRunner:
             await self._log(
                 f"STOP {leg['role']} {leg['symbol']}: buy-to-close "
                 f"{(trigger_quote.ask if trigger_quote else float('nan')):.2f} >= stop "
-                f"{leg['stop_level']:.2f} (entry {leg['entry_price']:.2f})", category="signal")
+                f"{leg['stop_level']:.4f} (entry {leg['entry_price']:.2f})", category="signal")
         if not retired:
             await store.save(s)        # couldn't check the leg yet: retried next tick
             return
@@ -2670,7 +2700,7 @@ class IronFlyRunner:
                                 data={"role": leg["role"], "seconds_unprotected": round(gap, 2)})
             await self._log(
                 f"STOPPED {leg['role']} x{leg['qty']} @ {px:.2f} (stop "
-                f"{leg['stop_level']:.2f}, slippage vs stop {px - leg['stop_level']:+.2f}); "
+                f"{leg['stop_level']:.4f}, slippage vs stop {px - leg['stop_level']:+.2f}); "
                 f"leg P&L ${leg['pnl']:.2f}. Other legs unchanged.", category="trade",
                 data={"role": leg["role"], "fill": px, "stop_level": leg["stop_level"],
                       "slippage_vs_stop": round(px - leg["stop_level"], 4),
@@ -2944,8 +2974,22 @@ class IronFlyRunner:
                     key = (s.get("session_date"), leg["role"])
                     now_t = self.clock.now()
                     last = self._bs_polled.get(key)
-                    if last is None or (now_t - last).total_seconds() >= p.broker_stop_poll_seconds - 1e-9:
+                    woke = self._stream_saw_stop_change(leg)
+                    if woke:
+                        # Once per change: while REST lags the stream the same state would
+                        # wake every 1 s tick (a read + a journal row per leg per second,
+                        # over Alpaca's ~200/min). After one wake the poll takes over.
+                        seen = (leg["broker_stop"].get("order_id"), woke)
+                        if self._stream_woke.get(key) == seen:
+                            woke = None
+                        else:
+                            self._stream_woke[key] = seen
+                    if (woke or last is None or (now_t - last).total_seconds()
+                            >= p.broker_stop_poll_seconds - 1e-9):
                         self._bs_polled[key] = now_t
+                        if woke:
+                            await self._log(f"trade stream: broker stop for {leg['role']} "
+                                            f"{woke}; reading it back now")
                         await self._sync_broker_stop(s, leg)
                         if s["status"] == "error":
                             return
