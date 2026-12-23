@@ -113,3 +113,59 @@ async def test_k1_the_strategy_hook_reconciles_today(monkeypatch):
     import app.services.strategy_summary as ss
     monkeypatch.setattr(ss, "today_et", lambda: DAY)
     assert await st.after_kill_reconcile() == ["x"] and seen["day"] == DAY
+
+
+# ARCHITECT's K1 contract: reconcile may read, DELETE the app's own tagged close orders in
+# close_unsettled, book a fill and alert - never POST any order, never cancel anything
+# else (an untagged order, an entry order).
+async def _resting_close_and_others():
+    clock, feed, broker, r = await _killed_at(None)
+    feed.quotes[SHORT]["mid"] = 0.60                       # the 15:50 close rests
+    await run_until(r, clock, PLAN.final_close + timedelta(seconds=20), max_steps=400)
+    sess = await store.get_session(KEY, DAY)
+    ours = [m["id"] for m in sess["data"].get("close_unsettled") or []]
+    assert len(ours) == 1 and broker.orders[ours[0]]["status"] == "new"
+    # someone else's untagged order and an entry order, both working on the same legs
+    broker.orders["x9"] = {"id": "x9", "status": "new", "qty": 1, "price": 0.5,
+                           "opening": False, "s": SHORT, "l": LONG, "filled_qty": "0",
+                           "client_order_id": "someone-else", "legs": []}
+    broker.orders["e9"] = {"id": "e9", "status": "new", "qty": 1, "price": 0.2,
+                           "opening": True, "s": SHORT, "l": LONG, "filled_qty": "0",
+                           "legs": []}
+    _flatten(broker)
+    return clock, feed, broker, ours[0]
+
+
+@pytest.mark.asyncio
+async def test_k1_contract_a_leftover_tagged_close_one_delete_zero_posts():
+    clock, feed, broker, ours = await _resting_close_and_others()
+    cancels, submits = len(broker.cancels), len(broker.submits)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out == []
+    assert broker.cancels[cancels:] == [ours]                   # exactly one DELETE: ours
+    assert len(broker.submits) == submits                       # zero POSTs
+    assert broker.orders[ours]["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_k1_contract_never_cancels_an_untagged_or_entry_order():
+    clock, feed, broker, ours = await _resting_close_and_others()
+    r2 = make(clock, feed, broker)
+    for _ in range(2):                                          # the kill path's two passes
+        await r2.after_kill_reconcile(DAY)
+    assert "x9" not in broker.cancels and broker.orders["x9"]["status"] == "new"
+    assert "e9" not in broker.cancels and broker.orders["e9"]["status"] == "new"
+
+
+@pytest.mark.asyncio
+async def test_k1_contract_an_unknown_close_is_never_cancelled_blind_or_resent():
+    """A ref whose lookup errors: nothing to cancel by id, and nothing is POSTed."""
+    clock, feed, broker, r = await _killed_at(None, landed="resting", lookup="error",
+                                              listed=False)
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1), max_steps=4000)
+    broker.armed = True
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=4000)
+    _flatten(broker)
+    cancels, submits = len(broker.cancels), len(broker.submits)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out and len(broker.cancels) == cancels and len(broker.submits) == submits
