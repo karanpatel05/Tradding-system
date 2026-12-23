@@ -1,3 +1,6 @@
+# Every package, transitive ones included, at production's exact version (see the file).
+-c constraints.txt
+
 # Web framework
 fastapi==0.136.3
 uvicorn[standard]==0.48.0
