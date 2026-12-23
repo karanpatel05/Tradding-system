@@ -630,14 +630,28 @@ class QqqSpreadRunner:
                                    f"fund too small: ${f.fund:,.2f} < ${f.per_unit:,.0f}")
                 return
         else:
+            from app.broker.account_mode import is_live
+            if is_live():
+                # ADR-0025: live sizes only from the fund snapshot, so a large dashboard
+                # cap can never size from max_contracts (tests and replays only).
+                logger.error("QQQ live entry without fund sizing refused (fixed size)")
+                await self._finish(sess, "skipped", "live mode sizes only from the fund "
+                                                    "snapshot (no fixed size)")
+                return
             # Fixed size: every trade is max_contracts spreads.
             qty = int(self.p.max_contracts)
             data.update(max_contracts=self.p.max_contracts)
             if qty < 1:
                 await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
                 return
-        from app.broker.account_mode import capped
+        from app.broker.account_mode import capped, note_entry_sized
         sized, qty = qty, capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if waiting and data.get("sized_qty") is not None:
+            # A resumed data wait (after a restart) never trades more than it first sized:
+            # a cap raised meanwhile applies from the next entry, as the dashboard said.
+            qty = min(qty, int(data["sized_qty"]))
+        data["sized_qty"] = qty                              # saved with the wait
+        note_entry_sized("qqq_credit_spread", plan.day)      # a later cap change: next entry
         if qty < sized:
             await self._log(f"QQQ size capped: {sized} -> {qty} spread(s) "
                             f"(QQQ_SPREAD_MAX_SPREADS)", category="signal")

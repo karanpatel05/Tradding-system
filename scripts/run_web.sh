@@ -32,4 +32,5 @@ FRONTEND_DIST="$ROOT/frontend/dist" \
   exec "$ROOT/.venv/bin/python" -m uvicorn app.main:app \
     --host "${RUN_WEB_HOST:-127.0.0.1}" \
     --port 8765 \
+    --forwarded-allow-ips "127.0.0.1,::1" \
     --app-dir "$ROOT/backend"
