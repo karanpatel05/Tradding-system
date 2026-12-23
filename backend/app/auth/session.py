@@ -296,6 +296,9 @@ _ENDED_SECONDS = 60.0
 _FLUSH_RETRY_SECONDS = 5.0
 _FLUSH_GIVE_UP_SECONDS = 3600.0
 _flush_task: asyncio.Task | None = None
+# Deletes running now (id hash -> how many): refused while they run, whoever asked.
+_deleting: dict[str, int] = {}
+_sleep = asyncio.sleep                  # the retry's pause (a test hook)
 
 
 _table_ready = False
@@ -354,7 +357,10 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
         return None
     global _db_busy_until
     key = _hash_id(session_id)
-    if key in _revoked or key in _ended:
+    if key in _revoked or key in _deleting:
+        return None
+    if key in _ended:
+        _session_cache.pop(key, None)      # a read that straddled the delete re-cached it
         return None
     now = time.time()
     cached = _session_cache.get(key)
@@ -380,7 +386,8 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
             s_epoch, created, last_seen, _ = cached
         else:
             if _revoked:
-                await flush_revoked()      # the DB answers again: finish failed logouts
+                _schedule_flush()          # the DB answers again: finish failed logouts
+                                           # (in the background: never delay a request)
             if row is None:
                 _session_cache.pop(key, None)
                 return None
@@ -421,25 +428,37 @@ async def _touch(key: str, now: float) -> bool:
         return False
 
 
-async def _delete_rows(keys: list[str]) -> None:
+async def _delete_rows(keys: list[str]) -> int:
+    """Delete these sessions' rows; returns how many existed."""
     from sqlalchemy import delete
 
     from app.db.base import SessionLocal
     from app.db.models import AppSession
     await _ensure_table()
     async with SessionLocal() as db:
-        await db.execute(delete(AppSession).where(AppSession.id_hash.in_(keys)))
+        result = await db.execute(delete(AppSession).where(AppSession.id_hash.in_(keys)))
         await db.commit()
+        return int(result.rowcount or 0)
+
+
+def _prune_ended(now: float) -> None:
+    """Drop entries older than _ENDED_SECONDS (the dict is in time order: from the front),
+    and any cache entry a straddling read left for them."""
+    for key in list(_ended):
+        if now - _ended[key] <= _ENDED_SECONDS:
+            break
+        _ended.pop(key, None)
+        _session_cache.pop(key, None)
 
 
 def _mark_ended(keys: list[str]) -> None:
     now = time.time()
-    for old in [k for k, t in _ended.items() if now - t > _ENDED_SECONDS]:
-        _ended.pop(old, None)
+    _prune_ended(now)
     for key in keys:
         _revoked.pop(key, None)
+        _ended.pop(key, None)              # re-insert at the end: keeps the time order
         _ended[key] = now
-        _session_cache.pop(key, None)       # a read that raced the delete re-cached it
+        _session_cache.pop(key, None)      # a read that raced the delete re-cached it
 
 
 async def flush_revoked() -> bool:
@@ -447,13 +466,26 @@ async def flush_revoked() -> bool:
     keys = list(_revoked)
     if not keys:
         return True
+    for key in keys:
+        _deleting[key] = _deleting.get(key, 0) + 1
     try:
         await _delete_rows(keys)
     except Exception:  # noqa: BLE001
         return False
+    finally:
+        for key in keys:
+            _done_deleting(key)
     _mark_ended(keys)
     logger.info("App logout: finished %d logout(s) the DB was too busy for", len(keys))
     return True
+
+
+def _done_deleting(key: str) -> None:
+    left = _deleting.get(key, 0) - 1
+    if left > 0:
+        _deleting[key] = left
+    else:
+        _deleting.pop(key, None)
 
 
 def _schedule_flush() -> None:
@@ -466,7 +498,7 @@ def _schedule_flush() -> None:
         while _revoked and time.monotonic() - started < _FLUSH_GIVE_UP_SECONDS:
             if await flush_revoked():
                 return
-            await asyncio.sleep(_FLUSH_RETRY_SECONDS)
+            await _sleep(_FLUSH_RETRY_SECONDS)
         if _revoked:
             logger.error("App logout: %d session row(s) still not deleted after an hour",
                          len(_revoked))
@@ -478,25 +510,33 @@ def _schedule_flush() -> None:
 
 async def delete_session(session_id: str | None) -> None:
     """End a session. It is refused at once and for the whole delete (a racing read can't
-    re-cache it). If the DB delete fails this raises (the caller answers 503) and, for a
-    session this process knew, a background retry deletes the row once the DB answers."""
+    re-cache it). If the DB delete fails this raises (the caller answers 503); a session
+    this process knew, or one already waiting for its delete, stays refused and a
+    background retry deletes its row once the DB answers.
+
+    Known limit: a restart while the DB is still locked (or before the retry ran) loses
+    the in-process list, so that session's row can outlive the logout until it expires."""
     if not session_id or len(session_id) > 256:
         return
     key = _hash_id(session_id)
-    known = _session_cache.pop(key, None) is not None
-    _revoked[key] = time.time()
+    known = _session_cache.pop(key, None) is not None or key in _revoked
+    _deleting[key] = _deleting.get(key, 0) + 1
     try:
-        await _delete_rows([key])
+        existed = await _delete_rows([key])
     except BaseException:
         if known:
             now = time.time()
             for old in [k for k, t in _revoked.items() if now - t > ABSOLUTE_SECONDS]:
                 _revoked.pop(old, None)
+            _revoked.setdefault(key, now)      # never un-revoke or re-date a pending one
             _schedule_flush()
-        else:
-            _revoked.pop(key, None)       # unknown here: no unbounded growth (503 says so)
         raise
-    _mark_ended([key])
+    finally:
+        _done_deleting(key)
+    if known or existed:
+        _mark_ended([key])
+    else:
+        _revoked.pop(key, None)
 
 
 # --------------------------------------------------------------------------- client key
@@ -706,6 +746,7 @@ def reset_state() -> None:
     _session_cache.clear()
     _revoked.clear()
     _ended.clear()
+    _deleting.clear()
     if _flush_task is not None and not _flush_task.done():
         _flush_task.cancel()
     _flush_task = None
