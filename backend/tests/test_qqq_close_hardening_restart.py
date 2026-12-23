@@ -260,3 +260,54 @@ async def test_m10_the_adopted_close_is_the_one_the_last_resort_replaces():
     assert first in broker.cancels and broker.orders[first]["status"] == "canceled"
     later = [o for o in broker.submits if not o["opening"]][1:]
     assert later, "the last resort sent no replacement"            # replaced, not dropped
+
+
+# U = unsettled + close_unsettled (ARCHITECT): a day whose ONLY open item is a close in
+# close_unsettled is never treated as clean.
+async def _closing_day_with_only_a_close_in_u(landed):
+    from tests.test_qqq_close_hardening_lost_reply import _C
+    clock = FakeClock(PLAN.entry + timedelta(seconds=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = _C(feed, landed=landed, lookup="error", listed=False)
+    r = make(clock, feed, broker)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1), max_steps=4000)
+    broker.armed = True
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=4000)
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closing" and sess["data"]["close_unsettled"]
+    assert not sess["data"].get("unsettled")            # only the close side is open
+    return clock, feed, broker
+
+
+@pytest.mark.asyncio
+async def test_u_a_later_start_books_a_close_that_filled_never_flat_without_pnl():
+    clock, feed, broker = await _closing_day_with_only_a_close_in_u("filled")
+    broker.lookup = "found"
+    clock.t = PLAN.entry + timedelta(days=1) - timedelta(hours=3)   # next morning
+    r2 = make(clock, feed, broker)
+    await r2._resolve_stale(await store.get_session(KEY, DAY))
+    sess = await store.get_session(KEY, DAY)
+    assert "flat at Alpaca on a later start" not in (sess["reason"] or "")
+    assert sess["status"] == "closed" and sess["data"]["exit_debit"] == pytest.approx(0.30)
+
+
+@pytest.mark.asyncio
+async def test_u_a_later_start_with_the_close_still_unknown_never_marks_it_flat():
+    clock, feed, broker = await _closing_day_with_only_a_close_in_u("filled")
+    clock.t = PLAN.entry + timedelta(days=1) - timedelta(hours=3)
+    r2 = make(clock, feed, broker)
+    await r2._resolve_stale(await store.get_session(KEY, DAY))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closing" and sess["data"].get("close_unsettled")
+
+
+@pytest.mark.asyncio
+async def test_u_a_paused_worker_keeps_managing_while_a_close_is_unresolved():
+    """manage-only (Pause/Stop): an unresolved close keeps the worker running."""
+    clock, feed, broker = await _closing_day_with_only_a_close_in_u("resting")
+    sess = await store.get_session(KEY, DAY)
+    sess["status"] = "closed"                         # e.g. booked otherwise; close still in U
+    await store.save(sess)
+    r2 = make(clock, feed, broker)
+    assert await r2._u_pending() is True

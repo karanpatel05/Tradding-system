@@ -293,8 +293,11 @@ class QqqSpreadRunner:
         if plan is None:
             return False
         sess = await self.store.get_session(self.key, plan.day)
+        data = (sess or {}).get("data") or {}
+        if data.get("close_unsettled") and not data.get("close_u_after_alerted"):
+            return True            # U includes the close side: a close still unresolved
         return bool(self._entry_pending(sess)
-                    and not (sess or {}).get("data", {}).get("u_close_alerted")
+                    and not data.get("u_close_alerted")
                     and now < plan.close + timedelta(minutes=6))   # the after-close check ran
 
     async def startup(self) -> None:
@@ -2955,6 +2958,17 @@ class QqqSpreadRunner:
             # its unsettled orders and the fills), never a quiet "closed".
             await self._entering_after_close(old, book_held=False)
             if old["status"] not in HOLDING:
+                return
+        if old["data"].get("close_unsettled"):
+            # U = unsettled + close_unsettled (ARCHITECT): a close of this day may have
+            # filled - book it at its own fill before the ledger is read as "flat"; one
+            # still unknown is retried on the next stale pass, never marked flat.
+            state, _ = await self._resolve_close_unsettled(old)
+            if state == "done" or old["status"] not in HOLDING:
+                return
+            if state == "unknown":
+                await self._log(f"QQQ spread {old['session_date']}: a close order's state is "
+                                f"still unknown on a later start; retrying", level="warning")
                 return
         if sq == 0 and lq == 0:
             if await self._book_broker_liquidation(old, s, l):

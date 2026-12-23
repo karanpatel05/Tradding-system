@@ -125,5 +125,13 @@ Four of these are design decisions (below).
   filled is booked at its own fill. Before the bell it re-reads the ledger, and anything still
   held is a problem; after the bell a held spread is the hold-to-expiry case. It returns the
   problems it can't resolve, and sends no new orders.
+- **U = `unsettled` ∪ `close_unsettled` (ARCHITECT).** The paths that decide whether a day is
+  clean read both lists:
+  - startup recovery (`_resolve_stale`) books a close in `close_unsettled` that filled, and
+    never marks the day "flat on a later start" while one is unknown;
+  - the K1 hook;
+  - the Pause/Stop worker's keep-running check (`_u_pending`).
+
+  Tests cover a day whose only open item is a close in `close_unsettled`.
 - **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py`, `_restart.py` and
-  `_kill.py` (42). Each change was mutation-checked: 24 mutants, all caught.
+  `_kill.py` (45). Each change was mutation-checked: 27 mutants, all caught.
