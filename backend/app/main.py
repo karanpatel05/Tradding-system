@@ -232,8 +232,10 @@ async def check_browser_origin(request: Request, call_next):
     # origin before a bodyless POST can reach a trading control.
     origin = request.headers.get("origin")
     if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
-        # Caddy terminates TLS and forwards the public Host and scheme.
-        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+        # The forwarded scheme counts only from the local proxy (ADR-0023, as uvicorn's
+        # --forwarded-allow-ips); anyone else gets the connection's own.
+        from app.auth.session import request_scheme
+        scheme = request_scheme(request.scope)
         if origin != f"{scheme}://{request.url.netloc}" and origin not in settings.cors_origin_list:
             return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
     return await call_next(request)

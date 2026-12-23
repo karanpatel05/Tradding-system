@@ -1120,22 +1120,56 @@ def test_after_the_close_the_app_can_send_nothing(monkeypatch, client, password)
         assert sent["n"] == count                         # nothing sent after the close
 
 
-def test_logout_during_a_lock_clears_the_cookie_and_refuses_the_session(monkeypatch, client,
-                                                                        password):
+def test_logout_during_a_lock_keeps_the_cookie_so_the_retry_finishes_it(monkeypatch,
+                                                                         client, password):
     login(client)
     sid = client.cookies.get(auth.COOKIE)
     from app.db import base
+    real = base.SessionLocal
 
     def locked(*a, **k):
         raise RuntimeError("database is locked")
     monkeypatch.setattr(base, "SessionLocal", locked)
     resp = client.post("/api/session/logout", headers=ORIGIN)
     assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
-    assert f"{auth.COOKIE}=" in resp.headers["set-cookie"] and "Max-Age=0" in \
-        resp.headers["set-cookie"]
+    assert "set-cookie" not in resp.headers                  # the browser keeps it
     bare = TestClient(client.app, raise_server_exceptions=False)
-    assert bare.get("/api/system/status",
-                    headers={"Cookie": f"{auth.COOKIE}={sid}"}).status_code == 401
+    cookie = {"Cookie": f"{auth.COOKIE}={sid}"}
+    assert bare.get("/api/system/status", headers=cookie).status_code == 401  # refused here
+    monkeypatch.setattr(base, "SessionLocal", real)          # the lock clears
+    retry = client.post("/api/session/logout", headers=ORIGIN)
+    assert retry.status_code == 204 and "Max-Age=0" in retry.headers["set-cookie"]
+    db = os.environ["DATABASE_URL"].split("///", 1)[1]
+    with sqlite3.connect(db) as conn:
+        assert not conn.execute("SELECT 1 FROM app_sessions WHERE id_hash = ?",
+                                (auth._hash_id(sid),)).fetchone()     # the row is gone
+    auth.reset_state()                                        # e.g. another process
+    assert bare.get("/api/system/status", headers=cookie).status_code == 401
+
+
+def test_anonymous_logouts_never_grow_the_revoked_list(monkeypatch, client, password):
+    from app.db import base
+
+    def locked(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(base, "SessionLocal", locked)
+    anon = TestClient(client.app, raise_server_exceptions=False)
+    for i in range(50):
+        anon.post("/api/session/logout",
+                  headers={**ORIGIN, "Cookie": f"{auth.COOKIE}=random-{i}"})
+    assert auth._revoked == {}
+
+
+def test_old_revoked_entries_are_pruned(monkeypatch, client, password):
+    auth._revoked["old"] = time.time() - auth.ABSOLUTE_SECONDS - 10
+    login(client)
+    from app.db import base
+
+    def locked(*a, **k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(base, "SessionLocal", locked)
+    client.post("/api/session/logout", headers=ORIGIN)
+    assert "old" not in auth._revoked and len(auth._revoked) == 1
 
 
 def test_login_during_a_lock_is_503(monkeypatch, client, password):
@@ -1166,3 +1200,52 @@ def test_parse_refuses_n_too_large_for_r(password):
 
 def test_the_client_key_is_capped_even_from_uvicorn():
     assert len(auth.client_key({"client": ("x" * 300, 1), "headers": []})) == 64
+
+
+
+# --------------------------------------------------------------------------- review round 3
+
+def _busy_now(monkeypatch):
+    """A failed read just now: the next requests are inside the 5 s busy window."""
+    monkeypatch.setattr(auth, "_db_busy_until", time.time() + 60)
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+
+
+def test_the_busy_window_never_extends_past_the_fallback_bound(monkeypatch, client,
+                                                                password):
+    login(client)
+    key = next(iter(auth._session_cache))
+    epoch, created, seen, _read = auth._session_cache[key]
+    auth._session_cache[key] = (epoch, created, seen, time.time() - auth._FALLBACK_SECONDS - 1)
+    _busy_now(monkeypatch)
+    resp = client.get("/api/system/status")
+    assert resp.status_code == 503                    # too old to admit, even in the window
+
+
+def test_the_busy_window_still_refuses_revoked_and_expired(monkeypatch, client, password):
+    login(client)
+    key = next(iter(auth._session_cache))
+    epoch, created, seen, read = auth._session_cache[key]
+    _busy_now(monkeypatch)
+    assert client.get("/api/system/status").status_code == 200          # fresh enough
+    auth._session_cache[key] = (epoch, created, seen - auth.IDLE_SECONDS - 1, read)
+    assert client.get("/api/system/status").status_code == 401          # expired
+    auth._session_cache[key] = (epoch, created, seen, read)
+    auth._revoked[key] = time.time()
+    assert client.get("/api/system/status").status_code == 401          # revoked
+    auth._revoked.clear()
+    monkeypatch.setattr(auth, "current_epoch", lambda: "f" * 32)
+    assert client.get("/api/system/status").status_code == 401          # new password
+
+
+def test_a_login_in_the_busy_window_works_at_once(monkeypatch, client, password):
+    _busy_now(monkeypatch)
+    assert login(client).status_code == 204
+    assert client.get("/api/system/status").status_code == 200
+
+
+def test_the_cookie_is_not_secure_for_a_lan_peer_claiming_https(app, password):
+    lan = TestClient(app, client=("192.168.1.66", 1), raise_server_exceptions=False)
+    resp = lan.post("/api/session/login", json={"password": PASSWORD},
+                    headers={"X-Forwarded-Proto": "https", **ORIGIN})
+    assert resp.status_code == 204 and "Secure" not in resp.headers["set-cookie"]
