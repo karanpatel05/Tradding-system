@@ -354,7 +354,21 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
   every spread is held through the 16:00 expiry. The setting `QQQ_SPREAD_HOLD_TO_EXPIRY`
   (default `true`) set to `false` restores the old 15:50 mid close and 15:55 last resort; it
   needs a restart, and restarts are barred 09:30–16:00 ET, so there is no same-day revert.
-  Hardening of that old close path comes in a later PR (ADR-0022's PR B).
+  That old close path is hardened by ADR-0022's PR B1 (#188;
+  `docs/qqq-close-hardening-table.md`). Close orders are tracked until resolved, so a
+  second close is never sent beside an unknown one, and a lost close is booked at its own
+  fill. After a kill, `after_kill_reconcile` checks the day.
+  - **Known gap (the user, 12-23: "merge now, fix later").** Two cases, only with
+    `QQQ_SPREAD_HOLD_TO_EXPIRY=false` and a close of more than 1 contract that fills in
+    part:
+    - (a) a close that fills in part around the 15:55 deadline can leave the day stuck
+      ("filled_unbooked"): no further close is sent, so the rest rides to expiry;
+    - (b) a close order filled in several pieces can be booked at Alpaca's blended
+      average price rather than each piece's own price.
+
+    The 1-contract and hold-on paths are not affected. Fix this (booking from Alpaca's
+    per-fill activities) before turning the 15:50 close back on with more than 1
+    contract.
   - **Watch-only pass, 15:44–16:04** (12:44–13:04 on a half day). No orders. It books
     Alpaca's own near-close liquidation at Alpaca's prices, and keeps the 15:55 / 15:59
     pin-risk alerts. A failed read backs off quietly and alerts once after 3 minutes.
