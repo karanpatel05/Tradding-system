@@ -43,10 +43,11 @@ WING = 10
 STOP_MULT = 1.5
 MIN_MINUTES = 240
 # The compounding account's starting equity (user 2026-12-22: $3,000) and the capital
-# per fly it sizes with (the live rule: 1 fly per $5,000, at least 1 while equity
-# covers the day's max loss). Display and analysis only; no live effect.
+# per fly it sizes with: the live rule (fund_allocation.UNIT_CAPITAL, $3,000 per fly
+# since 2026-12-22), at least 1 while equity covers the day's max loss. Display and
+# analysis only; no live effect. (Live is also capped at 1 fly; this account isn't.)
 START_EQUITY = 3000.0
-CAPITAL_PER_FLY = 5000.0
+CAPITAL_PER_FLY = 3000.0
 ROLES = ("short_call", "short_put", "long_call", "long_put")
 
 

@@ -221,13 +221,13 @@ def main() -> None:
     start_eq = eq5.get("start") or 0
     if skip_eq is not None:
         w(f"- **A ${start_eq:,.0f} account wouldn't have survived.** Sized at 1 fly per "
-          f"$5,000 (at least 1 while equity covers the day's max loss), it was down to "
+          f"$3,000 (at least 1 while equity covers the day's max loss), it was down to "
           f"${skip_eq:,.0f} by {eq5['first_equity_skip']}, the first day it couldn't cover "
           f"a fly. Its low was ${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}. It "
           f"sat out {eq5['equity_skipped_days']} days in all and ended at "
           f"${eq5['end']:,.0f}.")
     else:
-        w(f"- **A ${start_eq:,.0f} account** sized at 1 fly per $5,000 (at least 1 while "
+        w(f"- **A ${start_eq:,.0f} account** sized at 1 fly per $3,000 (at least 1 while "
           f"equity covers the day's max loss) never had to sit a day out. Its low was "
           f"${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}; it ended at "
           f"${eq5['end']:,.0f}.")
