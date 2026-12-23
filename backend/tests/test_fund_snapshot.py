@@ -194,6 +194,23 @@ def test_two_and_a_half_units_size_two_then_the_cap(db, monkeypatch):
     assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 1
 
 
+def test_only_the_strategy_below_its_unit_is_journaled(db, monkeypatch):
+    """$2,500 each: QQQ sizes 2 by floor (no line), XSP sizes 1 by the minimum rule."""
+    from app.broker import account_mode
+    from app.services import journal
+    _equity(monkeypatch, 5000.0)
+    lines = []
+
+    async def log_event(message, **kw):
+        lines.append((kw.get("strategy_key"), message))
+    monkeypatch.setattr(journal, "log_event", log_event)
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    assert asyncio.run(fa.fund_sizing(QQQ, DAY)).position == 2
+    assert asyncio.run(fa.fund_sizing(XSP, DAY)).position == 1
+    assert lines == [
+        (XSP, "Fund $2,500.00 below the $3,000 unit: sizing 1 fly by the minimum rule")]
+
+
 def test_xsp_9000_sizes_three_then_the_cap(db, monkeypatch):
     from app.broker import account_mode
     _equity(monkeypatch, 18000.0)                      # $9,000 each: 3 XSP units
