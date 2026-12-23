@@ -354,7 +354,22 @@ Unlike the runner it has **no ML model**: every spread is held to expiry (ADR-00
   every spread is held through the 16:00 expiry. The setting `QQQ_SPREAD_HOLD_TO_EXPIRY`
   (default `true`) set to `false` restores the old 15:50 mid close and 15:55 last resort; it
   needs a restart, and restarts are barred 09:30–16:00 ET, so there is no same-day revert.
-  Hardening of that old close path comes in a later PR (ADR-0022's PR B).
+  That old close path is hardened by ADR-0022's PR B1 (#188;
+  `docs/qqq-close-hardening-table.md`). Close orders are tracked until resolved, so a
+  second close is never sent beside an unknown one, and a lost close is booked at its own
+  fill. After a kill, `after_kill_reconcile` checks the day.
+  - **Known gaps: multi-contract partial closes** (the user, 12-23: "merge now, fix
+    later"). These apply only when the app sends a QQQ close, that is, with
+    `QQQ_SPREAD_HOLD_TO_EXPIRY=false`:
+    - (a) a close fill landing between the last poll and the 15:55 settle's ledger read is
+      booked at the limit, not the fill. With qty ≥ 2 the rest can be held into expiry.
+    - (b) a split fill across a re-priced pair is priced at the later order's cumulative
+      average.
+    - (c) a ledger lagging the fills can leave a ≥3-lot close's last contract at the
+      cumulative average.
+
+    The follow-up redesign (multi-lot closes booked from Alpaca's per-fill FILL activities) is required before the 15:50 close is turned back on (hold_to_expiry OFF) with qty > 1. Details are in `docs/qqq-close-hardening-table.md` "Known gaps"; the
+    cases are pinned as strict xfail tests.
   - **Watch-only pass, 15:44–16:04** (12:44–13:04 on a half day). No orders. It books
     Alpaca's own near-close liquidation at Alpaca's prices, and keeps the 15:55 / 15:59
     pin-risk alerts. A failed read backs off quietly and alerts once after 3 minutes.

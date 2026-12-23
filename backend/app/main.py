@@ -7,6 +7,7 @@ always render. Routers are mounted incrementally per build slice.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from contextlib import asynccontextmanager
 
@@ -15,7 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.auth.host_guard import HostGuardMiddleware
+from app.auth.login_guard import AppLoginMiddleware
 from app.auth.routes import router as auth_router
+from app.auth.session_routes import router as session_router
 from app.config import get_settings
 from app.db import init_db
 from app.routers.dashboard import router as dashboard_router
@@ -26,6 +29,7 @@ from app.routers.ws import router as ws_router
 from app.routers.iron_fly import router as iron_fly_router
 from app.routers.allocation import router as allocation_router
 from app.routers.qqq_spread import router as qqq_spread_router
+from app.routers.strategy_caps import router as strategy_caps_router
 from app.strategies.registry import seed_strategy_state
 
 logging.basicConfig(level=logging.INFO)
@@ -36,6 +40,16 @@ for _noisy in ("tastytrade", "httpx", "httpx_ws", "websockets"):
 logger = logging.getLogger("trading")
 
 settings = get_settings()
+
+
+def warn_if_open() -> bool:
+    """ADR-0023: paper mode with no password stays open, with a warning at startup."""
+    from app.auth import session as app_login
+    if app_login.auth_required():
+        return False
+    logger.warning("No app password is set: the dashboard is open to anyone who can "
+                   "reach it (paper mode). Set one: python -m scripts.set_password")
+    return True
 
 
 @asynccontextmanager
@@ -58,6 +72,7 @@ async def lifespan(app: FastAPI):
             why = f"the account mode check crashed ({type(exc).__name__})"
         if why is not None:
             await account_mode.refuse_trading(why)
+    warn_if_open()
     try:
         if trader_lock.is_observer():
             # Read-only: no migrations, seeding, recovery, workers or background writers
@@ -127,6 +142,8 @@ async def _trader_services():
     from app.db.base import engine as db_engine
     await account_mode.stamp_db(db_engine)      # records the mode once (app_meta)
     await seed_strategy_state()
+    from app.services import strategy_caps
+    await strategy_caps.refresh()               # the saved live caps, before any worker
     logger.info("Database initialized")
     logger.info(
         "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
@@ -212,6 +229,47 @@ async def _resume_active_workers() -> None:
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def check_browser_origin(request: Request, call_next):
+    # Browsers can submit a cross-origin form without a CORS preflight. Check its
+    # origin before a bodyless POST can reach a trading control.
+    origin = request.headers.get("origin")
+    if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # The forwarded scheme counts only from the local proxy (ADR-0023, as uvicorn's
+        # --forwarded-allow-ips); anyone else gets the connection's own.
+        from app.auth.session import request_scheme
+        scheme = request_scheme(request.scope)
+        if origin != f"{scheme}://{request.url.netloc}" and origin not in settings.cors_origin_list:
+            return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
+    return await call_next(request)
+
+
+_CAP_PATH = re.compile(r"/api/strategies/(xsp_iron_fly|qqq_credit_spread)/cap")
+
+
+@app.middleware("http")
+async def observer_read_only(request: Request, call_next):
+    # A backend that lost the single-trader lock serves reads only: every write would
+    # land in the database (or settings) the trading backend owns.
+    # Login and logout stay open: an observer's status must still be readable (ADR-0023).
+    # A live cap may be saved too (ADR-0025): it only acts at the trader's next sizing.
+    if (request.method not in {"GET", "HEAD", "OPTIONS"}
+            and request.url.path not in ("/api/session/login", "/api/session/logout")
+            and not _CAP_PATH.fullmatch(request.url.path)):
+        from app.engine import trader_lock
+        if trader_lock.is_observer():
+            return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
+    return await call_next(request)
+
+
+# The app login (ADR-0023): every route and the WebSocket need a session once a password
+# is set, and always in live mode. Order (outermost first): Host guard, CORS, this
+# login guard, the observer check, the origin check, the routes.
+app.add_middleware(AppLoginMiddleware)
+
+# CORS wraps the login guard, so a 401/403/429 from it still carries the CORS headers
+# (the Vite dev UI on :5173 calls the API cross-origin and must read the 401).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -220,31 +278,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
-@app.middleware("http")
-async def check_browser_origin(request: Request, call_next):
-    # Browsers can submit a cross-origin form without a CORS preflight. Check its
-    # origin before a bodyless POST can reach a trading control.
-    origin = request.headers.get("origin")
-    if origin and request.method not in {"GET", "HEAD", "OPTIONS"}:
-        # Caddy terminates TLS and forwards the public Host and scheme.
-        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
-        if origin != f"{scheme}://{request.url.netloc}" and origin not in settings.cors_origin_list:
-            return JSONResponse({"detail": "Untrusted request origin"}, status_code=403)
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def observer_read_only(request: Request, call_next):
-    # A backend that lost the single-trader lock serves reads only: every write would
-    # land in the database (or settings) the trading backend owns.
-    if request.method not in {"GET", "HEAD", "OPTIONS"}:
-        from app.engine import trader_lock
-        if trader_lock.is_observer():
-            return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
-    return await call_next(request)
-
-
 # Added last = runs first: refuse unknown Host names (DNS rebinding) before CORS, the
 # origin check or any route. The origin check alone trusts Origin == Host, which a
 # rebinding page satisfies under its own name.
@@ -252,6 +285,7 @@ app.add_middleware(HostGuardMiddleware)
 
 
 app.include_router(auth_router)
+app.include_router(session_router)
 app.include_router(dashboard_router)
 app.include_router(journal_router)
 app.include_router(logs_router)
@@ -261,25 +295,20 @@ app.include_router(ws_router)
 app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
 app.include_router(allocation_router)
+app.include_router(strategy_caps_router)
 
 
-@app.get("/health", tags=["system"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])
 async def health() -> dict:
-    """Ungated liveness probe. ``trader`` is false when another backend holds the
-    single-trader lock for this database (``trader_reason`` says which).
-    ``settings_writable`` is false when this process may not save settings (not the
-    live service, or an observer; ``settings_reason`` says why), ADR-0008."""
+    """The open liveness probe (no login, ADR-0023): only ``status`` and the booleans
+    ``trader`` (false when this backend is an observer) and ``settings_writable``
+    (ADR-0008). The mode, the reasons and the rest are on /api/system/status."""
     from app import settings_file
     from app.engine import trader_lock
     return {
         "status": "ok",
-        "app": settings.app_name,
-        # no broker/mode here: the open probe must not reveal the account mode (ADR-0023;
-        # it's on /api/system/status). The login PR trims the rest.
-        "live_orders_enabled": settings.enable_live_orders,
-        # only the boolean: the reason text (account details) is on /api/system/status
-        "trader": trader_lock.health()["trader"],
-        **settings_file.health(),
+        "trader": bool(trader_lock.health()["trader"]),
+        "settings_writable": bool(settings_file.health()["settings_writable"]),
     }
 
 
