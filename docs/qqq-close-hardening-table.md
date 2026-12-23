@@ -1,0 +1,94 @@
+# QQQ close hardening (ADR-0022 PR B): the state table
+
+The table comes before the code, and each row gets one test labelled with its id. The scope is the
+runner's close path when `qqq_spread_hold_to_expiry` is **off**. The rows come from ARCHITECT's
+state machine (C1–C15, K1, I1–I10). Each row was surveyed against `main` 00745dd with a probe and
+then independently verified (2026-12-22).
+
+With the setting **on** (production), the normal path sends no close order. Most of this table
+therefore runs live only when the setting is turned off. The kill-switch rows are the exception:
+they run on any day. A guard test (G1) pins that, with hold on, no close order is ever sent and
+the H-row outcomes are unchanged.
+
+## Survey result on main (hold off)
+
+| Row | On main | What the probe showed |
+|---|---|---|
+| C1 | holds | A lost reply whose order filled is found by the by-ref lookup at 15:54:45 and booked at its own fill. |
+| C2 | holds | A lost reply whose order rests is found by the lookup and cancel-confirmed by the last resort before its replacement. |
+| C3 | partial | The close is resent correctly, but the lost reply is counted as a REJECTION (`_close_rejects` += 1, 15 s back-off) and alerted as "close REJECTED by Alpaca". |
+| C4 | **fails** | The lookup errors and the order is unlisted. The ref is dropped, and the last resort sends a NEW close at 15:55 while the first still rests: **two live closes** (I4). |
+| C5 | partial | The lookup errors and the order is listed. `_close`'s blanket cancel of listed orders manages it, but the ref is never resolved, and the false REJECTED alert and the reject count still happen. |
+| I1 | **fails** | A close ref whose lookup errors is kept nowhere (`data.unsettled` = [], the ref survives only in the free-text `detail`) and is never looked up again. |
+| I4-429 | **fails** | A 429 on a same-ref close resend drops the ref (`opening=False`), so a fresh close goes out while the first rests. |
+| C6a | **fails** | Restart after a close filled mid-POST: the day is booked "already flat at Alpaca" with **no P&L**. |
+| C6b | **fails** | A lost close that filled is booked at `last_limit` 0.25, not its fill 0.20: **a wrong P&L**. |
+| C7 | **fails** | Reprice cancel-confirms, then the replacement is refused (422, or a 429 burst at 15:55, or a ledger-read timeout). The day is left with **no resting close** for 2–48 s. Eight 429s at 15:55 reach `CLOSE_MAX_REJECTS`, and then there is no close for the rest of the day. |
+| C8 | holds | An open or closing day at 16:04 goes to the 16:04 path. |
+| C8c | **fails** | A `closed` day whose ledger still holds a spread after 16:00 (a lost entry order filled after the close) is never revisited, and nothing alerts. |
+| C10 | **fails** | The watcher's ledger-drop branch books a lost close at `last_limit`, not its fill, and the ref is never cleared. |
+| C13 | **fails** | A lost close resolved later never has its order id recorded in `closes[*].order_ids`. |
+| C15 | **fails** | The ledger holds more than `open_qty` at the close (an unfolded late entry fill). The close sends 2 and books 1: the second spread's credit and debit are never booked. A race variant fails the same way. |
+| I7a | **fails** | An entry order whose cancel is unconfirmed at 15:50 blocks the close (`close_blocked`). This is #154's named exception. Required: close for `held`. |
+| I7b | unclear | Blocked by I7a: re-check the entry at each close step after the close is sent. |
+| I7c | **fails** | A late fill that grows `held` after the close was sent or filled only alerts. It never gets a follow-up close. |
+| K1-runner | **fails** | A close with a lost reply never enters U, so a kill (or anything else) can't see it. |
+| K1-kill | **fails** | After `flatten_all`, nothing reads the QQQ session: no alert for an unknown close still in U, or for a ledger still holding. The only signal is `fully_flat: false` in the HTTP reply. |
+| M10a | **fails** | Hard restart while the 15:50 close rests: the new worker cancel-confirms it and sends a second close (no double, but not "no second close"). |
+| M10b | **fails** | The same, with a lagging open-orders listing: **two live closes**. |
+| H19 | holds | An after-close check failing past midnight is retried the next morning (hold off), for the same worker and for a fresh one. |
+| H20 | partial | D03/D04/D06 tests exist on main and pass, but no test pins D03 on its own (removing the save survives). |
+
+## One root cause behind most failures
+
+Close orders never enter U. In `_send`, the save-before-POST (`new_ref` + `track`) and the 429
+ref-keeping are gated on `opening`. On a lookup error the ref is dropped, and `_work_order` returns
+a lost reply as `rejected`. That explains C3, C4, C5, I1, I4-429, C6, C10, C13, M10 and K1-runner.
+
+## Proposed split (the PM's call)
+
+**B1: close refs in U.** One root cause, reviewable on its own. In this order:
+
+1. Save the close ref in `data.unsettled` (side `close`) before the POST, and its order id as soon
+   as it is known. A close leaves U only on a confirmed terminal status or a 404 (I1).
+2. Resolve close refs from the open-orders listing by `client_order_id` (state resting, id known).
+   This must land **before** step 3, or C5 regresses (CODE REVIEWER's #1 on #154).
+3. The gate: no new close while a close ref in U has an unknown state. Alert once per ref, and
+   retry the lookup with back-off (I4, I10).
+4. A lost reply is not a rejection: it never counts toward `CLOSE_MAX_REJECTS` and never sends the
+   REJECTED alert. Real 422s still count. A 429 on a same-ref resend keeps the ref.
+5. On restart, a close in U found resting is adopted and chased (C2), never cancel-and-resent at
+   the same limit (M10). An unknown one: send nothing.
+6. Ledger 0 with no close fill booked: resolve each close in U by ref, or from activities, and book
+   at its own fills. Never "already flat" with no P&L, and never a `last_limit` price (C6, C10,
+   C13).
+
+Rows: C1, C2, C3, C4, C5, I1, I4-429, C6a, C6b, C10, C13, M10a, M10b, K1-runner, H19 (hold off),
+H20-D03, G1.
+
+**B2: the close's interactions with the entry, and the reprice.** C7, C15, I7a/b/c, C8c, K1-kill.
+Four of these are design decisions (below).
+
+## Design questions before B2
+
+1. **C7 (ARCHITECT).** Two options:
+   - **(a) No new broker API.** Run every pre-send check (cap, back-off, reads) before the cancel;
+     if the replacement is refused, resend at once at the old limit in the same step; 429s don't
+     count toward the cap; and give the last resort's send a deadline that rides out a 429 burst.
+     A gap remains: about 1 s between the confirmed cancel and the resend.
+   - **(b) PATCH /v2/orders/{id}.** Tested on Alpaca paper for mleg on 12-09 (shared
+     `mleg-replace-result-2026-12-09.json`): 200 in about 250 ms, legs and client id kept, old
+     order `replaced`, never a moment with no order. A same-limit PATCH returns 422 ("not
+     changed"). This is the cleaner close.
+2. **C8c (ARCHITECT).** A `closed` day that still holds a spread after 16:00: reopen it (status
+   back to `open`, `open_qty` = held, folded at the late fill's own prices, then the 16:04 path),
+   or mark it `error` with an alert and leave the booking to a human? Reopening changes a terminal
+   status, and `store.save` must allow it.
+3. **I7a (ARCHITECT).** Remove #154's `close_blocked` exception. `_close` cancels only listed
+   **close** orders (entry ids are left to the entry side), and the close is sized from `held`.
+   The step loop re-checks the entry before every close step, and a late fill after a close gets a
+   follow-up close plus an alert (I7b, I7c, C15). How should the exception come out?
+4. **K1-kill (BACKEND).** After `flatten_all`, read today's QQQ session: resolve each close in U by
+   ref and listing, re-read the ledger, and alert if `held != 0` or an unknown close remains.
+   Where does it go: `dashboard.kill_switch`, `orders.flatten_all` or `kill_share_close`? Who
+   builds it?
