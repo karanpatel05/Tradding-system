@@ -55,3 +55,21 @@ export function loginErrorText(err) {
   if (err.status === 403) return "This address isn't allowed to log in (origin check).";
   return err.message || "Login failed";
 }
+
+// Log out, retrying while the server answers 503 (its session store is briefly busy; it
+// keeps the cookie so a retry can finish). A 401 means the session is already gone.
+// Returns true when the session is gone; false when the logout didn't finish.
+export async function logoutWithRetry(call, { tries = 3, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    try {
+      await call();
+      return true;
+    } catch (err) {
+      if (err?.status === 401) return true;
+      if (err?.status !== 503 || attempt === tries) return false;
+      const wait = Number(err.retryAfter);
+      await sleep(Math.min(Number.isFinite(wait) && wait > 0 ? wait : 1, 5) * 1000);
+    }
+  }
+  return false;
+}

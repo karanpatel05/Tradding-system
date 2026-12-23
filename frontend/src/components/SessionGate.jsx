@@ -4,7 +4,7 @@
 // expired session). Paper with no password set runs open, with a dismissible banner.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api.js";
-import { loginErrorText, NO_PASSWORD_TEXT, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import { loginErrorText, logoutWithRetry, NO_PASSWORD_TEXT, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
 
 const SessionContext = createContext({ required: false, logout: null });
 export const useAppSession = () => useContext(SessionContext);
@@ -45,12 +45,15 @@ export default function SessionGate({ children }) {
     });
   }, [load]);
 
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const logout = useCallback(async () => {
-    try {
-      await api.logout();
-    } finally {
+    setLogoutFailed(false);
+    if (await logoutWithRetry(() => api.logout())) {
       // A fresh page drops every socket and cached figure from the old session.
       window.location.reload();
+    } else {
+      // The session may still be valid: don't show the login screen as if it ended.
+      setLogoutFailed(true);
     }
   }, []);
 
@@ -70,6 +73,9 @@ export default function SessionGate({ children }) {
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
       {!state.required && state.passwordSet === false && <NoPasswordBanner />}
+      {logoutFailed && (
+        <p className="banner error" role="alert">Logout didn't finish; try again.</p>
+      )}
       {originRefused && (
         <p className="banner error login-origin" role="alert">
           The server refused this address (origin check). Open the app from its usual address.

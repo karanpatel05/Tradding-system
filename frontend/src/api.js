@@ -40,7 +40,7 @@ async function send(path, options) {
       : Array.isArray(detail) && detail.length ? detail.map((d) => d?.msg).filter(Boolean).join("; ") : "";
     const err = new Error(message || "Request failed");
     err.status = res.status;
-    if (res.status === 429) err.retryAfter = Number(res.headers.get("Retry-After"));
+    if (res.status === 429 || res.status === 503) err.retryAfter = Number(res.headers.get("Retry-After"));
     // A missing or expired app session: show the login screen (not for the login
     // call itself, whose 401 means a wrong password).
     if (res.status === 401 && !path.startsWith("/api/session")) signalUnauthorized("session");

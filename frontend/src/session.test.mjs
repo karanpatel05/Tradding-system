@@ -47,3 +47,19 @@ test("unauthorized signals reach every listener until they unsubscribe", () => {
   signalUnauthorized("session");
   assert.deepEqual(seen, ["session", "origin"]);
 });
+
+test("logout retries on 503 with Retry-After, treats 401 as done, reports failure", async () => {
+  const { logoutWithRetry } = await import("./session.js");
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); };
+  const fails = (n, status, retryAfter) => {
+    let left = n;
+    return async () => { if (left-- > 0) throw Object.assign(new Error("x"), { status, retryAfter }); };
+  };
+  assert.equal(await logoutWithRetry(fails(0), { sleep }), true);
+  assert.equal(await logoutWithRetry(fails(2, 503, 1), { sleep }), true);
+  assert.deepEqual(waits, [1000, 1000]);
+  assert.equal(await logoutWithRetry(fails(5, 503, 2), { sleep }), false);
+  assert.equal(await logoutWithRetry(fails(1, 401), { sleep }), true);
+  assert.equal(await logoutWithRetry(fails(1, 500), { sleep }), false);
+});
