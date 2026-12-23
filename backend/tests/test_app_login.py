@@ -1249,3 +1249,114 @@ def test_the_cookie_is_not_secure_for_a_lan_peer_claiming_https(app, password):
     resp = lan.post("/api/session/login", json={"password": PASSWORD},
                     headers={"X-Forwarded-Proto": "https", **ORIGIN})
     assert resp.status_code == 204 and "Secure" not in resp.headers["set-cookie"]
+
+
+
+# --------------------------------------------------------------------------- review round 4
+
+def _db_path():
+    return os.environ["DATABASE_URL"].split("///", 1)[1]
+
+
+def _row_exists(sid):
+    with sqlite3.connect(_db_path()) as conn:
+        return conn.execute("SELECT 1 FROM app_sessions WHERE id_hash = ?",
+                            (auth._hash_id(sid),)).fetchone() is not None
+
+
+def test_a_busy_logout_is_finished_by_the_server_without_a_browser_retry(monkeypatch,
+                                                                         app, password):
+    """#182 reloads after logout whatever the answer: the server must finish it."""
+    user = TestClient(app, raise_server_exceptions=False)
+    other = TestClient(app, raise_server_exceptions=False)
+    login(user)
+    login(other)
+    sid = user.cookies.get(auth.COOKIE)
+    real = auth._delete_rows
+
+    async def locked(keys):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_delete_rows", locked)
+    assert user.post("/api/session/logout", headers=ORIGIN).status_code == 503
+    assert _row_exists(sid)
+    monkeypatch.setattr(auth, "_delete_rows", real)              # the lock clears
+    auth._session_cache.clear()
+    assert other.get("/api/system/status").status_code == 200    # any good read
+    assert not _row_exists(sid) and auth._revoked == {}
+    auth.reset_state()                                           # a restart
+    bare = TestClient(app, raise_server_exceptions=False)
+    cookie = {"Cookie": f"{auth.COOKIE}={sid}"}
+    assert bare.get("/api/system/status", headers=cookie).status_code == 401
+    assert bare.get("/api/session", headers=cookie).json()["authenticated"] is False
+
+
+def test_the_background_retry_finishes_a_busy_logout(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    monkeypatch.setattr(auth, "_FLUSH_RETRY_SECONDS", 0.01)
+    real = auth._delete_rows
+    fails = {"n": 3}
+
+    async def flaky(keys):
+        if fails["n"] > 0:
+            fails["n"] -= 1
+            raise RuntimeError("database is locked")
+        await real(keys)
+
+    async def run():
+        monkeypatch.setattr(auth, "_delete_rows", flaky)
+        with pytest.raises(RuntimeError):
+            await auth.delete_session(sid)
+        for _ in range(200):
+            if not auth._revoked:
+                break
+            await asyncio.sleep(0.01)
+    asyncio.run(run())
+    assert auth._revoked == {} and not _row_exists(sid)
+
+
+def test_a_read_racing_the_delete_cannot_recache_the_session(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+    key = auth._hash_id(sid)
+    real = auth._delete_rows
+    seen = {}
+
+    async def racing(keys):
+        seen["during"] = await auth.validate_session(sid)       # refused during the delete
+        auth._session_cache[key] = ("x", 0.0, 0.0, time.time())  # a read that re-cached it
+        await real(keys)
+    monkeypatch.setattr(auth, "_delete_rows", racing)
+    asyncio.run(auth.delete_session(sid))
+    assert seen["during"] is None
+    assert key not in auth._session_cache
+    assert asyncio.run(auth.validate_session(sid)) is None
+
+
+def test_a_cancelled_delete_still_revokes_a_known_session(monkeypatch, client, password):
+    login(client)
+    sid = client.cookies.get(auth.COOKIE)
+
+    async def cancelled(keys):
+        raise asyncio.CancelledError()
+    monkeypatch.setattr(auth, "_delete_rows", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(auth.delete_session(sid))
+    assert auth._hash_id(sid) in auth._revoked
+
+
+def test_the_bound_is_measured_after_a_slow_failed_read(monkeypatch, client, password):
+    login(client)
+    key = next(iter(auth._session_cache))
+    epoch, created, seen, _ = auth._session_cache[key]
+    auth._session_cache[key] = (epoch, created, seen, time.time() - 60)   # 60 s old
+    monkeypatch.setattr(auth, "_CACHE_SECONDS", 0.0)
+    real = time.time
+    offset = {"s": 0.0}
+    monkeypatch.setattr(auth.time, "time", lambda: real() + offset["s"])
+
+    async def slow_locked(k):
+        offset["s"] = 70.0                     # the read took 70 s: now 130 s old
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(auth, "_read_session", slow_locked)
+    assert client.get("/api/system/status").status_code == 503
