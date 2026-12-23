@@ -176,7 +176,19 @@ Four of these are design decisions (below).
     given the "still open" verdict. It logs once a minute and alerts once after
     `WATCH_ALERT_AFTER`.
   - The day locks are per event loop, as `_classify_lock` is.
-- **Tests:** `tests/test_qqq_close_hardening_*.py`, 100 of them, including the reviewer's
+- **CODE REVIEWER on #188, round 3.**
+  - Round 2's booked-id refusal worked per order id, so a close booked in part (1 of 2)
+    could never book its later fill. The rest was then closed unpriced, "already flat",
+    with no alert.
+  - Now `close_booked` maps each order id to the quantity booked, from the per-order
+    `filled_by` that `_work_order`, `_found_close`, the watcher and the last resort record.
+    The resolver re-books a close whose fill has grown.
+  - The store's guard is optimistic on `open_qty`: it refuses only when the stored
+    `open_qty` is no longer the copy's `before`, so another path already booked that drop.
+  - The watcher returns for a day that is no longer holding.
+  - The after-close alert's once-only flag is in memory, so it alerts again after a
+    restart (accepted).
+- **Tests:** `tests/test_qqq_close_hardening_*.py`, 116 of them, including the reviewer's
   round-2 probes (P1–P5, P2b) and direct tests of each layer: the locks never overlap, a
   stale copy never re-books, a refused booking hands back the stored P&L. Each round-2
   change was mutation-checked and every mutant is caught. Equivalent mutants: dropping the

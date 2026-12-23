@@ -258,16 +258,17 @@ async def test_m15_m16_close_legs_and_save_refuses_a_stale_or_already_booked_cop
     sess = await store.get_session(KEY, DAY)
     ti = sess["data"]["trade_ids"]
     applied = []
-    stored = await store.get_session(KEY, DAY)                 # already booked: refused
-    stored["data"]["close_booked"] = ["o2"]
+    stored = await store.get_session(KEY, DAY)     # another path booked the drop: open_qty 0
+    stored["data"]["open_qty"] = 0
     await store.save(stored)
     out = await store.close_legs_and_save(sess, ti, {"sell": 0.5, "buy": 0.2}, clock.now(),
-                                          applied.append, booked_ids=["o2"])
+                                          applied.append, expected_open=1)
     assert out is None and applied == [] and [t.status for t in await trades()] == ["open"] * 2
+    stored["data"]["open_qty"] = 1
     stored["status"] = "settled"                               # expiry-booked: a stale copy
     await store.save(stored)
     out = await store.close_legs_and_save(sess, ti, {"sell": 0.5, "buy": 0.2}, clock.now(),
-                                          applied.append, booked_ids=["zz"])
+                                          applied.append, expected_open=1)
     assert out is None and applied == [] and [t.status for t in await trades()] == ["open"] * 2
 
 
@@ -278,11 +279,11 @@ async def test_m17_m18_the_booking_writes_pnl_and_data_in_the_transaction():
 
     def apply(booked):
         sess["realized_pnl"] = booked
-        sess["data"]["close_booked"] = ["o2"]
+        sess["data"]["close_booked"] = {"o2": 1}
     await store.close_legs_and_save(sess, sess["data"]["trade_ids"], {"sell": 0.5, "buy": 0.2},
-                                    clock.now(), apply, booked_ids=["o2"])
+                                    clock.now(), apply, expected_open=1)
     row = await store.get_session(KEY, DAY)
-    assert row["realized_pnl"] == pytest.approx(-5.0) and row["data"]["close_booked"] == ["o2"]
+    assert row["realized_pnl"] == pytest.approx(-5.0) and row["data"]["close_booked"] == {"o2": 1}
 
 
 @pytest.mark.asyncio
@@ -447,6 +448,7 @@ async def test_refresh_a_stale_copy_never_attempts_a_second_booking():
     await w._resolve_close_unsettled(stale)
     assert calls == [] and stale["realized_pnl"] == pytest.approx(-5.0)
     assert not stale["data"].get("close_unsettled")
+    assert stale["data"]["open_qty"] == 0                       # R10: open_qty refreshed too
 
 
 @pytest.mark.asyncio
@@ -455,7 +457,7 @@ async def test_refresh_a_refused_booking_gives_the_caller_the_stored_pnl():
     broker.lookup = "found"
     stale = await store.get_session(KEY, DAY)
     assert await make(clock, feed, broker).after_kill_reconcile(DAY) == []
-    oid = (await store.get_session(KEY, DAY))["data"]["close_booked"][0]
+    oid = next(iter((await store.get_session(KEY, DAY))["data"]["close_booked"]))
     o = await broker.get_order(oid)
     w = make(clock, feed, broker)
     rec = w._found_close(stale["data"], o)
