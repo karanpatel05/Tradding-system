@@ -205,22 +205,26 @@ Four of these are design decisions (below).
   in-memory record clean-up when a booking raises (no caller saves after it). The
   after-close lock was removed as redundant, since the resolver takes it.
 
-## Known gap (merged as is: the user, 12-23, "merge now, fix later")
+## Known gaps (multi-contract partial closes; merged as is: the user, 12-23, "merge now, fix later")
 
-This needs a close order of **more than 1 contract** that fills **in part**, and it runs only
-with `qqq_spread_hold_to_expiry` **off**. With hold on (production) no close order is sent,
-and with 1 contract none of it can happen.
+**When they apply:** only when the app sends a QQQ close, that is, with
+`qqq_spread_hold_to_expiry` **off**. Hold is on by default, and on normal days QQQ sends no
+close. (b) and (c) need qty ≥ 2–3. They come from rebuilding per-fill prices from Alpaca's
+cumulative order averages and `open_qty`.
 
-- **(a) A day can be left stuck.** One example: the working close fills between
-  `_work_order`'s last poll and `_settle_close`'s ledger read (CODE REVIEWER's round-5 q3).
-  The part is booked at the limit and recorded as booked 0, so the resolver marks it
-  `filled_unbooked`, I4 blocks every later close, and the rest of the spread rides to expiry.
-- **(b) A split fill can be priced at Alpaca's blended average.** Per-fill prices are rebuilt
-  from Alpaca's cumulative order averages and `open_qty` (rounds 3–5). Shapes still wrong:
-  two orders in one work where one is booked in part and fills more (q1); a lagging ledger
-  where the booked quantity runs ahead of the contracts actually booked (q2).
+- **(a)** A close fill that lands between `_work_order`'s last poll and the 15:55 settle's
+  ledger read is booked at `last_limit`, not at its fill. With qty ≥ 2 the order can then be
+  left `filled_unbooked`, and I4 blocks further closes, so the remainder is held into
+  expiry; the after-close alert fires. With qty 1 the day closes, but at the limit price,
+  not the fill. (Probe q3.)
+- **(b)** A split fill across a re-priced pair (A part-filled and cancelled, W part-booked
+  then filled more) is priced at W's cumulative average, so the day's P&L can be off.
+  (Probe q1: −$15 shown, −$25 true.)
+- **(c)** A ledger that lags `filled_qty` can leave the last contract of a ≥3-lot close at
+  the cumulative average. (Probe q2: −$65 shown, −$75 true.)
 
-**The fix (a follow-up, before the 15:50 close is turned back on with more than 1 contract):**
-book closes from Alpaca's FILL activities (quantity and price per fill, per order) instead of
-rebuilding them from averages. That removes the whole class. CODE REVIEWER's probes are in
-their scratch `r5/test_zz_r5probe.py` (q1–q3).
+**Rule:** The follow-up redesign (multi-lot closes booked from Alpaca's per-fill FILL activities) is required before the 15:50 close is turned back on (hold_to_expiry OFF) with qty > 1.
+
+**Pinned:** `backend/tests/test_qqq_close_hardening_known_gap.py` has q1, q2 and q3 (with and
+without a restart), plus q3's 1-contract variant (the day closes, but at the limit price),
+all as `xfail(strict=True)`. The fix turns them green and must then remove the markers.
