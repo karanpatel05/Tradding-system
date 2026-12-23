@@ -248,6 +248,13 @@ async def _refresh_caps() -> None:
     await strategy_caps.refresh()
 
 
+async def caps_for_display(keys) -> dict[str, int | None]:
+    """The live cap per strategy as it stands, for the allocation view only (read-only:
+    it never sizes or limits an order). The saved caps are read fresh first."""
+    await _refresh_caps()
+    return {key: _cap(key) for key in keys}
+
+
 async def fund_units(key: str, day: date) -> int | None:
     """What the allocation alone sizes today (uncapped): today's snapshot, else a
     projection from Alpaca equity. For the cap dialog and its audit row (context only)."""

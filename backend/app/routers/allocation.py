@@ -4,7 +4,6 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.broker import account_mode
 from app.services import fund_allocation as fa
 from app.services import market
 from app.services.journal import log_event
@@ -36,10 +35,11 @@ async def _body() -> dict:
     percents, saved = await fa.get_percents()
     equity = await fa._preview_equity()
     sizing = fa.compute(equity, percents) if equity is not None else {}
+    caps = await fa.caps_for_display(percents)
     strategies = []
     for key, percent in percents.items():
         now = sizing.get(key)
-        cap = account_mode.strategy_cap(key)                  # the live cap; None when there is none
+        cap = caps.get(key)                      # the live cap; None when there is none
         position = now["position"] if now else None
         strategies.append({
             "key": key, "name": get_strategy(key).name, "percent": percent,
