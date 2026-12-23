@@ -71,9 +71,7 @@ export default function KillSwitch() {
           {Object.keys(report.tasks_failed || {}).length > 0 && (
             <> Failed: {Object.keys(report.tasks_failed).join(", ")}.</>
           )}
-          {summary.recheck && (
-            <> Re-checked in about a minute; anything still unresolved is alerted and journaled.</>
-          )}
+          {summary.note && <span className="kill-followup-note">{summary.note}</span>}
         </div>
       )}
       {summary?.tone === "error" && (
