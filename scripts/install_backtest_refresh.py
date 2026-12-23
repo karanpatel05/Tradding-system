@@ -14,11 +14,18 @@ new job fails).
 
     python3 scripts/install_backtest_refresh.py            # print the job, change nothing
     python3 scripts/install_backtest_refresh.py --install  # retire the old jobs, load this one
+    python3 scripts/install_backtest_refresh.py --install --rotate-token  # and a new token
+
+Installing also creates the refresher's token (ADR-0023), 0600, in
+~/Library/Application Support/TradingSystem/refresher.token, if it isn't there yet: the
+XSP refresher sends it to read GET /api/market/bars once the app login is on, and the app
+accepts it on no other route. It is never printed.
 """
 
 import argparse
 import os
 import plistlib
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -76,6 +83,26 @@ def write_plist(path: Path, data: bytes) -> None:
             os.replace(stream.name, path)
         finally:
             Path(stream.name).unlink(missing_ok=True)
+
+
+TOKEN_FILE = "Application Support/TradingSystem/refresher.token"
+
+
+def ensure_refresher_token(library: Path, rotate: bool = False) -> bool:
+    """Write a new random token (0600, atomically) unless one exists. True if written."""
+    path = library / TOKEN_FILE
+    if path.exists() and not rotate:
+        return False
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(secrets.token_urlsafe(32) + "\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
 
 
 def launchctl(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -140,12 +167,16 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--install", action="store_true",
                         help="retire the old per-strategy jobs and load this one")
+    parser.add_argument("--rotate-token", action="store_true",
+                        help="with --install: replace the refresher's app token")
     args = parser.parse_args()
     library = Path.home() / "Library"
     config = job_config(library)
     if not args.install:
         print(plistlib.dumps(config).decode())
         return
+    if ensure_refresher_token(library, rotate=args.rotate_token):
+        print(f"Refresher token written to ~/Library/{TOKEN_FILE} (0600).")
     retired = install(library, config)
     print(f"{LABEL} is installed and loaded: QQQ and XSP refresh at login and daily "
           "at 06:15 ET, each with its own timing rules.")

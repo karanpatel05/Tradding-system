@@ -1,5 +1,9 @@
 # Web framework
 fastapi==0.136.3
+# FastAPI's own deps, pinned to what the production venv runs: CI installed newer ones
+# (starlette 1.11, anyio 4.16) and so tested something else (the #179 CI hang).
+starlette==1.2.1
+anyio==4.13.0
 uvicorn[standard]==0.48.0
 
 # Database (async)

@@ -347,3 +347,15 @@ class FundSnapshot(Base):
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     allocations: Mapped[dict] = mapped_column(JSON, default=dict)
     source: Mapped[str] = mapped_column(String(16), default="on_demand")
+
+
+class AppSession(Base):
+    """An app login session (ADR-0023). Only the SHA-256 of the cookie's random id is
+    stored; ``epoch`` ties it to the password it was made under (times: Unix seconds)."""
+
+    __tablename__ = "app_sessions"
+
+    id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    epoch: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[float] = mapped_column(Float)
+    last_seen: Mapped[float] = mapped_column(Float)
