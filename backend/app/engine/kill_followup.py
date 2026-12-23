@@ -1,5 +1,12 @@
 """K1: after the kill switch's flatten, reconcile what a strategy left behind.
 
+Same pattern as ADR-0017's ``dashboard._end_entry_waits`` (a per-strategy hook the kill
+switch calls once kill_all returns), for row K1 of the QQQ recovery state machine
+(docs/qqq-close-hardening-table.md). Its contract: a failing reconcile never fails the
+kill (logged and journaled, never raised into the reply); it sends no new order (only
+the strategy's own tagged close orders are cancel-confirmed or booked; only Kill
+flattens); the second pass runs in the background and alerts at most once per kill.
+
 The kill path (routers/dashboard.kill_switch) calls ``first_pass()`` right after
 ``flatten_all`` and the QQQ share bookings, and before the ledger rows are closed. Each
 strategy with an ``after_kill_reconcile()`` hook (today: the QQQ credit spread, PR B /

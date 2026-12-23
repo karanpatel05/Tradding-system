@@ -156,7 +156,8 @@ async def kill_switch() -> dict:
             await book()
         except Exception:  # noqa: BLE001 - booking must never break the kill switch
             logger.exception("QQQ share-close booking failed; the expiry pass retries")
-    # K1: each strategy reconciles what the flatten left (its own close orders cancelled
+    # K1 (same pattern as ADR-0017's _end_entry_waits above; state-machine row K1):
+    # each strategy reconciles what the flatten left (its own close orders cancelled
     # or booked at their fill), before the ledger rows are closed below. Problems go into
     # the reply now; a second pass a minute later alerts what is still unresolved.
     try:
