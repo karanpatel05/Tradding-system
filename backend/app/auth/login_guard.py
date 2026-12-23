@@ -91,9 +91,7 @@ def origin_ok(scope: Scope) -> bool:
         return False
     host = (auth._header(scope, b"host") or "").strip().lower()
     web = {"ws": "http", "wss": "https"}
-    proto = auth._header(scope, b"x-forwarded-proto")
-    expected = (proto.split(",")[0].strip().lower() if proto
-                else web.get(scope.get("scheme", "http"), scope.get("scheme", "http")))
+    expected = auth.request_scheme(scope)
     if host and parts.netloc.lower() == host and web.get(parts.scheme, parts.scheme) == expected:
         return True
     from app.config import get_settings
@@ -202,27 +200,31 @@ class AppLoginMiddleware:
             return
         sid = _cookie(scope, auth.COOKIE)
         try:
-            ok = await auth.validate_session(sid) is not None
+            info = await auth.validate_session(sid)
         except auth.SessionStoreBusy:
             await _close_ws(receive, send, 1013)      # "try again later"
             return
-        if not ok:
+        if info is None:
             await _close_ws(receive, send, 4401)
             return
-        await _watched(self.app, scope, receive, send, sid)
+        await _watched(self.app, scope, receive, send, sid, info.expires_at)
 
 
-async def _still_valid(sid: str | None) -> bool:
+async def _recheck(sid: str | None) -> tuple[int | None, float | None]:
+    """(close code or None, the session's latest expiry if read)."""
     try:
-        return await auth.validate_session(sid) is not None
+        info = await auth.validate_session(sid)
     except auth.SessionStoreBusy:
-        return True                    # a busy DB never cuts a live stream; checked again
+        return 1013, None   # the DB has been unreadable past the session's grace: retry
+    return (4401, None) if info is None else (None, info.expires_at)
 
 
 async def _watched(app: ASGIApp, scope: Scope, receive: Receive, send: Send,
-                   sid: str | None) -> None:
-    """Run the WebSocket app; close it with 4401 once its session ends."""
-    state = {"accepted": False, "closed": False}
+                   sid: str | None, expires_at: float) -> None:
+    """Run the WebSocket app; close it with 4401 once its session ends (and at its
+    expiry whatever the DB says), or 1013 once the DB stays unreadable too long."""
+    import time
+    state = {"accepted": False, "closed": False, "expires_at": expires_at}
 
     async def guarded_send(message) -> None:
         if state["closed"]:
@@ -235,15 +237,23 @@ async def _watched(app: ASGIApp, scope: Scope, receive: Receive, send: Send,
 
     async def watch() -> None:
         while True:
-            await asyncio.sleep(WS_RECHECK_SECONDS)
+            await asyncio.sleep(max(0.0, min(WS_RECHECK_SECONDS,
+                                             state["expires_at"] - time.time())))
             if state["closed"]:
                 return
-            if not await _still_valid(sid):
-                logger.info("Closing a WebSocket: its login ended")
+            if time.time() >= state["expires_at"]:
+                code = 4401                         # expired: no DB answer needed
+            else:
+                code, expiry = await _recheck(sid)
+                if expiry is not None:
+                    state["expires_at"] = expiry
+            if code is not None:
+                logger.info("Closing a WebSocket (%d): its login ended or can't be checked",
+                            code)
                 if state["accepted"] and not state["closed"]:
                     state["closed"] = True
                     with contextlib.suppress(Exception):
-                        await send({"type": "websocket.close", "code": 4401})
+                        await send({"type": "websocket.close", "code": code})
                 return
 
     app_task = asyncio.ensure_future(app(scope, receive, guarded_send))

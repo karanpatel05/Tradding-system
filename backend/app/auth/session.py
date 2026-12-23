@@ -156,6 +156,8 @@ def _parse(raw: bytes) -> _Record:
     # bounded, so a planted file can't make every login burn the CPU
     if not (2 ** 14 <= n <= 2 ** 20 and n & (n - 1) == 0 and 1 <= r <= 16 and 1 <= p <= 4):
         raise ValueError("cost out of range")
+    if n >= 2 ** (16 * r):                        # OpenSSL's own rule on N for this r
+        raise ValueError("cost out of range for r")
     if _scrypt_memory(n, r, p) > _SCRYPT_MAXMEM:
         # hashlib would refuse it at every login (no one could log in, Kill included)
         raise ValueError("cost needs more memory than the check allows")
@@ -269,10 +271,19 @@ class SessionStoreBusy(Exception):
     the caller answers 503 (retry), never 401 (which would send the user to log in)."""
 
 
-# id hash -> (epoch, created_at, last_seen, checked_at): spares a DB read per request
+# id hash -> (epoch, created_at, last_seen, read_at): spares a DB read per request.
+# read_at is the last SUCCESSFUL read: a busy DB never makes an old entry look fresh.
 _session_cache: dict[str, tuple[str, float, float, float]] = {}
 _CACHE_SECONDS = 10.0
 _TOUCH_SECONDS = 60.0
+# While the session table can't be read, a session is still admitted on its last good
+# read for at most this long (then 503: retry), and the DB is not retried for
+# _BUSY_RETRY_SECONDS (so each request doesn't wait out the DB's busy timeout).
+_FALLBACK_SECONDS = 120.0
+_BUSY_RETRY_SECONDS = 5.0
+_db_busy_until = 0.0
+# Sessions logged out in this process: refused here even if the DB delete failed.
+_revoked: set[str] = set()
 
 
 _table_ready = False
@@ -328,20 +339,29 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
     epoch = current_epoch()
     if epoch is None:
         return None
+    global _db_busy_until
     key = _hash_id(session_id)
+    if key in _revoked:
+        return None
     now = time.time()
     cached = _session_cache.get(key)
+    usable = cached is not None and now - cached[3] < _FALLBACK_SECONDS
     if cached and now - cached[3] < _CACHE_SECONDS:
+        s_epoch, created, last_seen, _ = cached
+    elif now < _db_busy_until:                      # the DB was busy a moment ago
+        if not usable:
+            raise SessionStoreBusy()
         s_epoch, created, last_seen, _ = cached
     else:
         try:
             row = await _read_session(key)
         except Exception:  # noqa: BLE001 - a locked or failing DB must not block Kill
-            if cached is None:
+            _db_busy_until = time.time() + _BUSY_RETRY_SECONDS
+            if not usable:
                 logger.warning("App session check: the session table can't be read")
                 raise SessionStoreBusy() from None
             logger.warning("App session check: the session table can't be read; using "
-                           "the last check of this session")
+                           "this session's last good read (%.0f s old)", now - cached[3])
             s_epoch, created, last_seen, _ = cached
         else:
             if row is None:
@@ -385,6 +405,8 @@ async def _touch(key: str, now: float) -> bool:
 
 
 async def delete_session(session_id: str | None) -> None:
+    """End a session. It is refused in this process at once, even if the DB delete then
+    fails (the caller answers 503 so the browser retries; the cookie is cleared anyway)."""
     if not session_id or len(session_id) > 256:
         return
     from sqlalchemy import delete
@@ -393,6 +415,7 @@ async def delete_session(session_id: str | None) -> None:
     from app.db.models import AppSession
     key = _hash_id(session_id)
     _session_cache.pop(key, None)
+    _revoked.add(key)
     await _ensure_table()
     async with SessionLocal() as db:
         await db.execute(delete(AppSession).where(AppSession.id_hash == key))
@@ -416,6 +439,19 @@ def _is_loopback(addr: str) -> bool:
         return False
 
 
+def request_scheme(scope) -> str:
+    """http or https: X-Forwarded-Proto only from the local proxy (loopback peer), as
+    uvicorn's --forwarded-allow-ips does; anyone else gets the connection's own."""
+    web = {"ws": "http", "wss": "https"}
+    scheme = web.get(scope.get("scheme", "http"), scope.get("scheme", "http"))
+    peer = (scope.get("client") or ("", 0))[0]
+    if _is_loopback(peer):
+        proto = _header(scope, b"x-forwarded-proto")
+        if proto and proto.split(",")[0].strip().lower() in ("http", "https"):
+            return proto.split(",")[0].strip().lower()
+    return scheme
+
+
 def client_key(scope) -> str:
     """The peer address, or, only when the peer is the local proxy (com.tradingsystem.wifi
     on 127.0.0.1), the last X-Forwarded-For entry: the one the proxy appended. With
@@ -430,7 +466,7 @@ def client_key(scope) -> str:
             last = values[-1].split(",")[-1].strip()
             if last:
                 return last[:64]
-    return peer
+    return peer[:64]
 
 
 # --------------------------------------------------------------------------- backoff
@@ -588,7 +624,10 @@ def reset_state() -> None:
     """Tests: forget every in-memory counter and cache."""
     global _table_ready
     _table_ready = False
+    global _db_busy_until
     _session_cache.clear()
+    _revoked.clear()
+    _db_busy_until = 0.0
     _failures.clear()
     _inflight.clear()
     _monitor_hits.clear()
