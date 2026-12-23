@@ -1947,14 +1947,29 @@ class QqqSpreadRunner:
                 unknown = True
                 continue
             if order_status(o) in TERMINAL_UNFILLED | {"filled"}:
-                u.remove(m)
                 if filled_qty(o) > 0 and not self._close_booked(data, m["id"]):
-                    await self._settle_close(sess, self._found_close(data, o), "final")
+                    # The member stays in close_unsettled until the booking is recorded
+                    # (close_booked, in _settle_close's own save): a failed ledger read or a
+                    # lagging ledger never drops a filled close unbooked (CODE REVIEWER).
+                    rec = self._found_close(data, o)
+                    try:
+                        await self._settle_close(sess, rec, "final")
+                    except BaseException:
+                        data["closes"].remove(rec)
+                        raise
+                    if not self._close_booked(data, m["id"]):
+                        data["closes"].remove(rec)        # the ledger lags: next pass
+                        m["state"] = "filled_unbooked"
+                        unknown = True                    # no new close beside it (I4)
+                        continue
+                    u.remove(m)
                     if sess["status"] not in HOLDING:
                         if not u:
                             data.pop("close_unsettled", None)
                         await self.store.save(sess)
                         return "done", []
+                    continue
+                u.remove(m)
                 continue
             lim = o.get("limit_price", o.get("price"))
             m.update(state="resting", limit=abs(float(lim)) if lim not in (None, "") else None)
@@ -2536,11 +2551,16 @@ class QqqSpreadRunner:
             # Every DAY order is terminal now: a close in close_unsettled is resolved
             # (a fill booked at its own prices); one still unknown is alerted once.
             try:
-                await self._resolve_close_unsettled(sess)
+                state, _ = await self._resolve_close_unsettled(sess)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - retried on the next pass
+            except Exception:  # noqa: BLE001 - retried on the next pass, never a verdict
                 logger.exception("QQQ after-close close lookup failed")
+                if not self._one_shot:
+                    await self.clock.sleep(self.p.reprice_seconds)
+                return False
+            if state == "done" or sess["status"] not in HOLDING:
+                return
             if (sess["data"].get("close_unsettled")
                     and not sess["data"].get("close_u_after_alerted")):
                 sess["data"]["close_u_after_alerted"] = True

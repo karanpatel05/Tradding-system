@@ -145,6 +145,14 @@ Four of these are design decisions (below).
   The reviewers' probes are now regression tests (`_review_*.py`). One probe expected
   "closed" while the replacement's state stayed unknown. That is I4 working: no second close
   while one may be live.
-- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py`, `_restart.py`,
-  `_kill.py` and `_review_*.py` (55). Each change was mutation-checked: 31 mutants, all
-  caught.
+- **CODE REVIEWER on #188.** The entry path was proven unchanged (a differential of 62
+  traces; 32 whole days; with hold on, byte-identical and no close sent). One should-fix: the
+  resolver dropped a filled close and recorded it before `_settle_close` had booked it, so a
+  ledger read error after the close, or a lagging ledger, lost the fill. Now the member stays
+  in `close_unsettled` until `close_booked` records the booking. A lagging ledger keeps it as
+  `filled_unbooked`, which blocks a new close (one would over-close), and after-close retries
+  instead of giving a verdict. Their surviving mutants (M07, M11, M13, M33, M46, M60) are
+  pinned by `_review_cr188_*.py`.
+- **Tests:** `tests/test_qqq_close_hardening_*.py` (69). Each change was mutation-checked; the
+  one survivor left (dropping the in-memory record when a booking raises) is equivalent: no
+  caller saves after the exception.
