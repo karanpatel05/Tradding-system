@@ -322,6 +322,7 @@ async def test_the_kill_switch_stops_then_reconciles_then_closes_the_ledger(monk
     assert result["followup"] == ["qqq_credit_spread: the ledger still holds short X",
                                   "qqq_credit_spread: close order o1 state unknown"]
     assert result["followup_alerted"] == [False, True]          # explicit, not wording
+    assert result["followup_recheck"] is False      # the spy ran without a second pass
     assert result["strategies_stopped"] == ["qqq_credit_spread"]
     assert order == ["kill_all", "stopped", "reconcile", "close_open_trades"]
     assert calls == [{}]                         # the default: with its second pass
@@ -348,6 +349,17 @@ async def test_the_kill_switch_survives_a_broken_followup(monkeypatch):
     assert result["followup_alerted"] == [True]
     assert result["fully_flat"] is True
     assert sent == ["kill_followup"] and scheduled == [1]   # alerted, re-checked later
+
+
+@pytest.mark.asyncio
+async def test_the_reply_says_when_a_recheck_is_pending(monkeypatch, sent):
+    dashboard = _kill_harness(monkeypatch, [])
+    monkeypatch.setattr(kf, "schedule_second_pass", _real_schedule)
+    monkeypatch.setattr(kf, "SECOND_PASS_DELAY", 3600)
+    hooks(monkeypatch, Hook("qqq_credit_spread", [[]]))
+    result = await dashboard.kill_switch()
+    assert result["followup"] == [] and result["followup_recheck"] is True
+    kf.cancel_second_pass()
 
 
 def test_the_followup_itself_never_touches_the_broker():

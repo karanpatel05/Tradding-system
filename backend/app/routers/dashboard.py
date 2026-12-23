@@ -189,6 +189,7 @@ async def kill_switch() -> dict:
     result = report.to_dict()
     result["followup"] = [line for line, _ in followup]
     result["followup_alerted"] = [alerted for _, alerted in followup]   # parallel
+    result["followup_recheck"] = kill_followup.second_pass_pending()   # +60 s re-check
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
     result["strategies_stopped"] = stopped

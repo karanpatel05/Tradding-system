@@ -207,6 +207,11 @@ async def second_pass(delay: float | None = None) -> list[str]:
     return lines
 
 
+def second_pass_pending() -> bool:
+    """A second pass is scheduled (for the reply's ``followup_recheck``)."""
+    return _second is not None and not _second.done()
+
+
 def cancel_second_pass() -> None:
     """Cancel a pending second pass. Its hook tasks are NOT cancelled: they finish, and
     the next pass waits on them."""
