@@ -1,0 +1,500 @@
+"""The Alpaca account mode: paper (default) or live (real money). ADR spec:
+architect-live-mode-build-spec.md (2026-12-21, the user's decision to go live).
+
+* ``ALPACA_ACCOUNT_MODE`` = ``paper`` | ``live`` is read ONLY from the process environment
+  (the LaunchAgent plist), never from ``backend/.env`` and never writable from an API
+  route (``settings_file`` refuses it). Unset means paper: behaviour identical to before.
+* The Alpaca host follows the mode (``expected_host``); every paper-only check asks
+  ``is_expected_url`` instead of a hard-coded paper host.
+* Live keys ``APCA_LIVE_API_KEY_ID`` / ``APCA_LIVE_API_SECRET_KEY`` are read only in live
+  mode, from the process environment or ``backend/.env.live`` (created by the user, mode
+  0600). They are never written, logged, returned or displayed: only "set / not set".
+* ``startup_check`` (live mode) refuses to start the trader on any mismatch; the DB mode
+  stamp (``app_meta``) keeps a live process off the paper database and the reverse.
+"""
+from __future__ import annotations
+
+import inspect
+import logging
+import os
+import stat
+from pathlib import Path
+from urllib.parse import urlsplit
+
+logger = logging.getLogger("trading.account_mode")
+
+ENV = "ALPACA_ACCOUNT_MODE"
+PAPER, LIVE = "paper", "live"
+HOSTS = {PAPER: "paper-api.alpaca.markets", LIVE: "api.alpaca.markets"}
+LIVE_KEY_ID, LIVE_SECRET = "APCA_LIVE_API_KEY_ID", "APCA_LIVE_API_SECRET_KEY"
+PROTECTED_KEYS = frozenset({ENV, LIVE_KEY_ID, LIVE_SECRET})   # never via the settings file
+LIVE_FILE = ".env.live"
+DEFAULT_LIVE_CAP = 1          # XSP flies / QQQ spreads a day in live mode unless raised
+_BACKEND = Path(__file__).resolve().parents[2]
+
+_live_keys_cache: tuple[str, str, str | None] | None = None
+_account_pin: str | None = None      # the live account the startup check validated (hash)
+
+
+def _fingerprint(acct: dict) -> str | None:
+    """A one-way fingerprint of the account (never the number itself in memory dumps,
+    logs or the database): sha256 of its id and number."""
+    import hashlib
+    ident = f"{acct.get('id') or ''}|{acct.get('account_number') or ''}"
+    return None if ident == "|" else hashlib.sha256(ident.encode()).hexdigest()[:32]
+
+
+def mode() -> str:
+    """``paper`` (unset), ``live``, or ``invalid`` for anything else (refused)."""
+    raw = os.environ.get(ENV, "").strip().lower()
+    if raw in ("", PAPER):
+        return PAPER
+    return LIVE if raw == LIVE else "invalid"
+
+
+def is_live() -> bool:
+    return mode() == LIVE
+
+
+def label() -> str:
+    """For journal lines and alerts: [LIVE] / [PAPER]."""
+    return "[LIVE]" if is_live() else "[PAPER]"
+
+
+def account_label() -> str:
+    """For user-facing text: "Alpaca paper" (unchanged) or "Alpaca LIVE"."""
+    return "Alpaca LIVE" if is_live() else "Alpaca paper"
+
+
+def live_text(text: str) -> str:
+    """A fixed description in the account's words: unchanged in paper; "Alpaca paper" /
+    "Alpaca PAPER" become "Alpaca LIVE" in live mode."""
+    if not is_live():
+        return text
+    return text.replace("Alpaca PAPER", "Alpaca LIVE").replace("Alpaca paper", "Alpaca LIVE")
+
+
+def expected_host() -> str | None:
+    return HOSTS.get(mode())
+
+
+def is_expected_url(url: str) -> bool:
+    """True only for https://<the mode's host> exactly: https, that host, no userinfo,
+    default port (the same exact-host rule the paper lock always used)."""
+    host = expected_host()
+    if host is None:
+        return False
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and u.hostname == host
+            and u.username is None and u.password is None and port in (None, 443))
+
+
+def live_base_url() -> str:
+    return f"https://{HOSTS[LIVE]}"
+
+
+# --- live keys --------------------------------------------------------------------------
+def live_file_path() -> Path:
+    """``backend/.env.live``: the service's checkout, else the repo's (``TS_REPO``)."""
+    own = _BACKEND / LIVE_FILE
+    repo = os.environ.get("TS_REPO", "").strip()
+    if not own.exists() and repo:
+        return Path(repo) / "backend" / LIVE_FILE
+    return own
+
+
+def reset() -> None:
+    """Forget the cached live keys and the account pin (tests; a restart re-reads them)."""
+    global _live_keys_cache, _account_pin
+    _live_keys_cache = None
+    _account_pin = None
+
+
+def _read_live_file(path: Path) -> tuple[dict[str, str], str | None]:
+    """The user's own key file: a regular file (no symlink followed), owned by this user,
+    0600, read from the same descriptor that was checked. Never raises."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return {}, None
+    except OSError as exc:
+        return {}, f"{path.name} can't be opened ({type(exc).__name__}; a symlink is refused)"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return {}, f"{path.name} is not a regular file"
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            return {}, f"{path.name} is not owned by this user"
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            return {}, f"{path.name} is readable by other users (chmod 600 it)"
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            fd = None
+            text = fh.read()
+    except Exception as exc:  # noqa: BLE001 - never raise; never echo the content
+        return {}, f"{path.name} unreadable ({type(exc).__name__})"
+    finally:
+        if fd is not None:
+            os.close(fd)
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().removeprefix("export ").strip()
+        if key in (LIVE_KEY_ID, LIVE_SECRET):
+            out[key] = value.strip().strip('"').strip("'")
+    return out, None
+
+
+def live_keys() -> tuple[str, str, str | None]:
+    """(key id, secret, problem). Only meaningful in live mode; the values never leave
+    this module except as request headers. One source only: the process environment
+    when it sets either key (then both are required), else the user's file."""
+    global _live_keys_cache
+    if _live_keys_cache is None:
+        env_id = os.environ.get(LIVE_KEY_ID, "").strip()
+        env_secret = os.environ.get(LIVE_SECRET, "").strip()
+        if env_id or env_secret:
+            problem = None if (env_id and env_secret) else (
+                "the process environment sets only one of the two live keys")
+            _live_keys_cache = (env_id, env_secret, problem) if not problem else ("", "", problem)
+        else:
+            found, problem = _read_live_file(live_file_path())
+            _live_keys_cache = (found.get(LIVE_KEY_ID, ""), found.get(LIVE_SECRET, ""), problem)
+    return _live_keys_cache
+
+
+def _read_fresh_keys() -> tuple[str, str, str | None]:
+    """The live keys as the environment / the user's file hold them NOW, without touching
+    the cache the order paths use."""
+    global _live_keys_cache
+    kept = _live_keys_cache
+    _live_keys_cache = None
+    try:
+        return live_keys()
+    finally:
+        _live_keys_cache = kept
+
+
+async def revalidate_live_keys() -> str | None:
+    """The morning re-check of the keys. Edited keys are adopted ONLY after they pass the
+    account check themselves; until then (and whenever a re-read or the check fails) the
+    keys validated at startup stay in use for every order path - Kill, closes, stops - and
+    the problem is returned (it blocks new entries only)."""
+    global _live_keys_cache
+    key_id, secret, problem = _read_fresh_keys()
+    if problem or not (key_id and secret):
+        return problem or "the live keys are no longer set"
+    current = live_keys()
+    if (key_id, secret) == current[:2]:
+        return None                              # unchanged: the account check follows
+    why, acct = await _account_problem({"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret})
+    if why:
+        return f"the edited live keys failed the account check ({why}); the previous keys stay in use"
+    if _account_pin is None or _fingerprint(acct) != _account_pin:
+        return ("the edited live keys reach a different Alpaca account than the one this "
+                "process trades; the previous keys stay in use")
+    _live_keys_cache = (key_id, secret, None)    # validated: adopt
+    logger.warning("Live keys rotated after the morning account check passed")
+    return None
+
+
+def live_keys_set() -> bool:
+    key_id, secret, _ = live_keys()
+    return bool(key_id and secret)
+
+
+# --- quantity caps ----------------------------------------------------------------------
+def strategy_cap(key: str) -> int | None:
+    """The most units a strategy may trade a day: XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS
+    when set, else 1 in live mode and no cap in paper."""
+    from app.config import get_settings
+    s = get_settings()
+    configured = {"xsp_iron_fly": s.xsp_fly_max_flies,
+                  "qqq_credit_spread": s.qqq_spread_max_spreads}.get(key)
+    if configured is not None:
+        return max(0, int(configured))
+    return DEFAULT_LIVE_CAP if is_live() and key in ("xsp_iron_fly", "qqq_credit_spread") else None
+
+
+def capped(key: str, quantity: int) -> int:
+    cap = strategy_cap(key)
+    return quantity if cap is None else min(int(quantity), cap)
+
+
+# --- the database's mode stamp ------------------------------------------------------------
+# Tables whose rows mean the database has trading history (an unstamped one with any of
+# them can't be claimed by a live process: it is the paper database).
+_HISTORY_TABLES = ("trades", "order_intents", "xsp_fly_sessions", "qqq_spread_sessions",
+                   "strategy_fee_actuals", "fund_snapshots", "option_positions")
+
+
+async def db_stamp_problem(engine) -> str | None:
+    """Read-only, before any migration: None if this process may use the database in
+    its mode; else why not. Paper accepts an unstamped database (today's trading.db);
+    live accepts only a new, empty one or one stamped live."""
+    from sqlalchemy import inspect, text
+    m = mode()
+    async with engine.connect() as conn:
+        tables = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
+        stamp = None
+        if "app_meta" in tables:
+            stamp = (await conn.execute(text(
+                "SELECT value FROM app_meta WHERE key = 'mode'"))).scalar()
+        if stamp and stamp != m:
+            return (f"the database is stamped {stamp!r} but {ENV} is {m!r}: a {m} process "
+                    f"never opens a {stamp} database")
+        if m == LIVE and _account_pin is not None and "app_meta" in tables:
+            account = (await conn.execute(text(
+                "SELECT value FROM app_meta WHERE key = 'account'"))).scalar()
+            if account and account != _account_pin:
+                return ("the live database belongs to a different Alpaca account than these "
+                        "keys reach: refusing")
+        if stamp:
+            return None
+        if m == PAPER:
+            return None
+        for table in _HISTORY_TABLES:
+            if table in tables and (await conn.execute(
+                    text(f"SELECT 1 FROM {table} LIMIT 1"))).first() is not None:
+                return (f"the database has no mode stamp and holds trading history "
+                        f"({table}): it is not a fresh live database (check DATABASE_URL)")
+    return None
+
+
+async def stamp_db(engine) -> None:
+    """After the migrations: record this process's mode in a database that has none."""
+    from sqlalchemy import text
+    async with engine.begin() as conn:
+        await conn.execute(text(
+            "CREATE TABLE IF NOT EXISTS app_meta (key VARCHAR(32) PRIMARY KEY, value VARCHAR(32))"))
+        exists = (await conn.execute(text(
+            "SELECT value FROM app_meta WHERE key = 'mode'"))).scalar()
+        if not exists:
+            await conn.execute(text("INSERT INTO app_meta (key, value) VALUES ('mode', :m)"),
+                               {"m": mode()})
+        if is_live() and _account_pin is not None:
+            account = (await conn.execute(text(
+                "SELECT value FROM app_meta WHERE key = 'account'"))).scalar()
+            if not account:
+                await conn.execute(text(
+                    "INSERT INTO app_meta (key, value) VALUES ('account', :a)"), {"a": _account_pin})
+
+
+# --- the startup check ----------------------------------------------------------------------
+async def startup_check(engine) -> str | None:
+    """Before the trader starts (and each morning in live mode): None if it may trade,
+    else the reason it must not (the caller makes the process an observer and alerts).
+    Paper: only the database stamp (identical behaviour otherwise). Live: the mode, the
+    keys, the base URL cross-check, GET /v2/account on the live host, options trading
+    approval, and the stamp. The reason never contains a key."""
+    try:
+        return await _checks(engine)
+    except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
+        logger.exception("Account mode check crashed")
+        return f"the account mode check failed ({type(exc).__name__})"
+
+
+async def _checks(engine) -> str | None:
+    m = mode()
+    if m == "invalid":
+        return f"{ENV} must be 'paper' or 'live' (got an unknown value): refusing to trade"
+    if m == LIVE:
+        why = await _live_checks()
+        if why:
+            return why
+    else:
+        from app.broker import alpaca_client as ac
+        if not is_expected_url(ac.base_url()):
+            return ("APCA_API_BASE_URL names a host other than the paper host while "
+                    f"{ENV} is paper: refusing to trade")
+    try:
+        return await db_stamp_problem(engine)
+    except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
+        return f"the database mode stamp could not be read ({type(exc).__name__})"
+
+
+async def password_is_set() -> bool:
+    """ADR-0023: live mode requires the app password. Until the login module exists,
+    no password can be set, so live mode always refuses (fail closed). Only an explicit
+    True counts (a coroutine is awaited; anything else, or an error, is "no")."""
+    try:
+        from app.auth import session as auth_session      # the login PR
+    except ImportError:
+        return False
+    try:
+        result = auth_session.password_is_set()
+        if inspect.isawaitable(result):
+            result = await result
+        return result is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _live_checks() -> str | None:
+    from app.config import get_settings
+    from app.settings_file import is_live_service
+    if not is_live_service():
+        return ("live mode runs only from the live service launcher (scripts/run_live.sh), "
+                "never from another checkout")
+    if not await password_is_set():
+        return "live mode requires a password (ADR-0023): set one with the password CLI"
+    key_id, secret, problem = live_keys()
+    if problem:
+        return f"live keys: {problem}"
+    if not (key_id and secret):
+        return (f"live mode needs {LIVE_KEY_ID} and {LIVE_SECRET} (backend/{LIVE_FILE}, "
+                f"created by the user, or the process environment)")
+    s = get_settings()
+    if "apca_api_base_url" in s.model_fields_set and not is_expected_url(
+            s.apca_api_base_url.strip().rstrip("/").removesuffix("/v2")):
+        return ("APCA_API_BASE_URL is set to a non-live host: remove the APCA_API_BASE_URL "
+                "line from backend/.env (live mode derives https://api.alpaca.markets)")
+    why, acct = await _account_problem(None)
+    if why:
+        return why
+    global _account_pin
+    pin = _fingerprint(acct)
+    if _account_pin is not None and pin != _account_pin:
+        return ("the live keys now reach a different Alpaca account than the one this "
+                "process started with: refusing (restart deliberately to change accounts)")
+    _account_pin = pin
+    return None
+
+
+async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
+    """GET /v2/account on the live host (with ``auth`` headers, or the cached keys) and the
+    account rules: (reason, account). The reason never contains a key."""
+    from app.broker import alpaca_client as ac
+    acct: dict = {}
+    try:
+        acct = await ac.request("GET", "/v2/account", auth=auth) or {}
+    except Exception as exc:  # noqa: BLE001
+        status = getattr(exc, "status", None)
+        return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
+                f"{f' {status}' if status else ''}): wrong keys for the live account?"), acct
+    if str(acct.get("status") or "").upper() != "ACTIVE":
+        return f"the live account is not active (status {acct.get('status')})", acct
+    if str(acct.get("account_number") or "").upper().startswith("PA"):
+        return "the keys reach a paper account (PA...), not the live one", acct
+    try:
+        level = int(acct.get("options_trading_level") or acct.get("options_approved_level") or 0)
+    except (TypeError, ValueError):
+        level = 0
+    if level < 3:
+        return (f"the live account's options trading level is {level}: multi-leg spreads "
+                f"need level 3"), acct
+    logger.warning("LIVE account check passed: options level %s, pattern_day_trader=%s, "
+                   "equity %s", level, acct.get("pattern_day_trader"), acct.get("equity"))
+    return None, acct
+
+
+RECHECK_TRIES = (0, 60, 180)        # s before each try: a network blip isn't a refusal
+_entries_block: tuple[str, object] | None = None      # (reason, the ET day it applies to)
+
+
+def _today_et():
+    from datetime import datetime
+    from app.services import market
+    return datetime.now(market.ET).date()
+
+
+def entries_block_reason() -> str | None:
+    """Why the morning re-check stopped NEW entries today (live), else None. Bound to the
+    day it was set (a holiday or a missed pass never carries it over). Never blocks Kill,
+    flatten, stops or protective closes: those keep working."""
+    if _entries_block is None:
+        return None
+    reason, day = _entries_block
+    return reason if day == _today_et() else None
+
+
+def _set_entries_block(reason: str | None) -> None:
+    global _entries_block
+    _entries_block = None if reason is None else (reason, _today_et())
+
+
+async def morning_recheck(engine=None, sleep=None) -> str | None:
+    """One morning: the check, retried with backoff; a lasting failure blocks new entries
+    (and alerts once); a pass clears the block. A crash counts as a failure."""
+    import asyncio
+    sleep = sleep or asyncio.sleep
+    if engine is None:
+        from app.db.base import engine
+    why = None
+    for wait in RECHECK_TRIES:
+        if wait:
+            await sleep(wait)
+        why = await revalidate_live_keys()       # adopts edited keys only once validated
+        if why is None:
+            why = await startup_check(engine)
+        if why is None:
+            _set_entries_block(None)
+            return None
+    _set_entries_block(f"the morning live account check failed: {why}")
+    logger.error("NEW ENTRIES BLOCKED (live): %s", why)
+    try:
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"New live entries are blocked for today: the morning "
+            f"account check failed ({why}). Kill and closes still work.", {"mode": mode()}),
+            timeout=10)
+    except Exception:  # noqa: BLE001
+        logger.exception("Account mode alert failed")
+    return why
+
+
+async def daily_recheck(now_fn=None, sleep=None) -> None:
+    """Live mode only: re-run the check each trading morning at 09:15 ET, before the
+    day's first entry. Never raises."""
+    import asyncio
+    from datetime import datetime, time, timedelta
+    from app.services import market
+    if not is_live():
+        return
+    sleep = sleep or asyncio.sleep
+    et = market.ET
+    now_fn = now_fn or (lambda: datetime.now(et))
+    while True:
+        now = now_fn()
+        target = datetime.combine(now.date(), time(9, 15), et)
+        if now >= target:
+            target += timedelta(days=1)
+        await sleep(max(1.0, (target - now_fn()).total_seconds()))
+        try:
+            if market.regular_session_close(now_fn().date()) is None:
+                continue
+            await morning_recheck(sleep=sleep)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a crash blocks entries, never "keep going"
+            logger.exception("Live account morning re-check crashed")
+            reason = f"the morning live account check crashed ({type(exc).__name__})"
+            _set_entries_block(reason)
+            try:
+                from app.services.alerts import send_alert
+                await asyncio.wait_for(send_alert(
+                    "account_mode_check", f"New live entries are blocked for today: {reason}. "
+                    f"Kill and closes still work.", {"mode": mode()}), timeout=10)
+            except Exception:  # noqa: BLE001
+                logger.exception("Account mode alert failed")
+
+
+async def refuse_trading(reason: str) -> None:
+    """Make this process an observer (every write refused) and alert once."""
+    from app.engine import trader_lock
+    trader_lock.force_observer(f"account mode check failed ({mode()} mode): {reason}")
+    logger.error("TRADER REFUSED (%s mode): %s", mode(), reason)
+    try:
+        import asyncio
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}",
+            {"mode": mode()}), timeout=10)
+    except Exception:  # noqa: BLE001 - an alert must never stop this
+        logger.exception("Account mode alert failed")

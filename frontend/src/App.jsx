@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import { useSnapshot } from "./hooks/useWebSocket.js";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
+import PositionsTab from "./components/PositionsTab.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
 import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
@@ -19,6 +20,7 @@ const Icon = ({ name }) => {
   const paths = {
     Chart: "M3 3h2v16h16v2H3V3zm4 11 4-5 4 2 5-7 2 1-6 9-4-2-4 5z",
     Dashboard: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z",
+    Positions: "M4 5h16v2H4V5zm0 6h16v2H4v-2zm0 6h10v2H4v-2z",
     Strategies: "M13 2L3 14h7l-1 8 10-12h-7l1-8z",
     Allocation: "M11 2v9H2a10 10 0 0 1 9-9zm2 0a10 10 0 0 1 9 9h-9V2zM2 13h9v9a10 10 0 0 1-9-9zm11 0h9a10 10 0 0 1-9 9v-9z",
     Journal: "M7 2h10a2 2 0 012 2v16l-7-3-7 3V4a2 2 0 012-2z",
@@ -39,6 +41,7 @@ const Icon = ({ name }) => {
 
 const NAV_LABELS = {
   Dashboard: "Overview",
+  Positions: "Positions",
   Chart: "Chart",
   Strategies: "Strategies",
   Allocation: "Allocation",
@@ -298,11 +301,18 @@ export default function App() {
                 onConnections={() => setTab("API")}
                 onOpenStrategies={() => setTab("Strategies")}
                 onOpenAllocation={() => setTab("Allocation")}
+                onOpenPositions={() => setTab("Positions")}
                 onOpenStrategy={(key) => {
                   setStrategyFocus({ key, view: "overview" });
                   setTab("Strategies");
                 }}
               />
+            )}
+            {tab === "Positions" && (
+              <PositionsTab onOpenStrategy={(key) => {
+                setStrategyFocus({ key, view: "overview" });
+                setTab("Strategies");
+              }} />
             )}
             {tab === "Strategies" && (
               <StrategiesTab

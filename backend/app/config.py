@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     apca_api_key_id: str = ""        # env APCA_API_KEY_ID
     apca_api_secret_key: str = ""    # env APCA_API_SECRET_KEY
     apca_api_base_url: str = "https://paper-api.alpaca.markets"  # env APCA_API_BASE_URL
+    # Live mode (ALPACA_ACCOUNT_MODE=live, the process environment only - never here):
+    # the most XSP flies / QQQ spreads a day. Unset: 1 in live mode, no cap in paper.
+    xsp_fly_max_flies: int | None = None        # env XSP_FLY_MAX_FLIES
+    qqq_spread_max_spreads: int | None = None   # env QQQ_SPREAD_MAX_SPREADS
     # Mid sanity guard: reject crossed/wide/jumpy option mids (see marketdata/sanity.py).
     sanity_rel_spread: float = 0.35
     sanity_abs_spread: float = 2.50

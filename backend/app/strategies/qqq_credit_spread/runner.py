@@ -459,6 +459,9 @@ class QqqSpreadRunner:
             return why
         if self.entry_guard_fn is not None and (why := self.entry_guard_fn()) is not None:
             return why
+        from app.broker.account_mode import entries_block_reason
+        if (why := entries_block_reason()):     # live: the morning check failed - today's
+            return why                           # entry only; the worker keeps running
         return None
 
     async def _prime(self, plan: L.SessionPlan) -> None:
@@ -554,6 +557,14 @@ class QqqSpreadRunner:
             if qty < 1:
                 await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
                 return
+        from app.broker.account_mode import capped
+        sized, qty = qty, capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if qty < sized:
+            await self._log(f"QQQ size capped: {sized} -> {qty} spread(s) "
+                            f"(QQQ_SPREAD_MAX_SPREADS)", category="signal")
+        if qty < 1:
+            await self._finish(sess, "skipped", "the strategy's cap is 0 (QQQ_SPREAD_MAX_SPREADS)")
+            return
         deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
         bars = await self._first_hour_bars(plan, deadline)
         signal, reason = L.first_hour_signal(bars, plan)
@@ -663,12 +674,16 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", "strategy paused before the entry "
                                                 "(no order was sent)")
             return
+        from app.broker.account_mode import entries_block_reason
+        if (block := entries_block_reason()):    # set while this entry was being decided
+            await self._finish(sess, "skipped", f"{block} (no order was sent)")
+            return
         sess["status"] = "entering"
         data["unsettled"] = []
         await self.store.save(sess)              # durable BEFORE the order
         side = "put" if signal.right == "P" else "call"
         await self._log(f"QQQ entry: sell {qty} {side} spread {s}/{l} @ {credit:.2f} credit "
-                        f"(Alpaca paper)", category="signal", data=signal.to_dict())
+                        f"({_acct()})", category="signal", data=signal.to_dict())
 
         async def reprice(attempt: int):
             q = await self.feed.option_quotes([s, l], plan.day)
@@ -813,7 +828,7 @@ class QqqSpreadRunner:
         qty = min(sq, lq)
         if sq != lq:
             await self._alert(f"QQQ entry left unmatched legs: short {sq}, long {lq} "
-                              f"(Alpaca paper) - check the account", {"short": sq, "long": lq})
+                              f"(" + _acct() + ") - check the account", {"short": sq, "long": lq})
         if qty < 1:
             if self._ever_filled(data, work) or sq or lq:
                 # Traded, now flat (the kill switch, Alpaca's liquidation): never a
@@ -863,7 +878,7 @@ class QqqSpreadRunner:
         self._book_fill_fees(data, qty)
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
         await self.store.save(sess)
-        await self._log(f"QQQ entry FILLED: {qty} x {s}/{l} @ {net:.2f} credit (Alpaca paper)",
+        await self._log(f"QQQ entry FILLED: {qty} x {s}/{l} @ {net:.2f} credit ({_acct()})",
                         category="trade", data={"order": work})
 
     # ------------------------------------------------------------------ entry recovery
@@ -1076,7 +1091,7 @@ class QqqSpreadRunner:
             await self.store.save(sess)
             await self._alert(f"QQQ entry order(s) {self._u_names(sess)} still unresolved "
                               f"at {plan.final_close:%H:%M}: a later fill would be neither "
-                              f"booked nor closed - check the Alpaca paper account")
+                              f"booked nor closed - check the {_acct()} account")
 
     def _new_tranches(self, data: dict) -> list[tuple[int, float | None, dict]]:
         """Fills read since the last booking, per order: (n, net, legs) of the NEW part
@@ -1123,7 +1138,7 @@ class QqqSpreadRunner:
                 await self.store.save(sess)
                 await self._alert(f"QQQ entry filled more after the close began (fills "
                                   f"{new_n}, ledger {held} vs position {open_qty}): not in "
-                                  f"the booked position - check the Alpaca paper account")
+                                  f"the booked position - check the {_acct()} account")
             return
         data["entry_used"] = {f["id"]: {k: f.get(k) for k in ("n", "px", "legs")}
                               for f in data.get("entry_late_fills") or []}
@@ -1424,7 +1439,7 @@ class QqqSpreadRunner:
                     if state == "error":
                         await self._alert(f"QQQ order state UNKNOWN (ref {ref}): the submit "
                                           f"may have landed and the lookup failed - check "
-                                          f"the Alpaca paper account for it")
+                                          f"the {_acct()} account for it")
                 return sent, price, info
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
@@ -1654,7 +1669,7 @@ class QqqSpreadRunner:
                                   f"- the spread is still open; re-attempts back off")
             else:
                 await self._alert(f"QQQ spread NOT flat at {plan.close_deadline:%H:%M} ET "
-                                  f"(Alpaca paper): the close order is left working - "
+                                  f"({_acct()}): the close order is left working - "
                                   f"check the account")
 
     async def _close(self, plan: L.SessionPlan, sess: dict, *,
@@ -1680,7 +1695,7 @@ class QqqSpreadRunner:
                 # It may still fill: no new close until its cancel is confirmed (C11).
                 # The watcher retries this cancel (data.close_blocked), backing off.
                 msg = (f"QQQ close: the cancel of working order {o['id']} is not confirmed; "
-                       f"no new close is sent until it is - check the Alpaca paper account")
+                       f"no new close is sent until it is - check the {_acct()} account")
                 first_time = not data.get("close_blocked")
                 data["close_blocked"] = {"id": str(o["id"])}
                 await self.store.save(sess)
@@ -1728,12 +1743,12 @@ class QqqSpreadRunner:
                 # An unexplained partial external close: the user must see it (once).
                 self._partial_alerted.add(day)
                 await self._alert(f"{msg} - part of the spread was closed outside the app; "
-                                  f"book that part by hand (Alpaca paper)")
+                                  f"book that part by hand ({_acct()})")
         qty = min(sq, lq)
         if qty < 1:
             if sq or lq:
                 msg = (f"QQQ residual leg (short {sq}, long {lq}) cannot be closed as a "
-                       f"spread - check the Alpaca paper account")
+                       f"spread - check the {_acct()} account")
                 day = str(sess["session_date"])
                 if day in self._residual_alerted:
                     await self._log(msg, level="warning")
@@ -1764,7 +1779,7 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         label = "final"
         await self._log(f"QQQ {label} close: buy back {qty} x {s}/{l} @ {price:.2f} debit "
-                        f"(Alpaca paper)", category="trade")
+                        f"({_acct()})", category="trade")
         decided = datetime.fromisoformat(first["decided_at"]).timestamp()
         with latency.decided(f"qqq_close/{plan.day.isoformat()}", at=decided):
             work = await self._work_order(s, l, qty, first, False, deadline, limit,
@@ -1935,7 +1950,7 @@ class QqqSpreadRunner:
                           f"orders show short {lsq}/long {llq}; book the exit by hand")
         await self.store.save(sess)
         await self._alert(f"QQQ spread {sess['session_date']} was {CLOSED_OUTSIDE} "
-                          f"(Alpaca paper shows both legs flat; the app's orders show "
+                          f"({_acct()} shows both legs flat; the app's orders show "
                           f"short {lsq}/long {llq}). No close was sent; book the exit and "
                           f"its P&L by hand.")
 
@@ -1971,7 +1986,7 @@ class QqqSpreadRunner:
                               f"P&L ${sess['realized_pnl'] or 0:+,.2f}")
             await self.store.save(sess)
             await self._log(f"QQQ spread closed ({label}) @ {net:.2f} debit, "
-                            f"P&L ${sess['realized_pnl'] or 0:+,.2f} (Alpaca paper)",
+                            f"P&L ${sess['realized_pnl'] or 0:+,.2f} ({_acct()})",
                             category="trade")
             return "closed"
         sess["status"] = "closing" if work.get("working_order_id") else "open"
@@ -1998,7 +2013,7 @@ class QqqSpreadRunner:
             await self.store.save(sess)
             await self._alert(f"QQQ spread {sess['session_date']}: the app's position dropped "
                               f"(now short {sq}, long {lq}) after a close was sent, but no "
-                              f"fill price is known - book it by hand (Alpaca paper)")
+                              f"fill price is known - book it by hand ({_acct()})")
         if sq == 0 and lq == 0:
             await self.store.close_leg_trades_unpriced(data.get("trade_ids") or {},
                                                        self.clock.now())
@@ -2046,7 +2061,7 @@ class QqqSpreadRunner:
             self._watch_alerted = True
             await self._alert(f"QQQ watcher cannot reach Alpaca for {down / 60:.1f} min "
                               f"({type(exc).__name__}): the spread may still be open and its "
-                              f"close is unconfirmed - check the Alpaca paper account")
+                              f"close is unconfirmed - check the {_acct()} account")
         await self.clock.sleep(delay)
 
     async def _watch_recovered(self) -> None:
@@ -2089,7 +2104,7 @@ class QqqSpreadRunner:
             await self._alert(f"QQQ PIN RISK at {label} ET: QQQ {price:.2f} is between the "
                               f"{sig['short_strike']:g}/{sig['long_strike']:g} strikes with "
                               f"{qty} spread(s) still open - one leg may be exercised and "
-                              f"leave shares overnight (Alpaca paper)", info)
+                              f"leave shares overnight ({_acct()})", info)
             data.setdefault("pin_alerts", {})[label] = {"at": now.isoformat(), "qqq": price}
             try:
                 await self.store.save(sess)
@@ -2314,7 +2329,7 @@ class QqqSpreadRunner:
             await self.store.save(sess)
             await self._alert(f"QQQ spread {sess['session_date']}: entry order(s) "
                               f"{self._u_names(sess)} still unresolved after the close - "
-                              f"check the Alpaca paper account")
+                              f"check the {_acct()} account")
         if (sess and sess["status"] in HOLDING and self.p.hold_to_expiry
                 and not sess["data"].get("after_close_alerted")):
             try:
@@ -2347,7 +2362,7 @@ class QqqSpreadRunner:
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)
-            await self._alert("QQQ spread still open after the close (Alpaca paper): it "
+            await self._alert(f"QQQ spread still open after the close ({_acct()}): it "
                               "expires/settles at the broker - check the account")
             return
         if sess and sess["status"] in HOLDING and not sess["data"].get("after_close_alerted"):
@@ -2372,7 +2387,7 @@ class QqqSpreadRunner:
                 return
             sess["status"], sess["reason"] = "error", "position still open after the close"
             await self.store.save(sess)
-            await self._alert("QQQ spread still open after the close (Alpaca paper): it "
+            await self._alert(f"QQQ spread still open after the close ({_acct()}): it "
                               "expires/settles at the broker - check the account")
 
     # ------------------------------------------------------------------ hold to expiry
@@ -2439,7 +2454,7 @@ class QqqSpreadRunner:
             self._watch_alerted = True
             await self._alert(f"QQQ cannot reach Alpaca for {down / 60:.1f} min while holding "
                               f"the spread to expiry: Alpaca's liquidation booking and the "
-                              f"16:04 classification wait for it - check the Alpaca paper account")
+                              f"16:04 classification wait for it - check the {_acct()} account")
         await self.clock.sleep(delay)
 
     async def _close_price_at(self, plan: L.SessionPlan) -> tuple[float | None, str]:
@@ -2569,6 +2584,8 @@ class QqqSpreadRunner:
                         else "awaiting the broker's expiry booking"),
             "settles_on": nxt.isoformat() if nxt else None}
         reason = HOLD_REASONS["unknown" if price is None else kind]
+        from app.strategies.qqq_credit_spread.store import liquidation_note
+        reason = liquidation_note(data) + reason          # "Alpaca liquidated 61 of 64 ..."
         data["held_to_expiry"]["reason"] = reason
         sess["status"], sess["reason"] = EXPIRY_PENDING, reason
         await self.store.save(sess)
@@ -2710,3 +2727,9 @@ class QqqSpreadRunner:
         await self.store.save(old)
         await self._alert(f"QQQ spread from {old['session_date']} still shows legs at "
                           f"Alpaca after its expiry day - check the account")
+
+
+def _acct() -> str:
+    """"Alpaca paper" (unchanged) or "Alpaca LIVE", for messages."""
+    from app.broker.account_mode import account_label
+    return account_label()

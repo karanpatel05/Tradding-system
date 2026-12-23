@@ -45,12 +45,26 @@ async def lifespan(app: FastAPI):
     from app.engine import trader_lock
     # First: only one backend per database may trade. A second one is an observer.
     await trader_lock.acquire(settings.database_url)
+    if not trader_lock.is_observer():
+        # The account mode (paper unless ALPACA_ACCOUNT_MODE=live): in live mode the keys,
+        # the host, the account and the database stamp must all agree before anything
+        # trades; read-only, before any migration touches the database.
+        from app.broker import account_mode
+        from app.db.base import engine as db_engine
+        try:
+            why = await account_mode.startup_check(db_engine)
+        except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
+            logger.exception("Account mode startup check crashed")
+            why = f"the account mode check crashed ({type(exc).__name__})"
+        if why is not None:
+            await account_mode.refuse_trading(why)
     try:
         if trader_lock.is_observer():
             # Read-only: no migrations, seeding, recovery, workers or background writers
             # on the database another backend is trading from.
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
-            await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
+            if not trader_lock.forced():      # the account check already alerted, once
+                await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
             yield
             return
         async with _trader_services():
@@ -109,12 +123,15 @@ async def _alert_observer_start(reason: str) -> None:
 @asynccontextmanager
 async def _trader_services():
     await init_db()
+    from app.broker import account_mode
+    from app.db.base import engine as db_engine
+    await account_mode.stamp_db(db_engine)      # records the mode once (app_meta)
     await seed_strategy_state()
     logger.info("Database initialized")
     logger.info(
-        "Orders -> Alpaca paper (APCA_* keys in backend/.env; live Alpaca is locked in "
-        "code). Market data -> Tastytrade OAuth (API tab or POST /api/auth/connect). "
-        "App boots without either connection."
+        "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
+        "POST /api/auth/connect). App boots without either connection.",
+        account_mode.mode(), account_mode.expected_host()
     )
     await _startup_recovery()
     await _resume_active_workers()
@@ -135,16 +152,19 @@ async def _trader_services():
     # ADR-0014 step 2: the trade_updates stream in shadow mode (log only; trader only).
     from app.broker.trade_stream import run_shadow
     stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
+    # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
+    recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
     try:
         yield
     finally:
+        recheck_task.cancel()
         archive_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
         stream_task.cancel()
         await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             return_exceptions=True)
+                             recheck_task, return_exceptions=True)
         logger.info("Shutting down")
 
 
@@ -221,7 +241,7 @@ async def observer_read_only(request: Request, call_next):
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         from app.engine import trader_lock
         if trader_lock.is_observer():
-            return JSONResponse({"detail": trader_lock.OBSERVER_DETAIL}, status_code=503)
+            return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
     return await call_next(request)
 
 
@@ -254,9 +274,11 @@ async def health() -> dict:
     return {
         "status": "ok",
         "app": settings.app_name,
-        "broker": "alpaca-paper",
+        # no broker/mode here: the open probe must not reveal the account mode (ADR-0023;
+        # it's on /api/system/status). The login PR trims the rest.
         "live_orders_enabled": settings.enable_live_orders,
-        **trader_lock.health(),
+        # only the boolean: the reason text (account details) is on /api/system/status
+        "trader": trader_lock.health()["trader"],
         **settings_file.health(),
     }
 

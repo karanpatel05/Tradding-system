@@ -9,3 +9,4 @@ data_cache/
 node_modules/
 dist/
 *.log
+.env.live

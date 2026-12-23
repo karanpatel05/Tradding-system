@@ -10,3 +10,4 @@ data_cache/
 desktop/build/
 desktop/dist/
 .DS_Store
+.env.live

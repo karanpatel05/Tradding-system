@@ -202,6 +202,16 @@ async def _preview_equity() -> float | None:
     return equity
 
 
+def _cap(key: str) -> int | None:
+    from app.broker.account_mode import strategy_cap
+    return strategy_cap(key)
+
+
+def _capped_units(key: str, units: int) -> int:
+    from app.broker.account_mode import capped
+    return capped(key, int(units))
+
+
 async def preview_sizing(key: str, day: date) -> dict:
     """Read-only sizing preview for the Strategies screen. Never creates a snapshot.
     Today's snapshot wins once it exists (even if it lacks ``key``); otherwise a live
@@ -218,7 +228,9 @@ async def preview_sizing(key: str, day: date) -> dict:
                 entry = compute(equity, percents)[key]
     return {"basis": basis if equity is not None else None,
             "amount": entry["fund"] if entry else None,
-            "units": entry["position"] if entry else None,
+            # min(fund sizing, the live cap): what the strategy would actually trade
+            "units": _capped_units(key, entry["position"]) if entry else None,
+            "max_units": _cap(key),
             "unit_label": UNIT_LABEL[key],
             "percent": entry["percent"] if entry else None,
             "equity": equity if entry else None,
@@ -230,9 +242,12 @@ async def fund_sizing(key: str, day: date) -> FundSizing | None:
     entry = snap["allocations"].get(key) if snap else None
     if entry is None:
         return None
+    from app.broker.account_mode import capped
+    # The live mode cap (XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS, 1 by default in live):
+    # a maximum, never a minimum; the runners cap their final quantity again.
     return FundSizing(snapshot_date=day, equity=snap["equity"], percent=entry["percent"],
-                      fund=entry["fund"], position=entry["position"], unit=entry["unit"],
-                      per_unit=entry["per_unit"])
+                      fund=entry["fund"], position=capped(key, int(entry["position"])),
+                      unit=entry["unit"], per_unit=entry["per_unit"])
 
 
 async def run_snapshot_scheduler(now_fn=None, sleep=asyncio.sleep) -> None:

@@ -1434,3 +1434,46 @@ select:focus {
 .login-card .banner { margin: 0; }
 .no-password-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
 .login-origin { margin: 0; }
+
+/* ---- Account summary (Home) and the Positions page ---- */
+.overview-metrics.account-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.overview-metrics.account-summary .stat-feature .stat-value { font-size: 24px; }
+.positions-periods {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 28px;
+}
+.positions-periods .stat {
+  padding: 16px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.positions-periods .stat-value {
+  margin-top: 8px;
+  font-family: var(--num);
+  font-size: 22px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.positions-running { margin-bottom: 28px; }
+.positions-running ul { list-style: none; margin: 0; padding: 0; }
+.positions-running li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-soft);
+  font-size: 13px;
+}
+.positions-running li:first-child { border-top: 0; }
+@media (max-width: 1250px) {
+  .overview-metrics.account-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .overview-metrics.account-summary,
+  .positions-periods { grid-template-columns: minmax(0, 1fr); }
+}
+.overview-head-actions { display: flex; gap: 8px; }

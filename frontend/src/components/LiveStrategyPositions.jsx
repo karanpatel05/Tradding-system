@@ -164,7 +164,7 @@ export function LiveUpdated({ live }) {
   return time ? <span className="strat-live-updated">Updated {time}</span> : null;
 }
 
-function PositionCard({ strategy, data, loading }) {
+export function PositionCard({ strategy, data, loading }) {
   const approx = pnlApproximate(data);
   return (
     <article className="card strat-live-card" aria-label={strategy.name + " live positions"}>

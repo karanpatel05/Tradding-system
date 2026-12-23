@@ -76,7 +76,9 @@ class BaseStrategy(ABC):
         if not get_settings().enable_live_orders:
             return "Simulated"
         from app.broker import alpaca_client as ac
-        return "Alpaca paper" if ac.configured() else "Alpaca paper (keys missing)"
+        from app.broker.account_mode import account_label
+        label = account_label()                  # "Alpaca paper" / "Alpaca LIVE"
+        return label if ac.configured() else f"{label} (keys missing)"
 
     async def research_record(self) -> dict | None:
         """Research snapshot from a strategy's own session store, or None to let the

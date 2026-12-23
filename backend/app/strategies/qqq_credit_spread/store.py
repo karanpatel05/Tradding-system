@@ -479,6 +479,19 @@ async def expiry_adjustments(key: str, days: set[date],
     return retired, shares
 
 
+def liquidation_note(data: dict) -> str:
+    """How a held day began when Alpaca liquidated part of it at 15:45, for the session
+    reason: "Alpaca liquidated 61 of 64 at 0.80; 3 " (the caller goes on "held to
+    expiry..."). "" when Alpaca liquidated none, or all (nothing was held)."""
+    liq = (data or {}).get("broker_liquidation") or {}
+    done, held = int(liq.get("qty") or 0), int((data or {}).get("open_qty") or 0)
+    if done <= 0 or held <= 0:
+        return ""
+    debit = liq.get("debit")
+    at = f" at {float(debit):.2f}" if debit is not None else ""
+    return f"Alpaca liquidated {done} of {done + held}{at}; {held} "
+
+
 # --- delivered shares closed (ADR-0022 section 8) ---------------------------------
 SHARE_CLOSE_SOURCES = {"mixed": "QQQ shares closed partly by the kill switch and partly "
                                 "by Alpaca's liquidation",

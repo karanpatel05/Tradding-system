@@ -397,9 +397,13 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     # it (``base``), never on top of the provisional figure.
     provisional = sess["data"].get("provisional_pnl")
     prior = provisional.get("base") if provisional else sess.get("realized_pnl")
+    # a day Alpaca partly liquidated at 15:45 says so: "Alpaca liquidated 61 of 64 at
+    # 0.80; 3 held to expiry - Broker confirmed ..."
+    note = store.liquidation_note(sess["data"])
+    note = f"{note}held to expiry - " if note else ""
     if shares:
         result.update(status="shares_open", realized_pnl=None,
-                      reason=f"Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
+                      reason=f"{note}Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
         if provisional:
             result["data"]["provisional_pnl"] = {**provisional, "status": "superseded",
                                                  "actual": None, "booked_at": now.isoformat()}
@@ -409,7 +413,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         liq = "".join(f"; {role} closed by Alpaca's expiration liquidation @ {v['price']:.2f}"
                       for role, v in liquidated_proof.items())
         result.update(status="settled", realized_pnl=realized,
-                      reason=(("Broker confirmed expiration" if proof_legs else
+                      reason=(note + ("Broker confirmed expiration" if proof_legs else
                                "Closed by Alpaca's expiration liquidation") +
                               (" with offsetting share deliveries" if delivered else "") +
                               (liq if proof_legs else "") +

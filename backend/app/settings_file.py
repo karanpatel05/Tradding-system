@@ -35,6 +35,12 @@ LIVE_FLAG = "TS_LIVE_SERVICE"
 READ_ONLY_DETAIL = ("Settings are read-only in this process (not the live service). "
                     "Change them on the live service.")
 
+def is_live_service() -> bool:
+    """The process the live launcher started (``TS_LIVE_SERVICE=1`` in the process
+    environment). The one reader of that flag; also used by ``account_mode``."""
+    return os.environ.get(LIVE_FLAG) == "1"
+
+
 _lock = threading.Lock()
 # A settings line is KEY=value on ONE line: keys are env-var names, values a plain token
 # (OAuth secrets/tokens are base64url/JWT-like; routing is true/false). Anything else,
@@ -69,6 +75,8 @@ def writes_allowed(path=_UNSET) -> tuple[bool, str]:
         return False, f"not the live service ({LIVE_FLAG} is not set)"
     from app.engine import trader_lock
     if trader_lock.is_observer():
+        if trader_lock.forced():
+            return False, "this process is a read-only observer (the account mode check failed)"
         return False, "this process is a read-only observer (another backend holds the trader lock)"
     if path is None:
         return False, f"no settings file ({ENV_VAR} is empty)"
@@ -81,9 +89,14 @@ def health() -> dict:
 
 
 def _check(updates: dict[str, str]) -> None:
+    from app.broker.account_mode import PROTECTED_KEYS
     for key, val in updates.items():
         if not isinstance(key, str) or not _KEY.fullmatch(key):
             raise ValueError(f"invalid settings key {key!r}")
+        if key.upper() in PROTECTED_KEYS or key.upper().startswith("APCA_LIVE_"):
+            # The account mode and the live keys: the process environment and the user's
+            # own backend/.env.live only, never the settings file (any mode, any route).
+            raise ValueError(f"{key} can't be set here")
         if not isinstance(val, str) or not _VALUE.fullmatch(val):
             raise ValueError(f"invalid characters in the value for {key}: only letters, "
                              f"digits and . _ ~ + / = : - are allowed")

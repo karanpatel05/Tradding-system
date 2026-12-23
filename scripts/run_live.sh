@@ -12,7 +12,7 @@
 #
 # Installed (copied outside the repo) by scripts/install_autostart.sh, so it works no
 # matter which branch the repo is on. Env: TS_REPO (required), TS_LIVE, TS_BRANCH,
-# RUN_WEB_HOST, RUN_WEB_OPEN.
+# RUN_WEB_HOST, RUN_WEB_OPEN, ALPACA_ACCOUNT_MODE (paper | live; unset = paper).
 #
 # The live worktree is NOT for editing: local changes there are discarded on start.
 set -euo pipefail
@@ -50,6 +50,9 @@ log "serving $TARGET @ ${SHA:0:7}"
 
 # Shared, git-ignored runtime pieces live in the repo.
 ln -sfn "$REPO/backend/.env" "$LIVE/backend/.env"
+# Live mode's keys: a file the user creates by hand (0600) in the repo's backend/. The app
+# reads it there through TS_REPO (never a symlink, which it refuses). Never read here.
+rm -f "$LIVE/backend/.env.live"
 ln -sfn "$REPO/.venv" "$LIVE/.venv"
 
 # Frontend: reinstall deps when the lockfile changes; rebuild when the commit changes.
@@ -70,7 +73,17 @@ if [[ "$(cat "$FE/dist/.built-from" 2>/dev/null)" != "$SHA" ]]; then
   fi
 fi
 
-export DATABASE_URL="sqlite+aiosqlite:///$REPO/backend/trading.db"
+# The account mode (ALPACA_ACCOUNT_MODE in the LaunchAgent plist; unset = paper) picks
+# the database: paper trading.db (unchanged), live a separate trading-live.db. A live
+# process never opens the paper database (the app's mode stamp checks it too).
+MODE="${ALPACA_ACCOUNT_MODE:-paper}"
+case "$MODE" in
+  paper) DB_FILE="$REPO/backend/trading.db" ;;
+  live)  DB_FILE="$REPO/backend/trading-live.db" ;;
+  *) log "ERROR: ALPACA_ACCOUNT_MODE must be paper or live (got '$MODE'); not starting"; exit 1 ;;
+esac
+log "account mode: $MODE (database $(basename "$DB_FILE"))"
+export DATABASE_URL="sqlite+aiosqlite:///$DB_FILE"
 # ADR-0008: only the live launcher sets this; it lets this process save settings (and,
 # from phase 2b, trade on trading.db). Never set it in run_web.sh, previews or tests.
 export TS_LIVE_SERVICE=1
