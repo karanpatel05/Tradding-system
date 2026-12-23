@@ -1974,6 +1974,14 @@ class QqqSpreadRunner:
                           f"the lookup failed - no new close is sent until it is resolved; "
                           f"check the {_acct()} account")
 
+    # KNOWN GAP (merged as is, the user 12-23; docs/qqq-close-hardening-table.md "Known
+    # gap"): with hold_to_expiry OFF and a close of more than 1 contract that fills in part,
+    # (a) a part that fills between _work_order's last poll and the settle's ledger read can
+    # leave the day filled_unbooked (no further close: the rest rides to expiry), and (b) a
+    # split fill can be priced at Alpaca's blended average (multi-order works, a lagging
+    # ledger). 1 contract and hold ON are not affected. The fix is to book from Alpaca's FILL
+    # activities instead of rebuilding per-fill prices from averages - before the 15:50 close
+    # is used with qty > 1.
     @staticmethod
     def _unbooked_part_prices(data: dict, work: dict, net: float,
                               legs: dict) -> tuple[float, dict]:

@@ -204,3 +204,23 @@ Four of these are design decisions (below).
   change was mutation-checked and every mutant is caught. Equivalent mutants: dropping the
   in-memory record clean-up when a booking raises (no caller saves after it). The
   after-close lock was removed as redundant, since the resolver takes it.
+
+## Known gap (merged as is: the user, 12-23, "merge now, fix later")
+
+This needs a close order of **more than 1 contract** that fills **in part**, and it runs only
+with `qqq_spread_hold_to_expiry` **off**. With hold on (production) no close order is sent,
+and with 1 contract none of it can happen.
+
+- **(a) A day can be left stuck.** One example: the working close fills between
+  `_work_order`'s last poll and `_settle_close`'s ledger read (CODE REVIEWER's round-5 q3).
+  The part is booked at the limit and recorded as booked 0, so the resolver marks it
+  `filled_unbooked`, I4 blocks every later close, and the rest of the spread rides to expiry.
+- **(b) A split fill can be priced at Alpaca's blended average.** Per-fill prices are rebuilt
+  from Alpaca's cumulative order averages and `open_qty` (rounds 3–5). Shapes still wrong:
+  two orders in one work where one is booked in part and fills more (q1); a lagging ledger
+  where the booked quantity runs ahead of the contracts actually booked (q2).
+
+**The fix (a follow-up, before the 15:50 close is turned back on with more than 1 contract):**
+book closes from Alpaca's FILL activities (quantity and price per fill, per order) instead of
+rebuilding them from averages. That removes the whole class. CODE REVIEWER's probes are in
+their scratch `r5/test_zz_r5probe.py` (q1–q3).
