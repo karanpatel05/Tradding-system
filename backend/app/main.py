@@ -7,6 +7,7 @@ always render. Routers are mounted incrementally per build slice.
 from __future__ import annotations
 
 import asyncio
+import re
 import logging
 from contextlib import asynccontextmanager
 
@@ -28,6 +29,7 @@ from app.routers.ws import router as ws_router
 from app.routers.iron_fly import router as iron_fly_router
 from app.routers.allocation import router as allocation_router
 from app.routers.qqq_spread import router as qqq_spread_router
+from app.routers.strategy_caps import router as strategy_caps_router
 from app.strategies.registry import seed_strategy_state
 
 logging.basicConfig(level=logging.INFO)
@@ -140,6 +142,8 @@ async def _trader_services():
     from app.db.base import engine as db_engine
     await account_mode.stamp_db(db_engine)      # records the mode once (app_meta)
     await seed_strategy_state()
+    from app.services import strategy_caps
+    await strategy_caps.refresh()               # the saved live caps, before any worker
     logger.info("Database initialized")
     logger.info(
         "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
@@ -241,13 +245,18 @@ async def check_browser_origin(request: Request, call_next):
     return await call_next(request)
 
 
+_CAP_PATH = re.compile(r"/api/strategies/(xsp_iron_fly|qqq_credit_spread)/cap")
+
+
 @app.middleware("http")
 async def observer_read_only(request: Request, call_next):
     # A backend that lost the single-trader lock serves reads only: every write would
     # land in the database (or settings) the trading backend owns.
     # Login and logout stay open: an observer's status must still be readable (ADR-0023).
+    # A live cap may be saved too (ADR-0025): it only acts at the trader's next sizing.
     if (request.method not in {"GET", "HEAD", "OPTIONS"}
-            and request.url.path not in ("/api/session/login", "/api/session/logout")):
+            and request.url.path not in ("/api/session/login", "/api/session/logout")
+            and not _CAP_PATH.fullmatch(request.url.path)):
         from app.engine import trader_lock
         if trader_lock.is_observer():
             return JSONResponse({"detail": trader_lock.detail()}, status_code=503)
@@ -286,6 +295,7 @@ app.include_router(ws_router)
 app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
 app.include_router(allocation_router)
+app.include_router(strategy_caps_router)
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])

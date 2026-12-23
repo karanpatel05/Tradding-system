@@ -175,3 +175,17 @@ def _isolate_app_login(monkeypatch, tmp_path):
     app_login.reset_state()
     yield
     app_login.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_caps():
+    """No saved live caps (ADR-0025) carry between tests: an empty, loaded mirror (so the
+    environment value or 1 applies) and no entry marked as sized."""
+    from app.broker import account_mode
+    from app.services import strategy_caps
+    account_mode.set_db_caps({})
+    account_mode._sized.clear()
+    strategy_caps.reset_state()
+    yield
+    account_mode.set_db_caps({})
+    account_mode._sized.clear()

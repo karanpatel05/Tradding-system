@@ -18,6 +18,7 @@ import inspect
 import logging
 import os
 import stat
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -210,16 +211,60 @@ def live_keys_set() -> bool:
 
 
 # --- quantity caps ----------------------------------------------------------------------
-def strategy_cap(key: str) -> int | None:
-    """The most units a strategy may trade a day: XSP_FLY_MAX_FLIES / QQQ_SPREAD_MAX_SPREADS
-    when set, else 1 in live mode and no cap in paper."""
+CAP_KEYS = ("xsp_iron_fly", "qqq_credit_spread")
+# The dashboard's saved caps (ADR-0025), mirrored from strategy_caps by
+# services/strategy_caps.refresh(). None: not read yet, and live mode then trades nothing.
+_db_caps: dict[str, int] | None = None
+_caps_unread_warned = False
+# The day each strategy's entry was sized (its cap applied), for "today's entry" / "next".
+_sized: dict[str, date] = {}
+
+
+def set_db_caps(caps: dict[str, int] | None) -> None:
+    global _db_caps
+    _db_caps = None if caps is None else {k: int(v) for k, v in caps.items()}
+
+
+def db_caps() -> dict[str, int] | None:
+    return None if _db_caps is None else dict(_db_caps)
+
+
+def env_cap(key: str) -> int | None:
     from app.config import get_settings
     s = get_settings()
     configured = {"xsp_iron_fly": s.xsp_fly_max_flies,
                   "qqq_credit_spread": s.qqq_spread_max_spreads}.get(key)
-    if configured is not None:
-        return max(0, int(configured))
-    return DEFAULT_LIVE_CAP if is_live() and key in ("xsp_iron_fly", "qqq_credit_spread") else None
+    return None if configured is None else max(0, int(configured))
+
+
+def strategy_cap(key: str) -> int | None:
+    """The most units a strategy may trade a day.
+
+    Live (ADR-0025): the dashboard's saved cap; else XSP_FLY_MAX_FLIES /
+    QQQ_SPREAD_MAX_SPREADS when set (a starting value, never a ceiling); else 1. If the
+    saved caps could not be read yet, 0: nothing is sized from an unknown cap.
+    Paper: the environment value when set, else no cap (the table is ignored)."""
+    global _caps_unread_warned
+    if not is_live() or key not in CAP_KEYS:
+        return env_cap(key)
+    if _db_caps is None:
+        if not _caps_unread_warned:
+            _caps_unread_warned = True
+            logger.error("Live caps not read from the database yet: entries size to 0")
+        return 0
+    if key in _db_caps:
+        return max(0, int(_db_caps[key]))
+    configured = env_cap(key)
+    return DEFAULT_LIVE_CAP if configured is None else configured
+
+
+def note_entry_sized(key: str, day: date) -> None:
+    """A runner applied the cap to today's entry: a later change applies to the next one."""
+    _sized[key] = day
+
+
+def entry_sized_on(key: str) -> date | None:
+    return _sized.get(key)
 
 
 def capped(key: str, quantity: int) -> int:

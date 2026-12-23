@@ -419,14 +419,19 @@ async def test_qqq_live_entry_sends_at_most_the_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_qqq_without_a_fund_snapshot_is_capped_too(monkeypatch):
-    from tests.test_qqq_fund_sizing import PLAN, _runner, run_until
+async def test_qqq_live_never_sizes_from_max_contracts(monkeypatch):
+    """ADR-0025: live sizes only from the fund snapshot. The fixed-size branch (no fund_fn,
+    max_contracts) is refused, so a large dashboard cap can never size from it."""
+    from app.strategies.qqq_credit_spread import store
+    from tests.test_qqq_fund_sizing import DAY, KEY, PLAN, _runner, run_until
     await _fresh_qqq_day()
     live(monkeypatch)
-    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", 2)
+    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", 50)
     r, clock, broker = _runner(None, max_contracts=5)
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
-    assert {s["qty"] for s in broker.submits} == {2}
+    assert broker.submits == []
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "fund snapshot" in sess["reason"]
 
 
 @pytest.mark.asyncio
