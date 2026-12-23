@@ -468,3 +468,116 @@ def test_paper_checks_the_confirm_first(monkeypatch):
     c = TestClient(app, raise_server_exceptions=False)
     resp = c.put(f"/api/strategies/{XSP}/cap", headers=ORIGIN, json={"cap": 2})
     assert resp.status_code == 428
+
+
+# --------------------------------------------------------------------------- review round 2
+
+async def _db_row(key):
+    from app.db.base import SessionLocal
+    from app.db.models import StrategyCap
+    async with SessionLocal() as db:
+        row = await db.get(StrategyCap, key)
+        return None if row is None else row.cap
+
+
+async def _set_row(key, cap):
+    from app.db.base import SessionLocal
+    from app.db.models import StrategyCap
+    async with SessionLocal() as db:
+        await db.merge(StrategyCap(key=key, cap=cap))
+        await db.commit()
+
+
+def _stale_first_refresh(monkeypatch, mirror):
+    """The first refresh in set_cap sees a stale mirror (another process wrote since):
+    only the database can catch the race."""
+    real = strategy_caps.refresh
+    calls = {"n": 0}
+
+    async def refresh():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            am.set_db_caps(mirror)
+            return mirror
+        return await real()
+    monkeypatch.setattr(strategy_caps, "refresh", refresh)
+
+
+def test_a_concurrent_change_in_another_process_is_409_not_a_second_win(monkeypatch, live,
+                                                                       alerts):
+    asyncio.run(_set_row(XSP, 3))                  # the other process saved 1 -> 3
+    _stale_first_refresh(monkeypatch, {XSP: 1})
+    with pytest.raises(strategy_caps.CapConflict) as exc:
+        asyncio.run(strategy_caps.set_cap(XSP, 2, 1, session="", client="", fund_units=None))
+    assert exc.value.current == 3
+    assert asyncio.run(_db_row(XSP)) == 3 and audit_rows() == []
+
+
+def test_a_concurrent_first_save_is_409_not_a_500(monkeypatch, live, alerts):
+    asyncio.run(_set_row(QQQ, 4))                  # the other process inserted first
+    _stale_first_refresh(monkeypatch, {})
+    with pytest.raises(strategy_caps.CapConflict) as exc:
+        asyncio.run(strategy_caps.set_cap(QQQ, 2, 1, session="", client="", fund_units=None))
+    assert exc.value.current == 4
+    assert asyncio.run(_db_row(QQQ)) == 4 and audit_rows() == []
+
+
+def test_the_cap_and_its_audit_row_are_one_transaction(monkeypatch, live, alerts):
+    from app.db import models
+
+    class Broken(models.SettingsAudit):
+        __abstract__ = True
+
+        def __init__(self, *a, **k):
+            raise RuntimeError("the audit insert failed")
+    monkeypatch.setattr(models, "SettingsAudit", Broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(strategy_caps.set_cap(XSP, 2, 1, session="", client="", fund_units=None))
+    monkeypatch.undo()
+    assert asyncio.run(_db_row(XSP)) is None       # no cap without its audit row
+    assert alerts == []
+
+
+def test_a_cap_beyond_sql_integer_is_422_not_a_500(client):
+    assert put(client, XSP, 10 ** 20, 1).status_code == 422
+    assert put(client, XSP, 2 ** 63 - 1, 1).status_code == 200      # the storage limit
+
+
+def test_a_422_is_logged_and_says_what_to_send(client, caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="app.routers.strategy_caps"):
+        resp = put(client, XSP, "2", 1)
+    assert resp.status_code == 422 and "whole number" in resp.json()["detail"]
+    assert "invalid body" in caplog.text
+
+
+def test_applies_uses_a_half_days_early_close(monkeypatch, live):
+    from app.services import market
+    close = datetime(2026, 11, 27, 13, 0, tzinfo=NY)
+    monkeypatch.setattr(market, "regular_session_close", lambda d: close)
+    _at(monkeypatch, 2026, 11, 27, 13, 30)
+    assert asyncio.run(strategy_caps.applies(XSP)) == "next entry"
+    _at(monkeypatch, 2026, 11, 27, 9, 0)
+    assert asyncio.run(strategy_caps.applies(XSP)) == "today's entry"
+
+
+def test_the_copy_lists_the_same_history_tables_as_the_startup_check():
+    from scripts import copy_chart_history as cli
+    assert cli.HISTORY == am._HISTORY_TABLES
+
+
+def test_the_copy_refuses_while_a_backend_holds_the_live_db(tmp_path):
+    import fcntl
+    import os
+    from scripts import copy_chart_history as cli
+    backup, live_db = tmp_path / "trading.db.bak", tmp_path / "trading-live.db"
+    _make_backup(backup)
+    fd = os.open(os.path.realpath(live_db) + ".trader.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)            # the "running service"
+    try:
+        assert cli.main(["--source", str(backup), "--dest", str(live_db), "--copy"]) == 2
+        assert not live_db.exists()
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert cli.main(["--source", str(backup), "--dest", str(live_db), "--copy"]) == 0

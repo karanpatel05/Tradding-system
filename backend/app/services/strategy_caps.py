@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, time, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
@@ -79,7 +79,8 @@ async def applies(key: str) -> str:
     from app.services import market
     now = _now_et()
     day = now.date()
-    if not market._is_trading_day(day) or now.time() >= time(16, 0):
+    close = market.regular_session_close(day)       # half days close early
+    if close is None or now >= close:
         return "next entry"
     if account_mode.entry_sized_on(key) == day:
         return "next entry"
@@ -140,17 +141,33 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
             raise CapConflict(old)
         if cap == old:
             return old, cap                   # nothing changes: no row, audit or alert
-        async with SessionLocal() as db:
-            row = await db.get(StrategyCap, key)
-            now = datetime.now(timezone.utc)
-            if row is None:
-                db.add(StrategyCap(key=key, cap=cap, updated_at=now))
-            else:
-                row.cap, row.updated_at = cap, now
-            db.add(SettingsAudit(at=now, setting=f"cap.{key}", old=old, new=cap,
-                                 fund_units=fund_units, session=session[:16],
-                                 client=client[:64], source="dashboard"))
-            await db.commit()
+        # Atomic in the database, not just in this process (an observer writes the same
+        # table): a conditional UPDATE of the row we saw, or an INSERT only one writer can
+        # win. The audit row is in the same transaction.
+        from sqlalchemy import update
+        from sqlalchemy.exc import IntegrityError
+        had_row = key in (account_mode.db_caps() or {})
+        now = datetime.now(timezone.utc)
+        try:
+            async with SessionLocal() as db:
+                if had_row:
+                    done = (await db.execute(
+                        update(StrategyCap)
+                        .where(StrategyCap.key == key, StrategyCap.cap == old)
+                        .values(cap=cap, updated_at=now))).rowcount == 1
+                else:
+                    db.add(StrategyCap(key=key, cap=cap, updated_at=now))
+                    await db.flush()          # IntegrityError if another writer won
+                    done = True
+                if not done:
+                    await db.rollback()
+                    raise CapConflict(await _current(key))
+                db.add(SettingsAudit(at=now, setting=f"cap.{key}", old=old, new=cap,
+                                     fund_units=fund_units, session=session[:16],
+                                     client=client[:64], source="dashboard"))
+                await db.commit()
+        except IntegrityError:
+            raise CapConflict(await _current(key)) from None
         await refresh()
     message = (f"{LABEL[key]} cap {old if old is not None else 'none'} → {cap} a day "
                f"(dashboard; applies at the next sizing, open positions unchanged)")
@@ -167,6 +184,11 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
     except Exception:  # noqa: BLE001
         logger.exception("Cap change alert failed")
     return old, cap
+
+
+async def _current(key: str) -> int | None:
+    await refresh()
+    return account_mode.strategy_cap(key)
 
 
 def reset_state() -> None:

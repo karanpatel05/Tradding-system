@@ -7,7 +7,7 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from app.broker import account_mode
 from app.services import strategy_caps
@@ -17,10 +17,28 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/strategies", tags=["strategies"])
 
 
+# The storage limit of a SQL INTEGER (SQLite and Postgres BIGINT), not a policy ceiling:
+# the user chose no ceiling (ADR-0025).
+INT_MAX = 2 ** 63 - 1
+
+
 class CapBody(BaseModel):
-    cap: StrictInt = Field(ge=0)
-    expected_cap: StrictInt | None = Field(default=None, ge=0)
+    cap: StrictInt = Field(ge=0, le=INT_MAX)
+    expected_cap: StrictInt | None = Field(default=None, ge=0, le=INT_MAX)
     confirm_real_money: StrictBool = False
+
+
+async def _body(request: Request, key: str) -> CapBody | JSONResponse:
+    """Validated here, not by FastAPI, so a refusal is logged and says what to send."""
+    try:
+        data = await request.json()
+        return CapBody.model_validate(data)
+    except (ValueError, ValidationError) as exc:
+        logger.info("Cap change for %s refused: invalid body (%s)", key,
+                    type(exc).__name__)
+        return JSONResponse({"detail": "cap must be a whole number, 0 or more "
+                                       "(expected_cap the same; confirm_real_money true "
+                                       "or false)"}, status_code=422)
 
 
 def _key(key: str) -> str:
@@ -65,8 +83,11 @@ async def get_cap(key: str) -> dict:
 
 
 @router.put("/{key}/cap")
-async def put_cap(key: str, body: CapBody, request: Request):
+async def put_cap(key: str, request: Request):
     key = _key(key)
+    body = await _body(request, key)
+    if isinstance(body, JSONResponse):
+        return body
     if body.confirm_real_money is not True:
         logger.info("Cap change for %s refused: no real-money confirm", key)
         return JSONResponse({"detail": "Confirm the real-money change "

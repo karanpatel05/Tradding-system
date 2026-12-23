@@ -20,13 +20,16 @@ startup check still sees a fresh live database (tests/test_live_caps.py checks t
 from __future__ import annotations
 
 import argparse
+import fcntl
+import os
 import sqlite3
 import sys
 from pathlib import Path
 from urllib.parse import quote
 
 TABLES = ("minute_archive_symbols", "market_bars_1m")
-# The same list as app.broker.account_mode._HISTORY_TABLES: rows there mean "not fresh".
+# The same list as app.broker.account_mode._HISTORY_TABLES (rows there mean "not fresh");
+# tests/test_live_caps.py fails if the two ever differ.
 HISTORY = ("trades", "order_intents", "xsp_fly_sessions", "qqq_spread_sessions",
            "strategy_fee_actuals", "fund_snapshots", "option_positions")
 
@@ -113,6 +116,20 @@ def copy(source: Path, dest: Path) -> dict[str, int]:
         dst.close()
 
 
+def hold_trader_lock(dest: Path) -> int | None:
+    """Take the live service's own trader lock (<db>.trader.lock, as app.engine.trader_lock
+    does). None when a running backend holds it: the copy is refused, and no backend can
+    start on this database while the copy runs."""
+    path = os.path.realpath(dest) + ".trader.lock"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -132,7 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.copy:
         print("Dry run: nothing copied (add --copy).")
         return 0
-    got = copy(args.source, args.dest)
+    lock = hold_trader_lock(args.dest)
+    if lock is None:
+        print("Refused: a backend is running on the destination database (its trader lock "
+              "is held). Stop the service first.", file=sys.stderr)
+        return 2
+    try:
+        got = copy(args.source, args.dest)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
     print("Copied: " + ", ".join(f"{t} {n}" for t, n in got.items()) + " (counts match).")
     return 0
 
