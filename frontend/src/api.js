@@ -1,4 +1,5 @@
 import { createCachedResource } from "./components/strategyCache.js";
+import { signalUnauthorized } from "./session.js";
 
 // Vite dev server (port 5173) must reach the API on :8000; a production build is
 // served by the backend itself (packaged desktop app), so it's same-origin ("").
@@ -39,6 +40,10 @@ async function send(path, options) {
       : Array.isArray(detail) && detail.length ? detail.map((d) => d?.msg).filter(Boolean).join("; ") : "";
     const err = new Error(message || "Request failed");
     err.status = res.status;
+    if (res.status === 429 || res.status === 503) err.retryAfter = Number(res.headers.get("Retry-After"));
+    // A missing or expired app session: show the login screen (not for the login
+    // call itself, whose 401 means a wrong password).
+    if (res.status === 401 && !path.startsWith("/api/session")) signalUnauthorized("session");
     throw err;
   }
   if (res.status === 204) return null;
@@ -55,6 +60,10 @@ export const api = {
   ttStatus: (probe) => request(`/api/auth/tastytrade${probe ? "?probe=1" : ""}`),
   alpacaStatus: (probe) => request(`/api/auth/alpaca${probe ? "?probe=1" : ""}`),
   health: () => request("/health"),
+  // App login (ADR-0023): the session is an HttpOnly cookie the page never reads.
+  session: () => request("/api/session"),
+  login: (password) => request("/api/session/login", { method: "POST", body: JSON.stringify({ password }) }),
+  logout: () => request("/api/session/logout", { method: "POST" }),
   // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
   systemStatus: () => request("/api/system/status"),
   // Order routing (ENABLE_LIVE_ORDERS) state: GET /api/system/status carries

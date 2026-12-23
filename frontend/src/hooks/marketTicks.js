@@ -1,4 +1,5 @@
 import { wsUrl } from "../api.js";
+import { sessionCloseReason, signalUnauthorized } from "../session.js";
 
 // The market endpoint accepts up to 20 symbols. All panes on a page share these
 // sockets, including two charts showing the same symbol at different intervals.
@@ -64,11 +65,17 @@ function openChannel(key, symbols) {
         else if (pending.length && frame === null) frame = requestAnimationFrame(flush);
       }
     };
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       if (channels.get(key) !== channel) return;
       flush();
       channel.connected = false;
       publishStatus();
+      // Refused for login (4401) or origin (4403): don't retry; the gate takes over.
+      const reason = sessionCloseReason(ev?.code);
+      if (reason) {
+        signalUnauthorized(reason);
+        return;
+      }
       channel.timer = setTimeout(connect, backoff);
       backoff = Math.min(backoff * 2, 15000);
     };
