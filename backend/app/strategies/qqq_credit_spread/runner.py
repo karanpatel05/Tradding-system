@@ -672,17 +672,19 @@ class QqqSpreadRunner:
                     decided_at=first["decided_at"])
         if min_rule_fund is not None:
             # The minimum rule (1 spread below one $1,000 unit) trades only when the fund
-            # covers one spread's max loss at the credit actually sent (the PM, for the
-            # user): width - credit, x 100, plus the fees of opening and closing it.
-            max_loss = round((L.WIDTH - float(credit)) * 100
+            # covers one spread's WORST-CASE max loss (the PM, for the user, 12-23): at the
+            # lowest credit the entry walk may accept (min_credit, never at the first
+            # order's credit - a later try can fill lower), plus the fees of opening and
+            # closing it: (width - min_credit) x 100 + 4 fills' fees (~$98.16).
+            max_loss = round((L.WIDTH - float(self.p.min_credit)) * 100
                              + 4 * float(self.p.fees_per_contract), 2)
             data["min_rule"] = {"fund": min_rule_fund, "max_loss": max_loss,
-                                "credit": round(float(credit), 2)}
+                                "min_credit": round(float(self.p.min_credit), 2),
+                                "first_credit": round(float(credit), 2)}
             if min_rule_fund < max_loss:
                 why = (f"fund too small to cover one spread's max loss "
                        f"(${min_rule_fund:,.2f} < ${max_loss:,.2f})")
-                await self._log(f"QQQ entry skipped: {why}", category="signal")
-                await self._finish(sess, "skipped", why)
+                await self._finish(sess, "skipped", why)    # journals the skip and why
                 return
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
