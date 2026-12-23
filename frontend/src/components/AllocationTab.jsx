@@ -25,16 +25,15 @@ const capOf = (row) => (Number.isInteger(row?.cap) ? row.cap : null);
 // "1 spread (min. rule)" / "3 flies · capped at 1": the sized position and why.
 function PositionText({ sized, row }) {
   const { units, minRule, capped } = sized;
-  const qqq = row.key === "qqq_credit_spread";
   const title = [
     minRule ? `The fund is below one ${row.unit} ($${row.per_unit.toLocaleString("en-US")}): the minimum rule sizes 1` : null,
-    minRule && qqq ? "1 spread if the fund covers one spread's max loss (else 0)" : null,
+    minRule ? `1 ${row.unit} if the fund covers one ${row.unit}'s max loss (else 0)` : null,
     capped ? `Capped by the live cap (${capOf(row)})` : null,
   ].filter(Boolean).join(". ");
   return (
     <span title={title || undefined}>
       {unitsText(units, row.unit)}
-      {minRule && <small className="alloc-note">{qqq ? " min. rule, if max loss covered" : " min. rule"}</small>}
+      {minRule && <small className="alloc-note"> min. rule, if max loss covered</small>}
       {capped && <small className="alloc-note"> · capped at {capOf(row)}</small>}
     </span>
   );
@@ -159,7 +158,11 @@ export default function AllocationTab() {
               <th className="num">Fund now</th>
               <th className="num">Position now</th>
               {today && <th className="num">Today's fund</th>}
-              {today && <th className="num">Today's position</th>}
+              {today && (
+                <th className="num" title="Today's snapshot, limited by the cap as it is now; a cap changed after today's entry was sized applies from the next entry">
+                  {rows.some((r) => capOf(r) != null) ? "Today's position (current cap)" : "Today's position"}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>

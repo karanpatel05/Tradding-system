@@ -6,6 +6,8 @@
 // - then never more than the live cap, when there is one.
 // QQQ's minimum-rule spread trades only if the fund covers one spread's max loss (checked
 // at the worst credit; the threshold depends on width and fees, so it isn't hard-coded).
+// Fund to the cent. Close to the server's Python round(equity * pct / 100, 2), which
+// rounds exact half-cents to even: the two can differ by a cent on such values only.
 export const fundFor = (equity, percent) => Math.round(equity * percent) / 100;
 
 export function minRuleApplies(fund, perUnit) {
