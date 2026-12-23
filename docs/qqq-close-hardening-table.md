@@ -92,3 +92,30 @@ Four of these are design decisions (below).
    ref and listing, re-read the ledger, and alert if `held != 0` or an unknown close remains.
    Where does it go: `dashboard.kill_switch`, `orders.flatten_all` or `kill_share_close`? Who
    builds it?
+
+## B1 as built
+
+- **Close-side U is `data.close_unsettled`, not `data.unsettled`.** The entry machinery treats
+  every member of `data.unsettled` as an entry order: `_settle_unsettled` cancel-confirms them,
+  `_entry_ids` marks them opening, and `_entry_pending` keeps the entry side busy. Close refs go
+  in a separate list under the same rules: saved before the POST, the id added once known, out
+  only on a confirmed terminal status or a 404 (I1).
+- **`_resolve_close_unsettled`** runs first in `_close`, in `_last_resort`, in the watcher's
+  ledger-drop branch and after the close. It resolves refs from the listing by
+  `client_order_id` (C5), then by lookup. It books a close found filled at its own fill
+  (`_found_close`, its id recorded: C1, C6, C10, C13), never twice. It returns `unknown`
+  while any member is unknown, and then nothing new is sent (I4). An unknown member is looked
+  up again at most every `CLOSE_U_RETRY` (15 s) and alerted once per ref (I10).
+- **New close outcomes, never counted toward `CLOSE_MAX_REJECTS`:** `unknown_state` (the reply
+  was lost and the lookup failed) and `not_landed` (the lookup confirmed nothing landed; the
+  watcher re-sends). A 429 on a same-ref close resend keeps the ref.
+- **Restart (M10).** A close resting in `close_unsettled` that this worker didn't send is
+  adopted: it is recorded as the working close and not re-sent. The watcher counts it as
+  working when the listing lags, and `_close` cancel-confirms it before any new close. The
+  adopted order rests at its limit until the 15:55 last resort re-prices it (the mid-rule
+  re-pricing between 15:50 and 15:55 isn't resumed after a restart).
+- **No evidence, no price.** A lost close still unknown when the ledger drops stays `closing`,
+  alerted once, and is never booked at `last_limit`. One that turned out not to have landed
+  while the ledger dropped goes to `_close_unpriced` (an alert; booked by hand).
+- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py` and `_restart.py`
+  (35). Each B1 change was mutation-checked: 18 mutants, all caught.
