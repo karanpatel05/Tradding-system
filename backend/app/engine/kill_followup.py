@@ -40,6 +40,8 @@ _second: asyncio.Task | None = None
 _running: dict[str, asyncio.Task] = {}     # a hook task per strategy, reused across passes
 _locks: dict[int, asyncio.Lock] = {}       # one per event loop (tests run several)
 _bg: set[asyncio.Task] = set()             # alert sends (strong refs)
+_at_kill: dict[str, str | None] = {}        # each hook strategy's status at the kill
+SHUTDOWN_WAIT = 10.0                        # seconds shutdown waits for running hooks
 _sleep = asyncio.sleep                      # the second pass's wait (a test hook)
 
 
@@ -57,17 +59,34 @@ def _lock() -> asyncio.Lock:
     return lock
 
 
+async def _status(key: str) -> str | None:
+    from app.db.base import session_scope
+    from app.db.models import StrategyState
+    async with session_scope() as session:
+        st = await session.get(StrategyState, key)
+        return None if st is None else st.status
+
+
+async def _snapshot(keys: list[str]) -> None:
+    """Each strategy's status right after the kill (stopped, or e.g. idle)."""
+    _at_kill.clear()
+    for key in keys:
+        try:
+            _at_kill[key] = await _status(key)
+        except Exception:  # noqa: BLE001 - unknown: _restarted then skips it
+            logger.exception("Kill follow-up: can't read %s's state at the kill", key)
+
+
 async def _restarted(key: str) -> bool:
-    """Started (or paused) again since the kill: the second pass leaves it alone."""
+    """Started, paused or otherwise changed since the kill: the second pass leaves it
+    alone. Compared with its status at the kill (an idle strategy stays idle)."""
     from app.engine.manager import engine_manager
     if engine_manager.is_running(key):
         return True
+    if key not in _at_kill:
+        return True                     # no snapshot: don't touch it
     try:
-        from app.db.base import session_scope
-        from app.db.models import StrategyState
-        async with session_scope() as session:
-            st = await session.get(StrategyState, key)
-            return st is not None and st.status != "stopped"
+        return await _status(key) != _at_kill[key]
     except Exception:  # noqa: BLE001 - unknown: don't touch it
         logger.exception("Kill follow-up: can't read %s's state; skipping it", key)
         return True
@@ -146,6 +165,10 @@ async def first_pass(*, second_pass: bool = True) -> list[tuple[str, bool]]:
     ``alerted`` says the line was alerted now (a live or unknown order, a crash or a
     timeout); a "still holds" line is not, and waits for the second pass."""
     cancel_second_pass()                 # before any hook runs: one reconcile at a time
+    try:
+        await _snapshot([s.key for s in _hooks()])
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill follow-up: the state snapshot failed")
     try:
         problems, failures = await _run_pass(skip_restarted=False)
     except Exception:  # noqa: BLE001 - the kill switch must never fail here
@@ -232,7 +255,9 @@ def schedule_second_pass() -> None:
 
 
 async def shutdown() -> None:
-    """App shutdown: drop the pending second pass (the hooks' own writes are atomic)."""
+    """App shutdown, before the workers stop and the trader lock goes: drop the pending
+    second pass, give running hooks SHUTDOWN_WAIT to finish, then cancel them (each
+    booking is one transaction, #188)."""
     task = _second
     cancel_second_pass()
     if task is not None:
@@ -240,6 +265,14 @@ async def shutdown() -> None:
             await task
         except BaseException:  # noqa: BLE001 - cancelled, or it failed: shutting down
             pass
+    hooks = [t for t in _running.values()
+             if not t.done() and t.get_loop() is asyncio.get_running_loop()]
+    if hooks:
+        _, pending = await asyncio.wait(hooks, timeout=SHUTDOWN_WAIT)
+        for t in pending:
+            logger.warning("Kill follow-up: a reconcile still running at shutdown; "
+                           "cancelled")
+            t.cancel()
 
 
 def reset_state() -> None:
@@ -250,3 +283,4 @@ def reset_state() -> None:
             task.cancel()
     _running.clear()
     _locks.clear()
+    _at_kill.clear()

@@ -122,7 +122,12 @@ async def kill_switch() -> dict:
     await _end_entry_waits()
     # Persist "stopped" now, before anything slow (the K1 follow-up below can take tens of
     # seconds): a restart in that window must not auto-resume a killed strategy.
-    stopped = await _mark_strategies_stopped()
+    try:
+        stopped = await _mark_strategies_stopped()
+    except Exception:  # noqa: BLE001 - e.g. a locked DB: the rest of the kill still runs
+        logger.exception("Kill switch: marking the strategies stopped failed")
+        stopped = None
+        await _stop_mark_failed()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -194,6 +199,24 @@ async def kill_switch() -> dict:
                                                       ledger_held=ledger_held)
     result["strategies_stopped"] = stopped
     return result
+
+
+async def _stop_mark_failed() -> None:
+    """The kill flattened but couldn't persist "stopped": a restart could resume a killed
+    strategy. Journal and alert it (never raising: the rest of the kill must run)."""
+    message = ("Kill switch: the strategies could not be marked stopped (the database "
+               "failed). Positions were flattened; stop each strategy again before any "
+               "restart, or it may resume.")
+    try:
+        from app.services.journal import log_event
+        await log_event(message, level="error", category="system")
+    except Exception:  # noqa: BLE001
+        logger.exception("journal write failed")
+    try:
+        from app.engine import kill_followup
+        kill_followup._alert_soon(message, {"stage": "mark_stopped"})
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill switch: the stop-mark alert failed")
 
 
 async def _end_entry_waits() -> None:
