@@ -37,9 +37,6 @@ export default function Dashboard({
   const records = useStrategyRecords(cards.map((s) => s.key));
   const acct = snapshot?.account || account;
   const hasSnapshot = snapshot != null;
-  const netLiq = acct?.net_liquidation;
-  const ytdReturn = netLiq == null ? null : Number(netLiq) - STARTING_EQUITY;
-  const ytdPct = ytdReturn == null ? null : (ytdReturn / STARTING_EQUITY) * 100;
   return (
     <div className="dashboard">
       <header className="page-head">
