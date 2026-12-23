@@ -219,5 +219,7 @@ def test_the_followup_itself_never_touches_the_broker():
                    for m in imported), imported
     called = {n.func.attr for n in ast.walk(tree)
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
-    assert not called & {"submit", "submit_order", "place_order", "cancel", "cancel_order",
+    # (a bare .cancel() is the second pass's own asyncio task; a broker cancel would need
+    # a broker import, refused above)
+    assert not called & {"submit", "submit_order", "place_order", "cancel_order",
                          "replace_order", "close_position", "flatten_all"}, called
