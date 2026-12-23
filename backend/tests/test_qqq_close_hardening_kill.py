@@ -169,3 +169,130 @@ async def test_k1_contract_an_unknown_close_is_never_cancelled_blind_or_resent()
     cancels, submits = len(broker.cancels), len(broker.submits)
     out = await make(clock, feed, broker).after_kill_reconcile(DAY)
     assert out and len(broker.cancels) == cancels and len(broker.submits) == submits
+
+
+# CODE REVIEWER on #189: the close's booking is ONE transaction (the leg rows and the
+# session), and concurrent reconciles of a day never lose an update.
+async def _filled_close_setup():
+    clock, feed, broker, r = await _killed_at(None, landed="filled", lookup="error",
+                                              listed=False)
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1), max_steps=4000)
+    broker.armed = True
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=4000)
+    broker.lookup = "found"
+    return clock, feed, broker
+
+
+async def _legs_open():
+    from tests.test_qqq_spread_runner import trades
+    return [t.status for t in await trades()]
+
+
+@pytest.mark.asyncio
+async def test_atomic_a_failed_session_write_rolls_the_leg_rows_back():
+    clock, feed, broker = await _filled_close_setup()
+    sess = await store.get_session(KEY, DAY)
+
+    def boom(booked):
+        raise RuntimeError("the session write failed")
+    with pytest.raises(RuntimeError):
+        await store.close_legs_and_save(sess, sess["data"]["trade_ids"],
+                                        {"sell": 0.5, "buy": 0.2}, clock.now(), boom)
+    assert await _legs_open() == ["open", "open"]                   # rolled back
+
+
+@pytest.mark.asyncio
+async def test_atomic_a_reconcile_cancelled_mid_booking_then_rerun_books_once_right():
+    """The reconcile is cancelled (a hook timeout) while it books: nothing half-written;
+    the second pass books the close at its own fill - never $0."""
+    import asyncio
+    clock, feed, broker = await _filled_close_setup()
+    r2 = make(clock, feed, broker)
+    real = store.close_legs_and_save
+    calls = {"n": 0}
+
+    async def slow(*a, **kw):
+        calls["n"] += 1
+        await asyncio.sleep(5)                      # cancelled here (before any write)
+        return await real(*a, **kw)
+
+    class _S:
+        def __getattr__(self, name):
+            return getattr(store, name)
+    r2.store = _S()
+    r2.store.close_legs_and_save = slow
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(r2.after_kill_reconcile(DAY), 0.2)
+    assert calls["n"] == 1 and await _legs_open() == ["open", "open"]
+    assert await make(clock, feed, broker).after_kill_reconcile(DAY) == []
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["realized_pnl"] == pytest.approx(-5.0)
+    assert await _legs_open() == ["closed", "closed"]
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_reconciles_never_lose_an_update():
+    import asyncio
+    clock, feed, broker = await _filled_close_setup()
+    orig_lq, orig_get = broker.leg_quantities, broker.get_order
+
+    async def slow_lq(s, l):
+        await asyncio.sleep(0.01)
+        return await orig_lq(s, l)
+
+    async def slow_get(oid):
+        await asyncio.sleep(0.01)
+        return await orig_get(oid)
+    broker.leg_quantities, broker.get_order = slow_lq, slow_get
+
+    class _SlowRead:            # each reconcile's read yields: without the lock both read
+        def __getattr__(self, name):          # before either writes (a lost update)
+            return getattr(store, name)
+
+        async def get_session(self, key, day):
+            out = await store.get_session(key, day)
+            await asyncio.sleep(0.02)
+            return out
+    a, b = make(clock, feed, broker), make(clock, feed, broker)
+    a.store, b.store = _SlowRead(), _SlowRead()
+    out = await asyncio.gather(a.after_kill_reconcile(DAY), b.after_kill_reconcile(DAY))
+    assert out == [[], []]
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "closed" and sess["realized_pnl"] == pytest.approx(-5.0)
+    assert len(sess["data"]["close_booked"]) == 1
+    assert len([c for c in sess["data"]["closes"] if c.get("status") == "filled_found"]) == 1
+
+
+
+# BACKEND's kill_followup holds back only the "still holds" line until its +60 s pass
+# (QUIET_MARKER), and FRONTEND tags every other line as alerted: the ledger line keeps those
+# words; a line about a live or unknown close never has them.
+@pytest.mark.asyncio
+async def test_k1_wording_the_ledger_line_says_still_holds():
+    clock, feed, broker, r = await _killed_at(None)
+    await run_until(r, clock, PLAN.entry + timedelta(hours=2), max_steps=4000)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert len(out) == 1 and "still holds" in out[0]
+
+
+@pytest.mark.asyncio
+async def test_k1_wording_an_unknown_close_line_never_says_still_holds():
+    clock, feed, broker, r = await _killed_at(None, landed="resting", lookup="error",
+                                              listed=False)
+    await run_until(r, clock, PLAN.final_close - timedelta(seconds=1), max_steps=4000)
+    broker.armed = True
+    await run_until(r, clock, PLAN.close_deadline + timedelta(seconds=30), max_steps=4000)
+    _flatten(broker)
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out and all("unknown" in p and "still holds" not in p for p in out), out
+
+
+@pytest.mark.asyncio
+async def test_k1_wording_a_still_working_close_line_never_says_still_holds():
+    clock, feed, broker, ours = await _resting_close_and_others()
+
+    async def pending(oid, wait=6.0, step=0.25):
+        return {**broker.orders[oid], "status": "pending_cancel"}
+    broker.cancel_confirmed = pending
+    out = await make(clock, feed, broker).after_kill_reconcile(DAY)
+    assert out and all("still working" in p and "still holds" not in p for p in out), out
