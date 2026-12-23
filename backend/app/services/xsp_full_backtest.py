@@ -25,7 +25,10 @@ SUMMARY = "summary.json"
 DAYS_CSV = "xsp_full_backtest_days.csv"
 TRADES_JSON = "xsp_full_backtest_trades.json"
 SCHEMA = 1
-INITIAL_EQUITY = 5000.0          # fixed basis, as QQQ's daily report: one fly on $5,000
+# Fixed basis (one fly a day) and the compounding account both start here (user
+# 2026-12-22: $3,000; display and analysis only, no live effect). The compounding
+# account's own start comes from the published summary (scripts/xsp_full_bt.py).
+INITIAL_EQUITY = 3000.0
 
 COST_MODEL = {
     "schedule_date": "2026-11-17",
@@ -82,7 +85,7 @@ def _max_drawdown_pct(curve: list[dict], start: float) -> float | None:
 
 
 def _fixed_basis(sessions: list[dict], start: float) -> dict:
-    """Performance on QQQ's basis: one fly per day on a fixed $5,000 account."""
+    """Performance on QQQ's basis: one fly per day on a fixed account of ``start``."""
     equity = peak = start
     worst_pct = 0.0
     annual: dict[int, float] = {}
@@ -134,7 +137,9 @@ def read() -> dict | None:
     initial = eq.get("start")
     lows = [p for p in curve if isinstance(p.get("equity"), (int, float))]
     low = min(lows, key=lambda p: p["equity"]) if lows else None
-    # The compounding account (floor(equity/$5,000) flies) is a separate view, not `performance`.
+    # The compounding account (floor(equity / per) flies; per and start come from the
+    # summary) is a separate view, not `performance`. The keys "equity_5k"/"account_5k"
+    # are historical names kept for the frontend and old summaries, not a $5,000 start.
     account_5k = {
         "start": initial, "end": eq.get("end"), "return_pct": eq.get("return_pct"),
         "max_drawdown_pct": (_max_drawdown_pct(curve, initial)

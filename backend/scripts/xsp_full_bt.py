@@ -42,6 +42,13 @@ MULT = 100
 WING = 10
 STOP_MULT = 1.5
 MIN_MINUTES = 240
+# The compounding account's starting equity (user 2026-12-22: $3,000) and the capital
+# per fly it sizes with: $3,000, the live unit the user chose on 2026-12-22
+# (fund_allocation.UNIT_CAPITAL; that change lands in its own sizing PR). At least 1
+# fly while equity covers the day's max loss; uncapped (live caps at 1). Display and
+# analysis only; no live effect from this file.
+START_EQUITY = 3000.0
+CAPITAL_PER_FLY = 3000.0
 ROLES = ("short_call", "short_put", "long_call", "long_put")
 
 
@@ -265,8 +272,10 @@ def aggregate(rows: list[dict]) -> dict:
     }
 
 
-def equity_curve(rows: list[dict], start: float = 5000.0, per: float = 5000.0) -> dict:
-    """floor(equity / $5,000) flies (at least 1 while equity covers one fly's max loss)."""
+def equity_curve(rows: list[dict], start: float = START_EQUITY,
+                 per: float = CAPITAL_PER_FLY) -> dict:
+    """floor(equity / per) flies (at least 1 while equity covers one fly's max loss);
+    a day equity can't cover is skipped (0 flies), not traded."""
     eq, curve, peak, mdd, stopped, skipped = start, [], start, 0.0, None, 0
     for r in rows:
         if r["status"] != "traded":
@@ -285,7 +294,8 @@ def equity_curve(rows: list[dict], start: float = 5000.0, per: float = 5000.0) -
         peak = max(peak, eq)
         mdd = min(mdd, eq - peak)
         curve.append({"date": r["date"], "flies": n, "pnl": p, "equity": eq})
-    return {"start": start, "end": eq, "return_pct": round((eq / start - 1) * 100, 2),
+    return {"start": start, "per": per, "end": eq,
+            "return_pct": round((eq / start - 1) * 100, 2),
             "max_drawdown": round(mdd, 2), "max_flies": max((c["flies"] for c in curve), default=0),
             "traded_days": sum(1 for c in curve if c["flies"]),
             "min_equity": min((c["equity"] for c in curve), default=start),
@@ -329,6 +339,8 @@ def main() -> None:
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--stop-bars", type=int, default=5, choices=[1, 5],
                     help="bar size for the stop test (entry always from the 09:45 print)")
+    ap.add_argument("--start-equity", type=float, default=START_EQUITY,
+                    help="the compounding account's starting equity (default $3,000)")
     ap.add_argument("--since")
     ap.add_argument("--until")
     ap.add_argument("--out", type=Path, default=OUT / "results")
@@ -353,7 +365,7 @@ def main() -> None:
             rows = [simulate(d, w, fee, a.confirm, a.stop_bars) for d in days]
             tag = f"w{w:.2f}_fee{fee:.2f}"
             agg = aggregate(rows)
-            eq = equity_curve(rows)
+            eq = equity_curve(rows, start=a.start_equity)
             res["by_width"][tag] = {"width": w, "fee_per_contract": fee, "aggregate": agg,
                                     "equity_5k": {k: v for k, v in eq.items() if k != "curve"}}
             write_csv(rows, a.out / f"days_{tag}.csv")
