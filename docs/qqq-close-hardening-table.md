@@ -240,16 +240,12 @@ redesign; then B2b: I7c, C8c and C15's after-a-close case).
 | C7b | the 15:55 last resort | the cap or back-off is due, or a ledger/account read fails | checked **before** any cancel; a read failure raises with the resting close untouched | the resting close kept |
 | C7c | a close send | a 429 (refused, nothing landed) | never counted toward `CLOSE_MAX_REJECTS`; the last resort's send window rides out a burst | not capped |
 | C7d | the cap is reached anyway | – | alert loudly "close abandoned: holding to expiry"; the day joins the 16:04 hold classification, never silent | `expiry_pending` (or a pin) by the 16:04 path |
-| I7a | an entry order in U, its cancel unconfirmed at 15:50 | the close path runs | `_close` cancels only orders positively identified as closes (not `opening`, not an entry id); entry orders are left to the entry side; the close is sent for `held` (reduce-only: never more than the ledger and the account hold); #154's entry-owned `close_blocked` exception is removed | `closing` |
 | I7b | the same | each close step | the entry re-check runs before the close path on every pass from `final_close` (already true; pinned) | – |
 | C15 | `open_qty` 1, the ledger 2 (an entry fill not folded yet) | the first close is due | send nothing this pass; the next re-check folds the fill (the entry's own booking, into the still-open legs); then the close sends and books the folded quantity | `closing` for 2 |
 
-**Assumption to watch:** a close resting beside a still-working opening order on the same legs
-is accepted by Alpaca. No wash-trade or opposite-side refusal appears in the code or the live
-log. If one appears, it must not count toward the cap.
-
-**Flipped on purpose** (#154's exception, now replaced by I7a):
-- `test_e16_an_entry_order_never_confirmed_holds_the_day_to_expiry` now closes for held.
-- The entry-owned `close_blocked` pins: `test_rev10_d02_d17_d18`, `test_rev10_d07`,
-  `test_h20_d03_d04`, `test_h20_d06` and `test_h20_d03_the_dropped_block_is_saved_on_its_own`.
-  These are rewritten: with I7a an entry order can no longer block the close.
+**I7a moved to B2b.** With I7a alone, the close goes out beside a still-working entry order.
+A late fill of that order then arrives after the close: I7c's follow-up close and C8c's reopen,
+both in B2b. In B2a it would only be alerted. #154's exception (the close blocked until the
+entry side settles the order, its fill then folded and booked) books that case correctly, so
+it stays until B2b replaces it with I7a, I7c and C8c together (`test_rev6`, `test_rev9_n08`
+and `test_e16` pin it). B2a therefore changes nothing in the entry/close interplay.

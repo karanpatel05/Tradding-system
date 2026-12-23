@@ -54,6 +54,17 @@ U_RETRY = 30.0
 # A close order whose state is unknown (data.close_unsettled, PR B): looked up again at
 # most this often while it stays unknown (I10).
 CLOSE_U_RETRY = 15.0
+# A close just cancelled whose replacement was refused outright is resent at its old limit;
+# that resend's own send loop rides out a 429 burst this long (C7) - never the work's
+# polling window (the last resort keeps re-pricing with the takeable price).
+FALLBACK_SEND_WINDOW = 30.0
+def _keep_limit(limit: float):
+    """A re-price callback that keeps one limit (a resend at the cancelled order's limit)."""
+    async def keep(attempt: int):
+        return round(float(limit), 2)
+    return keep
+
+
 class _DayLock:
     """Re-entrant for the task that holds it (a reconcile resolves, the resolver settles)."""
 
@@ -1578,7 +1589,8 @@ class QqqSpreadRunner:
 
     async def _work_order(self, s: str, l: str, qty: int, price, opening: bool,
                           deadline: datetime, reprice, *, cancel_at_deadline: bool,
-                          track=None) -> dict:
+                          track=None, fallback: float | None = None,
+                          hard_deadline: datetime | None = None) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
         (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent.
 
@@ -1643,7 +1655,25 @@ class QqqSpreadRunner:
                 return done("paused", sent.get("detail", ""))
             if not opening and sent.get("not_landed"):
                 return done("not_landed", sent.get("detail", ""))
-            return done("rejected", sent.get("detail", "not transmitted"))
+            if not opening and fallback is not None and self._definitive_refusal(sent):
+                # C7: the replacement for a close just cancelled was refused outright -
+                # resend at the cancelled order's limit at once, never "nothing resting".
+                sent, price, info = await self._send(
+                    s, l, remaining, fallback, {"limit": fallback, "decided_at":
+                                                self.clock.now().isoformat()},
+                    opening, self._fallback_deadline(deadline, hard_deadline),
+                    _keep_limit(fallback), 0, track=track)
+                out["last_limit"] = round(price, 2)
+                if not sent.get("transmitted"):
+                    if sent.get("unknown_state") and sent.get("ref"):
+                        out["unresolved_ref"] = sent["ref"]
+                        return done("unknown_state", sent.get("detail", ""))
+                    if sent.get("not_landed"):
+                        return done("not_landed", sent.get("detail", ""))
+            if not sent.get("transmitted"):
+                if not opening and sent.get("http_status") == 429:
+                    return done("rate_limited", sent.get("detail", ""))   # C7c: not a reject
+                return done("rejected", sent.get("detail", "not transmitted"))
         oid = sent["order_id"]
         out["order_ids"].append(oid)
         attempt = 0
@@ -1718,6 +1748,7 @@ class QqqSpreadRunner:
                     return done("filled")
                 out["reprices"].append({"at": self.clock.now().isoformat(),
                                         "from": round(price, 2), "to": round(new, 2)})
+                old_limit = price
                 price = new
                 out["last_limit"] = round(price, 2)
                 sent, price, info = await self._send(s, l, remaining, price, info, opening,
@@ -1732,6 +1763,25 @@ class QqqSpreadRunner:
                         return done("paused", sent.get("detail", ""))
                     if not opening and sent.get("not_landed"):
                         return done("not_landed", sent.get("detail", ""))
+                    if not opening and self._definitive_refusal(sent):
+                        # C7a: the re-priced replacement was refused outright - resend at
+                        # the cancelled order's limit in the same step (bounded: once), so
+                        # the day never sits with no resting close (~1 s gap, accepted).
+                        out["reprices"][-1]["refused_kept"] = round(old_limit, 2)
+                        sent, price, info = await self._send(
+                            s, l, remaining, old_limit,
+                            {"limit": old_limit, "decided_at": self.clock.now().isoformat()},
+                            opening, self._fallback_deadline(deadline, hard_deadline),
+                            _keep_limit(old_limit), attempt, track=track)
+                        out["last_limit"] = round(price, 2)
+                if not sent.get("transmitted"):
+                    if not opening and sent.get("unknown_state") and sent.get("ref"):
+                        out["unresolved_ref"] = sent["ref"]
+                        return done("unknown_state", sent.get("detail", ""))
+                    if not opening and sent.get("not_landed"):
+                        return done("not_landed", sent.get("detail", ""))
+                    if not opening and sent.get("http_status") == 429:
+                        return done("rate_limited", sent.get("detail", ""))
                     return done("rejected_on_reprice", sent.get("detail", ""))
                 oid = sent["order_id"]
                 out["order_ids"].append(oid)
@@ -1746,6 +1796,22 @@ class QqqSpreadRunner:
             except Exception:  # noqa: BLE001
                 logger.exception("cancel after interruption failed for %s", oid)
             raise
+
+    def _fallback_deadline(self, deadline: datetime, hard: datetime | None) -> datetime:
+        """The old-limit resend's send window: FALLBACK_SEND_WINDOW from now (a 429 burst),
+        never past ``hard`` (before the bell)."""
+        out = max(deadline, self.clock.now() + timedelta(seconds=FALLBACK_SEND_WINDOW))
+        return min(out, hard) if hard is not None else out
+
+    @staticmethod
+    def _definitive_refusal(sent: dict) -> bool:
+        """A close send Alpaca refused outright - nothing landed: a 429, or a 422 that is
+        not "position intent mismatch" (the account no longer holds it). Never a lost reply
+        (unknown_state: it may have landed - B1's I4) or a confirmed not-landed."""
+        if sent.get("transmitted") or sent.get("unknown_state") or sent.get("not_landed"):
+            return False
+        code, detail = sent.get("http_status"), str(sent.get("detail") or "")
+        return code == 429 or (code == 422 and "intent mismatch" not in detail)
 
     # ------------------------------------------------------------------ closes
     @staticmethod
@@ -1766,7 +1832,8 @@ class QqqSpreadRunner:
         # "residual_leg": no close was sent (it has its own alert), so none is working.
         if sess["status"] in HOLDING and result not in ("capped", "backoff", "residual_leg",
                                                         "cancel_unconfirmed", "close_unknown",
-                                                        "not_landed", "adopted"):
+                                                        "not_landed", "adopted",
+                                                        "rate_limited", "fold_pending"):
             if self._close_refused(result):
                 last = (sess["data"].get("closes") or [{}])[-1]
                 await self._alert(f"QQQ spread close REJECTED by Alpaca at "
@@ -1778,7 +1845,9 @@ class QqqSpreadRunner:
                                   f"check the account")
 
     async def _close(self, plan: L.SessionPlan, sess: dict, *,
-                     deadline: datetime, cancel_at_deadline: bool) -> str:
+                     deadline: datetime, cancel_at_deadline: bool,
+                     fallback_limit: float | None = None,
+                     pre_read: tuple | None = None) -> str:
         data = sess["data"]
         s, l = self._syms(sess)
         # PR B: every close order this day sent and not known terminal (I1, I4). One
@@ -1844,12 +1913,16 @@ class QqqSpreadRunner:
                     return result
         if data.pop("close_blocked", None):
             await self.store.save(sess)
-        lsq, llq = await self.broker.leg_quantities(s, l)       # what the app's orders hold
+        # The last resort read the ledger and account just BEFORE cancelling its resting
+        # close (C7b): reuse them - a read failing right after that cancel must never leave
+        # the day with no resting close.
+        lsq, llq = (pre_read[0], pre_read[1]) if pre_read else \
+            await self.broker.leg_quantities(s, l)              # what the app's orders hold
         if 0 < min(lsq, llq) < int(data.get("open_qty") or 0):
             # Alpaca liquidated part of it (the ledger counts its close): book that part
             # at Alpaca's prices first, so the app's own close books only the rest.
             await self._book_broker_liquidation(sess, s, l, ledger_open=min(lsq, llq))
-        acct = await self._account_legs(s, l)                   # what the account holds
+        acct = pre_read[2] if pre_read else await self._account_legs(s, l)   # the account
         if (lsq or llq) and acct == (0, 0):
             # Flat is irreversible here ("closed outside", no close sent): confirm it
             # with a second read before believing it.
@@ -1876,6 +1949,14 @@ class QqqSpreadRunner:
                 await self._alert(f"{msg} - part of the spread was closed outside the app; "
                                   f"book that part by hand ({_acct()})")
         qty = min(sq, lq)
+        if not data.get("closes") and qty > int(data.get("open_qty") or 0):
+            # C15: the ledger holds more than the booked position (an entry fill not folded
+            # yet) before the first close: send nothing - the entry re-check folds it at its
+            # own prices first, so the close books exactly what it sends.
+            await self._log(f"QQQ close waits: the ledger holds {qty}, the position "
+                            f"{int(data.get('open_qty') or 0)} - folding the entry fill "
+                            f"first", level="warning")
+            return "fold_pending"
         if qty < 1:
             if sq or lq:
                 msg = (f"QQQ residual leg (short {sq}, long {lq}) cannot be closed as a "
@@ -1915,7 +1996,9 @@ class QqqSpreadRunner:
         with latency.decided(f"qqq_close/{plan.day.isoformat()}", at=decided):
             work = await self._work_order(s, l, qty, first, False, deadline, limit,
                                           cancel_at_deadline=cancel_at_deadline,
-                                          track=lambda m: self._close_track(sess, m))
+                                          track=lambda m: self._close_track(sess, m),
+                                          fallback=fallback_limit,
+                                          hard_deadline=plan.close - timedelta(seconds=10))
         data.setdefault("closes", []).append({"stage": label, **work})
         if work.get("status") in ("unknown_state", "not_landed") and work.get("filled"):
             # A re-priced order filled in part before its replacement's reply was lost:
@@ -1934,6 +2017,9 @@ class QqqSpreadRunner:
         if work.get("status") == "not_landed":
             await self.store.save(sess)       # nothing landed: the watcher re-sends it
             return "not_landed"
+        if work.get("status") == "rate_limited":
+            await self.store.save(sess)       # C7c: refused, nothing landed - no reject
+            return "rate_limited"
         if self._close_refused(work.get("status")):
             if await self._rejected_close(sess, work, s, l):
                 await self._close_settled(sess, work)
@@ -2139,8 +2225,13 @@ class QqqSpreadRunner:
                         f"{detail}; next try in {wait:.0f} s", level="warning")
         if self._close_rejects >= CLOSE_MAX_REJECTS and not self._close_cap_alerted:
             self._close_cap_alerted = True
-            await self._alert(f"QQQ close rejected {self._close_rejects} times ({detail}); "
-                              f"no more re-attempts today - close the spread by hand")
+            sess["data"]["close_abandoned"] = {"at": self.clock.now().isoformat(),
+                                               "rejects": self._close_rejects, "detail": detail}
+            await self.store.save(sess)
+            await self._alert(f"QQQ close ABANDONED after {self._close_rejects} rejections "
+                              f"({detail}): no more re-attempts today - holding to expiry, "
+                              f"the after-close check classifies and books it; close by hand "
+                              f"if you want it flat")
         return False
 
     async def _book_broker_liquidation(self, sess: dict, s: str, l: str,
@@ -2589,8 +2680,12 @@ class QqqSpreadRunner:
                     await self._log("QQQ spread still open after 15:55 with no working "
                                     "close; re-attempting", level="warning")
                 await self._last_resort(plan, sess, now)
-            if len(sess["data"].get("closes") or []) != sent_before:
+            closes = sess["data"].get("closes") or []
+            if len(closes) != sent_before and closes[-1].get("status") not in (
+                    "rate_limited", "not_landed"):
                 return                           # a close was sent: the next pass checks it
+            # A close refused for a rate limit, or one that never landed, leaves nothing
+            # working: wait like any other pass before the next attempt - never spin (C9).
             # Nothing was sent (a residual leg, an unconfirmed cancel, a backoff): wait
             # before the next pass - never spin (C9).
         await self.clock.sleep(self.p.reprice_seconds)
@@ -2684,11 +2779,24 @@ class QqqSpreadRunner:
                 return            # booked, or an unknown close: keep the known one (I3)
         work = (data.get("closes") or [{}])[-1]
         oid = work.get("working_order_id")
+        old_limit = work.get("last_limit")
         if oid:
+            # C7b: every pre-send check BEFORE the resting close is cancelled - the cap and
+            # back-off, and the ledger and account reads (a failed read raises here, with the
+            # resting close untouched).
+            if self._close_rejects >= CLOSE_MAX_REJECTS or (
+                    self._close_retry_at is not None and self.clock.now() < self._close_retry_at):
+                return
+            s, l = self._syms(sess)
+            pre_ledger = await self.broker.leg_quantities(s, l)
+            pre_acct = await self.broker.account_leg_quantities(s, l)
             final = await self.broker.cancel_confirmed(oid)
             if final is None or order_status(final) not in TERMINAL_UNFILLED | {"filled"}:
                 return
             work.pop("working_order_id", None)
+            # (A flat account is never believed from one read - _close confirms it.)
+            pre_read = ((*pre_ledger, pre_acct) if not filled_qty(final)
+                        and tuple(pre_acct or ()) != (0, 0) else None)
             if filled_qty(final) > 0:
                 await self._settle_close(sess, {
                     **work, "fill_price": net_fill_price(final, False),
@@ -2706,11 +2814,16 @@ class QqqSpreadRunner:
                             "price, capped at the width", level="warning")
         # The quick tries only, then the order is left working: the watcher keeps
         # running (pin alerts, Alpaca's liquidation booking) and re-prices it.
+        # A 429 burst is ridden out by the watcher's next passes: a rate-limited send is
+        # never counted toward the cap (C7c) - the window itself stays quick, so the
+        # last resort keeps re-pricing with the takeable price.
         quick = self.p.quick_seconds * max(1, self.p.quick_tries) + 1
         await self._close(plan, sess,
                           deadline=min(plan.close - timedelta(seconds=20),
                                        self.clock.now() + timedelta(seconds=quick)),
-                          cancel_at_deadline=False)
+                          cancel_at_deadline=False,
+                          fallback_limit=old_limit if oid else None,
+                          pre_read=pre_read if oid else None)
 
     async def _after_close(self, plan: L.SessionPlan | None) -> None:
         """Once the session is over, a day still holding is an incident."""
@@ -2794,7 +2907,8 @@ class QqqSpreadRunner:
             await self._alert(f"QQQ spread {sess['session_date']}: entry order(s) "
                               f"{self._u_names(sess)} still unresolved after the close - "
                               f"check the {_acct()} account")
-        if (sess and sess["status"] in HOLDING and self.p.hold_to_expiry
+        if (sess and sess["status"] in HOLDING
+                and (self.p.hold_to_expiry or sess["data"].get("close_abandoned"))
                 and not sess["data"].get("after_close_alerted")):
             try:
                 async with _classify_lock():
