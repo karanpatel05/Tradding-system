@@ -388,8 +388,8 @@ async def validate_session(session_id: str | None) -> SessionInfo | None:
             if _revoked:
                 _schedule_flush()          # the DB answers again: finish failed logouts
                                            # (in the background: never delay a request)
-            if row is None:
-                _session_cache.pop(key, None)
+            if row is None or key in _ended or key in _revoked or key in _deleting:
+                _session_cache.pop(key, None)    # (or logged out while this read ran)
                 return None
             s_epoch, created, last_seen = row
             if (s_epoch == epoch and now - last_seen > _TOUCH_SECONDS
@@ -490,7 +490,13 @@ def _done_deleting(key: str) -> None:
 
 def _schedule_flush() -> None:
     global _flush_task
-    if _flush_task is not None and not _flush_task.done():
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    # A task stranded in another (closed) loop never runs: start a new one here.
+    if (_flush_task is not None and not _flush_task.done()
+            and _flush_task.get_loop() is loop):
         return
 
     async def run() -> None:
@@ -502,10 +508,7 @@ def _schedule_flush() -> None:
         if _revoked:
             logger.error("App logout: %d session row(s) still not deleted after an hour",
                          len(_revoked))
-    try:
-        _flush_task = asyncio.get_running_loop().create_task(run())
-    except RuntimeError:
-        _flush_task = None
+    _flush_task = loop.create_task(run())
 
 
 async def delete_session(session_id: str | None) -> None:
