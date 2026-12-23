@@ -1,0 +1,188 @@
+// The strategy's daily cap (ADR-0025): shown always, edited in live mode only, with a
+// real-money confirm. Opening the confirm re-reads the cap, so its text (old value and
+// when it applies) is current; the save carries that old value (expected_cap). If the
+// cap changed meanwhile the server answers 409: the editor shows the new value and the
+// user starts again. Confirm is its own button inside the warning, so Enter in the
+// field or a double-click on Save can't confirm unread. History lists the last changes.
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api.js";
+import { appliesText, capErrorText, capText, confirmText, parseCap, serverTime } from "./capEdit.js";
+
+const whenEt = (iso) =>
+  serverTime(iso)
+    ? serverTime(iso).toLocaleString("en-US", {
+        timeZone: "America/New_York", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
+      }) + " ET"
+    : "";
+
+const SOURCE = { saved: "Set here", environment: "From the server's settings", default: "Default" };
+
+export default function CapEditor({ keyName, name, onSaved }) {
+  const [view, setView] = useState(null);
+  const [hidden, setHidden] = useState(false);
+  const [history, setHistory] = useState(null);
+  const [input, setInput] = useState("");
+  // The change being confirmed: {from, to, applies, unit}, from a fresh GET.
+  const [pending, setPending] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+
+  const loadHistory = useCallback(
+    () => api.capHistory(keyName).then(setHistory, () => setHistory(null)),
+    [keyName],
+  );
+  // Read the cap; returns it (or null). A failed read keeps any message already shown.
+  const loadView = useCallback(
+    () =>
+      api.cap(keyName).then(
+        (v) => {
+          setView(v);
+          return v;
+        },
+        (e) => {
+          // No cap for this strategy, or an older server without the route.
+          if (e?.status === 404) setHidden(true);
+          else setError((prev) => prev || e.message);
+          return null;
+        },
+      ),
+    [keyName],
+  );
+
+  useEffect(() => {
+    loadView();
+    loadHistory();
+  }, [loadView, loadHistory]);
+
+  // A confirm only stands for the value it was opened against.
+  useEffect(() => {
+    if (pending && view && view.cap !== pending.from) setPending(null);
+  }, [view, pending]);
+
+  if (hidden) return null;
+  const mode = view?.mode;
+  const parsed = parseCap(input);
+  const changed = parsed.value != null && view && parsed.value !== view.cap;
+
+  const openConfirm = async () => {
+    if (!changed || busy || pending) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fresh = await loadView();
+      if (!fresh) return;
+      if (fresh.mode !== "live") return;
+      if (parsed.value === fresh.cap) {
+        setNotice(`The cap is already ${capText(fresh.cap, fresh.unit)}.`);
+        return;
+      }
+      setPending({ from: fresh.cap, to: parsed.value, applies: fresh.applies, unit: fresh.unit });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await api.setCap(keyName, pending.to, pending.from);
+      setPending(null);
+      setView(next);
+      setInput("");
+      setNotice(["Saved", appliesText(next.applies)].filter(Boolean).join(". "));
+      loadHistory();
+      onSaved?.();
+    } catch (err) {
+      setPending(null);
+      setError(capErrorText(err));
+      // Show what the cap is now before the user can start again.
+      if (err?.status === 409) await Promise.all([loadView(), loadHistory()]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="sd-cap" aria-label="Daily cap">
+      <div className="sd-size-figure">
+        <span>Daily cap</span>
+        <b>{view ? capText(view.cap, view.unit) : "…"}</b>
+        {view && (
+          <p>
+            {SOURCE[view.source] || "—"}
+            {view.updated_at ? ` · ${whenEt(view.updated_at)}` : ""}
+            {view.fund_units != null ? ` · today's allocation alone sizes ${capText(view.fund_units, view.unit)}` : ""}
+          </p>
+        )}
+      </div>
+      {view && mode === "live" && (
+        <form
+          className="sd-size-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            openConfirm();
+          }}
+        >
+          <label htmlFor={`sd-cap-${keyName}`}>New cap (whole number, 0 stops new entries)</label>
+          <div className="sd-size-input">
+            <input
+              id={`sd-cap-${keyName}`}
+              type="text"
+              inputMode="numeric"
+              placeholder={String(view.cap)}
+              value={input}
+              disabled={busy}
+              onChange={(e) => {
+                setInput(e.target.value);
+                setPending(null);
+                setError(null);
+              }}
+            />
+            <button type="submit" className={"btn" + (changed && !pending ? " primary" : "")} disabled={busy || !changed || Boolean(pending)}>
+              {busy && !pending ? "Checking…" : "Save cap"}
+            </button>
+          </div>
+          {input !== "" && parsed.error && <span className="small muted">{parsed.error}</span>}
+          {pending && (
+            <div className="real-money" role="alert">
+              {confirmText({ name, cap: pending.from, next: pending.to, unit: pending.unit, applies: pending.applies }).map((l) => (
+                <span key={l} className="sd-cap-line">{l}</span>
+              ))}
+              <span className="sd-cap-actions">
+                <button type="button" className="btn danger" onClick={save} disabled={busy}>
+                  {busy ? "Saving…" : "Confirm (real money)"}
+                </button>
+                <button type="button" className="btn ghost" onClick={() => setPending(null)} disabled={busy}>Cancel</button>
+              </span>
+            </div>
+          )}
+        </form>
+      )}
+      {view && mode === "paper" && (
+        <p className="strat-caption">The cap is edited here in live mode only; in paper it comes from the server's settings.</p>
+      )}
+      {view && mode !== "live" && mode !== "paper" && (
+        <p className="strat-caption">The cap can't be edited while the account mode is unclear.</p>
+      )}
+      {notice && <p className="small muted" role="status">{notice}</p>}
+      {error && <p className="banner error" role="alert">{error}</p>}
+      {history?.length > 0 && (
+        <details className="sd-cap-history">
+          <summary>Cap history</summary>
+          <ul>
+            {history.map((h, i) => (
+              <li key={`${h.at}-${i}`}>
+                <span>{whenEt(h.at)}</span>
+                <span>{capText(h.old, view?.unit)} → {capText(h.new, view?.unit)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}

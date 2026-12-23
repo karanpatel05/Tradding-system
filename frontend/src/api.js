@@ -120,6 +120,14 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ amount }),
     }),
+  // Live caps (ADR-0025): read, change with a real-money confirm, history.
+  cap: (key) => request(`/api/strategies/${key}/cap`),
+  setCap: (key, cap, expectedCap) =>
+    request(`/api/strategies/${key}/cap`, {
+      method: "PUT",
+      body: JSON.stringify({ cap, expected_cap: expectedCap, confirm_real_money: true }),
+    }),
+  capHistory: (key) => request(`/api/strategies/${key}/cap/history`),
   // Multi-position crossover: set the live trade-direction mode (long/short/both).
   setDirection: (key, direction) =>
     request(`/api/strategies/${key}/direction`, {
