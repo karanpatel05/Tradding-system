@@ -133,5 +133,18 @@ Four of these are design decisions (below).
   - the Pause/Stop worker's keep-running check (`_u_pending`).
 
   Tests cover a day whose only open item is a close in `close_unsettled`.
-- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py`, `_restart.py` and
-  `_kill.py` (45). Each change was mutation-checked: 27 mutants, all caught.
+- **Adversarial review (3 reviewers, each verified):** two real bugs, both fixed.
+  1. A partial fill from a re-priced close was never booked when the replacement then ended
+     `unknown_state` or `not_landed`, and the rest was never re-closed (a regression from
+     main). Now the work's fills are booked before those returns. The resolver knows what was
+     booked from an explicit `data.close_booked` list of order ids, written by `_settle_close`,
+     not from a work record's fill price.
+  2. The watcher trusted a stale "resting" entry when the listing was empty, so a close
+     cancelled outside the runner blocked a re-send. It now reads the list again.
+
+  The reviewers' probes are now regression tests (`_review_*.py`). One probe expected
+  "closed" while the replacement's state stayed unknown. That is I4 working: no second close
+  while one may be live.
+- **Tests:** `tests/test_qqq_close_hardening_lost_reply.py`, `_booking.py`, `_restart.py`,
+  `_kill.py` and `_review_*.py` (55). Each change was mutation-checked: 31 mutants, all
+  caught.

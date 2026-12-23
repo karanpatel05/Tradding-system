@@ -1830,6 +1830,14 @@ class QqqSpreadRunner:
                                           cancel_at_deadline=cancel_at_deadline,
                                           track=lambda m: self._close_track(sess, m))
         data.setdefault("closes", []).append({"stage": label, **work})
+        if work.get("status") in ("unknown_state", "not_landed") and work.get("filled"):
+            # A re-priced order filled in part before its replacement's reply was lost:
+            # book THAT part at its own prices now (the record carries its fill price,
+            # so nothing else would) - the rest is re-closed as usual (review, B1).
+            await self._settle_close(sess, {**work, "working_order_id": None}, label)
+            await self._close_settled(sess, work)
+            if sess["status"] not in HOLDING:
+                return "closed"
         if work.get("status") == "unknown_state":
             # The reply was lost and the lookup failed: it stays in close_unsettled; no
             # new close until it is resolved (I4). Never booked at the limit (C6, C10).
@@ -1887,9 +1895,8 @@ class QqqSpreadRunner:
 
     @staticmethod
     def _close_booked(data: dict, oid: str) -> bool:
-        return any(oid in (c.get("order_ids") or []) and (c.get("fill_price") is not None
-                                                          or c.get("status") == "filled")
-                   for c in data.get("closes") or [])
+        """True once _settle_close booked this close order's fills."""
+        return str(oid) in (data.get("close_booked") or [])
 
     async def _resolve_close_unsettled(self, sess: dict) -> tuple[str, list[str]]:
         """Look up every close order in data.close_unsettled (PR B; ARCHITECT's U for the
@@ -2147,6 +2154,12 @@ class QqqSpreadRunner:
             self._book_fill_fees(data, before - now_open)
             sess["realized_pnl"] = round((sess.get("realized_pnl") or 0.0) + booked, 2)
             data["open_qty"] = now_open
+            # PR B: the close orders whose fills this booked - the resolver never books
+            # them again (a work record's fill price alone is no proof of a booking).
+            done_ids = data.setdefault("close_booked", [])
+            for oid in [*(work.get("order_ids") or []), work.get("working_order_id")]:
+                if oid and str(oid) not in done_ids:
+                    done_ids.append(str(oid))
         if sq == 0 and lq == 0:
             data["exit_debit"] = net
             sess["status"] = "closed"
@@ -2335,9 +2348,15 @@ class QqqSpreadRunner:
             # Later passes: resend when nothing is working (the last attempt was
             # rejected or failed), or re-price when the takeable limit has moved.
             working = await self.broker.working_orders({s, l})
-            if not working:              # the listing can lag: a close known resting counts
-                working = [{"id": m["id"]} for m in sess["data"].get("close_unsettled") or []
-                           if m.get("id") and m.get("state") == "resting"]
+            if not working and any(m.get("state") == "resting"
+                                   for m in sess["data"].get("close_unsettled") or []):
+                # The listing can lag: a close in close_unsettled is read again (never a
+                # stale "resting" - one cancelled outside the runner must not block a
+                # re-send); still working -> it counts.
+                state, resting = await self._resolve_close_unsettled(sess)
+                if sess["status"] not in HOLDING:
+                    return
+                working = [{"id": rid} for rid in resting]
             sent_before = len(sess["data"].get("closes") or [])
             first = not sess["data"].get("last_resort")
             if sess["data"].get("close_blocked"):
