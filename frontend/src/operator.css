@@ -1467,3 +1467,4 @@ select:focus {
   .positions-periods { grid-template-columns: minmax(0, 1fr); }
 }
 .overview-head-actions { display: flex; gap: 8px; }
+.kill-followup { margin: 6px 0; padding-left: 18px; font-family: var(--num); font-size: 12px; }

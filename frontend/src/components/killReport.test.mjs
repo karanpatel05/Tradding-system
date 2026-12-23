@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { killSummary } from "./killReport.js";
+
+test("fully flat only with zero exposure and an empty follow-up", () => {
+  const ok = killSummary({ fully_flat: true, followup: [] });
+  assert.equal(ok.tone, "ok");
+  assert.match(ok.headline, /fully flat/);
+  assert.equal(ok.recheck, true);
+});
+
+test("a follow-up line overrides fully_flat: warning, lines shown, never 'fully flat'", () => {
+  const out = killSummary({ fully_flat: true, followup: ["qqq_credit_spread: close order 123 still working"] });
+  assert.equal(out.tone, "warn");
+  assert.doesNotMatch(out.headline, /fully flat/);
+  assert.deepEqual(out.lines, ["qqq_credit_spread: close order 123 still working"]);
+  const notFlat = killSummary({ fully_flat: false, followup: ["kill_followup: the follow-up could not run"] });
+  assert.equal(notFlat.tone, "warn");
+  assert.match(notFlat.headline, /Not fully flat/);
+});
+
+test("not flat without follow-up, older servers, errors", () => {
+  assert.equal(killSummary({ fully_flat: false, followup: [] }).tone, "warn");
+  const old = killSummary({ fully_flat: true });
+  assert.equal(old.tone, "ok");
+  assert.equal(old.recheck, false);
+  assert.equal(killSummary({ fully_flat: false }).tone, "warn");
+  assert.equal(killSummary({ error: "Request failed" }).tone, "error");
+  assert.equal(killSummary(null), null);
+  // Anything other than literal true is not flat.
+  assert.equal(killSummary({ fully_flat: "yes", followup: [] }).tone, "warn");
+});
