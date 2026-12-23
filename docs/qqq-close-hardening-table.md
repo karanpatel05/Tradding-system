@@ -161,6 +161,24 @@ Four of these are design decisions (below).
   - Two concurrent reconciles of a day (two kill presses, or one beside the kill's 16:04
     one-shot) are serialised by a per-day lock, with the session re-read inside it, so no
     update is lost.
-- **Tests:** `tests/test_qqq_close_hardening_*.py` (72). Each change was mutation-checked; the
-  one survivor left (dropping the in-memory record when a booking raises) is equivalent: no
-  caller saves after the exception.
+- **CODE REVIEWER on #188, round 2.**
+  - The day's lock is re-entrant and taken on every path that books a close: the resolver
+    and `_settle_close` (the worker's `_close`, watcher, last resort and stale path), the
+    kill reconcile, and the after-close resolve. The resolver takes the stored booking
+    fields into the caller's copy when it takes the lock, keeping that copy's other unsaved
+    changes.
+  - `close_legs_and_save` also refuses, inside its transaction, an order id already in the
+    stored `close_booked` (then the caller takes the stored booking), so a worker restarted
+    beside the kill's second pass books once.
+  - When the ledger is flat, the day's "closed" status, reason and exit price are written in
+    the booking's own transaction.
+  - After the close, a booking that fails, or waits for a lagging ledger, is retried, never
+    given the "still open" verdict. It logs once a minute and alerts once after
+    `WATCH_ALERT_AFTER`.
+  - The day locks are per event loop, as `_classify_lock` is.
+- **Tests:** `tests/test_qqq_close_hardening_*.py`, 100 of them, including the reviewer's
+  round-2 probes (P1–P5, P2b) and direct tests of each layer: the locks never overlap, a
+  stale copy never re-books, a refused booking hands back the stored P&L. Each round-2
+  change was mutation-checked and every mutant is caught. Equivalent mutants: dropping the
+  in-memory record clean-up when a booking raises (no caller saves after it). The
+  after-close lock was removed as redundant, since the resolver takes it.

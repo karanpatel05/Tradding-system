@@ -282,7 +282,8 @@ async def close_leg_trades(trade_ids: dict, exit_prices: dict[str, float], now: 
 async def close_legs_and_save(sess: dict, trade_ids: dict, exit_prices: dict[str, float],
                               now: datetime, apply, remaining: dict[str, int] | None = None,
                               originals: dict | None = None,
-                              fee_per_contract: float = 0.0) -> float | None:
+                              fee_per_contract: float = 0.0,
+                              booked_ids: list[str] | None = None) -> float | None:
     """close_leg_trades and the session's save in ONE transaction (CODE REVIEWER on
     #188/#189): ``apply(booked)`` updates the session dict (its P&L, open_qty, the booked
     close ids) and that is written with the leg rows, so a cancel or crash can never leave
@@ -293,6 +294,13 @@ async def close_legs_and_save(sess: dict, trade_ids: dict, exit_prices: dict[str
         if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
             logger.warning("QQQ session %s: not booking a close over %s from a stale copy",
                            row.session_date, row.status)
+            return None
+        done = set((row.data or {}).get("close_booked") or [])
+        if booked_ids and done & {str(i) for i in booked_ids}:
+            # Another path booked these close orders already (from its own copy): never a
+            # second booking, never the stored P&L overwritten by a stale copy.
+            logger.warning("QQQ session %s: close order(s) %s already booked; not again",
+                           row.session_date, sorted(done & {str(i) for i in booked_ids}))
             return None
         booked = await _close_legs_in(s, trade_ids, exit_prices, now, remaining, originals,
                                       fee_per_contract)
