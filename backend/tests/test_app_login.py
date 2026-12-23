@@ -253,8 +253,16 @@ def test_the_frontend_never_serves_a_file_outside_dist(tmp_path):
                  "root_path": "", "scheme": "http", "server": ("localhost", 80),
                  "client": ("1.2.3.4", 1), "http_version": "1.1"}
 
+        requested = []
+
         async def receive():
-            return {"type": "http.request", "body": b""}
+            # Like a real idle connection: the request once, then wait. (Newer Starlette's
+            # FileResponse reads receive() for a disconnect while it sends: answering at
+            # once forever made it spin without yielding, the CI hang on #179.)
+            if not requested:
+                requested.append(1)
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await asyncio.Event().wait()
 
         async def send(message):
             sent.append(message)
