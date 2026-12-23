@@ -21,6 +21,16 @@ Probe behaviour (stale-while-revalidate, single-flight):
   existing cached result.
 * Every refresh is itself bounded by ``_PROBE_TIMEOUT`` so a hung request can never
   wedge the single-flight slot.
+
+Alerts on a state change (each refresh's result, ``_note_result``), never per probe:
+
+* the stored login revoked (``invalid_grant``, e.g. "Grant deactivated"): at once, since
+  it can't heal by itself; the user must re-authorize in the dashboard's API tab;
+* any other rejection (an outage answering in HTML, a timeout): after
+  ``ERROR_STREAK`` rejected results in a row, so a single blip stays quiet;
+* back to ok after an alert: one "recovered" alert.
+
+One alert per new state; the same state is never alerted twice in a row.
 """
 from __future__ import annotations
 
@@ -39,6 +49,68 @@ _tasks: set[asyncio.Task] = set()       # strong refs (incl. superseded refreshe
 _inflight_forced = False
 _gen = 0            # generation handed to each new refresh
 _written_gen = 0    # generation of the last refresh that wrote the cache
+
+ERROR_STREAK = 2    # rejected results in a row before a (non-grant) rejection alerts
+_alert = {"streak": 0, "alerted": None}   # alerted: the kind last alerted ("grant"/"error")
+_alert_tasks: set[asyncio.Task] = set()
+
+
+def result_kind(result: str | None) -> str | None:
+    """None (not configured), "ok", "grant" (the stored login revoked) or "error"."""
+    if result is None or result == "ok":
+        return result
+    return "grant" if "invalid_grant" in result else "error"
+
+
+def _note_result(result: str | None) -> None:
+    """Alert on a change of state (see the module docstring). Never raises."""
+    kind = result_kind(result)
+    if kind is None:
+        return
+    if kind == "ok":
+        _alert["streak"] = 0
+        if _alert["alerted"] is not None:
+            _alert["alerted"] = None
+            _send("tastytrade_recovered", "Tastytrade is connected again: market data and "
+                  "the strategies' entries are back to normal.", "info")
+        return
+    _alert["streak"] += 1
+    if kind == "grant":
+        message = ("Tastytrade rejected the app's stored login (the authorization was "
+                   "deactivated or expired). Re-authorize Tastytrade in the dashboard's "
+                   "API tab: until then there is no market data, so XSP and QQQ entries "
+                   "wait and send no order.")
+    elif _alert["streak"] >= ERROR_STREAK:
+        message = ("Tastytrade is not answering normally (" + result.removeprefix(
+            "rejected: ")[:120] + "). Market data is unavailable, so entries wait and "
+            "send no order; it is re-checked every few minutes.")
+    else:
+        return
+    if _alert["alerted"] == kind:
+        return
+    _alert["alerted"] = kind
+    _send("tastytrade_rejected", message, "error")
+
+
+def _send(kind: str, message: str, level: str) -> None:
+    async def run() -> None:
+        try:
+            from app.services.journal import log_event
+            await log_event(message, category="system", level=level)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from app.services.alerts import send_alert
+            await asyncio.wait_for(send_alert(kind, message), timeout=10)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("Tastytrade state alert failed")
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        return
+    _alert_tasks.add(task)
+    task.add_done_callback(_alert_tasks.discard)
 
 
 async def _do_probe(force: bool) -> str | None:
@@ -66,6 +138,10 @@ async def _run(gen: int, force: bool) -> str | None:
     if gen >= _written_gen:   # a newer (forced) probe already wrote: don't clobber it
         _written_gen = gen
         _cache.update(result=result, at=time.monotonic())
+        try:
+            _note_result(result)
+        except Exception:  # noqa: BLE001 - alerting must never break the probe
+            pass
     return result
 
 

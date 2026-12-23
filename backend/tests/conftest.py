@@ -75,6 +75,11 @@ def _isolate_broker_probe():
         st._tasks.clear()
         st._inflight = None
         st._inflight_forced = False
+        for task in list(st._alert_tasks):
+            if not task.done():
+                task.cancel()
+        st._alert_tasks.clear()
+        st._alert.update(streak=0, alerted=None)        # the state-change alerts
 
     _reset()
     yield
