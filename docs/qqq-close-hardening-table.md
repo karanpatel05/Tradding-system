@@ -249,3 +249,23 @@ both in B2b. In B2a it would only be alerted. #154's exception (the close blocke
 entry side settles the order, its fill then folded and booked) books that case correctly, so
 it stays until B2b replaces it with I7a, I7c and C8c together (`test_rev6`, `test_rev9_n08`
 and `test_e16` pin it). B2a therefore changes nothing in the entry/close interplay.
+
+**Review round 1 (adversarial, before CODE REVIEWER).** Three reviewers found the same two
+holes, and both are fixed:
+
+- **C7b.** The last resort's confirmed-unfilled cancel now drops that order from
+  `close_unsettled` at once, as the re-price path does. Its listing read is taken before
+  the cancel and reused. No read now stands between that cancel and the takeable send.
+  Before the fix, one failed `get_order` or listing read left nothing resting for 15 s or
+  5 s at 15:55.
+- **C7a "bounded".** A refusal that the old-limit resend absorbed is no longer silent.
+  - A 422 counts toward `CLOSE_MAX_REJECTS` with its back-off, as B1 did, and at the cap
+    the day takes C7d's abandon path.
+  - No resting close is cancelled to re-price while the day is capped, backing off, or
+    paused after a 429.
+  - A 429 the resend absorbed is never counted (C7c). It pauses re-pricing for
+    `CLOSE_REJECT_BACKOFF[0]`.
+
+  Before the fix, a price Alpaca kept refusing caused about 135 silent cancel, refuse and
+  resend cycles from 15:55 to the bell, and about 90 from 15:50 to 15:55. Nothing was
+  counted or alerted. Pinned in `test_qqq_close_hardening_b2a_review.py`.
