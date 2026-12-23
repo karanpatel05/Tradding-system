@@ -188,7 +188,17 @@ Four of these are design decisions (below).
   - The watcher returns for a day that is no longer holding.
   - The after-close alert's once-only flag is in memory, so it alerts again after a
     restart (accepted).
-- **Tests:** `tests/test_qqq_close_hardening_*.py`, 116 of them, including the reviewer's
+- **CODE REVIEWER on #188, round 4** (multi-contract partial closes; live is capped at 1).
+  - The working order's fills are recorded when `_work_order` returns it working at the
+    15:55 deadline. That deadline's settle books the partial at its own fill, not the last
+    limit, and records its quantity, so the partial is never left "filled_unbooked", which
+    had blocked every later close and let the spread ride to expiry.
+  - `close_booked_px` keeps each booked order's average prices next to its quantity. A
+    later fill of the same order is priced as the delta
+    (n × avg_now − b × avg_booked) ÷ (n − b), per leg and net, because Alpaca's averages
+    are cumulative. This holds whether the watcher, the resolver after a restart or the
+    last resort books it.
+- **Tests:** `tests/test_qqq_close_hardening_*.py`, 126 of them, including the reviewer's
   round-2 probes (P1–P5, P2b) and direct tests of each layer: the locks never overlap, a
   stale copy never re-books, a refused booking hands back the stored P&L. Each round-2
   change was mutation-checked and every mutant is caught. Equivalent mutants: dropping the
