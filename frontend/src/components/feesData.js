@@ -41,3 +41,27 @@ export function totalFees(rows) {
 
 // Does gross − fees reconcile with net to the cent?
 export const reconciles = (f) => !f || Math.abs(cents(f.gross - f.fees) - f.net) < 0.005;
+
+// Any row in a list carries a fees amount (shows the Fees column only then).
+export const anyFees = (rows) => Array.isArray(rows) && rows.some((r) => Number.isFinite(r?.fees));
+
+// "Gross +$1,234.56 · fees $12.34 (est.)" for a period; null when the server sent no fees.
+export function periodFeesText(fees, gross, status, signed) {
+  if (!Number.isFinite(fees)) return null;
+  const g = Number.isFinite(gross) ? `Gross ${signed(gross)} · ` : "";
+  return `${g}fees ${feesText(fees, status)}`;
+}
+
+// A /sessions row's figures (BACKEND B): the row's own realized_pnl was booked with the
+// same-day fee estimate. Once Alpaca's actual has booked, fees_actual and
+// realized_pnl_actual (the /pnl figure) are used instead; gross is the same either way.
+export function sessionFees(x) {
+  if (!x || !Number.isFinite(x.fees)) return null;
+  const actual = Number.isFinite(x.fees_actual);
+  const fees = actual ? x.fees_actual : x.fees;
+  const net = actual && Number.isFinite(x.realized_pnl_actual) ? x.realized_pnl_actual : x.realized_pnl;
+  return { fees, net, gross: Number.isFinite(net) ? cents(net + fees) : null, status: actual ? "actual" : "estimated" };
+}
+
+// The first finite number among `values` (a field the server may name either way).
+export const firstNumber = (...values) => values.find((v) => Number.isFinite(v)) ?? null;

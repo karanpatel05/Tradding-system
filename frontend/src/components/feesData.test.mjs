@@ -37,3 +37,25 @@ test("unknown fees show nothing (never $0); totals need every row", () => {
 test("a server mismatch is detectable", () => {
   assert.equal(reconciles({ gross: -59, fees: 0.16, net: -59.2 }), false);
 });
+
+test("period line and the Fees column switch", async () => {
+  const { anyFees, periodFeesText } = await import("./feesData.js");
+  const signed = (n) => (n < 0 ? "−$" : "+$") + Math.abs(n).toFixed(2);
+  assert.equal(periodFeesText(0.16, -59, "estimated", signed), "Gross −$59.00 · fees $0.16 (est.)");
+  assert.equal(periodFeesText(14.8, 243.04, "actual", signed), "Gross +$243.04 · fees $14.80");
+  assert.equal(periodFeesText(null, -59, "estimated", signed), null);
+  assert.equal(anyFees([{ pnl: 1 }, { pnl: 2, fees: 0 }]), true);
+  assert.equal(anyFees([{ pnl: 1 }]), false);
+  assert.equal(anyFees(undefined), false);
+});
+
+test("sessions: the estimate until Alpaca's actual books, then the actual and its net", async () => {
+  const { sessionFees, firstNumber } = await import("./feesData.js");
+  const est = sessionFees({ realized_pnl: -59.16, fees: 0.16, fees_status: "estimated", gross_pnl: -59 });
+  assert.deepEqual(est, { fees: 0.16, net: -59.16, gross: -59, status: "estimated" });
+  const act = sessionFees({ realized_pnl: -59.16, fees: 0.16, fees_actual: 0.2, realized_pnl_actual: -59.2, gross_pnl: -59 });
+  assert.deepEqual(act, { fees: 0.2, net: -59.2, gross: -59, status: "actual" });
+  assert.equal(sessionFees({ realized_pnl: 5 }), null);
+  assert.equal(firstNumber(undefined, null, 3, 4), 3);
+  assert.equal(firstNumber("1"), null);
+});

@@ -19,6 +19,7 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
 import { basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
@@ -280,6 +281,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                           <th>Outcome</th>
                           <th>Note</th>
                           <th className="num">Realized P&amp;L</th>
+                          {anyFees(sessions) && <th className="num" title="Fees included in the realized figure; (est.) until Alpaca posts actual fees">Fees</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -293,8 +295,12 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                                 ? <span title="Expected at expiry; books when the broker settles it">{signedUsd(heldToExpiry(x).expectedPnl)} <small className="muted">expected</small></span>
                                 : x.pnl_status === "provisional"
                                   ? <span title="Max loss booked provisionally; replaced by the confirmed figure once the broker settles it">{signedUsd(x.realized_pnl)} <small className="strat-prov-note">provisional</small></span>
-                                  : signedUsd(x.realized_pnl)}
+                                  : signedUsd(sessionFees(x)?.net ?? x.realized_pnl)}
                             </td>
+                            {anyFees(sessions) && (() => {
+                              const f = sessionFees(x);
+                              return <td className="num" title={f?.gross != null ? `Gross ${signedUsd(f.gross)}` : undefined}>{f ? feesText(f.fees, f.status) : "—"}</td>;
+                            })()}
                           </tr>
                         ))}
                       </tbody>
