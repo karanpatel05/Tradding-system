@@ -72,8 +72,12 @@ async def _view(key: str) -> dict:
 async def _updated_at(key: str) -> str | None:
     from app.db.base import SessionLocal
     from app.db.models import StrategyCap
-    async with SessionLocal() as db:
-        row = await db.get(StrategyCap, key)
+    try:
+        async with SessionLocal() as db:
+            row = await db.get(StrategyCap, key)
+    except Exception:  # noqa: BLE001 - display only (e.g. the monitor before the table)
+        logger.warning("Reading the %s cap's update time failed", key)
+        return None
     return strategy_caps.iso_utc(row.updated_at) if row else None
 
 

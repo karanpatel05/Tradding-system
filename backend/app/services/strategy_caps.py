@@ -106,13 +106,19 @@ async def history(key: str, limit: int = 50) -> list[dict]:
     from app.auth.session import monitor_request
     from app.db.base import SessionLocal
     from app.db.models import SettingsAudit
-    if not monitor_request.get():
+    read_only = monitor_request.get()
+    if not read_only:
         await _ensure_tables()
-    async with SessionLocal() as db:
-        rows = (await db.execute(
-            select(SettingsAudit).where(SettingsAudit.setting == f"cap.{key}")
-            .order_by(SettingsAudit.at.desc(), SettingsAudit.id.desc()).limit(limit)
-        )).scalars().all()
+    try:
+        async with SessionLocal() as db:
+            rows = (await db.execute(
+                select(SettingsAudit).where(SettingsAudit.setting == f"cap.{key}")
+                .order_by(SettingsAudit.at.desc(), SettingsAudit.id.desc()).limit(limit)
+            )).scalars().all()
+    except Exception:  # noqa: BLE001 - the monitor creates no table: none yet, no history
+        if not read_only:
+            raise
+        return []
     return [{"at": iso_utc(r.at), "old": r.old, "new": r.new,
              "fund_units": r.fund_units, "source": r.source} for r in rows]
 

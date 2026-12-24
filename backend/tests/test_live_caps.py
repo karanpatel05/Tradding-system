@@ -663,3 +663,32 @@ def test_a_monitor_read_never_writes_the_caps_mirror_or_the_equity_cache(client,
     assert fa._equity_cache is None                     # no cache fill
     client.get(f"/api/strategies/{XSP}/cap")            # a normal login read refreshes it
     assert am.db_caps() == {XSP: 4}
+
+
+def test_the_monitor_gets_defaults_not_500_without_the_caps_tables(client, live, monkeypatch):
+    """Display-only: with the tables missing (the monitor creates none), /cap and
+    /cap/history answer the default cap and an empty history."""
+    from sqlalchemy import text
+    from app.db.base import engine
+
+    async def drop():
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP TABLE IF EXISTS settings_audit"))
+            await conn.execute(text("DROP TABLE IF EXISTS strategy_caps"))
+    asyncio.run(drop())
+    am.set_db_caps({XSP: 2})                              # the mirror set, tables gone
+    auth.install_token(auth.MONITOR_TOKEN_FILE)
+    token = (auth.secrets_dir() / auth.MONITOR_TOKEN_FILE).read_text().strip()
+    head = {auth.MONITOR_HEADER: token}
+    from app.main import app
+    anon = TestClient(app, raise_server_exceptions=False)
+    try:
+        cap = anon.get(f"/api/strategies/{XSP}/cap", headers=head)
+        hist = anon.get(f"/api/strategies/{XSP}/cap/history", headers=head)
+        assert cap.status_code == 200 and hist.status_code == 200
+        assert hist.json() == []
+        assert am.db_caps() == {XSP: 2}                   # still never written
+    finally:
+        from app.db.base import init_db
+        strategy_caps.reset_state()
+        asyncio.run(init_db())                            # put the tables back

@@ -57,6 +57,9 @@ _SCRYPT_MAXMEM = 64 * 1024 * 1024
 from contextvars import ContextVar  # noqa: E402
 
 monitor_request: ContextVar[bool] = ContextVar("monitor_request", default=False)
+# Caution: asyncio tasks started while it is set inherit it (e.g. a lazily started probe
+# or stream runner). None of those reaches the guarded writers today; anything that
+# could size or refresh in such a task must not rely on this flag being False.
 
 
 def secrets_dir() -> Path:
