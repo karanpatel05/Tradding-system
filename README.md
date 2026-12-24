@@ -45,11 +45,17 @@ deploy/    backtest-refresher.sh
   - The live keys are entered by the user only, in a git-ignored file. The paper database,
     `backend/trading.db`, is kept as an archive.
 - **The password login** is required in live mode (ADR-0023).
-  - It covers every route and the WebSocket. Only `GET /health` stays open, and it
-    returns nothing sensitive.
-  - Set the password with `python -m scripts.set_password` (CLI only).
+  - It covers every route and the WebSocket. Only `GET /health`, the login routes
+    (`/api/session`, login and logout) and the dashboard's own page and assets stay open.
+    `/health` returns nothing sensitive.
+  - Set, check or clear the password from the CLI only:
+
+    ```bash
+    cd backend && ../.venv/bin/python -m scripts.set_password   # --status, --clear
+    ```
 - **The read-only monitor token** (ADR-0023) lets the monitoring sessions read an exact
-  list of GET routes (account, positions, strategies, system status, journal).
+  list of GET routes, for example the account, positions, orders, strategies and system
+  status. It is rate-limited to 120 requests a minute.
   - Use it only through the helper, which reads the token from its 0600 file and never
     prints it:
 
@@ -64,6 +70,8 @@ deploy/    backtest-refresher.sh
   - it reports `fully_flat`;
   - afterwards, a read-and-alert check reconciles QQQ's unsettled orders. It never sends
     a new order.
+  - One case leads to a later order: a kill with delivered QQQ shares out of hours sells
+    the app's lot at the next session's open, from 09:30:05 ET.
 
 ## Strategies
 
@@ -83,9 +91,11 @@ expiry** (ADR-0022).
   - From about 15 minutes before the close (15:45, or 12:45 on a half day), Alpaca
     liquidates near-the-money 0DTE positions itself. The app watches from 15:44 (12:44)
     and books Alpaca's fills.
-  - At 16:04 (13:04) the day is classified from the last minute's close: expires
-    worthless, max loss, a pin, or one leg left. Its P&L is marked **provisional** until
-    the next morning's booking confirms Alpaca's actual outcome.
+  - At 16:04 (13:04) the day is classified from the last minute's close.
+    - Expires worthless, or max loss: the P&L is marked **provisional** until the next
+      morning's booking confirms Alpaca's actual outcome.
+    - A pin, or a close that can't be read: there is no provisional figure. Shares may be
+      delivered, and the next morning's booking settles it (ADR-0022).
   - A pin day that delivers shares shows a red banner. The app never trades the shares
     unless you press Kill.
 - **Kill on a held day.**
@@ -188,7 +198,9 @@ actions keep their confirmation dialogs.
     market hours.
 - **The data sources:**
   - QQQ: Alpaca minute bars from February 2024;
-  - XSP: Alpaca option bars, with the settlement at SPX/10.
+  - XSP: Alpaca option bars, plus XSP 5-minute bars and the SPX close (settlement =
+    SPX/10) from Tastytrade, read through the running app's `/api/market/bars`. The
+    refresher needs the app to be up.
 - Half days are included (ADR-0027).
 
 ## Running and operations
@@ -200,15 +212,19 @@ actions keep their confirmation dialogs.
   - It rebuilds the UI when the commit changes, and serves on port 8765.
   - Install it with `scripts/install_autostart.sh`.
 - **Restarts** are done only by the SYSTEM MAINTAINENCE session, on the user's OK, and
-  never from 09:30 to 16:00 ET. After a restart, `/health` must show `trader: true`.
+  never from 09:30 to 17:05 ET (ADR-0007; this covers the XSP settlement reads and the
+  17:00 backtest publish). After a restart, `/health` must show `trader: true`.
 - **One trader per database.** A file lock makes a second process an observer, with no
   orders (ADR-0005).
-- **Only the live service writes** the settings and the database (ADR-0008).
+- **Only the live service writes** the settings (ADR-0008). Writing the database will be
+  covered as well once ADR-0008's phase 2b is built.
 - **Storage** stays SQLite.
   - The Docker/cloud plan (ADR-0020, #146) is parked.
   - The PostgreSQL plan (ADR-0026, draft #203) is parked; the user kept SQLite.
-- **Code changes** go through PRs only: review by CODE REVIEWER, then a merge on the
-  user's OK (ADR-0007).
+- **Code changes** go through PRs only (ADR-0007):
+  - VERSION CONTROL is the reviewer of record and the only one who merges, on the user's
+    OK;
+  - CODE REVIEWER reviews trading code.
 
 ## Develop and test
 
