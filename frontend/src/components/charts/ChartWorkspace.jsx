@@ -9,6 +9,7 @@ import { restoreWorkspace } from "./workspaceLayout.js";
 import { sessionStats } from "./chartMath.js";
 import { useBars, usePositions, useQuotes } from "./marketData.js";
 import { conditionLabel, rearm, useAlertEngine, useAlerts } from "./alerts.js";
+import { useSessionCalendar } from "./sessionCalendar.js";
 import { describe } from "./controls/catalog.js";
 import SymbolSearch from "./controls/SymbolSearch.jsx";
 import { ChartTypeMenu, ContextMenu, INTERVAL_LABELS, LayoutMenu, TimeframeMenu } from "./controls/Menus.jsx";
@@ -192,6 +193,8 @@ function BottomPanel({positions, positionsNote, quotes, account, accountError, a
 }
 
 export default function ChartWorkspace({account, accountError}) {
+  // The next session close for alert expiry and the candle countdown (server calendar).
+  useSessionCalendar();
   const [s,set]=useState(load);
   const [tool,setTool]=useState("Crosshair");
   const [selected,setSelected]=useState(null);

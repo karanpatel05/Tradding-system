@@ -1,5 +1,6 @@
 // Plain-node test. Run: node frontend/src/components/charts/alerts.test.mjs
-import { rearm, sessionCloseAfter, shouldFire, stepAlerts, stepAlertTicks } from "./alerts.js";
+import { rearm, shouldFire, stepAlerts, stepAlertTicks } from "./alerts.js";
+import { __resetSessionCalendar, applyStatus, nextSessionClose, parseTime } from "./sessionCalendar.js";
 
 const eq = (a, b, msg) => { if (a !== b) { console.error(`FAIL: ${msg} — got ${a}, want ${b}`); process.exit(1); } };
 const up = { condition: "crossing_up", value: 100 };
@@ -14,16 +15,31 @@ eq(shouldFire({ condition: "above", value: 100 }, 101, 102), false, "greater tha
 eq(shouldFire({ condition: "below", value: 100 }, 101, 99), true, "less than");
 eq(shouldFire(up, 99, null), false, "missing price never fires");
 
-// Thu 20 Nov 2026 15:00 UTC = 10:00 ET (EST). Close is 21:00 UTC.
-eq(sessionCloseAfter(Date.UTC(2026, 10, 20, 15)), Date.UTC(2026, 10, 20, 21), "close is 16:00 New York time");
-// After the close on Friday 20 Nov... (Fri 21:30 UTC) -> Monday 23 Nov 21:00 UTC.
-eq(sessionCloseAfter(Date.UTC(2026, 10, 20, 21, 30)), Date.UTC(2026, 10, 23, 21), "after Friday close rolls to Monday");
-// Summer (EDT): 1 Jul 2026 14:00 UTC -> 20:00 UTC.
-eq(sessionCloseAfter(Date.UTC(2026, 6, 1, 14)), Date.UTC(2026, 6, 1, 20), "daylight time close is 20:00 UTC");
-// Holidays and early closes (2026): Thanksgiving 26 Nov is closed, 27 Nov closes 13:00 ET.
-eq(sessionCloseAfter(Date.UTC(2026, 10, 25, 22)), Date.UTC(2026, 10, 27, 18), "skips Thanksgiving to the 13:00 early close");
-eq(sessionCloseAfter(Date.UTC(2026, 10, 27, 15)), Date.UTC(2026, 10, 27, 18), "early close day ends at 13:00 ET");
-eq(sessionCloseAfter(Date.UTC(2026, 11, 24, 19)), Date.UTC(2026, 11, 28, 21), "after the 24 Dec early close, skips Christmas and the weekend");
+// The session close comes from the server's NYSE calendar (next_session_close), never a
+// client holiday list. Times are ISO with the ET offset.
+eq(parseTime("2026-12-24T13:00:00-05:00"), Date.UTC(2026, 11, 24, 18), "half-day close parsed with its offset");
+eq(parseTime(null), null, "null close stays unknown");
+eq(parseTime("not a time"), null, "garbage is unknown");
+__resetSessionCalendar();
+const T = Date.UTC(2026, 11, 24, 15);
+applyStatus({ next_session_close: "2026-12-24T13:00:00-05:00", next_session_open: "2026-12-28T09:30:00-05:00" });
+eq(nextSessionClose(T), Date.UTC(2026, 11, 24, 18), "next close from the server");
+eq(nextSessionClose(Date.UTC(2026, 11, 24, 19)), null, "a passed close is not reused (unknown until the server answers)");
+applyStatus({ next_session_close: null });
+eq(nextSessionClose(T), null, "null past the calendar horizon: unknown");
+__resetSessionCalendar();
+// Re-arm and creation use the server's close; unknown leaves expiry unset (fail closed).
+eq(rearm({ expiry: "session" }, T, Date.UTC(2026, 11, 24, 18)).expires, Date.UTC(2026, 11, 24, 18), "rearm takes the server close");
+eq(rearm({ expiry: "session" }, T, null).expires, null, "unknown close: no expiry yet");
+eq(rearm({ expiry: "never" }, T, Date.UTC(2026, 11, 24, 18)).expires, null, "never stays never");
+{
+  const pending = { id: "p", symbol: "QQQ", condition: "above", value: 1e9, active: true, expiry: "session", expires: null };
+  const filled = stepAlerts([pending], {}, { live: false, quotes: {} }, T, Date.UTC(2026, 11, 24, 18));
+  eq(filled.alerts[0].expires, Date.UTC(2026, 11, 24, 18), "the engine fills a pending expiry once the close is known");
+  eq(filled.changed, true, "filling counts as a change");
+  eq(stepAlerts([pending], {}, { live: false, quotes: {} }, T, null).alerts[0].expires, null, "still unknown: still unset");
+  eq(stepAlerts([{ ...pending, expiry: "never" }], {}, { live: false, quotes: {} }, T, 5).alerts[0].expires, null, "never is never filled");
+}
 // One poll at a time through stepAlerts.
 const NOW = Date.UTC(2026, 10, 20, 15);
 const base = { id: "a", symbol: "QQQ", condition: "crossing_up", value: 100, active: true, trigger: "once", expires: NOW + 3600e3 };
@@ -55,7 +71,7 @@ eq(Object.keys(st.prev).length, 0, "stale feed clears previous prices");
 st = stepAlerts([base], st.prev, live(105), NOW);
 eq(st.fired.length, 0, "recovering feed does not fire a crossing from an old price");
 eq(stepAlerts([{ ...base, active: false }], { QQQ: 99 }, live(101), NOW).changed, false, "inactive alerts are left alone");
-eq(rearm({ ...base, active: false, expiry: "session", expires: NOW - 1 }, NOW).expires, Date.UTC(2026, 10, 20, 21), "re-arm gives a fresh session close");
+eq(rearm({ ...base, active: false, expiry: "session", expires: NOW - 1 }, NOW, Date.UTC(2026, 10, 20, 21)).expires, Date.UTC(2026, 10, 20, 21), "re-arm gives the server's next session close");
 eq(rearm({ ...base, active: false, expiry: "never", expires: null }, NOW).expires, null, "re-arm keeps never-expiring alerts open");
 
 console.log("alerts: all tests passed");
