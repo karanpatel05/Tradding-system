@@ -186,6 +186,59 @@ def test_the_2027_12_24_observance_is_kept():
     assert not tc.is_early_close(date(2027, 12, 23))
 
 
+# --- next_session_close / next_session_open (for the frontend, replacing alerts.js) ---
+
+def _et(y, m, d, hh, mm=0):
+    return datetime(y, m, d, hh, mm, tzinfo=tc.ET)
+
+
+def test_next_session_on_a_friday_evening_is_monday(on_day):
+    on_day(date(2026, 12, 24))
+    fri = _et(2027, 1, 8, 18)
+    assert tc.next_session_close(fri) == _et(2027, 1, 11, 16)
+    assert tc.next_session_open(fri) == _et(2027, 1, 11, 9, 30)
+
+
+def test_next_session_skips_a_holiday(on_day):
+    on_day(date(2026, 12, 24))
+    eve = _et(2027, 1, 15, 17)                            # Fri; Mon 01-18 is MLK day
+    assert tc.next_session_close(eve) == _et(2027, 1, 19, 16)
+    assert tc.next_session_open(eve) == _et(2027, 1, 19, 9, 30)
+
+
+def test_next_session_on_a_half_day_before_and_after_13(on_day):
+    on_day(date(2026, 12, 24))
+    before = _et(2026, 12, 24, 11)
+    assert tc.next_session_close(before) == _et(2026, 12, 24, 13)
+    assert tc.next_session_open(before) == _et(2026, 12, 28, 9, 30)   # 12-25 holiday
+    at_13 = _et(2026, 12, 24, 13)                         # strictly after now
+    assert tc.next_session_close(at_13) == _et(2026, 12, 28, 16)
+    after = _et(2026, 12, 24, 14)
+    assert tc.next_session_close(after) == _et(2026, 12, 28, 16)
+    early = _et(2026, 12, 24, 8)
+    assert tc.next_session_open(early) == _et(2026, 12, 24, 9, 30)
+
+
+def test_next_session_past_the_calendar_end_is_none(on_day):
+    on_day(date(2026, 12, 24))                            # last session 2028-12-22
+    late = _et(2028, 12, 22, 17)
+    assert tc.next_session_close(late) is None and tc.next_session_open(late) is None
+    assert tc.next_session_close(_et(2028, 12, 22, 12)) == _et(2028, 12, 22, 16)
+
+
+def test_market_status_carries_the_next_session(monkeypatch, on_day):
+    from app.services import market
+    on_day(date(2026, 12, 24))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 24, 13, 30, tzinfo=tz)
+    monkeypatch.setattr(market, "datetime", Clock)
+    status = market.get_market_status()
+    assert status["next_session_close"] == "2026-12-28T16:00:00-05:00"
+    assert status["next_session_open"] == "2026-12-28T09:30:00-05:00"
+
 # --- CODE REVIEWER #218: only a good build is cached; a failure is retried ---
 
 class _Flaky:

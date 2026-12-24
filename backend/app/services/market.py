@@ -108,7 +108,15 @@ def get_market_status() -> dict:
         "regular_open_et": open_t.strftime("%H:%M"),
         "regular_close_et": close_t.strftime("%H:%M"),
         "early_close": trading_calendar.is_early_close(today),
+        # The first session close / open strictly after now (ISO, ET offset; 13:00 on a
+        # half day; weekends and holidays skipped). None past the calendar's end.
+        "next_session_close": _iso(trading_calendar.next_session_close(now)),
+        "next_session_open": _iso(trading_calendar.next_session_open(now)),
     }
+
+
+def _iso(at: datetime | None) -> str | None:
+    return at.isoformat() if at is not None else None
 
 
 async def _overview_quotes(symbols: list[str]) -> dict[str, dict]:
