@@ -19,7 +19,7 @@ export function shortName(s) {
 export function badgeModel(s) {
   const name = shortName(s);
   if (!s || s.state === "no_position") {
-    return { text: `${name}: no position today`, title: "No session today", tone: "muted", state: "no_position" };
+    return { text: `${name}: no position today`, title: "No position today", tone: "muted", state: "no_position" };
   }
   const p = s.pnl || null;
   // Expiring can last overnight until the booking: its figure is provisional (pnl.provisional).
