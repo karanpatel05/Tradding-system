@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -23,10 +22,9 @@ INCREMENT = 1.0      # QQQ 0DTE strike grid
 
 
 # --------------------------------------------------------------------------- calendar
-@lru_cache(maxsize=1)
-def _xnys():
-    import exchange_calendars as ec
-    return ec.get_calendar("XNYS")
+# The one NYSE calendar (ADR-0027, app.services.trading_calendar): explicit bounds to two
+# years ahead, rebuilt on each ET date change, alerted 30 days before it runs out. Only
+# its public functions - a day it has no data for fails closed (no plan, no trade).
 
 
 @dataclass(frozen=True)
@@ -42,18 +40,17 @@ class SessionPlan:
 
 def session_plan(d: date, final_close_seconds: int = 600,
                  close_deadline_seconds: int = 300) -> SessionPlan | None:
-    """Action times for a session, or None when the exchange is shut (XNYS calendar,
-    as the runner's ``iter_sessions``)."""
-    cal = _xnys()
-    key = d.isoformat()
+    """Action times for a session, or None when the exchange is shut or the shared
+    calendar has no data for ``d`` (fail closed)."""
+    from app.services import trading_calendar as tc
     try:
-        if not cal.is_session(key):
-            return None
-        o = cal.session_open(key).tz_convert(ET).to_pydatetime()
-        c = cal.session_close(key).tz_convert(ET).to_pydatetime()
-    except Exception:  # noqa: BLE001 - outside the calendar's range: fail closed
+        o, c = tc.session_open(d), tc.session_close(d)
+    except Exception:  # noqa: BLE001 - a calendar failure must close the day, not crash
         return None
-    early = c.hour < 16
+    if o is None or c is None:
+        return None
+    o, c = o.astimezone(ET), c.astimezone(ET)
+    early = tc.is_early_close(d)
     return SessionPlan(d, o, c, early, o + timedelta(hours=1),
                        c - timedelta(seconds=final_close_seconds),
                        c - timedelta(seconds=close_deadline_seconds), )
