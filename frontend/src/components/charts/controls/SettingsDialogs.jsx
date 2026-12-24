@@ -1,7 +1,8 @@
+import { nextSessionClose } from "../sessionCalendar.js";
 import { useEffect, useState } from "react";
 import { Dialog, Segmented, Switch, Swatches } from "./Overlay.jsx";
 import { CHART_TYPES } from "./Menus.jsx";
-import { CONDITIONS, sessionCloseAfter, unlockSound } from "../alerts.js";
+import { CONDITIONS, unlockSound } from "../alerts.js";
 
 export const DEFAULT_SETTINGS = {
   type: "Candles", scale: "auto", up: "#4ade9a", down: "#f47a7a", wickUp: "#4ade9a", wickDown: "#f47a7a",
@@ -70,7 +71,7 @@ export function AlertDialog({open, onClose, symbol, price, onCreate}) {
       <button className="primary" disabled={!valid} onClick={()=>{
         if(sound) unlockSound();
         onCreate({id:globalThis.crypto?.randomUUID?.()||String(Date.now()), symbol, condition, value:v, trigger, message:message.trim()||auto,
-          inApp, sound, expiry, expires: expiry==="session" ? sessionCloseAfter() : null, active:true, status:"Active", created:Date.now()});
+          inApp, sound, expiry, expires: expiry==="session" ? nextSessionClose() : null, active:true, status:"Active", created:Date.now()});
         onClose();
       }}>Create</button></>}>
     <div className="cx-form">

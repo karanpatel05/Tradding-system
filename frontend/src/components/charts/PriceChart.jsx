@@ -3,7 +3,7 @@ import Drawings from "./Drawings.jsx";
 import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, defaultViewLength, heikinAshi, labelGaps, logPriceTicks, makeScale, onTimeTick, priceTicks, resizeViewLength, rsi, timeTickMinutes, timeTickStride, viewWindow, wheelBars, zoomChartView } from "./chartMath.js";
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
-import { sessionCloseAfter } from "./alerts.js";
+import { nextSessionClose } from "./sessionCalendar.js";
 
 const C = {
   grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
@@ -360,7 +360,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       })()}
       {(()=> {
         const pos=y(lastBar.close), isUp=lastBar.close>=lastBar.open, color=isUp?up:down;
-        const countdown = S.countdown && live && intervalMs ? <Countdown endsAt={Math.min(lastBar.time+intervalMs, sessionCloseAfter(lastBar.time))} intervalMs={intervalMs} x={priceLabelX} y={pos+axisPx(17)} color={ink(color)} fontSize={axisPx(10)}/> : null;
+        const countdown = S.countdown && live && intervalMs ? <Countdown endsAt={Math.min(lastBar.time+intervalMs, nextSessionClose(lastBar.time) ?? Infinity)} intervalMs={intervalMs} x={priceLabelX} y={pos+axisPx(17)} color={ink(color)} fontSize={axisPx(10)}/> : null;
         return pos>=6 && pos<=volBase && <g>{S.lastLine && <path d={`M0 ${pos}H${axisX}`} stroke={color} strokeDasharray="2 3" opacity=".6"/>}
           {tag(pos, color, sc.label(lastBar.close), ink(color), countdown)}</g>;
       })()}
