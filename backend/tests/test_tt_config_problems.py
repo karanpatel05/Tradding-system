@@ -121,3 +121,20 @@ def test_system_status_never_probes(env, monkeypatch):
     monkeypatch.setattr(st, "_do_probe", probe)
     TestClient(app).get("/api/system/status")
     assert calls == []
+
+
+
+def test_system_status_says_not_checked_yet_before_the_first_probe(env, monkeypatch):
+    from app.main import app
+    from app.broker import status as st2
+    monkeypatch.setitem(st2._cache, "result", None)
+    monkeypatch.setitem(st2._cache, "at", 0.0)
+    body = TestClient(app).get("/api/system/status").json()["tastytrade"]
+    assert body["detail"] == "not checked yet" and body["reason"] == "not checked yet"
+
+
+def test_the_dotenv_mute_is_removed_after_the_parse(env):
+    import logging
+    env.write_text("TT_PROVIDER_SECRET='a'b'\n")
+    settings_file.unparsable_keys(st.TT_KEYS)
+    assert not logging.getLogger("dotenv.main").filters

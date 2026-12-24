@@ -137,9 +137,11 @@ def unparsable_keys(keys: set[str] | frozenset[str]) -> list[str]:
     except OSError:
         return []
     found: list[str] = []
+    # Line by line: a valid multi-line quoted value would be flagged too. Fine for these
+    # keys (single-line tokens); the caller only asks when a key failed to load.
     quiet = logging.getLogger("dotenv.main")
-    was = quiet.disabled
-    quiet.disabled = True            # its warning names only a line number; keep it out
+    mute = _MuteDotenv()                # its warning names only a line number
+    quiet.addFilter(mute)
     try:
         for line in text.splitlines():
             m = _LINE_KEY.match(line)
@@ -147,8 +149,15 @@ def unparsable_keys(keys: set[str] | frozenset[str]) -> list[str]:
                 if m.group(1) not in dotenv_values(stream=io.StringIO(line + "\n")):
                     found.append(m.group(1))
     finally:
-        quiet.disabled = was
+        quiet.removeFilter(mute)
     return found
+
+
+class _MuteDotenv:
+    """A logging filter: drop dotenv's parse warnings during our own probe parse only."""
+
+    def filter(self, record) -> bool:   # noqa: A003 - logging's protocol
+        return False
 
 
 def write_env(updates: dict[str, str]) -> None:

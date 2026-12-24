@@ -29,6 +29,7 @@ def test_rejected_shows_the_cached_reason(monkeypatch):
 
 def test_not_configured(monkeypatch):
     monkeypatch.setitem(st._cache, "result", None)
+    monkeypatch.setitem(st._cache, "at", 1.0)            # a probe has run
     assert _get()["detail"] == "not configured"
 
 
