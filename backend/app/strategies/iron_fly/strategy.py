@@ -182,6 +182,7 @@ class IronFlyStrategy(BaseStrategy):
         if state == "open" and close is not None and _chart_now() >= close:
             state = "expiring"
         return {"state": state, "entry_time": s.get("entry_time"), "status": status,
+                "close_time": close,
                 "body_strike": s.get("body_strike"), "net_credit": s.get("net_credit"),
                 "legs": [{"role": l["role"], "strike": float(l["strike"]),
                           "qty": int(l["qty"]), "exit_qty": int(l.get("exit_qty") or 0)}

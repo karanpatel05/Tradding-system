@@ -134,7 +134,7 @@ async def test_after_the_close_until_settlement_books_it_is_expiring(db, monkeyp
     assert (await S.chart_session(DAY))["state"] == "open"
     monkeypatch.setattr(st, "_chart_now", lambda: datetime(2026, 12, 21, 21, 0, 30, tzinfo=timezone.utc))
     cs = await S.chart_session(DAY)
-    assert cs["state"] == "expiring"
+    assert cs["state"] == "expiring" and cs["close_time"] == close
     assert [l["kind"] for l in await S.chart_overlay(cs)].count("breakeven") == 2
     await store.save(dict(await store.get_session(KEY, DAY), status="settled",
                           legs=_legs(exit_all=True)))
