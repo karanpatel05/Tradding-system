@@ -27,7 +27,7 @@ export default function SymbolSearch({open, onClose, initialQuery="", recent=[],
             if(e.key==="Enter"){e.preventDefault();pick(results[active], e.shiftKey);}
           }}/>
         <kbd>Esc</kbd></div>
-      <div className="cx-chips" role="tablist" aria-label="Filter">{["All","Stocks","ETFs","Recent"].map(k=><button key={k} role="tab" aria-selected={kind===k} onClick={()=>{setKind(k);setActive(0);}}>{k}</button>)}</div>
+      <div className="cx-chips" role="tablist" aria-label="Filter">{["All","Indices","Stocks","ETFs","Recent"].map(k=><button key={k} role="tab" aria-selected={kind===k} onClick={()=>{setKind(k);setActive(0);}}>{k}</button>)}</div>
       <div className="cx-results" role="listbox" aria-label="Results">
         {results.length ? results.map((r,i)=><button key={r.symbol} role="option" aria-selected={i===active} className={i===active?"active":""}
           onMouseEnter={()=>setActive(i)} onClick={e=>pick(r, e.shiftKey)}>

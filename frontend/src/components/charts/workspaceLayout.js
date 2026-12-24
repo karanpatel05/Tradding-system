@@ -1,8 +1,9 @@
 import { intervals, symbols } from "./chartData.js";
 import { SYMBOL_PATTERN } from "./controls/catalog.js";
 
-const currentLayoutVersion = 2;
-const paneSymbols = ["QQQ", "QQQ", "SPY", "IWM", "AAPL", "NVDA", "TSLA", "MSFT"];
+const currentLayoutVersion = 3;
+// Default panes: QQQ and XSP side by side (the user, ADR-0028), each with its strategy's P&L.
+const paneSymbols = ["QQQ", "XSP", "SPY", "IWM", "AAPL", "NVDA", "TSLA", "MSFT"];
 
 function defaultStudies() {
   return [{ id: "volume", type: "Volume", visible: true }];
@@ -38,10 +39,10 @@ function matchesDefaults(saved, defaults) {
 
 export function restoreWorkspace(layout, defaultSettings) {
   const defaults = {
-    count: 1, active: 0, side: false, bottom: false, rsiAdded: true, layoutVersion: currentLayoutVersion,
+    count: 2, active: 0, side: false, bottom: false, rsiAdded: true, layoutVersion: currentLayoutVersion,
     settings: defaultSettings, favIntervals: ["1m", "5m", "15m"], watchlist: symbols,
     recent: [], favoriteTools: [], lastTool: "Trend line",
-    panes: paneSymbols.map((symbol, i) => ({ symbol, interval: i === 1 || i === 3 ? "15m" : "5m",
+    panes: paneSymbols.map((symbol, i) => ({ symbol, interval: i === 3 ? "15m" : "5m",
       studies: defaultStudies(), group: "" })),
   };
   if (![1, 2, 4, 8].includes(layout?.count) || !Array.isArray(layout.panes) ||
@@ -59,13 +60,23 @@ export function restoreWorkspace(layout, defaultSettings) {
       return oldLength && studies.every(matchesPreviousDefault);
     });
     panes = panes.map((pane, i) => stockStudies[i] ? { ...pane, studies: defaultStudies() } : pane);
+    // Compare with the stock layout of that era (one QQQ pane, the second pane QQQ 15m).
+    const v2Stock = { ...defaults, count: 1, panes: defaults.panes.map((pane, i) =>
+      i === 1 ? { ...pane, symbol: "QQQ", interval: "15m" } : pane) };
     if (stockStudies.every(Boolean) && side && bottom && matchesDefaults({ ...layout, panes },
-      { ...defaults, side: true, bottom: true, watch: true, rsiAdded: layout.rsiAdded })) {
+      { ...v2Stock, side: true, bottom: true, watch: true, rsiAdded: layout.rsiAdded })) {
       side = false;
       bottom = false;
     }
   }
+  // v3 (ADR-0028): a layout still on the stock single QQQ pane (its hidden second pane the
+  // stock QQQ too) opens as QQQ + XSP once. A chosen pane count or second symbol stays.
+  let count = layout.count;
+  if ((layout.layoutVersion ?? 0) < 3 && count === 1 && panes[1]?.symbol === "QQQ") {
+    panes = panes.map((pane, i) => i === 1 ? { ...pane, symbol: "XSP" } : pane);
+    count = 2;
+  }
   const watchlist = Array.isArray(layout.watchlist) ? layout.watchlist.filter(x => SYMBOL_PATTERN.test(x)) : symbols;
   return { ...defaults, ...layout, layoutVersion: Math.max(currentLayoutVersion, layout.layoutVersion || 0),
-    rsiAdded: true, side, bottom, panes, watchlist, settings: { ...defaultSettings, ...layout.settings } };
+    rsiAdded: true, side, bottom, count, panes, watchlist, settings: { ...defaultSettings, ...layout.settings } };
 }

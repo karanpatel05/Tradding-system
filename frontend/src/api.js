@@ -54,6 +54,8 @@ export const api = {
   base: API_BASE,
   // Tastytrade market-data connection status.
   authStatus: () => request("/api/auth/status"),
+  // Strategy P&L overlay for a chart symbol (ADR-0028): {symbol, as_of, strategies: [...]}.
+  chartOverlay: (symbol) => request(`/api/chart/strategy-overlay?symbol=${encodeURIComponent(symbol)}`),
   connect: () => request("/api/auth/connect", { method: "POST" }),
   disconnect: () => request("/api/auth/disconnect", { method: "POST" }),
   // Read-only API status (credentials live in backend/.env; never sent from the UI).

@@ -4,10 +4,11 @@ import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, def
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { nextSessionClose } from "./sessionCalendar.js";
+import { badgeModel, bannerBadge, entryTimes, overlayLines, pnlByBar, seriesStrategy } from "./chartOverlay.js";
 
 const C = {
   grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
-  rsi: "#b58cff", alert: "#f5b84a", bg: "#09090b", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
+  rsi: "#b58cff", pnl: "#7aa2ff", alert: "#f5b84a", bg: "#09090b", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
 };
 const INTERVAL_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "30m": 1800e3, "1h": 3600e3 };
 const clock = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hour12:false});
@@ -38,7 +39,7 @@ function Countdown({endsAt, intervalMs, x, y, color, fontSize}) {
 }
 
 export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRemove, onEditStudy, position, live,
-  settings, onSettings, alerts = [], resetToken, onContextMenu}) {
+  settings, onSettings, alerts = [], resetToken, onContextMenu, overlay = null}) {
   const {interval, studies, symbol} = pane;
   const S = settings;
   const limit = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -90,7 +91,11 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const timeLabelY = size.height-axisPx(8);
   const rsiH = rsiStudy ? Math.min(90, Math.max(56, size.height*0.18)) : 0;
   const rsiTop = plotBottom - rsiH;
-  const volBase = rsiTop - 4;
+  // Strategy P&L (ADR-0028): a thin pane above RSI with today's series and a zero line.
+  const pnlSource = seriesStrategy(overlay?.overlay);
+  const pnlH = pnlSource ? Math.min(70, Math.max(44, size.height*0.13)) : 0;
+  const pnlTop = rsiTop - pnlH;
+  const volBase = pnlTop - 4;
   const volMax = volume ? 34 : 0;
   const priceTop = axisPx(14);
   const priceHeight = Math.max(40, volBase - (volume ? volMax + 8 : 0) - priceTop);
@@ -147,6 +152,11 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const showPosition = S.positionLine && position?.avg;
   const lows = drawn.map(b => b.low), highs = drawn.map(b => b.high);
   if (showPosition) { lows.push(position.avg); highs.push(position.avg); }
+  // Strike and breakeven lines join the price range when near the market (within 3%), so
+  // a far wing doesn't squash the candles; farther lines are drawn only when in view.
+  const stratLines = overlayLines(overlay?.overlay);
+  const lastClose = bars.at(-1)?.close;
+  stratLines.forEach(l => { if (lastClose && Math.abs(l.price/lastClose-1) <= 0.03) { lows.push(l.price); highs.push(l.price); } });
   const studyRange = series.flatMap(s => s.lines.flatMap(l => l.values.slice(start,end))).filter(Number.isFinite);
   const min = priceShift + Math.min(...lows, ...studyRange);
   const max = priceShift + Math.max(...highs, ...studyRange);
@@ -170,6 +180,15 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const x = i => (i+0.5)*step;
   const maxVolume = Math.max(1,...visible.map(b=>b.volume));
   const ry = v => rsiTop + 8 + (rsiH-14) * (100-v)/100;
+  const pnlValues = useMemo(() => pnlSource ? pnlByBar(pnlSource.series, bars, INTERVAL_MS[interval]) : null, [pnlSource, bars, interval]);
+  const pnlShown = pnlValues ? pnlValues.slice(start, end).filter(Number.isFinite) : [];
+  const pnlLo = Math.min(0, ...pnlShown), pnlHi = Math.max(0, ...pnlShown);
+  const py2 = v => pnlTop + 6 + (pnlH-12) * (pnlHi === pnlLo ? 0.5 : (pnlHi - v)/(pnlHi - pnlLo));
+  const entries = entryTimes(overlay?.overlay).map(t => barIndexAt(bars, t) - start).filter(i => i >= 0 && i < (end - start));
+  const badges = (overlay?.overlay?.strategies || []).map(badgeModel);
+  const flags = (overlay?.overlay?.strategies || []).map(bannerBadge).filter(Boolean);
+  // The pin/shares notice is the app-wide banner above the page: bring it into view.
+  const openNotice = () => document.querySelector(".strategy-notices")?.scrollIntoView({ block: "start", behavior: "smooth" });
 
   // Crosshair sync: publish the hovered bar; draw other panes' hovered time here.
   const [syncTime, syncSource] = useHoverTime();
@@ -265,6 +284,9 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       {["O","H","L","C"].map((k,i)=><span key={k}>{k} <em className={selected.close>=selected.open?"up":"down"}>{[selected.open,selected.high,selected.low,selected.close][i].toFixed(2)}</em></span>)}
       {change!==null && <em className={change>=0?"up":"down"}>{change>=0?"+":""}{change.toFixed(2)} ({(change/prevClose*100).toFixed(2)}%)</em>}
       <span className="cx-readout-time">{label(selected)} ET</span>
+      {badges.map((b,i)=><span key={i} className={"cx-pnl-badge "+b.tone} title={b.title}>{b.text}</span>)}
+      {flags.map((f,i)=><button key={"flag"+i} type="button" className="cx-pnl-badge flag" title={f.title} onClick={openNotice}>{f.text}</button>)}
+      {!badges.length && overlay?.error && <span className="cx-pnl-badge muted" title={overlay.error}>Strategy P&L: —</span>}
     </div>
     <div className="cx-plot-wrap" onPointerLeave={()=>setNearBottom(false)} style={{"--cx-axis-font":axisFont+"px", "--cx-axis-width":axisW+"px", "--cx-axis-height":axisH+"px"}}>
     <div className="cx-study-values">{series.map(study=><div key={study.id}><i style={{background:study.color}}/>{studyLabel(study)} <b style={{color:study.color}}>{study.lines.map(l=>l.values[start+shown]).filter(Number.isFinite).map(v=>v.toFixed(2)).join(" · ")||"—"}</b>
@@ -335,6 +357,14 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
           <rect x={x(i)-w} y={y(Math.max(b.open,b.close))} width={w*2} height={Math.max(1,Math.abs(y(b.close)-y(b.open)))} rx={step>9?1:0} fill={hollow?C.bg:body} stroke={hollow?body:"none"}/></g>;
       })}
       {series.flatMap(s=>s.lines.flatMap(l=>segments(l.values,start,end,x,y).map((pts,k)=><polyline key={s.id+l.key+k} points={pts} fill="none" stroke={l.color} strokeWidth={l.width} strokeDasharray={l.dash}/>)))}
+      {stratLines.map(l=>{
+        const py=y(l.price);
+        if(py<priceTop || py>volBase) return null;
+        return <g key={l.key} pointerEvents="none"><path d={`M0 ${py}H${axisX}`} stroke={l.color} strokeDasharray={l.dash} opacity=".85"/>
+          <text x="10" y={py-4} style={{fill:l.color}}>{l.label}</text></g>;
+      })}
+      {entries.map(i=><g key={"entry"+i} pointerEvents="none"><path d={`M${x(i)} ${priceTop}V${volBase}`} stroke={C.entry} strokeDasharray="3 3" opacity=".8"/>
+        <text x={x(i)+4} y={priceTop+12} style={{fill:C.entry}}>Entry</text></g>)}
       {signals.filter(s=>s.index>=start && s.index<end).map(s=>{
         const i=s.index-start, b=visible[i], isUp=s.direction==="up";
         const py=isUp?y(b.low)+6:y(b.high)-20;
@@ -364,6 +394,14 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
         return pos>=6 && pos<=volBase && <g>{S.lastLine && <path d={`M0 ${pos}H${axisX}`} stroke={color} strokeDasharray="2 3" opacity=".6"/>}
           {tag(pos, color, sc.label(lastBar.close), ink(color), countdown)}</g>;
       })()}
+      {stratLines.map(l=>{ const py=y(l.price); return py>=priceTop && py<=volBase ? <g key={"tag"+l.key} pointerEvents="none">{tag(py, l.color, sc.label(l.price), "#0b0f14")}</g> : null; })}
+      {pnlValues && <g pointerEvents="none" aria-label="Strategy P&L today">
+        <path d={`M0 ${pnlTop}H${size.width}`} stroke="#1c232d"/>
+        <path d={`M0 ${py2(0)}H${axisX}`} stroke="#2a3340" strokeDasharray="4 4"/>
+        {segments(pnlValues,start,end,x,py2).map((pts,k)=><polyline key={"pnl"+k} points={pts} fill="none" stroke={C.pnl} strokeWidth="1.4"/>)}
+        <text x="10" y={pnlTop+14} style={{fill:"#9aa7b6"}}>P&L today · {pnlSource.name}</text>
+        <text className="cx-axis-label" x={priceLabelX} y={py2(0)+labelOffset}>0</text>
+      </g>}
       {rsiValues && <g>
         <path d={`M0 ${rsiTop}H${size.width}`} stroke="#1c232d"/>
         <rect x="0" y={ry(70)} width={axisX} height={ry(30)-ry(70)} fill={rsiStudy.color||C.rsi} opacity=".06"/>

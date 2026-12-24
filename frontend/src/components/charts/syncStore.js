@@ -21,6 +21,9 @@ const subscribe = l => { listeners.add(l); return () => listeners.delete(l); };
 const snapshot = () => time;
 const sourceSnapshot = () => source;
 
+// No hover on the server (smoke render tests): nothing is synced there.
+const none = () => null;
+
 export function useHoverTime() {
-  return [useSyncExternalStore(subscribe, snapshot), useSyncExternalStore(subscribe, sourceSnapshot)];
+  return [useSyncExternalStore(subscribe, snapshot, none), useSyncExternalStore(subscribe, sourceSnapshot, none)];
 }
