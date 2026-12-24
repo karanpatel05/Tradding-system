@@ -30,22 +30,6 @@ REGULAR_CLOSE = time(16, 0)
 PREMARKET_OPEN = time(4, 0)
 AFTERHOURS_CLOSE = time(20, 0)
 
-# NYSE full-day closures (early-close half days are treated as open). Verified against
-# pandas_market_calendars. Add the next year before it starts: an uncovered year logs a
-# warning and treats every weekday as a trading day.
-NYSE_HOLIDAYS = {
-    # 2026
-    date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3),
-    date(2026, 5, 25), date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7),
-    date(2026, 11, 26), date(2026, 12, 25),
-    # 2027
-    date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26),
-    date(2027, 5, 31), date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6),
-    date(2027, 11, 25), date(2027, 12, 24),
-}
-_HOLIDAY_YEARS = {d.year for d in NYSE_HOLIDAYS}
-_warned_years: set[int] = set()
-
 # Liquid ETF proxies for the market overview (IBKR stock quotes). ``featured`` marks
 # the headline ticker; ``kind`` distinguishes a volatility gauge from a price index
 # so the UI can format it differently.
@@ -81,22 +65,16 @@ def index_row(ix: dict, quote: dict | None, week_change: float | None = None) ->
 
 
 def _is_trading_day(d: date) -> bool:
-    if d.year not in _HOLIDAY_YEARS and d.year not in _warned_years:
-        _warned_years.add(d.year)
-        logger.warning("NYSE holiday calendar has no entries for %d; holidays will show "
-                       "as trading days until NYSE_HOLIDAYS in app/services/market.py "
-                       "is updated", d.year)
-    return d.weekday() < 5 and d not in NYSE_HOLIDAYS
+    """A NYSE session (the shared calendar, ADR-0027; fails closed without data)."""
+    from app.services import trading_calendar
+    return trading_calendar.is_trading_day(d)
 
 
 def regular_session_close(day: date) -> datetime | None:
-    """Close used for historical equity session dates, including half days."""
-    from app.strategies.iron_fly import calendar
-    if calendar.calendar_configured(day):
-        return calendar.close_time(day)
-    if _is_trading_day(day):
-        return datetime.combine(day, REGULAR_CLOSE, ET)
-    return None
+    """The session close (ET, aware; 13:00 on a half day), or None when the exchange
+    doesn't trade that day (the shared calendar, ADR-0027)."""
+    from app.services import trading_calendar
+    return trading_calendar.session_close(day)
 
 
 def get_market_status() -> dict:
@@ -104,14 +82,20 @@ def get_market_status() -> dict:
     today = now.date()
     t = now.time()
     trading_day = _is_trading_day(today)
+    # The day's own session times: a half day closes at 13:00 (ADR-0027).
+    from app.services import trading_calendar
+    opened = trading_calendar.session_open(today)
+    closed = trading_calendar.session_close(today)
+    open_t = opened.time() if opened else REGULAR_OPEN
+    close_t = closed.time() if closed else REGULAR_CLOSE
 
     if not trading_day:
         session = "closed"
-    elif REGULAR_OPEN <= t < REGULAR_CLOSE:
+    elif open_t <= t < close_t:
         session = "regular"
-    elif PREMARKET_OPEN <= t < REGULAR_OPEN:
+    elif PREMARKET_OPEN <= t < open_t:
         session = "pre_market"
-    elif REGULAR_CLOSE <= t < AFTERHOURS_CLOSE:
+    elif close_t <= t < AFTERHOURS_CLOSE:
         session = "after_hours"
     else:
         session = "closed"
@@ -121,9 +105,18 @@ def get_market_status() -> dict:
         "session": session,  # regular | pre_market | after_hours | closed
         "is_trading_day": trading_day,
         "now_et": now.isoformat(),
-        "regular_open_et": REGULAR_OPEN.strftime("%H:%M"),
-        "regular_close_et": REGULAR_CLOSE.strftime("%H:%M"),
+        "regular_open_et": open_t.strftime("%H:%M"),
+        "regular_close_et": close_t.strftime("%H:%M"),
+        "early_close": trading_calendar.is_early_close(today),
+        # The first session close / open strictly after now (ISO, ET offset; 13:00 on a
+        # half day; weekends and holidays skipped). None past the calendar's end.
+        "next_session_close": _iso(trading_calendar.next_session_close(now)),
+        "next_session_open": _iso(trading_calendar.next_session_open(now)),
     }
+
+
+def _iso(at: datetime | None) -> str | None:
+    return at.isoformat() if at is not None else None
 
 
 async def _overview_quotes(symbols: list[str]) -> dict[str, dict]:
