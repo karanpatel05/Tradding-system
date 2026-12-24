@@ -226,8 +226,10 @@ async def _preview_equity() -> float | None:
     if _equity_cache is not None and now - _equity_cache[0] < EQUITY_PREVIEW_TTL:
         return _equity_cache[1]
     equity = await read_equity()
-    # Only a good read is cached, so a recovery shows at once.
-    if equity is not None:
+    from app.auth.session import monitor_request
+    # Only a good read is cached, so a recovery shows at once; never for the read-only
+    # monitor token (ADR-0023: its routes write no cache).
+    if equity is not None and not monitor_request.get():
         _equity_cache = (_monotonic(), equity)
     return equity
 
@@ -251,8 +253,10 @@ async def _refresh_caps() -> None:
 async def caps_for_display(keys) -> dict[str, int | None]:
     """The live cap per strategy as it stands, for the allocation view only (read-only:
     it never sizes or limits an order). The saved caps are read fresh first."""
-    await _refresh_caps()
-    return {key: _cap(key) for key in keys}
+    from app.broker.account_mode import strategy_cap
+    from app.services import strategy_caps
+    rows = await strategy_caps.refresh()      # read-only for the monitor: no mirror write
+    return {key: strategy_cap(key, saved=rows) for key in keys}
 
 
 async def fund_units(key: str, day: date) -> int | None:

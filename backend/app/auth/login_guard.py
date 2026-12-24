@@ -188,7 +188,11 @@ class AppLoginMiddleware:
             await _deny(scope, receive, send, 429, "Monitor rate limit",
                         headers={"Retry-After": str(math.ceil(wait))})
             return
-        await self.app(scope, receive, send)
+        token = auth.monitor_request.set(True)        # read-only: no cache writes
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            auth.monitor_request.reset(token)
 
     async def _websocket(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (auth._header(scope, auth.MONITOR_HEADER.encode()) is not None

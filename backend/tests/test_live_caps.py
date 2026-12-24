@@ -16,6 +16,7 @@ from app.auth import session as auth
 from app.broker import account_mode as am
 from app.config import get_settings
 from app.services import strategy_caps
+from app.services.fund_allocation import fund_units as _REAL_FUND_UNITS
 
 NY = ZoneInfo("America/New_York")
 PASSWORD = "correct horse battery staple"
@@ -246,9 +247,14 @@ def test_login_origin_and_tokens(client, live):
     auth.install_token(auth.MONITOR_TOKEN_FILE)
     token = (auth.secrets_dir() / auth.MONITOR_TOKEN_FILE).read_text().strip()
     head = {auth.MONITOR_HEADER: token}
+    # The monitor may READ the cap and its history (the PM, 12-23), never change it,
+    # and its reads write no cache: the caps mirror is unchanged after them.
+    am.set_db_caps({XSP: 3})
     for path in (f"/api/strategies/{XSP}/cap", f"/api/strategies/{XSP}/cap/history"):
-        assert anon.get(path, headers=head).status_code == 403
+        assert anon.get(path, headers=head).status_code == 200
+    assert am.db_caps() == {XSP: 3}
     assert put(anon, XSP, 2, 1, **head).status_code == 403
+    am.set_db_caps({})
     assert am.strategy_cap(XSP) == 1
 
 
@@ -631,3 +637,29 @@ def test_an_integrity_error_that_is_not_a_race_is_an_error(monkeypatch, live, al
         asyncio.run(strategy_caps.set_cap(XSP, 2, 1, session="", client="", fund_units=None))
     monkeypatch.undo()
     assert "failed" in caplog.text and asyncio.run(_db_row(XSP)) is None
+
+
+
+def test_a_monitor_read_never_writes_the_caps_mirror_or_the_equity_cache(client, live,
+                                                                          monkeypatch):
+    """The cap view under the monitor token computes from the rows it reads, without
+    updating account_mode's mirror; the equity preview isn't cached either."""
+    from app.services import fund_allocation as fa
+    asyncio.run(_set_row(XSP, 4))                       # saved in the DB
+    am.set_db_caps({XSP: 9})                            # the mirror: stale on purpose
+    monkeypatch.setattr(fa, "_equity_cache", None)
+
+    async def equity():
+        return 50_000.0
+    monkeypatch.setattr(fa, "read_equity", equity)
+    monkeypatch.setattr(fa, "fund_units", _REAL_FUND_UNITS)
+    auth.install_token(auth.MONITOR_TOKEN_FILE)
+    token = (auth.secrets_dir() / auth.MONITOR_TOKEN_FILE).read_text().strip()
+    from app.main import app
+    body = TestClient(app).get(f"/api/strategies/{XSP}/cap",
+                               headers={auth.MONITOR_HEADER: token}).json()
+    assert body["cap"] == 4                             # what the DB says
+    assert am.db_caps() == {XSP: 9}                     # the mirror untouched
+    assert fa._equity_cache is None                     # no cache fill
+    client.get(f"/api/strategies/{XSP}/cap")            # a normal login read refreshes it
+    assert am.db_caps() == {XSP: 4}

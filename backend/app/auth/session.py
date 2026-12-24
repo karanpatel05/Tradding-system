@@ -51,6 +51,14 @@ _SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 1
 _SCRYPT_MAXMEM = 64 * 1024 * 1024
 
 
+# Set by the login guard while it serves a request on the read-only monitor token
+# (ADR-0023): code on those routes must not write any cache (the equity preview, the
+# caps mirror) or create tables. Every other request leaves it False.
+from contextvars import ContextVar  # noqa: E402
+
+monitor_request: ContextVar[bool] = ContextVar("monitor_request", default=False)
+
+
 def secrets_dir() -> Path:
     """``TS_SECRETS_DIR`` (tests), else ~/Library/Application Support/TradingSystem."""
     raw = os.environ.get("TS_SECRETS_DIR")
@@ -722,6 +730,11 @@ MONITOR_ROUTES = frozenset({
     "/api/strategies/{key}/risk",
     "/api/strategies/xsp_iron_fly/sessions",
     "/api/strategies/qqq_credit_spread/sessions",
+    # display-only reads (the PM, 12-23); their cache writes are skipped for the monitor
+    # (monitor_request). The cap PUT stays refused.
+    "/api/allocation",
+    "/api/strategies/{key}/cap",
+    "/api/strategies/{key}/cap/history",
 })
 REFRESHER_ROUTES = frozenset({"/api/market/bars"})
 

@@ -237,8 +237,9 @@ def env_cap(key: str) -> int | None:
     return None if configured is None else max(0, int(configured))
 
 
-def strategy_cap(key: str) -> int | None:
-    """The most units a strategy may trade a day.
+def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
+    """The most units a strategy may trade a day. ``saved``: read-only views pass the
+    rows they just read instead of the mirror (the monitor must not write it).
 
     Live (ADR-0025): the dashboard's saved cap; else XSP_FLY_MAX_FLIES /
     QQQ_SPREAD_MAX_SPREADS when set (a starting value, never a ceiling); else 1. If the
@@ -247,13 +248,14 @@ def strategy_cap(key: str) -> int | None:
     global _caps_unread_warned
     if not is_live() or key not in CAP_KEYS:
         return env_cap(key)
-    if _db_caps is None:
+    caps = _db_caps if saved is None else saved
+    if caps is None:
         if not _caps_unread_warned:
             _caps_unread_warned = True
             logger.error("Live caps not read from the database yet: entries size to 0")
         return 0
-    if key in _db_caps:
-        return max(0, int(_db_caps[key]))
+    if key in caps:
+        return max(0, int(caps[key]))
     configured = env_cap(key)
     return DEFAULT_LIVE_CAP if configured is None else configured
 

@@ -57,9 +57,9 @@ async def _fund_units(key: str) -> int | None:
 
 
 async def _view(key: str) -> dict:
-    await strategy_caps.refresh()
-    cap = account_mode.strategy_cap(key)
-    saved = (account_mode.db_caps() or {}).get(key)
+    rows = await strategy_caps.refresh()      # read-only for the monitor: no mirror write
+    cap = account_mode.strategy_cap(key, saved=rows)
+    saved = (rows or {}).get(key)
     one, many = strategy_caps.UNIT[key]
     return {"key": key, "cap": cap, "unit": f"{many} per day", "mode": account_mode.mode(),
             "source": ("saved" if saved is not None and account_mode.is_live() else

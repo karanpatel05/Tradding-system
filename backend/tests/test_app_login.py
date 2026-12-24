@@ -499,6 +499,7 @@ def test_every_monitor_route_is_read_only(monkeypatch, client, password):
     (``/api/market/overview`` is off the list: it schedules the weekly candle refresh.)"""
     from app.config import get_settings
     from app.engine.manager import engine_manager
+    from app.broker import account_mode
     from app.services import fund_allocation, market
 
     created = []
@@ -526,7 +527,7 @@ def test_every_monitor_route_is_read_only(monkeypatch, client, password):
             path = fill(template, key=key) + query.get(template, "")
             before = (_db_counts(), _files(cache), dict(engine_manager._tasks),
                       dict(market._weekly_cache), market._weekly_task,
-                      fund_allocation._equity_cache)
+                      fund_allocation._equity_cache, account_mode.db_caps())
             created.clear()
             auth._monitor_hits.clear()
             monkeypatch.setattr(asyncio, "create_task", spy)
@@ -536,7 +537,7 @@ def test_every_monitor_route_is_read_only(monkeypatch, client, password):
             monkeypatch.setattr(asyncio.BaseEventLoop, "create_task", real_loop_create_task)
             after = (_db_counts(), _files(cache), dict(engine_manager._tasks),
                      dict(market._weekly_cache), market._weekly_task,
-                     fund_allocation._equity_cache)
+                     fund_allocation._equity_cache, account_mode.db_caps())
             assert resp.status_code not in (401, 403), path
             assert after == before, path
             # a fetch gathered inside the request is fine; nothing may outlive the reply
