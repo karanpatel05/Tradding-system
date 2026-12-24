@@ -59,7 +59,7 @@ def rollup(rows: list[dict]) -> dict:
     if any(r.get("fees") is None for r in priced):
         fees = None
     else:
-        fees = round(sum(float(r["fees"]) for r in priced), 2)
+        fees = round(sum((float(r["fees"]) for r in priced), 0.0), 2)   # 0.0, never int 0
     status = ("actual" if priced and all(r.get("fees_status") == "actual" for r in priced)
               else "estimated")
     return {"fees": fees, "fees_status": status}
