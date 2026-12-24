@@ -13,8 +13,7 @@ from tests.test_qqq_spread_runner import clean_db  # noqa: F401  (autouse: fresh
 def test_the_broker_label_follows_the_account_mode(monkeypatch):
     b = AlpacaSpreadBroker("qqq_credit_spread")
     assert "paper" in b.name.lower()
-    monkeypatch.setattr(am, "is_live", lambda: True)
-    monkeypatch.setattr(am, "mode", lambda: "live")
+    monkeypatch.setattr(am, "is_live", lambda: True)       # account_label() reads this
     assert "live" in b.name.lower() and "paper" not in b.name.lower()
 
 
