@@ -5,8 +5,9 @@ Rules (the live fly in PR #36):
     spot = the open of the IBKR XSP 09:45 ET 5-minute bar.
   * Sell the K call and K put, buy the K+10 call and K-10 put: one net-credit combo.
   * Each short leg: stop at 1.5x its entry fill, on the ask. Wings never stopped. No
-    profit target. Everything else held to the 16:00 ET cash settlement at intrinsic
-    against the XSP close (close of the bar 5 minutes before the session close).
+    profit target. Everything else held to the cash settlement at the session close
+    (16:00, or 13:00 on a half day) at intrinsic against the XSP close (close of the bar
+    5 minutes before the session close).
   * Every NYSE trading day trades, half days included (ADR-0027): the session's own
     close comes from the shared calendar (app.services.trading_calendar), 13:00 on a
     half day. The live rules apply: at least MIN_MINUTES (60) from the 09:45 entry to
@@ -96,9 +97,14 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
         settle_at = close - SETTLE_BAR_BEFORE_CLOSE
         row.update(spot_945=s, close_et=close.strftime("%H:%M"),
                    half_day=close.time() < time(16, 0))
-        if mins < MIN_MINUTES or t945 > cutoff:
+        if mins < MIN_MINUTES:
             days.append({**row, "status": "skip", "kind": "rule",
                          "reason": f"early close {close:%H:%M} ET ({mins:.0f} min < {MIN_MINUTES})"})
+            continue
+        if t945 > cutoff:
+            days.append({**row, "status": "skip", "kind": "rule",
+                         "reason": f"09:45 is past the entry cutoff {cutoff:%H:%M} ET "
+                                   "(min(15:00, close - 30 min))"})
             continue
         settle_bar = next((b for b in sbars if b["t"] == settle_at), None)
         if s is None or settle_bar is None:
@@ -107,7 +113,7 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
             continue
         k = math.floor(s + 0.5)
         # Official XSP settlement (SPX close / 10, from the earlier cache's day file) when
-        # known; otherwise the IBKR XSP close of the 15:55 ET bar.
+        # known; otherwise the IBKR XSP close of the bar at close - 5 (15:55, 12:55 on a half day).
         official = None
         old = OLD_CACHE / f"{d.replace('-', '')}.json"
         if old.exists():
@@ -378,7 +384,7 @@ def main() -> None:
                     "prints treated as mid with a flat modeled bid/ask width per leg",
            "rules": {"entry": "09:45 ET", "body": "nearest $1 strike to XSP 09:45 spot (x.50 up)",
                      "wings": WING, "stop": f"{STOP_MULT}x short entry fill on the ask",
-                     "exit": "hold to 16:00 cash settlement at intrinsic vs XSP close",
+                     "exit": "hold to the cash settlement at the session close (13:00 on a half day) at intrinsic vs XSP close",
                      "min_minutes_to_close": MIN_MINUTES, "multiplier": MULT},
            "options": {"carry_minutes": a.carry_minutes, "confirm": a.confirm,
                        "stop_bars_minutes": a.stop_bars},
