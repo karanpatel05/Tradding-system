@@ -12,7 +12,8 @@ import re
 import time
 from datetime import date, datetime, time as daytime, timedelta, timezone
 
-from app.marketdata.facade import bars as facade_bars, stock_quotes as facade_stock_quotes
+from app.marketdata.facade import (bars as facade_bars, index_quote as facade_index_quote,
+                                    stock_quotes as facade_stock_quotes)
 from app.services import minute_store
 from app.services.market import ET, REGULAR_OPEN, get_market_status, regular_session_close
 
@@ -215,11 +216,22 @@ def parse_symbols(raw_symbols: str) -> list[str]:
 async def get_quotes(raw_symbols: str) -> dict:
     """Last price and change from previous close for a short watchlist."""
     symbols = parse_symbols(raw_symbols)
+    from app.services.market import CASH_INDICES
+    stocks = [s for s in symbols if s not in CASH_INDICES]
+    cash = [s for s in symbols if s in CASH_INDICES]
+    quotes: dict[str, dict] = {}
     try:
-        quotes = await facade_stock_quotes(symbols, timeout=2.5)
+        quotes.update(await facade_stock_quotes(stocks, timeout=2.5) if stocks else {})
     except Exception as exc:  # noqa: BLE001
         logger.warning("Watchlist quote fetch failed: %s", exc)
-        quotes = {}
+    # A cash index (SPX, XSP) has no bid/ask Quote: read its last value, never wait for one.
+    for sym, q in zip(cash, await asyncio.gather(*(facade_index_quote(c) for c in cash),
+                                                 return_exceptions=True)):
+        if isinstance(q, BaseException):
+            logger.warning("Index quote fetch failed for %s: %s", sym, q)
+            continue
+        if q:
+            quotes[sym] = q
     out: dict[str, dict] = {}
     for s in symbols:
         q = quotes.get(s) or {}

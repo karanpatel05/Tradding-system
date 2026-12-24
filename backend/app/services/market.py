@@ -43,7 +43,8 @@ INDICES = [
 ]
 
 # Cash indices (no bid/ask): quoted from their last value, like the iron fly's XSP spot.
-CASH_INDICES = {"XSP"}
+# SPX joined for the Chart (ADR-0028: SPX in symbol search, XSP a default pane).
+CASH_INDICES = {"XSP", "SPX"}
 
 # Fields surfaced per index when no live data is available (keeps the JSON shape
 # stable so the UI renders placeholders rather than crashing).

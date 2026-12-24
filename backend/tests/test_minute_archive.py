@@ -69,6 +69,7 @@ async def test_failed_symbol_retries_from_its_checkpoint_without_skipping_a_sess
             through[symbol] = completed_day
 
     monkeypatch.setattr(archive, "get_settings", lambda: SimpleNamespace(market_archive_symbols="SPY,qqq,SPY"))
+    monkeypatch.setattr(archive, "ALWAYS_ARCHIVED", ())     # this test is about one symbol's retry
     monkeypatch.setattr(archive, "open_minute_source", open_source)
     monkeypatch.setattr(archive.minute_store, "archive_start", AsyncMock(return_value=first))
     monkeypatch.setattr(archive.minute_store, "latest_minute", AsyncMock(return_value=None))
@@ -86,3 +87,19 @@ async def test_failed_symbol_retries_from_its_checkpoint_without_skipping_a_sess
     fetched.clear()
     assert await archive.archive_once(now)
     assert not fetched
+
+
+
+@pytest.mark.asyncio
+async def test_spx_and_xsp_are_always_archived(monkeypatch):
+    """ADR-0028: the chart's index panes are archived whatever the configured list."""
+    seen = []
+
+    async def pending(symbol, latest):
+        seen.append(symbol)
+        return []
+    monkeypatch.setattr(archive, "get_settings",
+                        lambda: SimpleNamespace(market_archive_symbols="SPY,xsp"))
+    monkeypatch.setattr(archive, "_pending_days", pending)
+    assert await archive.archive_once(datetime(2026, 12, 28, 21, 0, tzinfo=archive.ET))
+    assert seen == ["SPY", "XSP", "SPX"]                 # deduplicated, configured first

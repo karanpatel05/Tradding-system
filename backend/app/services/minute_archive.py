@@ -16,6 +16,9 @@ logger = logging.getLogger("trading.minute_archive")
 DAY = timedelta(days=1)
 REFRESH_SECONDS = 300
 FINALIZE_AFTER = timedelta(minutes=20)
+# The chart's index panes (ADR-0028): archived whatever MARKET_ARCHIVE_SYMBOLS says, so a
+# deployment's own symbol list needs no edit. DXLink serves their candles (checked live).
+ALWAYS_ARCHIVED = ("SPX", "XSP")
 
 
 def _latest_closed_session(now: datetime) -> date:
@@ -58,8 +61,8 @@ async def _save_session(source, symbol: str, day: date, now: datetime, *, advanc
 
 async def archive_once(now: datetime | None = None) -> bool:
     now = (now or datetime.now(timezone.utc)).astimezone(ET)
-    symbols = dict.fromkeys(normalize_symbol(s) for s in get_settings().market_archive_symbols.split(",")
-                            if s.strip())
+    configured = [s for s in get_settings().market_archive_symbols.split(",") if s.strip()]
+    symbols = dict.fromkeys(normalize_symbol(s) for s in [*configured, *ALWAYS_ARCHIVED])
     latest = _latest_closed_session(now)
     pending = {}
     for symbol in symbols:
