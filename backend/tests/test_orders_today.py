@@ -92,9 +92,9 @@ def test_labels(order, label):
 
 
 @pytest.mark.asyncio
-async def test_a_monitor_read_makes_at_most_one_full_history_read(monkeypatch):
-    """Before the cache is loaded the monitor loads it (one full read, kept, as any
-    first read); after that it is served with no broker read at all."""
+async def test_a_monitor_read_makes_one_full_history_read_then_tails(monkeypatch):
+    """The monitor reads the history cache like the app: one full load per process
+    (kept), then bounded tail reads, so its positions and today's orders stay fresh."""
     from app.auth import session as auth
     from app.broker import ledger
     calls = []
@@ -111,7 +111,8 @@ async def test_a_monitor_read_makes_at_most_one_full_history_read(monkeypatch):
         for _ in range(5):                                    # a monitor polling
             rows = await ledger.app_orders("all")
             assert [r["id"] for r in rows] == ["x1"]
-        assert calls == [None]                                # one full read, ever
+        assert calls[0] is None                               # one full read, ever
+        assert len(calls) == 5 and all(c is not None for c in calls[1:])  # then tails
         assert ledger._history.loaded
     finally:
         auth.monitor_request.reset(token)
