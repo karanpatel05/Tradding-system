@@ -47,7 +47,8 @@ def test_a_revoked_login_alerts_at_once_and_says_what_to_do(sent):
     feed("ok", GRANT)
     assert len(sent) == 1
     kind, message = sent[0]
-    assert kind == "tastytrade_rejected" and "Re-authorize" in message and "API tab" in message
+    assert kind == "tastytrade_rejected" and "API tab" in message
+    assert "grant was revoked or expired" in message        # what is wrong, plainly
 
 
 def test_the_same_state_never_alerts_twice(sent):
@@ -75,7 +76,7 @@ def test_recovery_after_an_alert_is_alerted_once(sent):
 
 def test_an_outage_then_a_revoked_login_alerts_both(sent):
     feed("ok", OUTAGE, OUTAGE, GRANT)
-    assert len(sent) == 2 and "Re-authorize" in sent[1][1]
+    assert len(sent) == 2 and "grant was revoked" in sent[1][1]
 
 
 def test_rejected_at_startup_alerts_too(sent):
@@ -108,3 +109,27 @@ async def test_a_broken_alert_never_breaks_the_probe(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(st, "_note_result", boom)
     assert await st.probe(force=True) == GRANT
+
+
+
+def test_the_first_ok_after_startup_is_journaled_once(monkeypatch, sent):
+    """After a restart the log's last line may be an old "rejected": say it's connected."""
+    lines = []
+
+    async def journal(message, **kw):
+        lines.append(message)
+    from app.services import journal as journal_mod
+    monkeypatch.setattr(journal_mod, "log_event", journal)
+    feed("ok", "ok", "ok")
+    assert lines == ["Tastytrade connected (checked at startup)."] and sent == []
+
+
+def test_a_rejection_at_startup_is_alerted_not_journaled_as_connected(monkeypatch, sent):
+    lines = []
+
+    async def journal(message, **kw):
+        lines.append(message)
+    from app.services import journal as journal_mod
+    monkeypatch.setattr(journal_mod, "log_event", journal)
+    feed(GRANT)
+    assert len(sent) == 1 and not any("connected (checked" in m for m in lines)
