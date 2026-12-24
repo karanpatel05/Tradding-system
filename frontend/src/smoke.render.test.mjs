@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 // only happened with an account balance present).
 const ACCOUNT = { net_liquidation: 128019.26, total_cash: 90000.5, buying_power: 250000, currency: "USD" };
 const SNAPSHOT = { account: ACCOUNT, positions: [], strategies: [], market_status: null };
-const NOOPS = { onOpenStrategy() {}, onOpenStrategies() {}, onOpenAllocation() {}, onOpenPositions() {}, onConnections() {} };
+const NOOPS = { onOpenStrategy() {}, onOpenStrategies() {}, onOpenAllocation() {}, onOpenPositions() {}, onConnections() {}, onNavigate() {} };
 
 const PAGES = [
   ["/src/components/Dashboard.jsx", { snapshot: SNAPSHOT, account: ACCOUNT, accountError: null, feedConnected: true, ...NOOPS }],
@@ -25,6 +25,9 @@ const PAGES = [
   ["/src/components/CalendarTab.jsx", {}],
   ["/src/components/ApiTab.jsx", { onChange() {} }],
   ["/src/components/KillSwitch.jsx", {}],
+  ["/src/components/TodaySchedule.jsx", { strategies: [{ key: "x", name: "X", ready: true, controls: { state: "running", label: "Running", running: true }, session: { phase: "in_position" } }], onOpenStrategy() {} }],
+  ["/src/components/SystemHealth.jsx", { rows: [{ key: "broker", label: "Broker", tone: "ok", text: "Alpaca live · ok", link: "API" }], onOpen() {} }],
+  ["/src/components/SystemDot.jsx", { feedConnected: true, onOpen() {} }],
 ];
 
 test("every top-level page renders without throwing", async (t) => {

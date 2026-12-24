@@ -13,7 +13,7 @@ import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
-import DataBrokerChips from "./components/DataBrokerChips.jsx";
+import SystemDot from "./components/SystemDot.jsx";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
 const Icon = ({ name }) => {
@@ -210,38 +210,8 @@ export default function App() {
           <div className="workspace-label">Trading workspace</div>
           {navigation}
 
-          <div className="side-foot">
-            <div className="avatar">
-              {(acct?.account || "T").replace(/[^A-Za-z0-9]/g, "").slice(-1) ||
-                "T"}
-            </div>
-            <div className="side-foot-meta">
-              <div className="side-foot-acct">{acct?.account || "—"}</div>
-              <div className="side-foot-nl num">
-                {acct?.net_liquidation != null
-                  ? `$${Number(acct.net_liquidation).toLocaleString()}`
-                  : "—"}
-              </div>
-            </div>
-            <span
-              className={`dot ${auth?.connected ? "on" : ""}`}
-              title={
-                auth?.connected ? "Tastytrade verified" : "Tastytrade not verified"
-              }
-            />
-          </div>
-
           <div className="sidebar-foot">
-            <div className="feed-state">
-              <span className={connected ? "dot live" : "dot"} />
-              <span className="muted small">
-                {connected
-                  ? "Live feed"
-                  : auth.connected
-                    ? "Connecting…"
-                    : "Not connected"}
-              </span>
-            </div>
+            <SystemDot feedConnected={connected && auth.connected} onOpen={() => setTab("Dashboard")} />
             {!auth.connected && (
               <button
                 className="btn ghost full"
@@ -261,14 +231,12 @@ export default function App() {
             </div>}
             <div className="operator-tools">
               {chartOpen && <ModeBadge />}
-              <span className="small muted">
-                <span
-                  className={connected && auth.connected ? "dot live" : "dot"}
-                />{" "}
-                {connected && auth.connected
-                  ? "Feed connected"
-                  : "Feed offline"}
-              </span>
+              {chartOpen && (
+                <span className="small muted">
+                  <span className={connected && auth.connected ? "dot live" : "dot"} />{" "}
+                  {connected && auth.connected ? "Feed connected" : "Feed offline"}
+                </span>
+              )}
               {chartOpen && !auth.connected && (
                 <button className="btn ghost" disabled={connecting} onClick={connect}>
                   {connecting ? "Connecting…" : "Connect market data"}
@@ -299,9 +267,8 @@ export default function App() {
                 feedConnected={connected && auth.connected}
                 auth={auth}
                 onConnections={() => setTab("API")}
-                onOpenStrategies={() => setTab("Strategies")}
-                onOpenAllocation={() => setTab("Allocation")}
                 onOpenPositions={() => setTab("Positions")}
+                onNavigate={setTab}
                 onOpenStrategy={(key) => {
                   setStrategyFocus({ key, view: "overview" });
                   setTab("Strategies");
@@ -324,10 +291,6 @@ export default function App() {
             {tab === "Allocation" && <AllocationTab />}
             {tab === "Journal" && <CalendarTab />}
             {tab === "API" && <ApiTab onChange={refresh} />}
-            {!chartOpen && <footer className="operator-footer">
-              <span>TradingSystem</span>
-              <DataBrokerChips />
-            </footer>}
           </main>
         </div>
       </div>
