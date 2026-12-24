@@ -51,3 +51,17 @@ export function periodFeesText(fees, gross, status, signed) {
   const g = Number.isFinite(gross) ? `Gross ${signed(gross)} · ` : "";
   return `${g}fees ${feesText(fees, status)}`;
 }
+
+// A /sessions row's figures (BACKEND B): the row's own realized_pnl was booked with the
+// same-day fee estimate. Once Alpaca's actual has booked, fees_actual and
+// realized_pnl_actual (the /pnl figure) are used instead; gross is the same either way.
+export function sessionFees(x) {
+  if (!x || !Number.isFinite(x.fees)) return null;
+  const actual = Number.isFinite(x.fees_actual);
+  const fees = actual ? x.fees_actual : x.fees;
+  const net = actual && Number.isFinite(x.realized_pnl_actual) ? x.realized_pnl_actual : x.realized_pnl;
+  return { fees, net, gross: Number.isFinite(net) ? cents(net + fees) : null, status: actual ? "actual" : "estimated" };
+}
+
+// The first finite number among `values` (a field the server may name either way).
+export const firstNumber = (...values) => values.find((v) => Number.isFinite(v)) ?? null;

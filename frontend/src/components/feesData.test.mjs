@@ -48,3 +48,14 @@ test("period line and the Fees column switch", async () => {
   assert.equal(anyFees([{ pnl: 1 }]), false);
   assert.equal(anyFees(undefined), false);
 });
+
+test("sessions: the estimate until Alpaca's actual books, then the actual and its net", async () => {
+  const { sessionFees, firstNumber } = await import("./feesData.js");
+  const est = sessionFees({ realized_pnl: -59.16, fees: 0.16, fees_status: "estimated", gross_pnl: -59 });
+  assert.deepEqual(est, { fees: 0.16, net: -59.16, gross: -59, status: "estimated" });
+  const act = sessionFees({ realized_pnl: -59.16, fees: 0.16, fees_actual: 0.2, realized_pnl_actual: -59.2, gross_pnl: -59 });
+  assert.deepEqual(act, { fees: 0.2, net: -59.2, gross: -59, status: "actual" });
+  assert.equal(sessionFees({ realized_pnl: 5 }), null);
+  assert.equal(firstNumber(undefined, null, 3, 4), 3);
+  assert.equal(firstNumber("1"), null);
+});

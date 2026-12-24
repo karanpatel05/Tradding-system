@@ -2,7 +2,7 @@
 // selected month as a weekday calendar. Data: GET /api/strategies/{key}/pnl.
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { feesText, periodFeesText } from "./feesData.js";
+import { feesText, firstNumber, periodFeesText } from "./feesData.js";
 import { signedUsd, tone, humanize } from "./strategyUi.jsx";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -110,8 +110,8 @@ export default function StrategyPnl({ keyName }) {
               <dt>{year === thisYear ? "Year to date" : `${year} total`}</dt>
               <dd className={tone(data?.total)}>{loading ? "—" : signedUsd(data.total)}</dd>
               <p>{loading ? " " : `${data.sessions} session${data.sessions === 1 ? "" : "s"} · ${data.wins} won`}</p>
-              {!loading && periodFeesText(data.total_fees, data.total_gross, data.fees_status, signedUsd) &&
-                <p className="pnl-fees">{periodFeesText(data.total_fees, data.total_gross, data.fees_status, signedUsd)}</p>}
+              {!loading && periodFeesText(firstNumber(data.total_fees, data.fees), firstNumber(data.total_gross, data.gross), data.fees_status, signedUsd) &&
+                <p className="pnl-fees">{periodFeesText(firstNumber(data.total_fees, data.fees), firstNumber(data.total_gross, data.gross), data.fees_status, signedUsd)}</p>}
             </div>
             <div>
               <dt>{MONTH_NAMES[month - 1]}</dt>
@@ -124,8 +124,8 @@ export default function StrategyPnl({ keyName }) {
               <dt>Today</dt>
               <dd className={tone(data?.today)}>{loading ? "—" : signedUsd(data.today)}</dd>
               <p>{byDate[today]?.partial ? "So far, position still open" : "New York session"}</p>
-              {!loading && periodFeesText(byDate[today]?.fees, byDate[today]?.gross, byDate[today]?.fees_status, signedUsd) &&
-                <p className="pnl-fees">{periodFeesText(byDate[today].fees, byDate[today].gross, byDate[today].fees_status, signedUsd)}</p>}
+              {!loading && periodFeesText(firstNumber(byDate[today]?.fees, data.today_fees), byDate[today]?.gross, byDate[today]?.fees_status ?? "estimated", signedUsd) &&
+                <p className="pnl-fees">{periodFeesText(firstNumber(byDate[today]?.fees, data.today_fees), byDate[today]?.gross, byDate[today]?.fees_status ?? "estimated", signedUsd)}</p>}
             </div>
           </dl>
 

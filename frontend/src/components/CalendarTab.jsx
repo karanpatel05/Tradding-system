@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import { anyFees, feesText } from "./feesData.js";
+import { anyFees, feesText, periodFeesText } from "./feesData.js";
 import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
 import "./journal.css";
 
@@ -282,6 +282,11 @@ export default function CalendarTab() {
             >
               {signedUsd(detail.realized_pnl)}
             </div>
+            {periodFeesText(detail.fees, detail.gross, detail.fees_status, signedUsd) && (
+              <p className="muted small" aria-label="Fees for the day">
+                {periodFeesText(detail.fees, detail.gross, detail.fees_status, signedUsd)} (net of fees above)
+              </p>
+            )}
             {detail.pnl_status === "provisional" && (
               <p className="cal-prov-note">
                 Provisional: includes{" "}
