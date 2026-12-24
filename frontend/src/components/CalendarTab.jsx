@@ -5,9 +5,6 @@ import "./journal.css";
 
 const iso = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const fmt = (n) =>
-  (n >= 0 ? "+" : "") +
-  n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 
 // One month-grid day: the total (or the filtered strategy's figure) and, for All, a
 // compact per-strategy line. History only.
@@ -29,7 +26,7 @@ export function DayCell({ day, dateStr, row, filter = "all", selected = false, l
       {row && (
         <>
           {fig ? (
-            <div className="cal-pnl">${fmt(pnl)}{fig.provisional && <small className="cal-prov"> prov.</small>}</div>
+            <div className="cal-pnl">{signedUsdWhole(pnl)}{fig.provisional && <small className="cal-prov"> prov.</small>}</div>
           ) : (
             <div className="cal-pnl muted">—</div>
           )}
@@ -277,13 +274,13 @@ export default function CalendarTab() {
             <div
               className={`big-pnl ${detail.realized_pnl >= 0 ? "pos" : "neg"}`}
             >
-              ${detail.realized_pnl.toLocaleString()}
+              {signedUsd(detail.realized_pnl)}
             </div>
             {detail.pnl_status === "provisional" && (
               <p className="cal-prov-note">
                 Provisional: includes{" "}
                 {Number.isFinite(detail.provisional_pnl)
-                  ? `${detail.provisional_pnl < 0 ? "−" : "+"}$${Math.abs(detail.provisional_pnl).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} `
+                  ? `${signedUsd(detail.provisional_pnl)} `
                   : ""}
                 max loss from a spread held to expiry, awaiting broker exercise/assignment. Replaced by the
                 confirmed figure once the broker settles it.
@@ -320,7 +317,7 @@ export default function CalendarTab() {
                           t.pnl == null ? "" : t.pnl >= 0 ? "pos" : "neg"
                         }
                       >
-                        {t.pnl != null ? `$${t.pnl.toFixed(2)}` : "—"}
+                        {signedUsd(t.pnl)}
                       </td>
                       <td>
                         {t.return_pct != null
@@ -368,7 +365,7 @@ export default function CalendarTab() {
                           o.pnl == null ? "" : o.pnl >= 0 ? "pos" : "neg"
                         }
                       >
-                        {o.pnl != null ? `$${o.pnl.toFixed(2)}` : "—"}
+                        {signedUsd(o.pnl)}
                       </td>
                       <td>
                         <span

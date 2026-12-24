@@ -33,17 +33,19 @@ test("Journal pieces render with realistic and older data", async (t) => {
     });
     await t.test("cell, one strategy", () => {
       const out = html([mod.DayCell, { day: 22, dateStr: "2026-12-22", row: ROW, filter: "qqq_credit_spread" }]);
-      assert.match(out, /120/);
+      assert.match(out, /\+\$120\b/);
       assert.doesNotMatch(out, /XSP/);
     });
     await t.test("cell, older server (no split)", () => {
       const out = html([mod.DayCell, { day: 21, dateStr: "2026-12-21", row: OLD, filter: "all" }]);
-      assert.match(out, /\+10/);
+      assert.match(out, /\+\$10\b/);
     });
     await t.test("day breakdown", () => {
       const out = html([mod.StrategyBreakdown, { detail: ROW }]);
       assert.match(out, /QQQ First-Hour Credit Spread/);
       assert.match(out, /Provisional/);
+      assert.match(out, /\+\$120\.00/);
+      assert.match(out, /−\$40\.00/);
       assert.equal(html([mod.StrategyBreakdown, { detail: OLD }]), "");
     });
   } finally {
