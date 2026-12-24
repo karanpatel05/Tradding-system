@@ -15,6 +15,15 @@ from app.services import trading_calendar as tc
 from app.strategies.qqq_credit_spread import logic as L
 
 
+@pytest.fixture(autouse=True)
+def fresh_calendar():
+    """Every test starts and ends with no cached build (a test may build for a pinned
+    day or a failure)."""
+    tc._reset()
+    yield
+    tc._reset()
+
+
 @pytest.mark.parametrize("d", [date(2027, 12, 27), date(2028, 1, 3), date(2028, 6, 1)])
 def test_a_day_past_the_old_default_range_has_a_plan(d):
     plan = L.session_plan(d)
@@ -68,8 +77,28 @@ def test_a_day_the_calendar_has_no_data_for_fails_closed(monkeypatch):
 
 
 def test_a_failed_calendar_build_fails_closed(monkeypatch):
-    monkeypatch.setattr(tc, "_xnys", lambda: None)
+    """No build has ever succeeded: no plan (fail closed), never an exception."""
+    def broken(build):
+        raise RuntimeError("calendar build broke")
+    monkeypatch.setattr(tc, "_build", broken)
+    monkeypatch.setattr(tc, "_alert", lambda kind, message: None)
     assert L.session_plan(date(2026, 12, 23)) is None
+    assert L.next_session_day(date(2026, 12, 22)) is None
+
+
+def test_a_failed_rebuild_keeps_the_last_good_build_serving(monkeypatch):
+    """ADR-0027: a rebuild failing on the next ET date keeps yesterday's build: the day
+    still has its plan (yesterday's build reaches two years ahead)."""
+    monkeypatch.setattr(tc, "_today", lambda: date(2026, 12, 23))
+    assert L.session_plan(date(2026, 12, 24)) is not None         # a good build
+    monkeypatch.setattr(tc, "_today", lambda: date(2026, 12, 24))
+
+    def broken(build):
+        raise RuntimeError("calendar build broke")
+    monkeypatch.setattr(tc, "_build", broken)
+    monkeypatch.setattr(tc, "_alert", lambda kind, message: None)
+    plan = L.session_plan(date(2026, 12, 24))
+    assert plan is not None and plan.close.hour == 13
 
 
 def test_a_calendar_that_raises_fails_closed(monkeypatch):
