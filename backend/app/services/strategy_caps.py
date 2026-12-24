@@ -50,17 +50,21 @@ async def _ensure_tables() -> None:
 async def refresh() -> dict[str, int] | None:
     """Mirror the table into account_mode. On a read error the last good copy stays
     (never loaded: None, so live mode sizes nothing)."""
+    from app.auth.session import monitor_request
     from app.db.base import SessionLocal
     from app.db.models import StrategyCap
+    read_only = monitor_request.get()       # the monitor token: read, never write
     try:
-        await _ensure_tables()
+        if not read_only:
+            await _ensure_tables()
         async with SessionLocal() as db:
             rows = (await db.execute(select(StrategyCap))).scalars().all()
         caps = {r.key: int(r.cap) for r in rows if r.key in account_mode.CAP_KEYS}
     except Exception:  # noqa: BLE001
         logger.exception("Reading the live caps failed; keeping the last good copy")
         return account_mode.db_caps()
-    account_mode.set_db_caps(caps)
+    if not read_only:
+        account_mode.set_db_caps(caps)
     return caps
 
 
@@ -99,14 +103,22 @@ async def applies(key: str) -> str:
 
 
 async def history(key: str, limit: int = 50) -> list[dict]:
+    from app.auth.session import monitor_request
     from app.db.base import SessionLocal
     from app.db.models import SettingsAudit
-    await _ensure_tables()
-    async with SessionLocal() as db:
-        rows = (await db.execute(
-            select(SettingsAudit).where(SettingsAudit.setting == f"cap.{key}")
-            .order_by(SettingsAudit.at.desc(), SettingsAudit.id.desc()).limit(limit)
-        )).scalars().all()
+    read_only = monitor_request.get()
+    if not read_only:
+        await _ensure_tables()
+    try:
+        async with SessionLocal() as db:
+            rows = (await db.execute(
+                select(SettingsAudit).where(SettingsAudit.setting == f"cap.{key}")
+                .order_by(SettingsAudit.at.desc(), SettingsAudit.id.desc()).limit(limit)
+            )).scalars().all()
+    except Exception:  # noqa: BLE001 - the monitor creates no table: none yet, no history
+        if not read_only:
+            raise
+        return []
     return [{"at": iso_utc(r.at), "old": r.old, "new": r.new,
              "fund_units": r.fund_units, "source": r.source} for r in rows]
 

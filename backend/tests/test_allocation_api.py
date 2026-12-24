@@ -156,7 +156,7 @@ def test_rows_carry_the_minimum_rule_and_the_live_cap(db, monkeypatch):
     also gives the live cap and the capped quantity, so the UI doesn't redo the math."""
     from app.broker import account_mode
     _equity(monkeypatch, 1600.0)
-    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: None)
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key, saved=None: None)
     s = _by_key(_client().get("/api/allocation").json())
     assert (s[QQQ]["position_now"], s[QQQ]["min_rule"], s[QQQ]["cap"],
             s[QQQ]["position_capped"]) == (1, True, None, 1)
@@ -166,7 +166,7 @@ def test_rows_carry_the_minimum_rule_and_the_live_cap(db, monkeypatch):
 def test_rows_apply_the_live_cap(db, monkeypatch):
     from app.broker import account_mode
     _equity(monkeypatch, 100000.0)
-    monkeypatch.setattr(account_mode, "strategy_cap", lambda key: {QQQ: 1, XSP: 0}[key])
+    monkeypatch.setattr(account_mode, "strategy_cap", lambda key, saved=None: {QQQ: 1, XSP: 0}[key])
     s = _by_key(_client().get("/api/allocation").json())
     assert (s[QQQ]["position_now"], s[QQQ]["min_rule"], s[QQQ]["cap"],
             s[QQQ]["position_capped"]) == (50, False, 1, 1)

@@ -185,6 +185,10 @@ async def _cached_history(*, copy_rows: bool = True) -> list[dict]:
     """App-tagged parents and broker expiration closes, newest first. Deep copies,
     unless ``copy_rows`` is False: then the cached dicts themselves, for the ledger's
     own read-only walks (never handed to a caller that could change them)."""
+    # Deliberately exempt from monitor_request's no-cache-write rule (CODE REVIEWER, #204):
+    # this cache is an exact mirror of Alpaca's order history, and keeping it is what
+    # bounds every later read (one full load per process, then the recent tail). The
+    # monitor reads it like the app, so its positions and today's orders stay fresh.
     from app.config import get_settings
     cache = _history
     async with cache.lock:

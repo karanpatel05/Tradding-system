@@ -89,3 +89,31 @@ def test_503_when_the_read_fails(orders, monkeypatch):
 ])
 def test_labels(order, label):
     assert dashboard.order_label(order) == label
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_read_makes_one_full_history_read_then_tails(monkeypatch):
+    """The monitor reads the history cache like the app: one full load per process
+    (kept), then bounded tail reads, so its positions and today's orders stay fresh."""
+    from app.auth import session as auth
+    from app.broker import ledger
+    calls = []
+    order = {"id": "x1", "client_order_id": "tsys-xsp_iron_fly-1", "status": "filled",
+             "submitted_at": "2026-12-24T14:45:00Z", "legs": []}
+
+    async def page(status, **kw):
+        calls.append(kw.get("after"))
+        return [dict(order)], order["submitted_at"], 1
+    monkeypatch.setattr(ledger, "_page_orders", page)
+    ledger.reset_history_cache()
+    token = auth.monitor_request.set(True)
+    try:
+        for _ in range(5):                                    # a monitor polling
+            rows = await ledger.app_orders("all")
+            assert [r["id"] for r in rows] == ["x1"]
+        assert calls[0] is None                               # one full read, ever
+        assert len(calls) == 5 and all(c is not None for c in calls[1:])  # then tails
+        assert ledger._history.loaded
+    finally:
+        auth.monitor_request.reset(token)
+    ledger.reset_history_cache()

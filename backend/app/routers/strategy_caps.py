@@ -57,9 +57,9 @@ async def _fund_units(key: str) -> int | None:
 
 
 async def _view(key: str) -> dict:
-    await strategy_caps.refresh()
-    cap = account_mode.strategy_cap(key)
-    saved = (account_mode.db_caps() or {}).get(key)
+    rows = await strategy_caps.refresh()      # read-only for the monitor: no mirror write
+    cap = account_mode.strategy_cap(key, saved=rows)
+    saved = (rows or {}).get(key)
     one, many = strategy_caps.UNIT[key]
     return {"key": key, "cap": cap, "unit": f"{many} per day", "mode": account_mode.mode(),
             "source": ("saved" if saved is not None and account_mode.is_live() else
@@ -72,8 +72,12 @@ async def _view(key: str) -> dict:
 async def _updated_at(key: str) -> str | None:
     from app.db.base import SessionLocal
     from app.db.models import StrategyCap
-    async with SessionLocal() as db:
-        row = await db.get(StrategyCap, key)
+    try:
+        async with SessionLocal() as db:
+            row = await db.get(StrategyCap, key)
+    except Exception:  # noqa: BLE001 - display only (e.g. the monitor before the table)
+        logger.warning("Reading the %s cap's update time failed", key)
+        return None
     return strategy_caps.iso_utc(row.updated_at) if row else None
 
 
