@@ -15,9 +15,9 @@ same for other strategies too."
   - QQQ: the `qqq_credit_spread` overlay.
   - XSP: the `xsp_iron_fly` overlay.
   - SPX: a plain chart, with **no** overlay and no ×10 mapping (the user's answer).
-- **Declared per strategy:** each strategy declares `chart_symbols`, a list of the symbols
-  it overlays (`["QQQ"]` and `["XSP"]`). A new strategy adds its own symbols, with no
-  change to the chart code.
+- **A fixed mapping**, decided by the user: `QQQ → qqq_credit_spread` and
+  `XSP → xsp_iron_fly`. Any other symbol gets `status: "none"`. A new strategy adds a row
+  to the mapping.
 
 ### 2. One P&L, the same as Positions
 
@@ -33,14 +33,19 @@ same for other strategies too."
   - `approximate` is true when a leg is valued at its last mark this session;
   - P&L is `null`, shown as "—" with the reason, when a short leg near the money has no
     mark.
-- **The states:**
-
-  | State | QQQ (holds to expiry, ADR-0022) | XSP |
-  | --- | --- | --- |
-  | `open` | Live from the marks, until the session close (16:00, or 13:00 on a half day, ADR-0027) | Live from the marks |
-  | `expiring` | From the close until the 16:04 classification, with the provisional P&L `live_positions` already returns | Not used |
-  | `settled` | Booked; a pin or share day links to the existing banner | Stops booked, and the rest at the cash close |
-  | `no_position` | No session today | No session today (the usual case while XSP's cap is 0) |
+- **The states** (`status`, as in the contract):
+  - `none`: no overlay for this symbol, or no session for the strategy today. The usual
+    XSP case while its cap is 0.
+  - `entering`: an entry order is working and there are no legs yet.
+  - `open`: legs are held, with P&L live from the marks until the session close (16:00,
+    or 13:00 on a half day, ADR-0027).
+  - `expiry_pending`: held through the close, waiting for the booking. For QQQ that runs
+    until the 16:04 classification and the broker's settlement (ADR-0022), with the
+    provisional P&L `live_positions` returns. A pin or share day links to the existing
+    banner.
+  - `closed`: flat today with P&L booked (stops, the cash settlement, or the QQQ expiry
+    booking).
+  - `unavailable`: the positions read failed, and `pnl` is null.
 
 ### 3. P&L over time
 
@@ -50,57 +55,45 @@ same for other strategies too."
 - **No extra data calls:** each sample reuses the marks `live_positions` reads.
 - **Who writes it:** only the live service (ADR-0008). If a sample fails, the failure is
   only logged; it never affects trading.
+- **When it samples:** from `entering` until the **session close**. It doesn't sample
+  during `expiry_pending`, because there are no fresh marks after the close.
+- **What `series` returns:** today's samples, in every status, including
+  `expiry_pending` and `closed`. The day's line stays on the chart after the close, and
+  the badge shows the provisional, then the booked, total.
+- **Retention:** rows are kept for 365 days and pruned once a day after the close by the
+  same sampler. That is about 390 rows per strategy per day. The chart shows only today;
+  older rows are for checking.
 - **History** starts on launch day. Earlier days aren't backfilled.
 
 ### 4. The API contract
 
-`GET /api/chart/strategy-overlay?symbol=<SYMBOL>`
+**The single source of truth is `docs/architecture/strategy-overlay-api.md`**, BACKEND's
+#221. That file holds the exact response shape. This ADR fixes these rules for it:
 
-- **Who may call it:** a login session only. It isn't on the monitor token's list.
-- **What it costs:** read-only, with a 5 s server-side cache shared by every pane and
-  tab. The UI polls every 5 s while the Chart is visible, and stops when it's hidden.
-- **The response:** for a symbol no strategy overlays (SPX, AAPL, …),
-  `{"symbol": "...", "strategies": []}`. Otherwise:
-
-```json
-{
-  "symbol": "QQQ",
-  "as_of": "2026-12-28T15:31:05Z",
-  "strategies": [
-    {
-      "key": "qqq_credit_spread",
-      "name": "QQQ first-hour credit spread",
-      "state": "open",
-      "day": "2026-12-28",
-      "entry_time": "2026-12-28T15:30:12Z",
-      "close_time": "2026-12-28T21:00:00Z",
-      "pnl": {"open": 12.5, "realized": -0.32, "total": 12.18,
-              "approximate": false, "reason": null},
-      "lines": [
-        {"price": 520.0, "kind": "short",     "label": "Short 520 P"},
-        {"price": 519.0, "kind": "long",      "label": "Long 519 P"},
-        {"price": 519.62, "kind": "breakeven", "label": "Breakeven 519.62"}
-      ],
-      "series": [{"t": "2026-12-28T15:31:00Z", "total": 4.0}]
-    }
-  ]
-}
-```
-
-Field rules:
-
-- **Times** are UTC ISO strings, so the UI converts them.
-- **`state`** is one of `open`, `expiring`, `settled` or `no_position`.
-  - With `no_position`, `pnl`, `lines`, `series` and `entry_time` are `null` or empty.
-- **`pnl.*`** values are dollars, rounded to cents.
-  - `total` is `null` when any part of it is unknown, and `reason` says why.
-- **`lines`** come from the strategy itself: each strategy implements
-  `chart_overlay(session) -> list[line]`. The `kind` is `short`, `long`, `body`, `wing` or
-  `breakeven`.
-  - QQQ: the short and long strikes, and breakeven = short strike ∓ the net credit per
-    share (put spread: short − credit; call spread: short + credit).
-  - XSP: the body, both wings, and two breakevens = body ± the net credit.
-- **`series`** holds today's `pnl_samples`, oldest first, at most one point a minute.
+- **Request:** `GET /api/chart/strategy-overlay?symbol=<SYMBOL>`.
+  - A login session only; it isn't on the monitor token's list.
+  - A bad symbol gets 400.
+  - The response is cached for 5 s, shared across clients, per symbol.
+- **The response:** one object per symbol, with `symbol`, `strategy`, `name`,
+  `session_date`, `status`, `pnl`, `entry_time`, `close_time`, `lines` and `series`.
+- **Times:** ET ISO strings with the offset.
+- **`pnl`:** `{open, realized, total, approximate, approximate_reason, as_of}`, taken
+  straight from `live_positions`.
+  - `total` is `null` when either part is null; `approximate_reason` then says why.
+  - `pnl` is `null` for `none` and `unavailable`.
+- **`close_time`:** the session close, from the shared calendar (ADR-0027).
+- **`lines`:**
+  - One line per open option leg at its strike: `kind` is `short_strike` or
+    `long_strike`, with `label` and the OCC `symbol`. On the XSP fly, the two shorts at
+    the body draw as two `short_strike` lines at the same price, and the wings draw as
+    `long_strike` lines.
+  - Plus `breakeven` lines (`symbol` null) from a per-strategy hook,
+    `chart_breakevens(session) -> list[float]`:
+    - QQQ: the short strike ∓ the net credit per share (put spread: short − credit; call
+      spread: short + credit);
+    - XSP: the body ± the net credit.
+  - `lines` is empty when nothing is open.
+- **`series`:** `[{t, total, approximate}]`, from `pnl_samples`, oldest first.
 
 ### 5. The UI (FRONTEND)
 
@@ -108,8 +101,13 @@ Field rules:
 - **The pane header:** a P&L badge. It shows the total; hovering shows the realized and
   open parts; "≈" marks an approximate value.
 - **Under the candles:** a thin P&L sub-pane with today's `series` line and a zero line.
-- **States:** `no_position` ("XSP iron fly: no position today"), `expiring` and
-  `settled`, plus a `null` total shown as "—" with its reason.
+- **States:**
+  - `none`: "XSP iron fly: no position today", or nothing at all for an unmapped symbol;
+  - `entering`;
+  - `expiry_pending`;
+  - `closed`;
+  - `unavailable`;
+  - a `null` total shown as "—" with its reason.
 
 ### 6. Live safety
 
@@ -122,9 +120,9 @@ Field rules:
 
 | Who | What | Effort |
 | --- | --- | --- |
-| BACKEND | Check after hours, once, whether DXLink serves SPX and XSP candles; if not, build 1-minute bars from the index quotes into the archive from launch. Add XSP and SPX to `chart_data` and the archive. Build the endpoint over `live_positions`, the `chart_symbols` registry, `pnl_samples` and the sampler, the 5 s cache, and tests | ~2 days |
-| QQQ LIVE | `chart_overlay` for the spread (strikes, breakeven) and its `open` / `expiring` / `settled` mapping | ~0.5 day |
-| XSP | `chart_overlay` for the fly (body, wings, breakevens) and its states | ~0.5 day |
+| BACKEND | Check after hours, once, whether DXLink serves SPX and XSP candles; if not, build 1-minute bars from the index quotes into the archive from launch. Add XSP and SPX to `chart_data` and the archive. Build the endpoint over `live_positions`, the fixed symbol mapping, the leg lines, `pnl_samples` with the sampler and the 365-day pruning, the 5 s cache, and tests | ~2 days |
+| QQQ LIVE | `chart_breakevens` for the spread, and its `status` mapping (`entering`, `open`, `expiry_pending`, `closed`) | ~0.5 day |
+| XSP | `chart_breakevens` for the fly, and its `status` mapping | ~0.5 day |
 | FRONTEND | QQQ and XSP as default panes, SPX in symbol search, and the lines, badge, P&L sub-pane and states, built against the contract with mocked responses until BACKEND lands | ~2–2.5 days |
 
 CODE REVIEWER reviews each PR. Merges go through VERSION CONTROL on the user's OK.
@@ -134,11 +132,13 @@ Restarts go through SYSTEM MAINTAINENCE, never from 09:30 to 16:00 ET.
 
 - **Parity:** the endpoint's `pnl` equals `live_positions` for the same `as_of`. Each
   part, realized and open, is compared separately.
-- **The states:** each state is exercised for both strategies, including QQQ's expiring
-  window on a half day.
-- **Symbols with no overlay:** SPX and any unmapped symbol return an empty list.
+- **The states:** each status is exercised for both strategies, including QQQ's
+  `expiry_pending` window on a half day.
+- **Symbols with no overlay:** SPX and any unmapped symbol return `status: "none"`, with
+  the rest empty.
 - **Unknown values:** `null` P&L when a short leg has no mark; `approximate` when a leg
   uses its last mark.
 - **The sampler:** at most one sample a minute; a failure is logged and never raised; no
-  sample on a `no_position` day.
+  sample on a `none` day or after the session close; `series` is still returned during
+  `expiry_pending` and `closed`; rows older than 365 days are pruned.
 - **Access:** without a login the endpoint answers 401, and with the monitor token 403.
