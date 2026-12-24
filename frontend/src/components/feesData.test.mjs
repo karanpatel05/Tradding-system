@@ -36,3 +36,14 @@ test("unknown fees show nothing (never $0); totals need every row", () => {
 test("a server mismatch is detectable", () => {
   assert.equal(reconciles({ gross: -59, fees: 0.16, net: -59.2 }), false);
 });
+
+test("period line and the Fees column switch", async () => {
+  const { anyFees, periodFeesText } = await import("./feesData.js");
+  const signed = (n) => (n < 0 ? "−$" : "+$") + Math.abs(n).toFixed(2);
+  assert.equal(periodFeesText(0.16, -59, "estimated", signed), "Gross −$59.00 · fees $0.16 (est.)");
+  assert.equal(periodFeesText(14.8, 243.04, "actual", signed), "Gross +$243.04 · fees $14.80");
+  assert.equal(periodFeesText(null, -59, "estimated", signed), null);
+  assert.equal(anyFees([{ pnl: 1 }, { pnl: 2, fees: 0 }]), true);
+  assert.equal(anyFees([{ pnl: 1 }]), false);
+  assert.equal(anyFees(undefined), false);
+});

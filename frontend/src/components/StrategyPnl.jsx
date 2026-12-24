@@ -2,6 +2,7 @@
 // selected month as a weekday calendar. Data: GET /api/strategies/{key}/pnl.
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
+import { feesText, periodFeesText } from "./feesData.js";
 import { signedUsd, tone, humanize } from "./strategyUi.jsx";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -109,16 +110,22 @@ export default function StrategyPnl({ keyName }) {
               <dt>{year === thisYear ? "Year to date" : `${year} total`}</dt>
               <dd className={tone(data?.total)}>{loading ? "—" : signedUsd(data.total)}</dd>
               <p>{loading ? " " : `${data.sessions} session${data.sessions === 1 ? "" : "s"} · ${data.wins} won`}</p>
+              {!loading && periodFeesText(data.total_fees, data.total_gross, data.fees_status, signedUsd) &&
+                <p className="pnl-fees">{periodFeesText(data.total_fees, data.total_gross, data.fees_status, signedUsd)}</p>}
             </div>
             <div>
               <dt>{MONTH_NAMES[month - 1]}</dt>
               <dd className={tone(sel.sessions ? sel.pnl : null)}>{loading ? "—" : sel.sessions ? signedUsd(sel.pnl) : "—"}</dd>
               <p>{loading ? " " : `${sel.sessions} session${sel.sessions === 1 ? "" : "s"} · ${sel.wins} won`}</p>
+              {!loading && sel.sessions > 0 && periodFeesText(sel.fees, sel.gross, sel.fees_status, signedUsd) &&
+                <p className="pnl-fees">{periodFeesText(sel.fees, sel.gross, sel.fees_status, signedUsd)}</p>}
             </div>
             <div>
               <dt>Today</dt>
               <dd className={tone(data?.today)}>{loading ? "—" : signedUsd(data.today)}</dd>
               <p>{byDate[today]?.partial ? "So far, position still open" : "New York session"}</p>
+              {!loading && periodFeesText(byDate[today]?.fees, byDate[today]?.gross, byDate[today]?.fees_status, signedUsd) &&
+                <p className="pnl-fees">{periodFeesText(byDate[today].fees, byDate[today].gross, byDate[today].fees_status, signedUsd)}</p>}
             </div>
           </dl>
 
@@ -134,7 +141,7 @@ export default function StrategyPnl({ keyName }) {
                   onClick={() => setMonth(m.month)}
                   aria-pressed={m.month === month}
                   aria-label={`${MONTH_NAMES[i]}: ${m.sessions ? signedUsd(m.pnl) : "no sessions"}`}
-                  title={m.sessions ? `${MONTH_NAMES[i]} ${signedUsd(m.pnl)}` : `${MONTH_NAMES[i]}, no sessions`}
+                  title={m.sessions ? `${MONTH_NAMES[i]} ${signedUsd(m.pnl)}${Number.isFinite(m.fees) ? ` (fees ${feesText(m.fees, m.fees_status)})` : ""}` : `${MONTH_NAMES[i]}, no sessions`}
                 >
                   <span className="pnl-bar-up">{m.sessions > 0 && m.pnl >= 0 && <i style={{ height: `${h}%` }} />}</span>
                   <span className="pnl-bar-down">{m.sessions > 0 && m.pnl < 0 && <i style={{ height: `${h}%` }} />}</span>
@@ -165,7 +172,7 @@ export default function StrategyPnl({ keyName }) {
                       key={di}
                       className={"pnl-day" + (key === today ? " today" : "") + (priced ? " " + tone(r.pnl) : r ? " status" : key > today ? " future" : " none")}
                       style={bg ? { background: bg } : undefined}
-                      title={`${key}: ${label || "upcoming"}${r?.partial ? " (so far)" : ""}`}
+                      title={`${key}: ${label || "upcoming"}${r?.partial ? " (so far)" : ""}${priced && Number.isFinite(r.fees) ? ` · fees ${feesText(r.fees, r.fees_status)}` : ""}`}
                     >
                       <b>{d}</b>
                       {priced ? (
@@ -183,7 +190,7 @@ export default function StrategyPnl({ keyName }) {
             ))}
           </div>
           <p className="strat-caption">
-            Realized P&amp;L by New York session date, from{" "}
+            Realized P&amp;L (net of fees) by New York session date, from{" "}
             {data?.source === "ledger" ? "the app's closed trades" : "the strategy's session records, including unwind losses and fees"}
           </p>
         </>

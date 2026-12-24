@@ -40,3 +40,13 @@ export function totalFees(rows) {
 
 // Does gross − fees reconcile with net to the cent?
 export const reconciles = (f) => !f || Math.abs(cents(f.gross - f.fees) - f.net) < 0.005;
+
+// Any row in a list carries a fees amount (shows the Fees column only then).
+export const anyFees = (rows) => Array.isArray(rows) && rows.some((r) => Number.isFinite(r?.fees));
+
+// "Gross +$1,234.56 · fees $12.34 (est.)" for a period; null when the server sent no fees.
+export function periodFeesText(fees, gross, status, signed) {
+  if (!Number.isFinite(fees)) return null;
+  const g = Number.isFinite(gross) ? `Gross ${signed(gross)} · ` : "";
+  return `${g}fees ${feesText(fees, status)}`;
+}

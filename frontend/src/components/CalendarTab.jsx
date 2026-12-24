@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
+import { anyFees, feesText } from "./feesData.js";
 import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
 import "./journal.css";
+
+// A trade price to the cent (up to 4 places for sub-cent fills), never a float artifact
+// like 1.5799999999999998.
+const price = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false }) : "—");
 
 const iso = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -59,13 +64,14 @@ export function StrategyBreakdown({ detail }) {
       <h4>By strategy</h4>
       <table className="table journal-by-strategy">
         <thead>
-          <tr><th>Strategy</th><th className="num">P&L (net of fees)</th><th>Status</th></tr>
+          <tr><th>Strategy</th><th className="num">P&L (net of fees)</th>{anyFees(rows) && <th className="num">Fees</th>}<th>Status</th></tr>
         </thead>
         <tbody>
           {rows.map((b) => (
             <tr key={b.key}>
               <td>{b.name}</td>
               <td className={`num ${b.pnl > 0 ? "pos" : b.pnl < 0 ? "neg" : ""}`}>{signedUsd(b.pnl)}</td>
+              {anyFees(rows) && <td className="num">{Number.isFinite(b.fees) ? feesText(b.fees, b.fees_status) : "—"}</td>}
               <td>{b.provisional ? <span className="cal-prov">Provisional</span> : <span className="muted">Settled</span>}</td>
             </tr>
           ))}
@@ -300,6 +306,7 @@ export default function CalendarTab() {
                     <th>Entry</th>
                     <th>Exit</th>
                     <th>P&L</th>
+                    {anyFees(detail.trades) && <th>Fees</th>}
                     <th>Return</th>
                     <th>Status</th>
                   </tr>
@@ -310,8 +317,8 @@ export default function CalendarTab() {
                       <td>{t.symbol}</td>
                       <td>{t.side}</td>
                       <td>{t.quantity}</td>
-                      <td>{t.entry_price ?? "—"}</td>
-                      <td>{t.exit_price ?? "—"}</td>
+                      <td>{price(t.entry_price)}</td>
+                      <td>{price(t.exit_price)}</td>
                       <td
                         className={
                           t.pnl == null ? "" : t.pnl >= 0 ? "pos" : "neg"
@@ -319,6 +326,7 @@ export default function CalendarTab() {
                       >
                         {signedUsd(t.pnl)}
                       </td>
+                      {anyFees(detail.trades) && <td>{Number.isFinite(t.fees) ? feesText(t.fees, t.fees_status) : "—"}</td>}
                       <td>
                         {t.return_pct != null
                           ? `${(t.return_pct * 100).toFixed(2)}%`
@@ -347,6 +355,7 @@ export default function CalendarTab() {
                     <th>Source</th>
                     <th>Contracts</th>
                     <th>P&L</th>
+                    {anyFees(detail.option_trades) && <th>Fees</th>}
                     <th>Status</th>
                   </tr>
                 </thead>
@@ -367,6 +376,7 @@ export default function CalendarTab() {
                       >
                         {signedUsd(o.pnl)}
                       </td>
+                      {anyFees(detail.option_trades) && <td>{Number.isFinite(o.fees) ? feesText(o.fees, o.fees_status) : "—"}</td>}
                       <td>
                         <span
                           className={`pill tiny ${o.status === "open" ? "live" : "idle"}`}

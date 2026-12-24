@@ -19,6 +19,7 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import { anyFees, feesText } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
 import { basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
@@ -280,6 +281,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                           <th>Outcome</th>
                           <th>Note</th>
                           <th className="num">Realized P&amp;L</th>
+                          {anyFees(sessions) && <th className="num" title="Fees included in the realized figure; (est.) until Alpaca posts actual fees">Fees</th>}
                         </tr>
                       </thead>
                       <tbody>
@@ -295,6 +297,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                                   ? <span title="Max loss booked provisionally; replaced by the confirmed figure once the broker settles it">{signedUsd(x.realized_pnl)} <small className="strat-prov-note">provisional</small></span>
                                   : signedUsd(x.realized_pnl)}
                             </td>
+                            {anyFees(sessions) && <td className="num" title={Number.isFinite(x.gross_pnl) ? `Gross ${signedUsd(x.gross_pnl)}` : undefined}>{Number.isFinite(x.fees) ? feesText(x.fees, x.fees_status) : "—"}</td>}
                           </tr>
                         ))}
                       </tbody>
