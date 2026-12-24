@@ -45,6 +45,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const [busy, setBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
   const [reloads, setReloads] = useState(0);
+  // Above the detail view's early return: hooks must run on every render (React #300).
+  const mode = useAccountMode();
   const ready = strategies.filter((s) => s.ready && !s.archived);
   const tracked = ready.filter((s) => !s.external_runner);
   const showLive = detail ? tracked.some((s) => s.key === detail.key) : tracked.length > 0;
@@ -108,7 +110,6 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
   const todayPartial = partial(todays.map((t) => t.value), todayTotal);
   const monthPartial = partial(ready.map((s) => s.month_pnl), monthTotal);
   const combined = combinedRecord(ready.map((s) => records[s.key]));
-  const mode = useAccountMode();
   const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
   // Cached figures stay up while a refresh runs; dashes only before data or after a failed load.
   const dash = !directory.data || error;

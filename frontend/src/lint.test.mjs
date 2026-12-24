@@ -8,7 +8,7 @@ import { ESLint } from "eslint";
 
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 
-test("no undefined names in src (eslint no-undef)", async () => {
+test("no undefined names or conditional hooks in src (eslint)", async () => {
   const eslint = new ESLint({ cwd });
   const results = await eslint.lintFiles(["src"]);
   const errors = results.flatMap((r) =>
