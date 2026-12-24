@@ -8,16 +8,20 @@ export function nyDate(now = new Date()) {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
-// A broker stop's status in plain words (BACKEND's mapping): working / triggered /
-// cancelled / rejected; anything unknown is shown as the raw status.
-export function stopStatus(status) {
+// A broker stop's status in plain words, and whether it needs attention (warn).
+// "unresolved" means the app sent it but doesn't know its state yet: NOT protecting
+// the leg as far as we know, so "unconfirmed" in warning style. Unknown → warn too.
+export function stopState(status) {
   const s = String(status || "").toLowerCase();
-  if (["working", "unresolved", "new", "accepted", "pending_new", "held", "partially_filled"].includes(s)) return "working";
-  if (s === "filled") return "triggered";
-  if (["canceled", "cancelled", "expired"].includes(s)) return "cancelled";
-  if (s === "rejected") return "rejected";
-  return s || "unknown";
+  if (["working", "new", "accepted", "pending_new", "held"].includes(s)) return { text: "working", warn: false };
+  if (s === "unresolved") return { text: "unconfirmed", warn: true };
+  if (s === "partially_filled") return { text: "triggered (part)", warn: true };
+  if (s === "filled") return { text: "triggered", warn: false };
+  if (["canceled", "cancelled", "expired"].includes(s)) return { text: "cancelled", warn: true };
+  if (s === "rejected") return { text: "rejected", warn: true };
+  return { text: s || "unknown", warn: true };
 }
+export const stopStatus = (status) => stopState(status).text;
 
 const price = (v) => (Number.isFinite(v) ? `$${v.toFixed(2)}` : null);
 
@@ -32,7 +36,8 @@ export function stopsBySymbol(sessionsPayload, today = nyDate()) {
     const bs = leg?.broker_stop;
     if (!bs || !leg.symbol) continue;
     const at = price(bs.stop_price);
-    out[String(leg.symbol).replace(/\s+/g, "")] = `${at ? `stop ${at} · ` : ""}${stopStatus(bs.status)}`;
+    const st = stopState(bs.status);
+    out[String(leg.symbol).replace(/\s+/g, "")] = { text: `${at ? `stop ${at} · ` : ""}${st.text}`, warn: st.warn };
   }
   return out;
 }
@@ -51,14 +56,17 @@ export function todayTotals(rows) {
   return { realized, open, total };
 }
 
-// Today's orders (GET /api/orders/today), newest first, with an ET time.
-export function orderRows(list) {
+// Today's orders (GET /api/orders/today → {date, orders: [...]}), newest first, with an
+// ET time; a bare list is accepted too.
+export function orderRows(payload) {
+  const list = Array.isArray(payload) ? payload : payload?.orders;
   if (!Array.isArray(list)) return [];
   return [...list]
     .sort((a, b) => String(b.at).localeCompare(String(a.at)))
     .map((o) => ({
       ...o,
       time: o.at ? new Date(o.at).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—",
-      priceText: price(o.price) ?? "—",
+      priceText: price(o.price) ? `${price(o.price)}${o.price_kind && o.price_kind !== "fill" ? ` ${o.price_kind}` : ""}` : "—",
+      qtyText: Number.isFinite(o.filled_qty) && Number.isFinite(o.qty) && o.filled_qty !== o.qty && o.filled_qty > 0 ? `${o.filled_qty} of ${o.qty}` : (o.qty ?? "—"),
     }));
 }

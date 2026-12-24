@@ -119,7 +119,7 @@ function PositionLegs({ name, legs, closed = false, stops = null }) {
                     title={!closed && leg.approximate ? "No current quote: valued at its last mark this session, or $0" : undefined}>
                     {signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
                   </td>
-                  {showStops && <td>{stopOf(leg) || "—"}</td>}
+                  {showStops && <td className={stopOf(leg)?.warn ? "stop-warn" : undefined}>{stopOf(leg)?.text || "—"}</td>}
                 </tr>
               );
             })}

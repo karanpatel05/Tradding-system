@@ -51,7 +51,9 @@ function useOrdersToday() {
     let alive = true;
     const load = () => api.ordersToday().then(
       (list) => alive && setOrders(orderRows(list)),
-      (e) => alive && setOrders(e?.status === 404 ? null : (prev) => prev ?? []),
+      // 404: no such endpoint yet (hide the card). Anything else (503: Alpaca can't be
+      // read): say "unavailable", never "no orders".
+      (e) => alive && setOrders(e?.status === 404 ? null : "error"),
     );
     load();
     const id = setInterval(load, 15000);
@@ -143,7 +145,9 @@ export default function PositionsTab({ onOpenStrategy }) {
       {orders !== null && (
         <section className="card pos-orders" aria-label="Today's orders">
           <h2>Today's orders</h2>
-          {orders === undefined ? <p className="muted small">Loading…</p> : orders.length === 0 ? <p className="muted small">No orders today.</p> : (
+          {orders === undefined ? <p className="muted small">Loading…</p>
+            : orders === "error" ? <p className="muted small">Orders unavailable: the broker can't be read right now.</p>
+            : orders.length === 0 ? <p className="muted small">No orders today.</p> : (
             <div className="table-scroll">
               <table className="table">
                 <thead><tr><th>Time (ET)</th><th>Strategy</th><th>Order</th><th className="num">Qty</th><th className="num">Price</th><th>Status</th></tr></thead>
@@ -153,7 +157,7 @@ export default function PositionsTab({ onOpenStrategy }) {
                       <td className="num">{o.time}</td>
                       <td>{cards.find((s) => s.key === o.strategy_key)?.name || o.strategy_key || "—"}</td>
                       <td>{o.label || "—"}</td>
-                      <td className="num">{o.qty ?? "—"}</td>
+                      <td className="num">{o.qtyText}</td>
                       <td className="num">{o.priceText}</td>
                       <td>{o.status || "—"}</td>
                     </tr>

@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { nyDate, orderRows, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
 
 test("broker stop status words follow BACKEND's mapping", () => {
-  for (const s of ["working", "unresolved", "new", "accepted"]) assert.equal(stopStatus(s), "working");
+  for (const s of ["working", "new", "accepted"]) assert.equal(stopStatus(s), "working");
+  // Sent but state unknown: never shown as protecting the leg.
+  assert.deepEqual(stopState("unresolved"), { text: "unconfirmed", warn: true });
+  assert.deepEqual(stopState("partially_filled"), { text: "triggered (part)", warn: true });
+  assert.deepEqual(stopState("weird_new_status"), { text: "weird_new_status", warn: true });
+  assert.equal(stopState("working").warn, false);
   assert.equal(stopStatus("filled"), "triggered");
   assert.equal(stopStatus("canceled"), "cancelled");
   assert.equal(stopStatus("expired"), "cancelled");
@@ -22,8 +27,8 @@ test("stops come from today's session only, keyed by leg symbol", () => {
     { date: "2026-12-22", legs: [{ symbol: "OLD", broker_stop: { stop_price: 1, status: "working" } }] },
   ] };
   assert.deepEqual(stopsBySymbol(payload, "2026-12-23"), {
-    XSP261223P00589000: "stop $14.10 · working",
-    XSP261223C00589000: "stop $14.04 · triggered",
+    XSP261223P00589000: { text: "stop $14.10 · working", warn: false },
+    XSP261223C00589000: { text: "stop $14.04 · triggered", warn: false },
   });
   assert.deepEqual(stopsBySymbol(payload, "2026-12-24"), {});
   assert.deepEqual(stopsBySymbol(null), {});
@@ -37,15 +42,19 @@ test("today's account totals add the strategies' realized and open P&L", () => {
 });
 
 test("orders: newest first, ET time, price text", () => {
-  const rows = orderRows([
+  const rows = orderRows({ date: "2026-12-23", orders: [
     { at: "2026-12-23T15:00:12Z", strategy_key: "xsp_iron_fly", label: "iron fly open", qty: 1, price: 18.4, status: "filled" },
-    { at: "2026-12-23T15:31:02Z", strategy_key: "qqq_credit_spread", label: "credit spread open", qty: 1, price: null, status: "working" },
-  ]);
-  assert.equal(rows[0].label, "credit spread open");
+    { at: "2026-12-23T15:31:02Z", strategy_key: "qqq_credit_spread", label: "spread open", qty: 2, filled_qty: 1, price: null, status: "partially_filled" },
+    { at: "2026-12-23T15:20:00Z", strategy_key: "xsp_iron_fly", label: "stop", qty: 1, filled_qty: 0, price: 14.1, price_kind: "stop", status: "new" },
+  ] });
+  assert.equal(rows[0].label, "spread open");
+  assert.equal(rows[0].qtyText, "1 of 2");
+  assert.equal(rows[1].priceText, "$14.10 stop");
   assert.equal(rows[0].time, "10:31:02");
   assert.equal(rows[0].priceText, "—");
-  assert.equal(rows[1].priceText, "$18.40");
+  assert.equal(rows[2].priceText, "$18.40");
   assert.deepEqual(orderRows(undefined), []);
+  assert.equal(orderRows([{ at: "2026-12-23T15:00:00Z", qty: 1, price: 1, price_kind: "fill" }])[0].priceText, "$1.00");
 });
 
 test("nyDate is the New York calendar date", () => {
