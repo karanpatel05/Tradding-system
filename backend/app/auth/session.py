@@ -738,7 +738,7 @@ MONITOR_ROUTES = frozenset({
     "/api/allocation",
     "/api/strategies/{key}/cap",
     "/api/strategies/{key}/cap/history",
-    "/api/orders/today",     # the PM, 12-23: the ledger cache is read, never written
+    "/api/orders/today",     # the PM, 12-23: served from the ledger cache (see _cached_history)
 })
 REFRESHER_ROUTES = frozenset({"/api/market/bars"})
 

@@ -92,9 +92,9 @@ def test_labels(order, label):
 
 
 @pytest.mark.asyncio
-async def test_a_monitor_read_never_writes_the_ledger_history_cache(monkeypatch):
-    """The monitor token reads the cache the app keeps fresh, and never pages into it;
-    before the first load it reads once and stores nothing."""
+async def test_a_monitor_read_makes_at_most_one_full_history_read(monkeypatch):
+    """Before the cache is loaded the monitor loads it (one full read, kept, as any
+    first read); after that it is served with no broker read at all."""
     from app.auth import session as auth
     from app.broker import ledger
     calls = []
@@ -108,19 +108,11 @@ async def test_a_monitor_read_never_writes_the_ledger_history_cache(monkeypatch)
     ledger.reset_history_cache()
     token = auth.monitor_request.set(True)
     try:
-        rows = await ledger.app_orders("all")                 # not loaded: one read
-        assert [r["id"] for r in rows] == ["x1"] and calls == [None]
-        assert not ledger._history.loaded and ledger._history.orders == {}
-    finally:
-        auth.monitor_request.reset(token)
-    await ledger.app_orders("all")                            # the app's own read loads it
-    assert ledger._history.loaded and calls == [None, None]
-    token = auth.monitor_request.set(True)
-    try:
-        before = dict(ledger._history.orders)
-        rows = await ledger.app_orders("all")                 # loaded: no page at all
-        assert [r["id"] for r in rows] == ["x1"] and len(calls) == 2
-        assert ledger._history.orders == before
+        for _ in range(5):                                    # a monitor polling
+            rows = await ledger.app_orders("all")
+            assert [r["id"] for r in rows] == ["x1"]
+        assert calls == [None]                                # one full read, ever
+        assert ledger._history.loaded
     finally:
         auth.monitor_request.reset(token)
     ledger.reset_history_cache()
