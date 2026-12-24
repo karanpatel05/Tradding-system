@@ -169,8 +169,20 @@ async def _cached_history(*, copy_rows: bool = True) -> list[dict]:
     """App-tagged parents and broker expiration closes, newest first. Deep copies,
     unless ``copy_rows`` is False: then the cached dicts themselves, for the ledger's
     own read-only walks (never handed to a caller that could change them)."""
+    from app.auth.session import monitor_request
     from app.config import get_settings
     cache = _history
+    if monitor_request.get():
+        # The read-only monitor token writes no cache (ADR-0023): the app's own reads keep
+        # this cache fresh; before its first load, read the history once, store nothing.
+        async with cache.lock:
+            if cache.loaded and cache.account == (get_settings().apca_api_key_id or ""):
+                rows = list(cache.sorted_rows())
+                return copy.deepcopy(rows) if copy_rows else rows
+        page, _newest, _pages = await _page_orders("all", after=None)
+        rows = sorted((o for o in page if o.get("id") and _wanted(o)),
+                      key=lambda o: _ts(o) or _EPOCH, reverse=True)
+        return copy.deepcopy(rows) if copy_rows else rows
     async with cache.lock:
         account = get_settings().apca_api_key_id or ""
         if cache.account != account:              # other credentials: another account

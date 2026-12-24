@@ -493,6 +493,12 @@ def _files(root: Path) -> dict[str, float]:
     return {str(p): p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
 
 
+def _ledger_state():
+    from app.broker import ledger
+    h = ledger._history
+    return (h.loaded, h.newest, frozenset(h.orders), frozenset(h.live))
+
+
 def test_every_monitor_route_is_read_only(monkeypatch, client, password):
     """No DB write, no file write in the history cache, no worker, no background task
     left running and no cache fill, for every listed route and both strategy keys.
@@ -527,7 +533,8 @@ def test_every_monitor_route_is_read_only(monkeypatch, client, password):
             path = fill(template, key=key) + query.get(template, "")
             before = (_db_counts(), _files(cache), dict(engine_manager._tasks),
                       dict(market._weekly_cache), market._weekly_task,
-                      fund_allocation._equity_cache, account_mode.db_caps())
+                      fund_allocation._equity_cache, account_mode.db_caps(),
+                      _ledger_state())
             created.clear()
             auth._monitor_hits.clear()
             monkeypatch.setattr(asyncio, "create_task", spy)
@@ -537,7 +544,8 @@ def test_every_monitor_route_is_read_only(monkeypatch, client, password):
             monkeypatch.setattr(asyncio.BaseEventLoop, "create_task", real_loop_create_task)
             after = (_db_counts(), _files(cache), dict(engine_manager._tasks),
                      dict(market._weekly_cache), market._weekly_task,
-                     fund_allocation._equity_cache, account_mode.db_caps())
+                     fund_allocation._equity_cache, account_mode.db_caps(),
+                      _ledger_state())
             assert resp.status_code not in (401, 403), path
             assert after == before, path
             # a fetch gathered inside the request is fine; nothing may outlive the reply

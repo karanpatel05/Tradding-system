@@ -89,3 +89,38 @@ def test_503_when_the_read_fails(orders, monkeypatch):
 ])
 def test_labels(order, label):
     assert dashboard.order_label(order) == label
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_read_never_writes_the_ledger_history_cache(monkeypatch):
+    """The monitor token reads the cache the app keeps fresh, and never pages into it;
+    before the first load it reads once and stores nothing."""
+    from app.auth import session as auth
+    from app.broker import ledger
+    calls = []
+    order = {"id": "x1", "client_order_id": "tsys-xsp_iron_fly-1", "status": "filled",
+             "submitted_at": "2026-12-24T14:45:00Z", "legs": []}
+
+    async def page(status, **kw):
+        calls.append(kw.get("after"))
+        return [dict(order)], order["submitted_at"], 1
+    monkeypatch.setattr(ledger, "_page_orders", page)
+    ledger.reset_history_cache()
+    token = auth.monitor_request.set(True)
+    try:
+        rows = await ledger.app_orders("all")                 # not loaded: one read
+        assert [r["id"] for r in rows] == ["x1"] and calls == [None]
+        assert not ledger._history.loaded and ledger._history.orders == {}
+    finally:
+        auth.monitor_request.reset(token)
+    await ledger.app_orders("all")                            # the app's own read loads it
+    assert ledger._history.loaded and calls == [None, None]
+    token = auth.monitor_request.set(True)
+    try:
+        before = dict(ledger._history.orders)
+        rows = await ledger.app_orders("all")                 # loaded: no page at all
+        assert [r["id"] for r in rows] == ["x1"] and len(calls) == 2
+        assert ledger._history.orders == before
+    finally:
+        auth.monitor_request.reset(token)
+    ledger.reset_history_cache()
