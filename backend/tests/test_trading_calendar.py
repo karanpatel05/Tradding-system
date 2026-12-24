@@ -32,6 +32,16 @@ EARLY_CLOSES = {
 }
 
 
+@pytest.fixture
+def on_day(monkeypatch):
+    """Pretend today (ET) is ``d``; the cached build is dropped before and after."""
+    def set_day(d):
+        monkeypatch.setattr(tc, "_today", lambda: d)
+    tc._reset()
+    yield set_day
+    tc._reset()
+
+
 def _days(year):
     d = date(year, 1, 1)
     while d.year == year:
@@ -62,10 +72,12 @@ def test_the_carter_day_of_mourning_and_this_half_day():
     assert tc.skip_reason(date(2026, 12, 26)) == "weekend"
 
 
-def test_2028_is_covered_now():
+def test_2028_is_covered_now(on_day):
     """The hand list failed closed from 2028; the library has the rules."""
+    on_day(date(2026, 12, 24))
     assert tc.is_trading_day(date(2028, 3, 1))
-    assert not tc.is_trading_day(date(2028, 12, 25))
+    assert tc.covered(date(2028, 7, 4)) and not tc.is_trading_day(date(2028, 7, 4))
+    assert tc.skip_reason(date(2028, 7, 4)) == "exchange holiday"
     assert tc.is_early_close(date(2028, 11, 24))          # the day after Thanksgiving
 
 
@@ -102,16 +114,6 @@ def test_the_market_status_closes_a_half_day_at_13(monkeypatch):
 
 # --- ADR-0027 amendment: rolling explicit bounds, daily rebuild, the +30-day alert ---
 
-@pytest.fixture
-def on_day(monkeypatch):
-    """Pretend today (ET) is ``d``; the cached build is dropped before and after."""
-    def set_day(d):
-        monkeypatch.setattr(tc, "_today", lambda: d)
-    tc._build.cache_clear()
-    yield set_day
-    tc._build.cache_clear()
-
-
 def test_built_today_resolves_400_days_ahead_and_the_day_after_the_end_fails_closed(on_day):
     today = date(2026, 12, 24)
     on_day(today)
@@ -145,7 +147,8 @@ def test_a_failing_build_fails_closed(on_day, monkeypatch):
     assert not tc.is_trading_day(date(2027, 1, 4))
     assert tc.session_close(date(2027, 1, 4)) is None
     assert tc.sessions(date(2027, 1, 1), date(2027, 1, 31)) == []
-    assert "no data" in tc.skip_reason(date(2027, 1, 4))
+    assert tc.skip_reason(date(2027, 1, 4)) == \
+        "trading calendar unavailable (build failed; fail closed)"
     assert tc.horizon_problem() is not None
 
 
@@ -163,7 +166,7 @@ def test_the_horizon_is_fine_today_and_alerts_when_30_days_are_out_of_range(on_d
     assert asyncio.run(tc.check_horizon()) is None and sent == []
 
     monkeypatch.setattr(tc, "HORIZON_YEARS", 0)           # the end is today: +30 is out
-    tc._build.cache_clear()
+    tc._reset()
     problem = asyncio.run(tc.check_horizon())
     assert problem and "2027-01-23" in problem
     assert sent and sent[0][0] == "calendar_horizon"
@@ -181,3 +184,101 @@ def test_the_2027_12_24_observance_is_kept():
     assert not tc.is_trading_day(date(2027, 12, 24))
     assert tc.skip_reason(date(2027, 12, 24)) == "exchange holiday"
     assert not tc.is_early_close(date(2027, 12, 23))
+
+
+# --- CODE REVIEWER #218: only a good build is cached; a failure is retried ---
+
+class _Flaky:
+    """Stands in for tc._build: raises while ``fail`` is set, else builds for real."""
+    def __init__(self, real):
+        self.real, self.fail, self.calls = real, True, 0
+
+    def __call__(self, build):
+        self.calls += 1
+        if self.fail:
+            raise OSError("transient")
+        return self.real(build)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    import types
+    now = [1000.0]
+    monkeypatch.setattr(tc, "time_mod", types.SimpleNamespace(monotonic=lambda: now[0]))
+    return now
+
+
+@pytest.fixture
+def alerts_sent(monkeypatch):
+    sent = []
+    monkeypatch.setattr(tc, "_alert", lambda kind, msg: sent.append(kind))
+    return sent
+
+
+def test_one_failure_then_success_trades_the_same_day(on_day, clock, alerts_sent,
+                                                      monkeypatch, tmp_path):
+    import asyncio
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+    from app.db import base
+    from app.services import fund_allocation as fa, market
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/cal.db", poolclass=NullPool)
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    asyncio.run(base.init_db())
+
+    async def equity():
+        return 10_000.0
+    monkeypatch.setattr(fa, "read_equity", equity)
+
+    day = date(2026, 12, 28)                              # a Monday
+    on_day(day)
+    flaky = _Flaky(tc._build)
+    monkeypatch.setattr(tc, "_build", flaky)
+
+    # 08:00: the build fails -> closed, with the reason, one alert.
+    assert not tc.is_trading_day(day)
+    assert tc.skip_reason(day) == "trading calendar unavailable (build failed; fail closed)"
+    assert market.regular_session_close(day) is None
+    assert alerts_sent == ["calendar_build_failed"]
+    # Inside the 30 s backoff: no rebuild, still closed, no second alert.
+    clock[0] += 10
+    assert not tc.is_trading_day(day) and flaky.calls == 1
+    # The retry fails again: the backoff doubles (60 s), still one alert.
+    clock[0] += 25
+    assert not tc.is_trading_day(day) and flaky.calls == 2
+    clock[0] += 59
+    assert not tc.is_trading_day(day) and flaky.calls == 2
+    assert alerts_sent == ["calendar_build_failed"]
+
+    # The library recovers before 09:30: the day trades.
+    flaky.fail = False
+    clock[0] += 2
+    assert tc.is_trading_day(day) and flaky.calls == 3
+    assert alerts_sent == ["calendar_build_failed", "calendar_build_recovered"]
+    assert market.regular_session_close(day) == datetime(2026, 12, 28, 16, 0, tzinfo=tc.ET)
+    snap = asyncio.run(fa.snapshot_for(day, source="scheduler"))   # the 09:30 snapshot
+    assert snap is not None and set(snap["allocations"]) >= {"qqq_credit_spread",
+                                                             "xsp_iron_fly"}
+    assert tc.is_trading_day(day) and flaky.calls == 3             # cached now
+    asyncio.run(engine.dispose())
+
+
+def test_yesterdays_good_build_serves_today_when_the_rebuild_fails(on_day, clock,
+                                                                    alerts_sent, monkeypatch):
+    on_day(date(2026, 12, 24))
+    assert tc.is_trading_day(date(2026, 12, 24))          # a good build on 12-24
+    flaky = _Flaky(tc._build)
+    monkeypatch.setattr(tc, "_build", flaky)
+    on_day(date(2026, 12, 28))                            # the next ET day's rebuild fails
+    assert tc.is_trading_day(date(2026, 12, 28))          # ...12-24's build answers
+    assert tc.session_close(date(2026, 12, 28)).time() == time(16, 0)
+    assert tc.skip_reason(date(2026, 12, 25)) == "exchange holiday"
+    assert tc.horizon_problem(date(2026, 12, 28)) is None
+    assert alerts_sent == ["calendar_build_failed"] and flaky.calls == 1
+    flaky.fail = False
+    clock[0] += 31
+    tc.is_trading_day(date(2026, 12, 28))
+    assert tc._good[0] == date(2026, 12, 28)
+    assert alerts_sent == ["calendar_build_failed", "calendar_build_recovered"]

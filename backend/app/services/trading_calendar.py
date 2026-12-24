@@ -5,25 +5,32 @@ EXPLICIT bounds: from ``FIRST_DAY`` (before the earliest backtest data) to the b
 day plus two years (``HORIZON_YEARS``). The build is cached per ET date and redone on
 the first call after each ET date change, so the far end rolls forward on its own.
 Inside the range it is the only source of which days trade and when they close; half
-days close at 13:00. Outside it (or if the build fails) the calendar fails CLOSED: not
-a trading day, with a reason. ``horizon_problem`` / ``run_horizon_check`` alert each
+days close at 13:00. Outside it the calendar fails CLOSED: not a trading day, with a
+reason. Only a successful build is cached: a failed one is retried after 30 s (doubling
+to 5 min), and meanwhile the last good build keeps serving (it reaches its build day
++ 2 y); with no good build at all every day fails closed. One alert per failure
+episode (calendar_build_failed) and one on recovery (calendar_build_recovered).
+``horizon_problem`` / ``run_horizon_check`` alert each
 morning if today + 30 days is out of range or the lookup fails.
 
 Holiday RULES live in the library: a rule change (a new federal holiday, a changed
 observance) needs an exchange_calendars version bump in constraints.txt. BACKEND
 watches its releases quarterly. Ad-hoc closures the library doesn't know yet (a
-national day of mourning announced at short notice) are caught by the morning check
-against Alpaca's own calendar, which keeps the earlier close.
+national day of mourning announced at short notice) are for the morning check against
+Alpaca's own calendar (ADR-0027 part 2, a separate change), which keeps the earlier
+close.
 
-The old hand lists (services/market.py NYSE_HOLIDAYS, the iron fly's) are kept only as
-a test cross-check (tests/test_trading_calendar.py).
+services/market.py's old NYSE_HOLIDAYS hand list is gone; the 2024-2027 hand lists
+live on as a test cross-check (tests/test_trading_calendar.py). The iron fly's own
+calendar moves onto this module separately (XSP).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import date, datetime, time, timedelta
-from functools import lru_cache
+import threading
+import time as time_mod
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("trading.calendar")
@@ -67,21 +74,68 @@ def last_day(build: date | None = None) -> date:
     return _plus_years(build or _today(), HORIZON_YEARS)
 
 
-@lru_cache(maxsize=1)
+RETRY_FIRST_S = 30.0              # a failed build is retried after 30 s, doubling...
+RETRY_MAX_S = 300.0               # ...up to 5 min; failing closed only meanwhile
+
+# Only a SUCCESSFUL build is kept: (ET build day, calendar). A failed rebuild never
+# throws it away: yesterday's build (which reaches build day + 2 y) keeps serving.
+_good: tuple[date, object] | None = None
+_retry_at: float | None = None    # time.monotonic() before which no rebuild is tried
+_backoff = 0.0
+_failing = False                  # inside a failure episode (one alert per episode)
+_lock = threading.Lock()
+
+
 def _build(build: date):
-    """XNYS for FIRST_DAY..build+2y; None when the library fails (fail closed)."""
-    try:
-        import exchange_calendars as xc
-        return xc.get_calendar("XNYS", start=FIRST_DAY.isoformat(),
-                               end=last_day(build).isoformat())
-    except Exception:  # noqa: BLE001 — a broken calendar must close, not crash callers
-        logger.exception("Trading calendar: building XNYS failed; every day is treated "
-                         "as closed (fail closed)")
-        return None
+    """XNYS for FIRST_DAY..build+2y. Raises on failure (the caller handles it)."""
+    import exchange_calendars as xc
+    return xc.get_calendar("XNYS", start=FIRST_DAY.isoformat(),
+                           end=last_day(build).isoformat())
+
+
+def _reset() -> None:
+    """Forget every build and failure (tests)."""
+    global _good, _retry_at, _backoff, _failing
+    with _lock:
+        _good, _retry_at, _backoff, _failing = None, None, 0.0, False
+
+
+def _alert(kind: str, message: str) -> None:
+    from app.services.alerts import fire_alert
+    fire_alert(kind, message)
 
 
 def _xnys():
-    return _build(_today())
+    """Today's build; else the last good one while a rebuild fails or backs off; None
+    only when no build has ever succeeded (fail closed)."""
+    global _good, _retry_at, _backoff, _failing
+    today = _today()
+    with _lock:
+        if _good is not None and _good[0] == today:
+            return _good[1]
+        if _retry_at is not None and time_mod.monotonic() < _retry_at:
+            return _good[1] if _good else None
+        try:
+            cal = _build(today)
+        except Exception as exc:  # noqa: BLE001 — a broken calendar closes, never crashes
+            _backoff = min(RETRY_MAX_S, _backoff * 2 if _backoff else RETRY_FIRST_S)
+            _retry_at = time_mod.monotonic() + _backoff
+            serving = (f"the build of {_good[0].isoformat()} keeps serving" if _good
+                       else "every day is treated as closed (fail closed)")
+            logger.exception("Trading calendar: building XNYS failed; %s; retry in %.0f s",
+                             serving, _backoff)
+            if not _failing:
+                _failing = True
+                _alert("calendar_build_failed",
+                       f"Trading calendar build failed ({exc!r}); {serving}; retrying")
+            return _good[1] if _good else None
+        _good, _retry_at, _backoff = (today, cal), None, 0.0
+        if _failing:
+            _failing = False
+            logger.warning("Trading calendar: build recovered (%s)", today.isoformat())
+            _alert("calendar_build_recovered",
+                   f"Trading calendar build recovered for {today.isoformat()}")
+        return cal
 
 
 def _span():
@@ -151,6 +205,8 @@ def is_early_close(d: date) -> bool:
 
 def skip_reason(d: date) -> str | None:
     """Why ``d`` doesn't trade, in words; None when it does."""
+    if _xnys() is None:
+        return "trading calendar unavailable (build failed; fail closed)"
     if not covered(d):
         return f"exchange calendar has no data for {d.isoformat()} (fail closed)"
     if d.weekday() >= 5:
@@ -218,4 +274,4 @@ async def run_horizon_check() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("Trading calendar: the horizon check failed")
         now = datetime.now(ET)
-        await asyncio.sleep(max(1.0, (_next_check(now) - now).total_seconds()))
+        await asyncio.sleep(max(1.0, _next_check(now).timestamp() - now.timestamp()))

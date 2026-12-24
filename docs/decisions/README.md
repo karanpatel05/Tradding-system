@@ -39,6 +39,7 @@ Status values:
 | [0023](0023-password-login-for-live.md) | A password login, required in live mode (amends ADR-0001's tokenless LAN for live) | Approved, not built (token files and the monitor list amended 2026-12-22) |
 | 0024 | Several trading accounts together (draft #178) | Superseded: the user goes live only |
 | [0025](0025-dashboard-editable-live-caps.md) | Live quantity caps editable from the dashboard (database cap, no ceiling, audit) | Proposed |
+| [0027](0027-trade-every-trading-day.md) | Trade every trading day, half days included, live and in backtests (one shared XNYS calendar) | Approved, not built |
 
 Template:
 
