@@ -151,6 +151,58 @@ class IronFlyStrategy(BaseStrategy):
                            "hold_to_expiry": True})
         return events
 
+    # --- chart overlay (ADR-0028; BACKEND's #221 hooks) ----------------------------
+    _CHART_NONE = ("waiting", "skipped", "missed", "failed")
+    _CHART_SETTLED = ("settled", "closed", "killed")
+
+    async def chart_session(self, today) -> dict | None:
+        """Today's fly for the XSP chart, or None with no position (the usual case at
+        cap 0: no row, a 09:45 wait, a skip, a miss, or an entry that never filled).
+        state: "open" from the first fill until the cash settlement is booked (XSP has
+        no "expiring": it settles at the close, read at close + 60 s); "settled" once
+        every leg is closed by stops or the settlement. An error/mode-mismatch row is
+        "open" while any leg is open, else "settled". No P&L here (live_positions)."""
+        from app.strategies.iron_fly import store
+        s = await store.get_session(self.key, today)
+        if not s or s.get("status") in self._CHART_NONE:
+            return None
+        legs = [l for l in s.get("legs") or [] if int(l.get("qty") or 0) > 0]
+        if not legs:
+            return None                                   # entering, nothing filled
+        status = s.get("status")
+        if status in self._CHART_SETTLED:
+            state = "settled"
+        elif status in ("open", "entering"):
+            state = "open"
+        else:                                             # error, mode_mismatch, ...
+            still = any(int(l["qty"]) > int(l.get("exit_qty") or 0) for l in legs)
+            state = "open" if still else "settled"
+        return {"state": state, "entry_time": s.get("entry_time"), "status": status,
+                "body_strike": s.get("body_strike"), "net_credit": s.get("net_credit"),
+                "legs": [{"role": l["role"], "strike": float(l["strike"]),
+                          "qty": int(l["qty"]), "exit_qty": int(l.get("exit_qty") or 0)}
+                         for l in legs]}
+
+    async def chart_overlay(self, session: dict) -> list[dict]:
+        """XSP-scale price lines: the body, both wings and the two breakevens."""
+        if not session:
+            return []
+        lines = []
+        body = session.get("body_strike")
+        if body is not None:
+            lines.append({"price": float(body), "kind": "body", "label": f"Body {float(body):g}"})
+        for l in session.get("legs") or []:
+            if l["role"] == "long_call":
+                lines.append({"price": l["strike"], "kind": "wing",
+                              "label": f"Call wing {l['strike']:g}"})
+            elif l["role"] == "long_put":
+                lines.append({"price": l["strike"], "kind": "wing",
+                              "label": f"Put wing {l['strike']:g}"})
+        lo_hi = self.chart_breakevens(session)
+        for px, side in zip(lo_hi, ("Lower", "Upper")):
+            lines.append({"price": px, "kind": "breakeven", "label": f"{side} breakeven {px:.2f}"})
+        return lines
+
     def chart_breakevens(self, session: dict | None) -> list[float]:
         """ADR-0028 chart overlay hook (XSP only): the fly's two expiry breakevens on
         the XSP scale, body - net credit and body + net credit (net credit per share,
