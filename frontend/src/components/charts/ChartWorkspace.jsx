@@ -17,6 +17,8 @@ import { DrawingFlyout, DrawingToolbar, DRAWING_GROUPS, TOOL_SHORTCUTS } from ".
 import { AlertDialog, ChartSettingsDialog, DEFAULT_SETTINGS } from "./controls/SettingsDialogs.jsx";
 import Icon, { TYPE_ICON } from "./controls/icons.jsx";
 import "./charts.css";
+import { useAccountMode } from "../../hooks/useAccountMode.js";
+import { brokerLabel } from "../accountMode.js";
 
 const key = "trading.chart.workspace.v1";
 const DRAWING_NAMES = DRAWING_GROUPS.flatMap(([,n])=>n);
@@ -155,12 +157,14 @@ function SidePanel({active, watchlist, onPick, onRemove, onAdd, quotes, bars, li
 }
 
 function BottomPanel({positions, positionsNote, quotes, account, accountError, alerts, onRearm, onRemoveAlert}) {
+  // The broker label from the account mode, never hard-coded (was "Alpaca paper").
+  const mode = useAccountMode();
   const [tab,setTab]=useState("Positions");
   const activeAlerts = alerts.filter(a=>a.active).length;
   return <section className="cx-bottom" aria-label="Positions, account and alerts">
     <div className="cx-tabs" role="tablist">{["Positions","Account","Alerts"].map(t=><button key={t} role="tab" aria-selected={tab===t} onClick={()=>setTab(t)}>{t}
       {t==="Positions" && positions?.length ? <span>{positions.length}</span> : null}{t==="Alerts" && activeAlerts ? <span>{activeAlerts}</span> : null}</button>)}
-      <span className="cx-tabs-note">{tab==="Alerts" ? "Notify only · checked while this chart is open" : "Alpaca paper"}</span></div>
+      <span className="cx-tabs-note">{tab==="Alerts" ? "Notify only · checked while this chart is open" : brokerLabel(mode)}</span></div>
     {tab==="Positions" && (positions==null
       ? <p className="cx-muted cx-pad">Positions unavailable{positionsNote?": "+positionsNote:""}.</p>
       : !positions.length ? <p className="cx-muted cx-pad">{positionsNote || "No open positions."}</p>

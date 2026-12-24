@@ -224,7 +224,7 @@ export default function ApiTab({ onChange }) {
 
         <section className="card">
           <div className="card-head">
-            <h2>Alpaca API{alpaca?.paper ? " (paper)" : ""}</h2>
+            <h2>Alpaca API · {brokerLabel(mode)}</h2>
             <span
               className={`mode-badge ${
                 alpaca?.status === "ok"
@@ -260,7 +260,7 @@ export default function ApiTab({ onChange }) {
             </div>
             <div>
               <div className="stat-label">Buying power</div>
-              <div className="stat-sub">{money(alpaca?.buying_power)}</div>
+              <div className="stat-value">{money(alpaca?.buying_power)}</div>
             </div>
           </div>
           {alpaca?.detail && (
