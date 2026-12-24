@@ -1,66 +1,169 @@
-// Positions: the strategies running now, and every position with its legs and today's
-// P&L, under the account's Today / MTD / YTD. Rows show today only; month and year are
-// account-level (the header).
+// Positions: what is open right now and what happened today, grouped by strategy.
+// Today only (one home per figure): month/year are on Overview, rules and history on
+// Strategies. Broker stops come from today's session (/sessions); today's orders from
+// /api/orders/today once the server has it.
+import { useEffect, useState } from "react";
+import { api } from "../api.js";
 import { useAccountFigures } from "../hooks/useAccountFigures.js";
-import { PnlStats } from "./AccountSummary.jsx";
-import { LiveUpdated, PositionCard } from "./LiveStrategyPositions.jsx";
+import { useStrategyRisk } from "../hooks/useStrategies.js";
+import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositions.jsx";
+import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
+import { signedUsd, tone, usd } from "./strategyUi.jsx";
+import { nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
+import "./positions.css";
 
-const isRunning = (s) => Boolean(s.controls?.running ?? s.running);
+function Stat({ label, value, sub }) {
+  return (
+    <div className="stat">
+      <div className="stat-label">{label}</div>
+      <div className={`stat-value ${tone(value)}`}>{value == null ? "—" : signedUsd(value)}</div>
+      {sub && <div className="stat-sub muted">{sub}</div>}
+    </div>
+  );
+}
+
+// Broker stops for today's session, re-read every 30 s.
+function useStops(keys) {
+  const [stops, setStops] = useState({});
+  const joined = keys.join(",");
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      const today = nyDate();
+      Promise.all(joined.split(",").filter(Boolean).map((k) =>
+        api.strategySessions(k).then((p) => [k, stopsBySymbol(p, today)], () => [k, {}])))
+        .then((pairs) => alive && setStops(Object.fromEntries(pairs)));
+    };
+    load();
+    const id = setInterval(load, 30000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [joined]);
+  return stops;
+}
+
+// Today's orders; null while the server has no such endpoint (404), so the card hides.
+function useOrdersToday() {
+  const [orders, setOrders] = useState(undefined);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.ordersToday().then(
+      (list) => alive && setOrders(orderRows(list)),
+      (e) => alive && setOrders(e?.status === 404 ? null : (prev) => prev ?? []),
+    );
+    load();
+    const id = setInterval(load, 15000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+  return orders;
+}
+
+function RiskToday({ risk }) {
+  const r = riskFigures(risk);
+  if (!r) return null;
+  return (
+    <div className="pos-risk" aria-label="Risk today">
+      <h4>Risk today</h4>
+      <dl>
+        <div><dt>Max loss at entry</dt><dd>{r.maxRisk != null ? usd(r.maxRisk) : "After entry"}</dd></div>
+        <div><dt>Daily-loss limit</dt><dd>{r.dailyLossLimit != null ? `${usd(Math.abs(r.dailyLossLimit))}${r.limitUsedPct != null ? ` · ${Math.round(r.limitUsedPct)}% used` : " · 0% used"}` : "None"}</dd></div>
+        {r.halted && <div><dt>Halted</dt><dd className="neg">{r.haltReason || "Yes"}</dd></div>}
+      </dl>
+    </div>
+  );
+}
+
+function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy }) {
+  const credit = netCreditParts(s.session?.entry_credit);
+  const held = heldToExpiry(s.session);
+  const f = fundSizing(s);
+  const pnl = liveSessionPnl(data);
+  return (
+    <section className="pos-group" aria-label={`${s.name} today`}>
+      <header className="pos-group-head">
+        <div className="pos-group-title">
+          <h3>{s.name}</h3>
+          <span className="muted small">
+            {[f?.units != null ? unitsText(f.units, f.unit) : null, credit ? `net credit ${credit.amount}` : null].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+        <div className="pos-group-right">
+          <b className={tone(pnl)}>{pnl == null ? "—" : signedUsd(pnl)}</b>
+          {onOpenStrategy && <button className="strat-inline-link" onClick={() => onOpenStrategy(s.key)}>Strategy →</button>}
+        </div>
+      </header>
+      <div className="pos-group-body">
+        {held && <p className="strat-expiry-note">
+          Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
+        </p>}
+        <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} />
+        <RiskToday risk={risk} />
+      </div>
+    </section>
+  );
+}
 
 export default function PositionsTab({ onOpenStrategy }) {
-  const { directory, cards, live, today, periods } = useAccountFigures();
-  const running = cards.filter(isRunning);
-  // Strategies the app tracks holdings for (an external runner reports elsewhere).
+  const { directory, cards, live } = useAccountFigures();
   const tracked = cards.filter((s) => !s.external_runner);
+  const keys = tracked.map((s) => s.key);
+  const stops = useStops(keys);
+  const risks = useStrategyRisk(keys);
+  const orders = useOrdersToday();
+  const totals = todayTotals(live.snapshot?.strategies);
   return (
     <div className="dashboard positions-page">
       <header className="page-head">
         <div>
           <h1>Positions</h1>
-          <p className="page-description">What is running and what is open, with today's P&L.</p>
+          <p className="page-description">What's open right now and what happened today. Nothing older than today.</p>
         </div>
         <LiveUpdated live={live} />
       </header>
-      <div className="positions-periods" aria-label="Account P&L">
-        <PnlStats today={today} periods={periods} />
+      <div className="positions-periods" aria-label="Today">
+        <Stat label="Today" value={totals.total} sub="Realized + open" />
+        <Stat label="Open P&L" value={totals.open} sub="At current marks" />
+        <Stat label="Realized today" value={totals.realized} sub="Net of fees" />
       </div>
-      <section className="card positions-running" aria-label="Strategies running">
-        <div className="card-head">
-          <h2>Strategies running</h2>
-          <span className="count-pill">
-            {directory.data ? `${running.length} of ${cards.length}` : "Loading…"}
-          </span>
-        </div>
-        {directory.error && !directory.data ? (
-          <p className="small muted">Could not load strategies: {directory.error}</p>
-        ) : (
-          <ul>
-            {cards.map((s) => (
-              <li key={s.key}>
-                <button className="link-btn" onClick={() => onOpenStrategy?.(s.key)}>{s.name}</button>
-                <span className="small muted">
-                  {s.holdings?.open_legs != null && `${s.holdings.open_legs} open ${s.holdings.open_legs === 1 ? "leg" : "legs"} · `}
-                  <span className={`pill ${isRunning(s) ? "live" : "idle"}`}>{isRunning(s) ? "Running" : "Not running"}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="strat-live" aria-label="Positions by strategy">
-        <div className="strat-live-head"><h2>Positions by strategy</h2></div>
-        {tracked.length === 0 ? (
-          <div className="card empty">{directory.data ? "No strategy holdings are tracked by this app." : "Loading…"}</div>
-        ) : (
-          <div className="strat-live-grid">
-            {tracked.map((s) => (
-              <PositionCard key={s.key} strategy={s}
-                data={live.snapshot?.strategies?.[s.key]}
-                loading={!live.snapshot && !live.error} />
-            ))}
-          </div>
-        )}
-      </section>
+      {tracked.length === 0 ? (
+        <div className="card empty">{directory.data ? "No strategy holdings are tracked by this app." : "Loading…"}</div>
+      ) : tracked.map((s) => (
+        <StrategyGroup key={s.key} s={s}
+          data={live.snapshot?.strategies?.[s.key]}
+          loading={!live.snapshot && !live.error}
+          stops={stops[s.key]}
+          risk={risks[s.key]}
+          onOpenStrategy={onOpenStrategy} />
+      ))}
+      {orders !== null && (
+        <section className="card pos-orders" aria-label="Today's orders">
+          <h2>Today's orders</h2>
+          {orders === undefined ? <p className="muted small">Loading…</p> : orders.length === 0 ? <p className="muted small">No orders today.</p> : (
+            <div className="table-scroll">
+              <table className="table">
+                <thead><tr><th>Time (ET)</th><th>Strategy</th><th>Order</th><th className="num">Qty</th><th className="num">Price</th><th>Status</th></tr></thead>
+                <tbody>
+                  {orders.map((o, i) => (
+                    <tr key={`${o.at}-${i}`}>
+                      <td className="num">{o.time}</td>
+                      <td>{cards.find((s) => s.key === o.strategy_key)?.name || o.strategy_key || "—"}</td>
+                      <td>{o.label || "—"}</td>
+                      <td className="num">{o.qty ?? "—"}</td>
+                      <td className="num">{o.priceText}</td>
+                      <td>{o.status || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
