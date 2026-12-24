@@ -8,6 +8,7 @@ import { applyStudy, intervals } from "./chartData.js";
 import { restoreWorkspace } from "./workspaceLayout.js";
 import { sessionStats } from "./chartMath.js";
 import { useBars, usePositions, useQuotes } from "./marketData.js";
+import { useStrategyOverlay } from "./useStrategyOverlay.js";
 import { conditionLabel, rearm, useAlertEngine, useAlerts } from "./alerts.js";
 import { describe } from "./controls/catalog.js";
 import SymbolSearch from "./controls/SymbolSearch.jsx";
@@ -86,6 +87,9 @@ async function copyChartImage(svg, name) {
 function ChartPane({index, pane, selected, tool, positions, settings, onSettings, alerts, resetToken, onActivate, patch,
   drawingProps, selectedDrawing, onDrawingChange, onDrawingDelete, onDrawingCopy, onDrawingAlert, onEditStudy, onSearch, onContextMenu}) {
   const {bars, live, streaming, stale, note, archived} = useBars(pane.symbol, pane.interval, !selected);
+  // Strategy P&L for this symbol (ADR-0028). Also over saved candles: after the close the
+  // chart shows the saved session, which is when the settled result matters.
+  const overlay = useStrategyOverlay(pane.symbol);
   return <article className={"cx-pane "+(selected?"selected":"")} data-pane={index} tabIndex="0" aria-label={"Chart "+(index+1)+" "+pane.symbol}
     onFocus={onActivate} onPointerDown={e=>{onActivate(); if(e.target.closest("svg.cx-plot") && !e.target.closest("[data-drawing]")) drawingProps.onSelect(null);}}>
     <div className="cx-controls"><button className="cx-sym-btn" aria-label={"Change symbol for chart "+(index+1)} onClick={onSearch}>{pane.symbol} <span>▾</span></button>
@@ -94,7 +98,7 @@ function ChartPane({index, pane, selected, tool, positions, settings, onSettings
     <select aria-label={"Symbol link group for chart "+(index+1)} value={pane.group} onChange={e=>patch({group:e.target.value})}><option value="">Unlinked</option><option value="A">Link A</option><option value="B">Link B</option></select></div>
     {selectedDrawing && <DrawingToolbar key={selectedDrawing.id} drawing={selectedDrawing} onChange={onDrawingChange} onDelete={onDrawingDelete} onCopy={onDrawingCopy}
       onAlert={selectedDrawing.type==="Horizontal line" ? onDrawingAlert : null}/>}
-    {bars ? <PriceChart key={pane.symbol+"-"+pane.interval+"-"+live} paneId={"p"+index} pane={pane} bars={bars} tool={tool} live={live && !stale}
+    {bars ? <PriceChart key={pane.symbol+"-"+pane.interval+"-"+live} paneId={"p"+index} pane={pane} bars={bars} tool={tool} live={live && !stale} overlay={overlay}
       position={live && !archived ? positionFor(positions, pane.symbol) : null} settings={settings} onSettings={onSettings} alerts={archived ? [] : alerts} resetToken={resetToken}
       onRemove={id=>patch({studies:pane.studies.filter(study=>study.id!==id)})} onEditStudy={onEditStudy} onContextMenu={onContextMenu} drawingProps={drawingProps}/>
       : <div className="cx-loading" role="status">Loading {pane.symbol} {pane.interval} candles…</div>}
