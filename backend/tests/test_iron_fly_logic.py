@@ -204,8 +204,8 @@ def test_calendar_holiday_half_day_and_unconfigured_year():
     assert cal.skip_reason(date(2026, 11, 26)) == "exchange holiday"
     assert cal.close_time(date(2026, 11, 27)).hour == 13          # half day
     assert cal.close_time(date(2026, 11, 30)).hour == 16
-    assert not cal.is_trading_day(date(2041, 3, 1))              # fail closed (no data)
-    assert "no data" in cal.skip_reason(date(2041, 3, 1))
+    assert not cal.is_trading_day(date(2028, 3, 1))              # fail closed
+    assert "not configured" in cal.skip_reason(date(2028, 3, 1))
 
 
 def test_default_params_are_spec_values_and_valid():

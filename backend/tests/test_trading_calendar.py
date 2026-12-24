@@ -98,3 +98,86 @@ def test_the_market_status_closes_a_half_day_at_13(monkeypatch):
     status = market.get_market_status()
     assert status["session"] == "after_hours" and status["is_open"] is False
     assert status["regular_close_et"] == "13:00" and status["early_close"] is True
+
+
+# --- ADR-0027 amendment: rolling explicit bounds, daily rebuild, the +30-day alert ---
+
+@pytest.fixture
+def on_day(monkeypatch):
+    """Pretend today (ET) is ``d``; the cached build is dropped before and after."""
+    def set_day(d):
+        monkeypatch.setattr(tc, "_today", lambda: d)
+    tc._build.cache_clear()
+    yield set_day
+    tc._build.cache_clear()
+
+
+def test_built_today_resolves_400_days_ahead_and_the_day_after_the_end_fails_closed(on_day):
+    today = date(2026, 12, 24)
+    on_day(today)
+    assert tc.last_day() == date(2028, 12, 24)
+    ahead = today + timedelta(days=400)                   # 2028-01-28, a Friday
+    assert tc.covered(ahead) and tc.is_trading_day(ahead)
+    assert tc.session_close(ahead).time() == time(16, 0)
+    after = tc.last_day() + timedelta(days=1)             # 2028-12-25 → test a weekday
+    weekday_after = date(2028, 12, 26)
+    assert not tc.covered(after) and not tc.covered(weekday_after)
+    assert not tc.is_trading_day(weekday_after)
+    assert "no data" in tc.skip_reason(weekday_after)
+    assert tc.sessions(date(2028, 12, 20), date(2029, 1, 31))[-1] == date(2028, 12, 22)
+
+
+def test_the_calendar_is_rebuilt_when_the_et_date_changes(on_day):
+    on_day(date(2026, 12, 24))
+    tc.is_trading_day(date(2027, 1, 4))
+    first = tc._xnys()
+    assert tc._xnys() is first                            # same day: cached
+    assert not tc.covered(date(2028, 12, 27))
+    on_day(date(2026, 12, 28))                            # the next ET date seen
+    assert tc._xnys() is not first
+    assert tc.covered(date(2028, 12, 27)) and tc.is_trading_day(date(2028, 12, 27))
+
+
+def test_a_failing_build_fails_closed(on_day, monkeypatch):
+    import exchange_calendars as xc
+    on_day(date(2026, 12, 24))
+    monkeypatch.setattr(xc, "get_calendar", lambda *a, **k: 1 / 0)
+    assert not tc.is_trading_day(date(2027, 1, 4))
+    assert tc.session_close(date(2027, 1, 4)) is None
+    assert tc.sessions(date(2027, 1, 1), date(2027, 1, 31)) == []
+    assert "no data" in tc.skip_reason(date(2027, 1, 4))
+    assert tc.horizon_problem() is not None
+
+
+def test_the_horizon_is_fine_today_and_alerts_when_30_days_are_out_of_range(on_day, monkeypatch):
+    import asyncio
+    from app.services import alerts
+    sent = []
+
+    async def fake_alert(kind, message, data=None):
+        sent.append((kind, message))
+    monkeypatch.setattr(alerts, "send_alert", fake_alert)
+
+    on_day(date(2026, 12, 24))
+    assert tc.horizon_problem() is None
+    assert asyncio.run(tc.check_horizon()) is None and sent == []
+
+    monkeypatch.setattr(tc, "HORIZON_YEARS", 0)           # the end is today: +30 is out
+    tc._build.cache_clear()
+    problem = asyncio.run(tc.check_horizon())
+    assert problem and "2027-01-23" in problem
+    assert sent and sent[0][0] == "calendar_horizon"
+
+
+def test_the_morning_check_runs_at_08_00_on_weekdays():
+    fri_9 = datetime(2026, 12, 25, 9, 0, tzinfo=tc.ET)
+    assert tc._next_check(fri_9) == datetime(2026, 12, 28, 8, 0, tzinfo=tc.ET)
+    mon_7 = datetime(2026, 12, 28, 7, 0, tzinfo=tc.ET)
+    assert tc._next_check(mon_7) == datetime(2026, 12, 28, 8, 0, tzinfo=tc.ET)
+
+
+def test_the_2027_12_24_observance_is_kept():
+    """Christmas 2027 is a Saturday: NYSE closes Friday 12-24 (no half day that week)."""
+    assert not tc.is_trading_day(date(2027, 12, 24))
+    assert tc.skip_reason(date(2027, 12, 24)) == "exchange holiday"
+    assert not tc.is_early_close(date(2027, 12, 23))
