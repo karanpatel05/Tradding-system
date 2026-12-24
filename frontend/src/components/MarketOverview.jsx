@@ -59,7 +59,7 @@ function Ticker({ ix, featured }) {
 
 // The overview supplies reference prices and weekly returns. While the tape
 // is connected, newer last sales take precedence over its periodic snapshots.
-export default function MarketOverview({ snapshot }) {
+export default function MarketOverview({ snapshot, compact = false }) {
   const streamed = snapshot?.market_overview;
   const [polled, setPolled] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -156,7 +156,7 @@ export default function MarketOverview({ snapshot }) {
               </p>
             )}
           </div>
-          {indices.length > 0 && <details className="overview-trades">
+          {!compact && indices.length > 0 && <details className="overview-trades">
             <summary>Recent trades</summary>
             {recent.length ? <table>
               <thead><tr><th>Time (ET)</th><th>Symbol</th><th>Price</th><th>Shares</th></tr></thead>

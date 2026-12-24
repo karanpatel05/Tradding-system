@@ -360,3 +360,10 @@ export function accountPeriods(strategies) {
     missing: trading.filter((s) => !Number.isFinite(s.month_pnl) || !Number.isFinite(s.year_pnl)).length,
   };
 }
+
+// The daily cap for the Strategies list: "1 fly/day", "No new entries" for 0, null when
+// the strategy has no cap (paper with none set).
+export function capLine(cap, unit) {
+  if (!Number.isInteger(cap) || cap < 0) return null;
+  return cap === 0 ? "No new entries" : `${unitsText(cap, unit)}/day`;
+}

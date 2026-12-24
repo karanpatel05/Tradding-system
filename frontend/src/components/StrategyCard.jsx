@@ -2,7 +2,7 @@
 // the fund, the booked net credit, month and year P&L, and the track record.
 // StrategyCard is the compact Overview card; StrategyPanel is the full-width
 // Strategies-page row that adds the rules, controls and today's legs.
-import { allocationBudget, fundSizing, heldToExpiry, netCreditParts, pnlPercent, recordFigures, riskFigures, sessionDayLabel, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { capLine, allocationBudget, fundSizing, heldToExpiry, netCreditParts, pnlPercent, recordFigures, riskFigures, sessionDayLabel, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, pct, signedPercent, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -21,6 +21,7 @@ export function cardSizing(s) {
     position: unitsText(f.units, f.unit),
     basis: f.basis,
     cap: f.cap != null ? `max ${unitsText(f.cap, f.unit)}` : null,
+    capLine: capLine(f.cap, f.unit),
   };
 }
 
@@ -223,7 +224,7 @@ const openLabelOf = (s) => {
 };
 
 // Full-width row for the Strategies page: rules and controls | P&L and record | legs.
-export function StrategyPanel({ s, today, record, risk, actions, legs }) {
+export function StrategyPanel({ s, today, record, risk, actions, legs, onEditCap }) {
   today = today || todayOf(s);
   const size = cardSizing(s);
   const r = recordFigures(record);
@@ -244,6 +245,10 @@ export function StrategyPanel({ s, today, record, risk, actions, legs }) {
               <div><dt>Fund</dt><dd>{size.fund}</dd>{size.share && <p>{size.share}</p>}</div>
               <div><dt>Position</dt><dd>{size.position}</dd>
                 {(size.basis || size.cap) && <p>{[size.basis === "today" ? "Today" : size.basis ? "Projected" : null, size.cap].filter(Boolean).join(" · ")}</p>}</div>
+              {size.capLine && (
+                <div><dt>Daily cap</dt><dd>{size.capLine}</dd>
+                  {onEditCap && <p><button className="strat-inline-link" onClick={onEditCap}>Edit</button></p>}</div>
+              )}
             </>
           ) : (
             <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>

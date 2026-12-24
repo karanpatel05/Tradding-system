@@ -79,7 +79,7 @@ def _isolate_broker_probe():
             if not task.done():
                 task.cancel()
         st._alert_tasks.clear()
-        st._alert.update(streak=0, alerted=None)        # the state-change alerts
+        st._alert.update(streak=0, alerted=None, started=False)   # state-change alerts
 
     _reset()
     yield

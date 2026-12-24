@@ -6,12 +6,12 @@ const money = (n) =>
   n == null ? "—" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const tone = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
 
-function Stat({ label, value, sub, color = "", className = "", title }) {
+function Stat({ label, value, sub, color = "", className = "", title, extra }) {
   return (
     <div className={`stat ${className}`.trim()} title={title}>
       <div className="stat-label">{label}</div>
       <div className={`stat-value ${color}`}>{value}</div>
-      {sub && <div className="stat-sub muted">{sub}</div>}
+      {(sub || extra) && <div className="stat-sub muted">{sub}{extra}</div>}
     </div>
   );
 }
@@ -32,7 +32,7 @@ const periodSub = (label, today, periods) =>
       ].filter(Boolean).join(" · ")
     : "Loading…";
 
-export function PnlStats({ today, periods }) {
+export function PnlStats({ today, periods, onOpenPositions }) {
   return (
     <>
       <Stat
@@ -45,6 +45,7 @@ export function PnlStats({ today, periods }) {
           partial(today?.missing),
           today?.provisional != null ? `incl. ${signedUsd(today.provisional)} provisional` : null,
         ].filter(Boolean).join(" · ")}
+        extra={onOpenPositions && <> · <button className="strat-inline-link" onClick={onOpenPositions}>By position</button></>}
       />
       <Stat
         label="MTD"
@@ -64,13 +65,13 @@ export function PnlStats({ today, periods }) {
   );
 }
 
-export default function AccountSummary({ account, today, periods, modeLabel }) {
+export default function AccountSummary({ account, today, periods, modeLabel, onOpenPositions }) {
   return (
     <div className="overview-metrics account-summary" aria-label="Account summary">
       <Stat className="stat-feature" label="Equity" value={money(account?.net_liquidation)} sub={modeLabel} />
       <Stat label="Cash" value={money(account?.total_cash)} />
       <Stat label="Buying power" value={money(account?.buying_power)} />
-      <PnlStats today={today} periods={periods} />
+      <PnlStats today={today} periods={periods} onOpenPositions={onOpenPositions} />
     </div>
   );
 }

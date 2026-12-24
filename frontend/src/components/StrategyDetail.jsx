@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { useLegsVersion } from "../hooks/useStrategies.js";
+import { useStrategyRisk } from "../hooks/useStrategies.js";
 import BacktestResults from "./backtests/BacktestResults.jsx";
 import StrategyPnl from "./StrategyPnl.jsx";
 import {
   usd,
   signedUsd,
+  signedPercent,
+  pct,
   tone,
   humanize,
   hasPerformanceOverview,
@@ -13,21 +15,20 @@ import {
   canToggle,
   strategyStatus,
   StatusMark,
-  ToggleButton,
-  SessionRail,
-  scheduleOf,
   ChevronLeft,
 } from "./strategyUi.jsx";
-import { fundSizing, heldToExpiry, positionText, settlementPending, unitsText } from "./strategyData.js";
-import { HeldNotice } from "./StrategyCard.jsx";
+import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import StrategySwitch from "./StrategySwitch.jsx";
+import { basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
+import "./strategies-redesign.css";
 
-const timeOf = (iso) =>
-  iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "America/New_York" }) : "—";
+// The session date as Overview shows it ("Tue, Dec 23"), from the server's session_date.
+const sessionLabel = (iso) =>
+  iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }) : null;
 const dayLabel = (iso) => (iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "—");
-const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 const SESSION_TONE = { closed: "", open: "live", entering: "live", missed: "warn", skipped: "", failed: "bad", rejected: "bad", abandoned: "bad", interrupted: "bad",
   error: "bad", expiry_pending: "warn", settled: "", shares_open: "bad" };
 // A session's outcome word: a QQQ day held to expiry reads as such, not as "Expiry pending".
@@ -50,16 +51,20 @@ function BackLink({ onBack }) {
   );
 }
 
-export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement, onOpenAllocation }) {
+// The three tabs; older callers pass "overview" (the first tab) or "backtests".
+const TABS = [["rules", "Rules & sizing"], ["performance", "Performance"], ["backtests", "Backtests"]];
+export const tabOf = (view) => (view === "backtests" || view === "performance" ? view : "rules");
+
+export default function StrategyDetail({ keyName, summary, record, sessionDate = null, onBack, initialView = "rules", onOpenAllocation, onOpenPositions, focusCap = false }) {
   const [detail, setDetail] = useState(null);
   const performanceOverview = hasPerformanceOverview(keyName);
-  const [view, setView] = useState(performanceOverview ? "overview" : initialView);
+  const [tab, setTab] = useState(focusCap ? "rules" : tabOf(initialView));
   const [sessions, setSessions] = useState(null);
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const risk = useStrategyRisk([keyName])[keyName];
 
   const load = (active = () => true) =>
     api
@@ -70,20 +75,18 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
         setLoadError(null);
       })
       .catch((e) => { if (active()) setLoadError(e.message); });
-  // Refetch when the legs change, not when the live snapshot first arrives.
-  const legs = useLegsVersion(positionSymbols);
   useEffect(() => {
     let alive = true;
     load(() => alive);
     return () => { alive = false; };
-  }, [keyName, legs]);
+  }, [keyName]);
 
   const ready = detail?.overview?.ready;
 
+  // ?strategy=key (or ?backtest=key on the Backtests tab of other strategies) in the URL.
   useEffect(() => {
     const url = new URL(window.location.href);
-    if (view === "overview" && !performanceOverview && url.searchParams.get("strategy") !== keyName) return;
-    const param = view === "backtests" ? "backtest" : "strategy";
+    const param = tab === "backtests" && !performanceOverview ? "backtest" : "strategy";
     url.searchParams.delete(param === "strategy" ? "backtest" : "strategy");
     url.searchParams.set(param, keyName);
     window.history.replaceState(window.history.state, "", url);
@@ -94,23 +97,20 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
         window.history.replaceState(window.history.state, "", current);
       }
     };
-  }, [keyName, performanceOverview, view]);
+  }, [keyName, performanceOverview, tab]);
 
   useEffect(() => {
     let alive = true;
-    if (ready && view === "overview") {
+    if (ready && tab === "performance") {
       api
         .strategySessions(keyName)
-        .then((d) => {
-          if (!alive) return;
-          setSessions(d?.sessions || []);
-        })
+        .then((d) => alive && setSessions(d?.sessions || []))
         .catch(() => alive && setSessions([]));
     }
     return () => {
       alive = false;
     };
-  }, [ready, keyName, view, legs, awaitingSettlement]);
+  }, [ready, keyName, tab]);
 
   const act = async (fn) => {
     setMsg(null);
@@ -122,7 +122,6 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
       setMsg(err.message);
     } finally {
       setBusy(false);
-      setConfirming(false);
     }
   };
 
@@ -149,47 +148,34 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
     activation_blocked: detail.activation_blocked,
     controls: detail.controls,
   };
-  const overview = view === "overview";
-  const meta = [summary?.category, summary?.universe?.join(", "), overview && summary?.execution].filter(Boolean);
-  const { entry, exit, exitLabel } = scheduleOf(ov, detail.session?.scheduled);
-  const today = nyToday();
-  const todaySession = sessions?.find((x) => x.session_date === today);
-  const emptyPosition = settlementPending(awaitingSettlement, detail, todaySession) ? "Awaiting settlement" : "Flat";
+  const meta = [summary?.category, summary?.universe?.join(", "), summary?.execution].filter(Boolean);
+  const k = riskFigures(risk);
+  const r = recordFigures(record);
 
   return (
     <div className="strategy-detail">
       <BackLink onBack={onBack} />
       <header className="sd-head">
         <div className="sd-title">
+          {sessionLabel(sessionDate) && <span className="strat-eyebrow"><i aria-hidden="true" />{sessionLabel(sessionDate)} · New York session</span>}
           <h1>{ov.name}</h1>
           {meta.length > 0 && <p className="sd-meta">{meta.join(" · ")}</p>}
         </div>
-        {overview && (
-          <div className="sd-head-actions">
-            <StatusMark s={s} />
-            {ready && !detail.external_runner && (
-              <ToggleButton
-                s={s}
-                primary
-                busy={busy}
-                confirming={confirming}
-                onAsk={() => setConfirming(true)}
-                onCancel={() => setConfirming(false)}
-                onConfirm={() => act(() => (s.running ? api.stop(keyName) : api.activate(keyName)))}
-              />
-            )}
-          </div>
-        )}
-      </header>
-      {ready && !performanceOverview && (
-        <div className="sd-view-switch" role="group" aria-label="Strategy view">
-          <button aria-pressed={overview} onClick={() => setView("overview")}>Overview</button>
-          <button aria-pressed={!overview} onClick={() => setView("backtests")}>Backtest results</button>
+        <div className="sd-head-actions">
+          <StatusMark s={s} />
+          {ready && !detail.external_runner && !archived && (
+            <StrategySwitch
+              s={s}
+              busy={busy}
+              onTurnOn={() => act(() => api.activate(keyName))}
+              onTurnOff={() => act(() => api.stop(keyName))}
+            />
+          )}
         </div>
-      )}
-      {overview && ready && ov.description && <p className="sd-lede">{ov.description}</p>}
-      {overview && msg && <div className="banner error" role="alert">{msg}</div>}
-      {overview && ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
+      </header>
+      {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
+      {msg && <div className="banner error" role="alert">{msg}</div>}
+      {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
 
       {!ready ? (
         <section className="card sd-soon">
@@ -199,122 +185,130 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
             they are.
           </p>
         </section>
-      ) : !overview ? (
-        <BacktestResults keyName={keyName} strategyName={ov.name} />
       ) : (
-        <div className={archived ? "sd-archive" : "sd-grid"}>
-          <div className="sd-main">
-            <section className="card sd-today" aria-label="Today">
-              <div className="sd-card-head">
-                <h2>Today</h2>
-                <span className="sd-card-meta">{dayLabel(today)}</span>
-              </div>
-              <SessionRail entry={entry} exit={exit} exitLabel={exitLabel} />
-              <dl className="sd-facts">
-                <div><dt>Phase</dt><dd>{humanize(detail.phase || detail.status)}</dd></div>
-                <div><dt>Trades today</dt><dd>{fmt(detail.trades_today)}</dd></div>
-                <div>
-                  <dt>Position</dt>
-                  <dd>{positionText(detail, emptyPosition)}</dd>
-                </div>
-                <div><dt>Last signal</dt><dd>{timeOf(detail.last_signal_time)}</dd></div>
-              </dl>
-              {todaySession && (heldToExpiry(todaySession) ? (
-                <HeldNotice row={todaySession} />
-              ) : (
-                <p className={"sd-outcome " + (SESSION_TONE[todaySession.status] || "")}>
-                  <b>{humanize(todaySession.status)}</b>
-                  {todaySession.reason ? ` · ${todaySession.reason}` : ""}
-                  {todaySession.realized_pnl != null ? ` · ${signedUsd(todaySession.realized_pnl)}` : ""}
-                </p>
-              ))}
-            </section>
-
-            {performanceOverview ? (
-              <BacktestResults keyName={keyName} strategyName={ov.name} overview />
-            ) : (
-              <StrategyPnl keyName={keyName} />
-            )}
-
-            <section className="card sd-rules" aria-label="How it trades">
-              <h2>How it trades</h2>
-              <dl className="sd-logic">
-                <div><dt>Entry</dt><dd>{fmt(ov.entry_logic)}</dd></div>
-                <div><dt>Exit</dt><dd>{fmt(ov.exit_logic)}</dd></div>
-                <div><dt>Selection</dt><dd>{fmt(ov.selection_criteria)}</dd></div>
-              </dl>
-              {ov.rules?.length > 0 && (
-                <>
-                  <h3>Rules</h3>
-                  <ol className="sd-rule-list">
-                    {ov.rules.map((r, i) => (
-                      <li key={i}>
-                        <span className="sd-rule-n">{String(i + 1).padStart(2, "0")}</span>
-                        <span>{r}</span>
-                      </li>
-                    ))}
-                  </ol>
-                </>
-              )}
-            </section>
-
-            {sessions?.length > 0 && (
-              <section className="card sd-sessions" aria-label="Sessions">
-                <div className="sd-card-head">
-                  <h2>Sessions</h2>
-                  <span className="sd-card-meta">{sessions.length} recorded</span>
-                </div>
-                <div className="table-scroll">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Outcome</th>
-                        <th>Note</th>
-                        <th className="num">Realized P&amp;L</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sessions.slice(0, 20).map((x, i) => (
-                        <tr key={x.id ?? `${x.session_date}-${i}`}>
-                          <td className="sd-date">{dayLabel(x.session_date)}</td>
-                          <td><span className={"sd-dot " + (SESSION_TONE[x.status] || "")}><i aria-hidden="true" />{outcomeLabel(x)}</span></td>
-                          <td className="sd-note">{x.reason || "—"}</td>
-                          <td className={"num " + tone(x.realized_pnl ?? heldToExpiry(x)?.expectedPnl)}>
-                            {x.realized_pnl == null && heldToExpiry(x)
-                              ? <span title="Expected at expiry; books when the broker settles it">{signedUsd(heldToExpiry(x).expectedPnl)} <small className="muted">expected</small></span>
-                              : x.pnl_status === "provisional"
-                                ? <span title="Max loss booked provisionally; replaced by the confirmed figure once the broker settles it">{signedUsd(x.realized_pnl)} <small className="strat-prov-note">provisional</small></span>
-                                : signedUsd(x.realized_pnl)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
+        <>
+          <div className="sd-tabs" role="tablist" aria-label="Strategy view">
+            {TABS.map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
+            ))}
           </div>
 
-          {!archived && <aside className="sd-side">
-            {detail.external_runner ? (
-              <ExternalRunnerCard detail={detail} />
-            ) : (
-              <SizingCard
-                detail={detail}
-                summary={summary}
-                fund={fundSizing(detail)}
-                onOpenAllocation={onOpenAllocation}
-                alloc={alloc}
-                setAlloc={setAlloc}
-                busy={busy}
-                onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
-                keyName={keyName}
-                onCapSaved={() => load()}
-              />
-            )}
-          </aside>}
-        </div>
+          {tab === "rules" && (
+            <div className={archived ? "sd-archive" : "sd-grid"}>
+              <div className="sd-main">
+                <section className="card sd-rules" aria-label="How it trades">
+                  <h2>How it trades</h2>
+                  <dl className="sd-logic">
+                    <div><dt>Entry</dt><dd>{fmt(ov.entry_logic)}</dd></div>
+                    <div><dt>Exit</dt><dd>{fmt(ov.exit_logic)}</dd></div>
+                    <div><dt>Selection</dt><dd>{fmt(ov.selection_criteria)}</dd></div>
+                    {k && (
+                      <div>
+                        <dt>Daily-loss limit</dt>
+                        <dd>{k.dailyLossLimit != null ? `${signedUsd(k.dailyLossLimit)}${k.dailyLossRule ? ` · ${k.dailyLossRule}` : ""}` : `None${k.dailyLossRule ? `: ${k.dailyLossRule.replace(/^none:\s*/i, "")}` : ""}`}</dd>
+                      </div>
+                    )}
+                  </dl>
+                  {ov.rules?.length > 0 && (
+                    <>
+                      <h3>Rules</h3>
+                      <ol className="sd-rule-list">
+                        {ov.rules.map((rule, i) => (
+                          <li key={i}>
+                            <span className="sd-rule-n">{String(i + 1).padStart(2, "0")}</span>
+                            <span>{rule}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </>
+                  )}
+                  {onOpenPositions && !detail.external_runner && (
+                    <p className="small muted">Today's live legs and P&amp;L: <button className="strat-inline-link" onClick={onOpenPositions}>Positions →</button></p>
+                  )}
+                </section>
+              </div>
+              {!archived && <aside className="sd-side">
+                {detail.external_runner ? (
+                  <ExternalRunnerCard detail={detail} />
+                ) : (
+                  <SizingCard
+                    detail={detail}
+                    summary={summary}
+                    fund={fundSizing(detail)}
+                    onOpenAllocation={onOpenAllocation}
+                    alloc={alloc}
+                    setAlloc={setAlloc}
+                    busy={busy}
+                    onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
+                    keyName={keyName}
+                    focusCap={focusCap}
+                    onCapSaved={() => load()}
+                  />
+                )}
+              </aside>}
+            </div>
+          )}
+
+          {tab === "performance" && (
+            <div className="sd-main">
+              <dl className="sd-perf-figs" aria-label="Performance">
+                <div title="Realized this month (New York dates), net of fees"><dt>Month to date</dt><dd className={tone(summary?.month_pnl)}>{signedUsd(summary?.month_pnl)}</dd></div>
+                <div title="Realized this year (New York dates), net of fees"><dt>Year to date</dt><dd className={tone(summary?.year_pnl)}>{signedUsd(summary?.year_pnl)}</dd></div>
+                <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
+                  <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
+                  {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
+                </div>
+                <div title={r?.drawdownPct != null ? "Largest peak-to-trough fall in the backtest" : "Largest fall from a running peak of recorded results"}>
+                  <dt>Max drawdown</dt>
+                  <dd className={tone(r?.drawdownUsd ?? r?.drawdownPct)}>
+                    {r ? (r.drawdownPct != null ? signedPercent(r.drawdownPct * 100) : r.drawdownUsd ? signedUsd(r.drawdownUsd) : usd(0)) : "—"}
+                  </dd>
+                </div>
+              </dl>
+              <StrategyPnl keyName={keyName} />
+              {sessions?.length > 0 && (
+                <section className="card sd-sessions" aria-label="Sessions">
+                  <div className="sd-card-head">
+                    <h2>Sessions</h2>
+                    <span className="sd-card-meta">{sessions.length} recorded</span>
+                  </div>
+                  <div className="table-scroll">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Outcome</th>
+                          <th>Note</th>
+                          <th className="num">Realized P&amp;L</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sessions.slice(0, 20).map((x, i) => (
+                          <tr key={x.id ?? `${x.session_date}-${i}`}>
+                            <td className="sd-date">{dayLabel(x.session_date)}</td>
+                            <td><span className={"sd-dot " + (SESSION_TONE[x.status] || "")}><i aria-hidden="true" />{outcomeLabel(x)}</span></td>
+                            <td className="sd-note">{x.reason || "—"}</td>
+                            <td className={"num " + tone(x.realized_pnl ?? heldToExpiry(x)?.expectedPnl)}>
+                              {x.realized_pnl == null && heldToExpiry(x)
+                                ? <span title="Expected at expiry; books when the broker settles it">{signedUsd(heldToExpiry(x).expectedPnl)} <small className="muted">expected</small></span>
+                                : x.pnl_status === "provisional"
+                                  ? <span title="Max loss booked provisionally; replaced by the confirmed figure once the broker settles it">{signedUsd(x.realized_pnl)} <small className="strat-prov-note">provisional</small></span>
+                                  : signedUsd(x.realized_pnl)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {tab === "backtests" && (performanceOverview
+            ? <BacktestResults keyName={keyName} strategyName={ov.name} overview />
+            : <BacktestResults keyName={keyName} strategyName={ov.name} />)}
+        </>
       )}
     </div>
   );
@@ -323,7 +317,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
 // How the strategy sizes its positions. QQQ and XSP size from their share of the
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
-function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved }) {
+function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
   const current = detail.capital_allocation || 0;
@@ -343,11 +337,10 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
             <div className="sd-size-figure">
               <span>Position</span>
               <b>{unitsText(fund.units, fund.unit)}</b>
-              <p>{fund.basis === "today" ? "From today's 09:30 snapshot" : fund.basis === "projected" ? "Projected until 09:30" : "\u2014"}</p>
-              {fund.cap != null && <p>Capped at {unitsText(fund.cap, fund.unit)}</p>}
+              <p>{basisText(fund.basis) || "\u2014"}</p>
             </div>
           </div>
-          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} />
+          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} focus={focusCap} />
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab
@@ -394,7 +387,6 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
         </>
       )}
       <dl className="sd-kv">
-        <div><dt>Execution</dt><dd>{summary?.execution || "—"}</dd></div>
         {!fund && <div><dt>Contracts cap</dt><dd>{fmt(detail.contracts)}</dd></div>}
         <div>
           <dt>Broker</dt>

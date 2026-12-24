@@ -118,6 +118,48 @@ def _render(text: str, updates: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+_LINE_KEY = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def unparsable_keys(keys: set[str] | frozenset[str]) -> list[str]:
+    """Which of ``keys`` are in the settings file but can't be read (e.g. a quote inside a
+    value, from a hand edit: the settings reader skips such a line silently). Names only;
+    a value is never returned or logged."""
+    import io
+    import logging
+
+    from dotenv import dotenv_values
+    path = env_path()
+    if path is None or not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    found: list[str] = []
+    # Line by line: a valid multi-line quoted value would be flagged too. Fine for these
+    # keys (single-line tokens); the caller only asks when a key failed to load.
+    quiet = logging.getLogger("dotenv.main")
+    mute = _MuteDotenv()                # its warning names only a line number
+    quiet.addFilter(mute)
+    try:
+        for line in text.splitlines():
+            m = _LINE_KEY.match(line)
+            if m and m.group(1) in keys and m.group(1) not in found:
+                if m.group(1) not in dotenv_values(stream=io.StringIO(line + "\n")):
+                    found.append(m.group(1))
+    finally:
+        quiet.removeFilter(mute)
+    return found
+
+
+class _MuteDotenv:
+    """A logging filter: drop dotenv's parse warnings during our own probe parse only."""
+
+    def filter(self, record) -> bool:   # noqa: A003 - logging's protocol
+        return False
+
+
 def write_env(updates: dict[str, str]) -> None:
     """Upsert ``KEY=value`` lines. Raises ``SettingsReadOnly`` unless writes are
     allowed, ``ValueError`` for a key or value that isn't a plain one-line token;
