@@ -77,13 +77,16 @@ function PnlFigure({ label, value, title, approx = false }) {
   );
 }
 
-function PositionLegs({ name, legs, closed = false }) {
+function PositionLegs({ name, legs, closed = false, stops = null }) {
   if (!Array.isArray(legs)) {
     return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : "Open positions unavailable"}</p>;
   }
   if (!legs.length) {
     return <p className="strat-live-empty">{closed ? "No positions closed today" : "No open positions"}</p>;
   }
+  // Broker stops (Positions only): a column when any open leg has one.
+  const stopOf = (leg) => stops?.[String(leg.symbol).replace(/\s+/g, "")] || null;
+  const showStops = !closed && legs.some((leg) => stopOf(leg));
   return (
     <div className="strat-leg-group">
       <h4>{closed ? "Closed today" : "Open positions"}</h4>
@@ -93,6 +96,7 @@ function PositionLegs({ name, legs, closed = false }) {
             <th>Contract</th><th>Side</th><th className="num">Qty</th><th className="num">Entry</th>
             <th className="num" title={closed ? "Average exit price and latest recorded exit time" : undefined}>{closed ? "Exit" : "Mark"}</th>
             <th className="num">{closed ? "Realized" : "P&L"}</th>
+            {showStops && <th>Broker stop</th>}
           </tr></thead>
           <tbody>
             {legs.map((leg, i) => {
@@ -115,6 +119,7 @@ function PositionLegs({ name, legs, closed = false }) {
                     title={!closed && leg.approximate ? "No current quote: valued at its last mark this session, or $0" : undefined}>
                     {signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
                   </td>
+                  {showStops && <td className={stopOf(leg)?.warn ? "stop-warn" : undefined}>{stopOf(leg)?.text || "—"}</td>}
                 </tr>
               );
             })}
@@ -128,7 +133,7 @@ function PositionLegs({ name, legs, closed = false }) {
 }
 
 // Notes and leg tables for one strategy's live row (open legs, then legs closed today).
-export function StrategyLegs({ strategy, data, loading }) {
+export function StrategyLegs({ strategy, data, loading, stops = null }) {
   return (
     <>
       {data?.inconsistent && <p className="strat-expiry-note" role="status">
@@ -147,7 +152,7 @@ export function StrategyLegs({ strategy, data, loading }) {
       {loading || !data ? (
         <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>
       ) : <>
-        <PositionLegs name={strategy.name} legs={data?.positions} />
+        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} />
         <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
       </>}
     </>
