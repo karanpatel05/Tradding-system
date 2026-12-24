@@ -308,6 +308,80 @@ def _num(value) -> float | None:
         return None
 
 
+def _num_or_none(value) -> float | None:
+    try:
+        return None if value in (None, "") else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def order_label(o: dict) -> str:
+    """A short human label for one of the app's orders: "iron fly open", "spread close",
+    "stop", or the side and intent for a single leg."""
+    legs = o.get("legs") or []
+    kind = (o.get("type") or o.get("order_type") or "").lower()
+    if kind in ("stop", "stop_limit", "trailing_stop"):
+        return "stop"
+    intents = [str(l.get("position_intent") or "") for l in legs] or \
+        [str(o.get("position_intent") or "")]
+    action = ("open" if any(i.endswith("_to_open") for i in intents)
+              else "close" if any(i.endswith("_to_close") for i in intents) else "order")
+    if o.get("order_class") == "mleg" or len(legs) > 1:
+        shape = {4: "iron fly", 2: "spread"}.get(len(legs), f"{len(legs)}-leg")
+        return f"{shape} {action}"
+    side = (o.get("side") or "").lower()
+    return f"{side} {action}".strip()
+
+
+@router.get("/orders/today")
+async def orders_today() -> dict:
+    """Today's app orders (New York date), newest first: when, which strategy, what,
+    quantity, price (the average fill once filled, else the limit or stop) and status.
+    Read-only, from the ledger's cached order history; only the app's tagged orders."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.broker.ledger import app_orders
+    from app.services.fee_actuals import strategy_of_client_id
+    from app.services.strategy_summary import today_et
+    if not alpaca_ready_cached():
+        raise HTTPException(status_code=503, detail="Alpaca not connected.")
+    today = today_et()
+    ny = ZoneInfo("America/New_York")
+    try:
+        rows = await app_orders("all")
+    except Exception as exc:  # noqa: BLE001 - a read-only view: report, never 500
+        logger.warning("Today's orders read failed: %r", exc)
+        raise HTTPException(status_code=503, detail="Alpaca orders unavailable") from exc
+    out = []
+    for o in rows:
+        raw = o.get("submitted_at") or o.get("created_at")
+        try:
+            at = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if at.astimezone(ny).date() != today:
+            continue
+        filled = _num_or_none(o.get("filled_avg_price"))
+        out.append({
+            "at": at.isoformat(),
+            "strategy_key": strategy_of_client_id(o.get("client_order_id")),
+            "label": order_label(o),
+            "qty": int(_num_or_none(o.get("qty")) or 0),
+            "filled_qty": int(_num_or_none(o.get("filled_qty")) or 0),
+            "price": filled if filled is not None else (
+                _num_or_none(o.get("limit_price")) if o.get("limit_price") is not None
+                else _num_or_none(o.get("stop_price"))),
+            "price_kind": ("fill" if filled is not None else "limit"
+                           if o.get("limit_price") is not None else "stop"
+                           if o.get("stop_price") is not None else None),
+            "status": o.get("status"),
+        })
+    return {"date": today.isoformat(), "orders": out}
+
+
 @router.get("/orders/latency")
 async def order_latency(limit: int = 50) -> dict:
     """Read-only order-execution timings (ADR-0010 task 1): the last orders the app sent
