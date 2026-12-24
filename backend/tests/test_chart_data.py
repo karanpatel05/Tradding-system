@@ -215,3 +215,27 @@ async def test_quotes_report_market_session(monkeypatch):
     monkeypatch.setattr(chart_data, "facade_stock_quotes", down)
     monkeypatch.setattr(chart_data, "get_market_status", lambda: {"session": "closed"})
     assert (await chart_data.get_quotes("QQQ"))["session"] == "closed"
+
+
+@pytest.mark.asyncio
+async def test_spx_and_xsp_quotes_come_from_their_index_value(monkeypatch):
+    """ADR-0028: a cash index has no bid/ask Quote, so it's never asked for one."""
+    asked = []
+
+    async def quotes(symbols, timeout=2.5):
+        asked.append(list(symbols))
+        return {"QQQ": {"price": 505.0, "close": 500.0, "bid": 504.9, "ask": 505.1}}
+
+    async def index(symbol, timeout=2.5):
+        if symbol == "XSP":
+            raise RuntimeError("index feed down")
+        return {"bid": None, "ask": None, "last": 6800.0, "close": 6732.0, "price": 6800.0}
+
+    monkeypatch.setattr(chart_data, "facade_stock_quotes", quotes)
+    monkeypatch.setattr(chart_data, "facade_index_quote", index)
+    out = await chart_data.get_quotes("QQQ,SPX,XSP")
+    assert asked == [["QQQ"]]                              # the indices never wait for a Quote
+    assert out["quotes"]["SPX"]["price"] == 6800.0
+    assert out["quotes"]["SPX"]["change_pct"] == pytest.approx((6800 / 6732 - 1) * 100)
+    assert out["quotes"]["XSP"]["price"] is None           # one failed index degrades alone
+    assert out["data_available"] is True
