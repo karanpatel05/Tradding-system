@@ -35,6 +35,20 @@ test("Positions renders without throwing", async (t) => {
         assert.ok(html.length > 0, `${path} rendered nothing`);
       });
     }
+    await t.test("fees line: the real QQQ day reconciles, marked (est.)", async () => {
+      const React = (await import("react")).default;
+      const { renderToString } = (await import("react-dom/server")).default;
+      const { FeesLine } = await vite.ssrLoadModule("/src/components/PositionsTab.jsx");
+      const row = { realized_pnl: -59.16, unrealized_pnl: 0, fees: 0.16, fees_status: "estimated", gross_realized: -59,
+        fees_to_close_est: 0, positions: [], closed_positions: [{ symbol: "QQQ261224P00521000" }] };
+      const html = renderToString(React.createElement(FeesLine, { data: row })).replace(/<!-- -->/g, "");
+      assert.match(html, /gross <b[^>]*>−\$59\.00<\/b> · fees <b>\$0\.16 \(est\.\)<\/b> · net <b[^>]*>−\$59\.16<\/b>/);
+      assert.doesNotMatch(html, /fees to close/, "no open legs: no close estimate");
+      const open = renderToString(React.createElement(FeesLine, { data: { ...row, positions: [{ symbol: "X" }], fees_to_close_est: 0.08 } })).replace(/<!-- -->/g, "");
+      assert.match(open, /est\. fees to close <b>\$0\.08 \(est\.\)<\/b>/);
+      assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: -59.16 } })), "", "no fees from the server: nothing");
+      assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: 0, fees: 0, fees_status: "actual", positions: [], closed_positions: [] } })), "", "no trades today: no line of zeros");
+    });
   } finally {
     await vite.close();
   }
