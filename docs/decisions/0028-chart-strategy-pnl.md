@@ -39,10 +39,14 @@ same for other strategies too."
   - `entering`: an entry order is working and there are no legs yet.
   - `open`: legs are held, with P&L live from the marks until the session close (16:00,
     or 13:00 on a half day, ADR-0027).
-  - `expiry_pending`: held through the close, waiting for the booking. For QQQ that runs
-    until the 16:04 classification and the broker's settlement (ADR-0022), with the
-    provisional P&L `live_positions` returns. A pin or share day links to the existing
-    banner.
+  - `expiry_pending`: held through the close, until the day is **booked**. For QQQ that
+    includes overnight after the 16:04 classification, until the next morning's booking
+    (ADR-0022). The P&L is the provisional value `live_positions` returns, labelled
+    "provisional".
+  - QQQ with delivered shares (`shares_open`) maps to `open`: a position is held and its
+    P&L moves with price. It draws no option lines.
+  - A field `banner: "pin" | "shares" | null` links to the existing banner. It is "pin"
+    when `held_to_expiry.kind` is "pin", and "shares" for `shares_open`.
   - `closed`: flat today with P&L booked (stops, the cash settlement, or the QQQ expiry
     booking).
   - `unavailable`: the positions read failed, and `pnl` is null.
