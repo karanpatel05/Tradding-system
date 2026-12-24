@@ -80,13 +80,31 @@ already a pinned dependency and what QQQ uses. It provides, for any date:
 **What it replaces:**
 
 - **`iron_fly/calendar.py`'s lists.** The existing 2024–2027 lists become a test that
-  cross-checks the library.
+  cross-checks the library. The test keeps the observance cases libraries tend to get
+  wrong, such as 2027-12-24, a Friday observed for Christmas on a Saturday.
+- **QQQ's own `logic._xnys()`**, which moves onto the shared module.
 - **`market.py`'s `NYSE_HOLIDAYS`.**
 
 **Behaviour:**
 
-- **Outside the library's range** (years it has no data for): fail closed, with a warning
-  alert well before the boundary. No hand list is kept.
+- **The range is explicit, never the library's default.** By default
+  `exchange_calendars` uses a rolling window, about today − 20 years to today + 1 year.
+  Built today, XNYS ends on **2027-12-23**. QQQ's `_xnys()` is cached for the life of the
+  process, so today's QQQ would fail closed from 2027-12-27, even before calendar.py's
+  2028 cliff. A process left running for over a year, or a request more than a year
+  ahead, would hit the end sooner still (CODE REVIEWER, #216). So the shared calendar:
+  - is built with explicit bounds: `start` 2015-01-01, which covers every backtest's
+    data, and `end` = today + 2 years;
+  - is rebuilt at startup and again when the ET date changes (the cache is keyed by the
+    build date);
+  - fails closed outside those bounds, as now. No hand list is kept;
+  - **runs a daily boundary check.** Each morning it resolves the session for today + 30
+    days. If that lookup fails or falls outside the range, it sends an alert, about 30
+    days before any process could reach the end.
+- **A holiday-rule change needs a library upgrade.** A new holiday (as Juneteenth was in
+  2022) or a changed observance only arrives with a new `exchange_calendars` version.
+  BACKEND bumps the pinned version after hours, with the cross-check test. The Alpaca
+  morning cross-check, below, catches a stale rule on the day.
 - **The live morning check.** Each trading morning, before the first entry, the live
   process compares the day's open and close with Alpaca's `GET /v2/calendar`.
   - On a mismatch it alerts, and **the earlier close wins**.
@@ -104,7 +122,7 @@ On a 13:00 close:
 | Last entry | 12:50 (`min(15:00, final close)`) | 12:30 (`min(15:00, close − 30)`) |
 | Management | Held to expiry (ADR-0022); watch-only pass 12:44–13:04 | Broker stop-limits until the close |
 | Close / settle | Expiry at 13:00; classification at 13:04 from the 12:59 bar | Cash settlement at the 13:00 SPX/10 close |
-| Kill | Flatten 12:44–13:00; deferred 13:00–13:04; out-of-hours path after 13:04 | Unchanged |
+| Kill | Flatten 12:44–13:00; deferred 13:00–13:04; out-of-hours path after 13:04. To verify in QQQ LIVE's half-day test pass that the kill path derives these from `plan.close`, not 15:xx constants | Unchanged |
 
 Notes:
 
@@ -121,7 +139,8 @@ Notes:
     entry cutoff at `close − 30`).
   - Settle from the bar at `close − 5 min` (12:55 on a half day), or from the official
     SPX/10 close when it's known.
-  - Check stops until the session close.
+  - Check stops until the shared calendar's session close. Both 15:55 literals in
+    `xsp_full_bt.py` (the settle bar and the stop scan's end) go.
   - Update the method text in both files.
   - A half day with no usable option prints is a **data gap**, reported as one. It is
     never a rule skip.
@@ -145,7 +164,7 @@ Notes:
 | --- | --- | --- |
 | BACKEND (first) | The shared XNYS calendar and the Alpaca morning cross-check; `market.py` on it; the XSP full-backtest change, the re-run and the half-day count | 1.5–2 days |
 | XSP (after BACKEND) | `iron_fly` on the shared calendar (runner, backtest, streamer); tests for a 2028 day and a half day | 0.5–1 day |
-| QQQ LIVE (in parallel) | No logic change expected. A half-day test pass (entry, deadline, watch, the 13:04 classification, the kill windows). Confirm Alpaca's half-day liquidation time | ~0.5 day |
+| QQQ LIVE (in parallel, then after BACKEND) | Move `logic._xnys()` onto the shared calendar, after BACKEND's module lands. No other logic change expected. A half-day test pass (entry, deadline, watch, the 13:04 classification, the kill windows derived from `plan.close`). Confirm Alpaca's half-day liquidation time | ~0.5–1 day |
 
 CODE REVIEWER reviews each PR. Merges go through VERSION CONTROL on the user's OK.
 Restarts go through SYSTEM MAINTAINENCE, never from 09:30 to 16:00 ET.
@@ -154,6 +173,9 @@ Restarts go through SYSTEM MAINTAINENCE, never from 09:30 to 16:00 ET.
 
 - **2028 sessions.** A trading day in 2028 is a session for both strategies, and its
   times come from the library.
+- **The calendar's bounds.** A calendar built "today" with today + 2 years resolves
+  today + 400 days. The day after the end fails closed. The daily boundary check alerts
+  when today + 30 days is out of range, and a date change triggers a rebuild.
 - **Half days.** Each half day from 2024 to 2026 produces the times in section 3, for
   both strategies.
 - **The Alpaca cross-check.** A mismatch alerts and the earlier close wins. An
@@ -165,7 +187,8 @@ Restarts go through SYSTEM MAINTAINENCE, never from 09:30 to 16:00 ET.
 
 ## Risks
 
-- **The library could be wrong or stale** about a future early close. The Alpaca morning
+- **The library could be wrong or stale** about a future early close, or about a new
+  holiday rule until the pinned version is upgraded. The Alpaca morning
   cross-check alerts on any mismatch, the earlier close wins, and XSP's contract check
   also applies.
 - **Half-day liquidity is thinner,** with wider quotes near 13:00. Both strategies' quote
