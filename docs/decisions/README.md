@@ -39,6 +39,7 @@ Status values:
 | [0023](0023-password-login-for-live.md) | A password login, required in live mode (amends ADR-0001's tokenless LAN for live) | Approved, not built (token files and the monitor list amended 2026-12-22) |
 | 0024 | Several trading accounts together (draft #178) | Superseded: the user goes live only |
 | [0025](0025-dashboard-editable-live-caps.md) | Live quantity caps editable from the dashboard (database cap, no ceiling, audit) | Proposed |
+| [0026](0026-postgresql.md) | Move the database from SQLite to PostgreSQL (Homebrew on the Mac, advisory lock, verified migration) | Proposed |
 
 Template:
 
