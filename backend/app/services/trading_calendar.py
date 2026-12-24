@@ -159,6 +159,13 @@ def _library_session(d: date) -> bool:
     return bool(_xnys().is_session(d.isoformat()))
 
 
+def library_open(d: date) -> datetime | None:
+    """The library's open alone (no Alpaca override): for the cross-check."""
+    if not covered(d) or not _library_session(d):
+        return None
+    return _xnys().session_open(d.isoformat()).tz_convert(ET).to_pydatetime()
+
+
 def library_close(d: date) -> datetime | None:
     """The library's close alone (no Alpaca override): for the cross-check."""
     if not covered(d) or not _library_session(d):
