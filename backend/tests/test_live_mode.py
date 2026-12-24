@@ -546,8 +546,10 @@ async def test_live_without_a_password_refuses(monkeypatch, tmp_path):
     assert "live mode requires a password (ADR-0023)" in await am.startup_check(engine)
     await engine.dispose()
     monkeypatch.undo()
+    # undo() also dropped conftest's temp secrets folder: never read the real one
+    monkeypatch.setenv("TS_SECRETS_DIR", str(tmp_path / "no-secrets"))
     am.reset()
-    assert await am.password_is_set() is False      # the real stand-in: no login module yet
+    assert await am.password_is_set() is False      # no password file: still refused
 
 
 @pytest.mark.asyncio
