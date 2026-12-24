@@ -225,7 +225,10 @@ def apply_to_days(key: str, days: dict[str, dict], ups: dict[tuple[str, str], di
     out = {}
     for d, row in days.items():
         if row.get("pnl") is None:
-            out[d] = row
+            # Unpriced: the fees booked so far stay (today's partial figure uses them);
+            # no gross beside a missing net.
+            out[d] = {**row, "fees": row.get("fees"), "fees_status": "estimated",
+                      "gross": None}
             continue
         up = ups.get((key, d))
         fees, status = day_fees(key, d, row.get("fees"), ups)

@@ -62,7 +62,7 @@ notes.
      around line 2116), so that check needs no change. It also avoids races with the
      runners' stale-copy saves.
    - The P&L views (directory today, month and year; the calendar; the journal) show
-     `realized_pnl + (estimated − actual)` with a `fees: "estimated" | "actual"` flag.
+     `realized_pnl + (estimated − actual)` with `fees_status: "estimated" | "actual"`, beside `fees` (the amount inside that net) and `gross` = net + fees (#231; until #231 the flag itself was named `fees`).
    - A read-only endpoint, `GET /api/account/activities?date=&types=`, is observer-safe
      and shows no account ids.
 3. **Attribution to strategies.** Per TRADING MONITOR's row shapes, FEE rows carry **no

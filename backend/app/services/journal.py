@@ -181,10 +181,12 @@ async def _with_fees(rows: list[dict], day: date, ups: dict[tuple[str, str], dic
                 fees, status = cents(up["actual"]), "actual"
             else:
                 try:
-                    fees = cents(await strat.booked_fees(day))
+                    from app.services.fee_display import fees_in_net
+                    fees = await fees_in_net(strat, day)
                 except Exception:  # noqa: BLE001 - fees are display only
                     logger.warning("Booked fees unavailable for %s %s", row["key"], d,
                                    exc_info=True)
+                    fees = None
         row.update(fees=fees, fees_status=status, gross=gross(row["pnl"], fees))
     if not rows or any(r["fees"] is None for r in rows):
         total = None if rows else 0.0

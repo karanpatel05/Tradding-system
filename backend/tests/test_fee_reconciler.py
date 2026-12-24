@@ -125,7 +125,8 @@ def test_the_views_add_the_difference_never_both():
     assert out["2026-12-07"]["gross"] - out["2026-12-07"]["fees"] == pytest.approx(139.3)
     assert out["2026-12-08"] == {**days["2026-12-08"], "fees": None,
                                  "fees_status": "estimated", "gross": None}
-    assert out["2026-12-09"] == days["2026-12-09"]
+    assert out["2026-12-09"] == {**days["2026-12-09"], "fees": None,
+                                 "fees_status": "estimated", "gross": None}
     assert fr.apply_to_days("qqq_credit_spread", days, ups)["2026-12-07"]["pnl"] == 120.0
     assert fr.day_adjustments(ups) == {"2026-12-07": 19.3}
 

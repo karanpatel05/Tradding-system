@@ -23,8 +23,9 @@ def test_the_live_qqq_case_reconciles():
 
 def test_session_estimates_come_from_each_store():
     assert fd.session_estimate({"fees": 0.48}) == 0.48                 # the iron fly column
-    assert fd.session_estimate({"data": {"fees": 0.16}}) == 0.16       # the QQQ data dict
-    assert fd.session_estimate({"data": {}}) is None
+    assert fd.session_estimate({"realized_pnl": -59.16, "data": {"fees": 0.16}}) == 0.16
+    assert fd.session_estimate({"realized_pnl": 1.0, "data": {}}) == 0.0   # as booked_fees
+    assert fd.session_estimate({"realized_pnl": 1.0}) is None               # no fee field
     assert fd.session_estimate({"fees": "estimated"}) is None           # never a status string
 
 
@@ -116,3 +117,64 @@ def test_live_positions_get_todays_fees(monkeypatch):
                                        date(2026, 12, 24)))
     assert out["fees"] == 0.16 and out["fees_status"] == "estimated"
     assert out["gross_realized"] == -59.0 and out["fees_to_close_est"] == 0.0
+
+
+# --- CODE REVIEWER #231 blockers ---
+
+def test_an_open_qqq_spread_shows_no_fees_until_they_are_in_the_net():
+    """QQQ books data.fees at each fill but into the net only when realized_pnl is set:
+    an open spread's fees are 0.0 inside its net, so the gross is never a fake profit."""
+    open_row = {"session_date": "2026-12-24", "status": "open", "realized_pnl": None,
+                "data": {"fees": 0.16}}
+    closed = {"session_date": "2026-12-22", "status": "closed", "realized_pnl": 50.0,
+              "data": {"fees": 0.16}}
+    assert fd.session_estimate(open_row) == 0.0
+    assert fd.session_estimate(closed) == 0.16
+    days = fr.apply_to_days("qqq_credit_spread", ss.daily_from_sessions([closed, open_row]), {})
+    c = ss.pnl_calendar(days, 2026, date(2026, 12, 24), today_pnl=0.0)
+    assert (c["today"], c["today_fees"], c["today_gross"]) == (0.0, 0.0, 0.0)
+    assert (c["month_to_date"], c["month_to_date_fees"], c["month_to_date_gross"]) == \
+        (50.0, 0.16, 50.16)
+
+
+def test_a_qqq_row_without_a_fee_figure_counts_as_zero():
+    """A skipped day, today's pending row or a row from before ADR-0012 has no data.fees:
+    0.0 (as QQQ's booked_fees), never None for every period."""
+    rows = [{"session_date": "2026-12-22", "status": "closed", "realized_pnl": 50.0,
+             "data": {"fees": 0.16}},
+            {"session_date": "2026-12-23", "status": "skipped", "realized_pnl": None,
+             "data": {}},
+            {"session_date": "2026-12-21", "status": "closed", "realized_pnl": 10.0,
+             "data": {}}]
+    assert fd.session_estimate(rows[2]) == 0.0
+    days = fr.apply_to_days("qqq_credit_spread", ss.daily_from_sessions(rows), {})
+    c = ss.pnl_calendar(days, 2026, date(2026, 12, 23), today_pnl=0.0)
+    assert c["total_fees"] == 0.16 and c["total_gross"] == 60.16
+    assert c["month_to_date_fees"] == 0.16 and c["year_to_date_fees"] == 0.16
+    assert c["today_fees"] == 0.0 and c["months"][11]["fees"] == 0.16
+    assert days["2026-12-23"]["fees_status"] == "estimated" and days["2026-12-23"]["gross"] is None
+
+
+def test_live_qqq_fees_are_zero_while_the_spread_is_open():
+    async def booked(day):
+        return 0.16
+
+    async def open_session(day):
+        return {"status": "open", "realized_pnl": None}
+
+    async def closed_session(day):
+        return {"status": "closed", "realized_pnl": -59.16}
+    strat = SimpleNamespace(key="qqq_credit_spread", booked_fees=booked,
+                            session_today=open_session,
+                            params=SimpleNamespace(hold_to_expiry=True))
+    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": 0.0},
+                                       date(2026, 12, 24)))
+    assert out["fees"] == 0.0 and out["gross_realized"] == 0.0
+    strat.session_today = closed_session
+    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": -59.16},
+                                       date(2026, 12, 24)))
+    assert out["fees"] == 0.16 and out["gross_realized"] == -59.0
+
+
+def test_an_empty_period_is_zero_and_estimated():
+    assert fd.rollup([]) == {"fees": 0.0, "fees_status": "estimated"}
