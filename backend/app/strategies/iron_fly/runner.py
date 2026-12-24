@@ -713,7 +713,7 @@ class IronFlyRunner:
             await self._detect_killed(s)
         if s["status"] != "open":
             return
-        close_dt = s.get("close_time") or cal.close_time(s["session_date"])
+        close_dt = self._session_close(s)
         px = await self.feed.settlement_price(self.p.ticker, s["session_date"],
                                               close_dt, self.clock.now())
         if px is None:
@@ -2938,6 +2938,14 @@ class IronFlyRunner:
             if s["status"] == "error":
                 return
             now = self.clock.now()
+            if self._session_close(s) < close:
+                # The Alpaca morning check lowered today's close after the row was made
+                # (ADR-0027): monitor, flatten and settle off the earlier one.
+                close = s["close_time"] = self._session_close(s)
+                if pre_close:
+                    flatten_at = close - timedelta(minutes=p.flatten_minutes_before_close)
+                await self._log(f"session close moved earlier to {close:%H:%M} ET "
+                                "(trading calendar)", level="warning")
             if now >= close or (flatten_at and now >= flatten_at):
                 break
             open_legs = self._legs_open(s)
@@ -3161,11 +3169,22 @@ class IronFlyRunner:
             await self.clock.sleep(min(p.broker_stop_poll_seconds, remaining))
 
     # ------------------------------------------------------------------ settlement
+    def _session_close(self, s: dict) -> datetime:
+        """The close the settlement read and its deadline run from: the shared calendar's
+        (ADR-0027), which the Alpaca morning check can lower after the session row was
+        made, so the earlier of it and the stored close. The live restart window is
+        close + 65 min off the same shared close (ADR-0007), so the two agree."""
+        stored = s.get("close_time")
+        shared = cal.close_time(s["session_date"])
+        if stored is None or shared is None:
+            return stored or shared
+        return min(stored, shared)
+
     async def _settle(self, s: dict) -> None:
         if not self._legs_open(s):
             await self._complete(s, None)
             return
-        close = s["close_time"]
+        close = s["close_time"] = self._session_close(s)
         await self._sleep_until(close + timedelta(seconds=self.p.settlement_delay_seconds))
         deadline = close + timedelta(minutes=self.p.settlement_timeout_minutes)
         while True:
