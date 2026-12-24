@@ -64,7 +64,15 @@ async def get_session(key: str, d: date) -> dict | None:
 
 
 async def create_session(key: str, d: date, **fields) -> dict | None:
-    """Insert the day's row. None if one already exists (the idempotency guard)."""
+    """Insert the day's row. None if one already exists (the idempotency guard).
+    Every row is stamped reconciliation["account"] = the Alpaca account mode it was
+    created under ("paper" | "live", app.broker.account_mode.mode(); BACKEND/QQQ share
+    the key). ``mode`` stays the executor kind ("alpaca_paper"); rows from before this
+    stamp mean "paper"."""
+    from app.broker import account_mode
+    rec = dict(fields.get("reconciliation") or {})
+    rec.setdefault("account", account_mode.mode())
+    fields = {**fields, "reconciliation": rec}
     try:
         async with session_scope() as s:
             row = IronFlySession(strategy_key=key, session_date=d,

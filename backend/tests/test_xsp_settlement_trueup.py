@@ -719,3 +719,32 @@ async def test_a_recent_since_still_scans_the_last_30_days(monkeypatch):
     t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp, today=today,
                        params=replace(PA, settlement_trueup_since=today - timedelta(days=1)))
     assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+# --- the account stamp (PM / BACKEND, 2026-12-23) ---------------------------------------
+@pytest.mark.asyncio
+async def test_sessions_are_stamped_with_the_account_mode_and_keep_it(monkeypatch):
+    """mode stays the executor kind ("alpaca_paper"); reconciliation["account"] records
+    the Alpaca account it ran on ("paper" | "live", app.broker.account_mode.mode()) and
+    survives the close-out and the settlement true-up."""
+    from app.broker import account_mode
+    monkeypatch.setattr(account_mode, "mode", lambda: "live")
+    s, clock, feed, alp = await _settled_itm_day()
+    assert s["mode"] == "alpaca_paper"
+    assert s["reconciliation"]["account"] == "live"
+    t, _ = await _pass(monkeypatch, s, _rows(s, 602.28), clock, feed, alp)
+    assert t["reconciliation"]["account"] == "live"
+    assert t["reconciliation"]["settlement"]["status"] == "adjusted"
+
+
+@pytest.mark.asyncio
+async def test_paper_is_stamped_paper_and_a_skipped_day_is_stamped_too(monkeypatch):
+    from app.broker import account_mode
+    monkeypatch.setattr(account_mode, "mode", lambda: "paper")
+    clock = SimClock(at(D, 9, 0))
+    feed = FakeFeed(clock, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 600.0),
+                    has_expiry=False)                    # no 0DTE listed: skipped
+    alp = FakeAlpaca(feed)
+    s = await _runner(clock, feed, alp, PA).run_session(D)
+    assert s["status"] == "skipped"
+    assert (await store.get_session(KEY, D))["reconciliation"]["account"] == "paper"

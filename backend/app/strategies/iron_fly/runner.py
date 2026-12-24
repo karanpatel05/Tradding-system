@@ -1050,6 +1050,8 @@ class IronFlyRunner:
         plan["deadline"] = deadline
         legs = [dict(l, qty=0, exit_qty=0, status="pending") for l in plan["legs"]]
         rec = ({"fund": plan["fund"]} if plan.get("fund") else {})
+        if row is not None and (row.get("reconciliation") or {}).get("account"):
+            rec["account"] = row["reconciliation"]["account"]   # stamped when it began waiting
         if row is not None and (row.get("reconciliation") or {}).get("entry_waiting"):
             rec["entry_waiting"] = dict(row["reconciliation"]["entry_waiting"],
                                         cleared=_iso(self.clock.now()))
@@ -3205,7 +3207,8 @@ class IronFlyRunner:
         states = await store.trade_states([l["trade_id"] for l in legs if l.get("trade_id")])
         prior = s.get("reconciliation") or {}
         s["reconciliation"] = reconcile_session(s, states) | {
-            k: prior[k] for k in ("fund", "recenters", "entry_waiting", "settlement")
+            k: prior[k] for k in ("fund", "recenters", "entry_waiting", "settlement",
+                                  "account")
             if prior.get(k)}
         if (px is not None and s.get("mode") == "alpaca_paper"
                 and "settlement" not in s["reconciliation"]
