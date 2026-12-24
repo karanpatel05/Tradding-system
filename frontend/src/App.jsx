@@ -286,6 +286,7 @@ export default function App() {
                 focus={strategyFocus}
                 onFocusHandled={() => setStrategyFocus(null)}
                 onOpenAllocation={() => setTab("Allocation")}
+                onOpenPositions={() => setTab("Positions")}
               />
             )}
             {tab === "Allocation" && <AllocationTab />}
