@@ -37,6 +37,10 @@ independent review before deploy.
   the user's approval, outside the protected window: **from 09:30 ET until the session
   close + 65 minutes**. The close comes from the shared calendar (ADR-0027).
   - On a normal day that is 09:30–17:05 ET; on a 13:00 half day, 09:30–14:05 ET.
+  - The user chose this rule on 2026-12-24 ("Close + 65 min").
+  - On a weekend or exchange holiday there is no protected window.
+  - To check it, read `GET /api/market/status`, which is on the monitor list:
+    `is_trading_day`, and `regular_close_et`, the day's close ("13:00" on a half day).
   - The window was widened from 16:00 on 2026-12-04 for the XSP settlement read and the
     backtest publish. The half-day form was added on 2026-12-24.
   - The reason: XSP reads its settlement value from the live stream until about close +
