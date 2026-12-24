@@ -4,7 +4,7 @@
 // cap changed meanwhile the server answers 409: the editor shows the new value and the
 // user starts again. Confirm is its own button inside the warning, so Enter in the
 // field or a double-click on Save can't confirm unread. History lists the last changes.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { appliesText, capErrorText, capText, confirmText, parseCap, serverTime } from "./capEdit.js";
 
@@ -17,7 +17,7 @@ const whenEt = (iso) =>
 
 const SOURCE = { saved: "Set here", environment: "From the server's settings", default: "Default" };
 
-export default function CapEditor({ keyName, name, onSaved }) {
+export default function CapEditor({ keyName, name, onSaved, focus = false }) {
   const [view, setView] = useState(null);
   const [hidden, setHidden] = useState(false);
   const [history, setHistory] = useState(null);
@@ -27,6 +27,9 @@ export default function CapEditor({ keyName, name, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  // Opened from a list card's "Edit": bring the cap into view once, and focus its field.
+  const box = useRef(null);
+  const focused = useRef(false);
 
   const loadHistory = useCallback(
     () => api.capHistory(keyName).then(setHistory, () => setHistory(null)),
@@ -59,6 +62,23 @@ export default function CapEditor({ keyName, name, onSaved }) {
   useEffect(() => {
     if (pending && view && view.cap !== pending.from) setPending(null);
   }, [view, pending]);
+
+  useEffect(() => {
+    if (!focus || !view || focused.current || !box.current) return undefined;
+    focused.current = true;
+    // The page above keeps growing as its other cards load, so bring the cap back into
+    // view a few times while the layout settles (only while it is off-screen).
+    const bring = () => {
+      const el = box.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > window.innerHeight) el.scrollIntoView({ block: "center" });
+    };
+    bring();
+    box.current.querySelector("input")?.focus({ preventScroll: true });
+    const timers = [400, 1200, 2500].map((ms) => setTimeout(bring, ms));
+    return () => timers.forEach(clearTimeout);
+  }, [focus, view]);
 
   if (hidden) return null;
   const mode = view?.mode;
@@ -107,7 +127,7 @@ export default function CapEditor({ keyName, name, onSaved }) {
   };
 
   return (
-    <div className="sd-cap" aria-label="Daily cap">
+    <div className="sd-cap" aria-label="Daily cap" ref={box}>
       <div className="sd-size-figure">
         <span>Daily cap</span>
         <b>{view ? capText(view.cap, view.unit) : "…"}</b>

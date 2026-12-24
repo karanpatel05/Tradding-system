@@ -68,8 +68,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
     }
   }, [focus, onFocusHandled]);
 
-  function openStrategy(key, view) {
-    setDetail({ key, view });
+  function openStrategy(key, view, focusCap = false) {
+    setDetail({ key, view, focusCap });
   }
 
   if (detail)
@@ -80,6 +80,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
         positionSymbols={positionSymbols}
         awaitingSettlement={holdings && pnlAwaitingExpiry(holdings)}
         initialView={detail.view}
+        focusCap={Boolean(detail.focusCap)}
         summary={strategies.find((s) => s.key === detail.key) || null}
         onOpenAllocation={onOpenAllocation}
         onBack={() => {
@@ -212,6 +213,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation 
                 today={todays[i]}
                 record={records[s.key]}
                 risk={risks[s.key]}
+                onEditCap={() => openStrategy(s.key, "overview", true)}
                 actions={
                   <>
                     {canToggle(s) ? (

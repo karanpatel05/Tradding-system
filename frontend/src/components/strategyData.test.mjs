@@ -385,3 +385,13 @@ test("account MTD/YTD add up the trading strategies' own figures and count gaps"
   assert.deepEqual(gap, { month: 5, year: 5, missing: 1 });
   assert.deepEqual(accountPeriods([]), { month: null, year: null, missing: 0 });
 });
+
+test("list cap line: per day, 0 as no new entries, none when uncapped", async () => {
+  const { capLine } = await import("./strategyData.js");
+  assert.equal(capLine(1, "fly"), "1 fly/day");
+  assert.equal(capLine(3, "fly"), "3 flies/day");
+  assert.equal(capLine(2, "spread"), "2 spreads/day");
+  assert.equal(capLine(0, "spread"), "No new entries");
+  assert.equal(capLine(null, "fly"), null);
+  assert.equal(capLine(1.5, "fly"), null);
+});
