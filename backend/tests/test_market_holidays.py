@@ -20,9 +20,7 @@ def test_ordinary_2027_weekday_is_open():
     assert market._is_trading_day(date(2027, 1, 4))
 
 
-def test_uncovered_year_warns_once(caplog):
-    market._warned_years.discard(2031)
-    with caplog.at_level("WARNING", logger="trading.market"):
-        market._is_trading_day(date(2031, 3, 3))
-        market._is_trading_day(date(2031, 3, 4))
-    assert sum("2031" in r.getMessage() for r in caplog.records) == 1
+def test_a_year_without_exchange_data_fails_closed():
+    """ADR-0027: the shared calendar (exchange_calendars) covers far ahead; past its
+    range a weekday is NOT a trading day (it used to fail open)."""
+    assert not market._is_trading_day(date(2041, 3, 4))

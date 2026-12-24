@@ -176,6 +176,9 @@ async def _trader_services():
     stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
     # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
     recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
+    # ADR-0027: alert each weekday morning if the trading calendar can't see 30 days ahead.
+    from app.services.trading_calendar import run_horizon_check
+    calendar_task = asyncio.create_task(run_horizon_check(), name="calendar-horizon-check")
     try:
         yield
     finally:
@@ -185,8 +188,9 @@ async def _trader_services():
         fund_task.cancel()
         fees_task.cancel()
         stream_task.cancel()
+        calendar_task.cancel()
         await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             recheck_task, return_exceptions=True)
+                             recheck_task, calendar_task, return_exceptions=True)
         logger.info("Shutting down")
 
 
