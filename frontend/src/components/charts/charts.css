@@ -435,8 +435,13 @@
 }
 
 /* Strategy P&L badge in the pane header (ADR-0028) */
-.cx-pnl-badge { margin-left: 8px; padding: 1px 8px; border-radius: 99px; border: 1px solid #27272a; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
-.cx-pnl-badge.up { color: #4ade9a; border-color: rgba(74, 222, 154, .35); }
-.cx-pnl-badge.down { color: #f47a7a; border-color: rgba(244, 122, 122, .35); }
-.cx-pnl-badge.muted { color: #a1a1aa; }
+/* Strategy P&L pill (direction B): neutral border, a status dot, only the figure coloured. */
+.cx-pnl-badge { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; padding: 1px 10px; border-radius: 99px; border: 1px solid #2e2e33; color: #e4e4e7; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+.cx-pnl-badge .cx-pnl-dot { width: 6px; height: 6px; border-radius: 50%; background: #8b8b94; flex: none; }
+.cx-pnl-badge .cx-pnl-dot.open { background: #7aa2ff; }
+.cx-pnl-badge .cx-pnl-dot.expiring { background: #e0a43a; }
+.cx-pnl-badge .cx-pnl-figure { font-weight: 500; color: #e4e4e7; }
+.cx-pnl-badge .cx-pnl-figure.up { color: #4ade9a; }
+.cx-pnl-badge .cx-pnl-figure.down { color: #f47a7a; }
+.cx-pnl-badge .cx-pnl-note, .cx-pnl-badge.muted, .cx-pnl-badge[data-state="no_position"] .cx-pnl-name { color: #8b8b94; }
 .cx-pnl-badge.flag { color: #fff; background: rgba(244, 122, 122, .85); border-color: transparent; font: inherit; cursor: pointer; }

@@ -44,6 +44,9 @@ test("chart overlay renders in every state", async (t) => {
       assert.match(html, /Short 520 P/);
       assert.match(html, /Breakeven 519\.62/);
       assert.match(html, />Entry</);
+      assert.match(html, /fill="rgba\(180,180,188,\.07\)"/, "risk band drawn");
+      assert.match(html, />Entry (<!-- -->)?\d\d:\d\d</, "entry time on the time axis");
+      assert.match(html, />520 S</);
       assert.match(html, /P&amp;L today/);
     });
     await t.test("approximate and unknown totals", () => {

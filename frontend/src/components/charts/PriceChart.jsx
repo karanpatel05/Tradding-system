@@ -4,11 +4,11 @@ import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, def
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { nextSessionClose } from "./sessionCalendar.js";
-import { badgeModel, bannerBadge, entryTimes, overlayLines, pnlByBar, seriesStrategy } from "./chartOverlay.js";
+import { OVERLAY_COLORS, badgeModel, bannerBadge, entryTimes, layoutTags, overlayBands, overlayLines, pnlByBar, seriesStrategy, tagText } from "./chartOverlay.js";
 
 const C = {
   grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
-  rsi: "#b58cff", pnl: "#7aa2ff", alert: "#f5b84a", bg: "#09090b", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
+  rsi: "#b58cff", alert: "#f5b84a", bg: "#09090b", ink: "#06231b", inkDown: "#2a0a10", line: "#5ec8f5",
 };
 const INTERVAL_MS = { "1m": 60e3, "5m": 300e3, "15m": 900e3, "30m": 1800e3, "1h": 3600e3 };
 const clock = new Intl.DateTimeFormat("en-US", {timeZone:"America/New_York",hour:"2-digit",minute:"2-digit",hour12:false});
@@ -155,6 +155,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   // Strike and breakeven lines join the price range when near the market (within 3%), so
   // a far wing doesn't squash the candles; farther lines are drawn only when in view.
   const stratLines = overlayLines(overlay?.overlay);
+  const bands = overlayBands(overlay?.overlay);
   const lastClose = bars.at(-1)?.close;
   stratLines.forEach(l => { if (lastClose && Math.abs(l.price/lastClose-1) <= 0.03) { lows.push(l.price); highs.push(l.price); } });
   const studyRange = series.flatMap(s => s.lines.flatMap(l => l.values.slice(start,end))).filter(Number.isFinite);
@@ -228,6 +229,27 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
     <text className="cx-axis-label" x={priceLabelX} y={py+labelOffset} style={{fill:textColor,fontWeight:600}}>{text}</text>{extra}</g>;
   const up = S.up, down = S.down;
   const intervalMs = INTERVAL_MS[interval];
+  // Risk band (direction B): the x span of a strategy, from its entry candle's left edge to
+  // its close candle's right edge; to the axis while it is still running past the last bar.
+  // Null when it lies wholly outside the view.
+  const timeSpan = (from, to) => {
+    const i0 = from == null ? -1 : barIndexAt(bars, from) - start;
+    if (i0 >= visible.length) return null;
+    const x0 = i0 < 0 ? 0 : x(i0) - step/2;
+    const newest = bars.at(-1);
+    if (to == null || (newest && to > newest.time + (intervalMs || 0))) return { x0, x1: axisX };
+    const i1 = barIndexAt(bars, to) - start;
+    if (i1 < 0 || (from != null && barIndexAt(bars, from) > barIndexAt(bars, to))) return null;
+    return { x0, x1: Math.min(axisX, x(i1) + step/2) };
+  };
+  // Strike and breakeven tags, spread so none overlap each other or the last-price tag.
+  const lastPos = lastBar ? y(lastBar.close) : null;
+  const countdownShown = S.countdown && live && intervalMs;
+  const overlayTags = layoutTags(
+    stratLines.map(l => ({ ...l, y: y(l.price) })).filter(t => t.y >= priceTop && t.y <= volBase),
+    { gap: axisPx(18), top: axisPx(9), bottom: volBase - axisPx(9),
+      fixed: lastPos == null ? [] : countdownShown ? [lastPos, lastPos + axisPx(12)] : [lastPos] });
+  const tagYs = overlayTags.flatMap(t => [t.ty, t.y]);
 
   function contextMenu(e) {
     e.preventDefault();
@@ -284,7 +306,11 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       {["O","H","L","C"].map((k,i)=><span key={k}>{k} <em className={selected.close>=selected.open?"up":"down"}>{[selected.open,selected.high,selected.low,selected.close][i].toFixed(2)}</em></span>)}
       {change!==null && <em className={change>=0?"up":"down"}>{change>=0?"+":""}{change.toFixed(2)} ({(change/prevClose*100).toFixed(2)}%)</em>}
       <span className="cx-readout-time">{label(selected)} ET</span>
-      {badges.map((b,i)=><span key={i} className={"cx-pnl-badge "+b.tone} title={b.title}>{b.text}</span>)}
+      {badges.map((b,i)=><span key={i} className="cx-pnl-badge" data-state={b.state} title={b.title} aria-label={b.text}>
+        {b.state!=="no_position" && <i className={"cx-pnl-dot "+b.state} aria-hidden="true"/>}
+        <span className="cx-pnl-name">{b.name}</span>
+        {b.figure!=null && <b className={"cx-pnl-figure "+b.tone}>{b.figure}</b>}
+        {b.note && <span className="cx-pnl-note">{b.note}</span>}</span>)}
       {flags.map((f,i)=><button key={"flag"+i} type="button" className="cx-pnl-badge flag" title={f.title} onClick={openNotice}>{f.text}</button>)}
       {!badges.length && overlay?.error && <span className="cx-pnl-badge muted" title={overlay.error}>Strategy P&L: —</span>}
     </div>
@@ -340,7 +366,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
         <clipPath id={"cx-prices-"+paneId}><rect width={axisX} height={priceTop+priceHeight}/></clipPath>
       </defs>
       {S.grid && ticks.map(i=><path key={i} d={`M${x(i)} 0V${plotBottom}`} stroke={C.grid}/>)}
-      {priceLabels.map((price,i)=>{const py=y(price);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}<text className="cx-axis-label" x={priceLabelX} y={py+labelOffset}>{sc.label(price)}</text></g>})}
+      {priceLabels.map((price,i)=>{const py=y(price);return <g key={i}>{S.grid && <path d={`M0 ${py}H${axisX}`} stroke={C.grid}/>}{!tagYs.some(v=>Math.abs(v-py)<axisPx(13)) && <text className="cx-axis-label" x={priceLabelX} y={py+labelOffset}>{sc.label(price)}</text>}</g>})}
       {S.sessionBreaks && interval!=="1D" && visible.map((b,i)=>i>0 && b.session!==visible[i-1].session && <path key={"sb"+b.time} d={`M${x(i)-step/2} 0V${plotBottom}`} stroke="#2a3340" strokeDasharray="2 4"/>)}
       <path d={`M${axisX} 0V${plotBottom}M0 ${plotBottom}H${size.width}`} stroke="#1c232d"/>
       {volume && visible.map((b,i)=><rect key={"v"+b.time} x={x(i)-step*.32} y={volBase-volMax*b.volume/maxVolume} width={step*.64} height={volMax*b.volume/maxVolume} fill={b.close>=b.open?up:down} opacity=".22"/>)}
@@ -357,14 +383,18 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
           <rect x={x(i)-w} y={y(Math.max(b.open,b.close))} width={w*2} height={Math.max(1,Math.abs(y(b.close)-y(b.open)))} rx={step>9?1:0} fill={hollow?C.bg:body} stroke={hollow?body:"none"}/></g>;
       })}
       {series.flatMap(s=>s.lines.flatMap(l=>segments(l.values,start,end,x,y).map((pts,k)=><polyline key={s.id+l.key+k} points={pts} fill="none" stroke={l.color} strokeWidth={l.width} strokeDasharray={l.dash}/>)))}
-      {stratLines.map(l=>{
-        const py=y(l.price);
-        if(py<priceTop || py>volBase) return null;
-        return <g key={l.key} pointerEvents="none"><path d={`M0 ${py}H${axisX}`} stroke={l.color} strokeDasharray={l.dash} opacity=".85"/>
-          <text x="10" y={py-4} style={{fill:l.color}}>{l.label}</text></g>;
+      {bands.map(b=>{
+        const sp=timeSpan(b.start,b.end); if(!sp) return null;
+        const top=y(b.hi), bottom=y(b.lo);
+        return <rect key={"band"+b.key} pointerEvents="none" x={sp.x0} y={top} width={Math.max(0,sp.x1-sp.x0)} height={Math.max(1,bottom-top)} fill={OVERLAY_COLORS.band}/>;
       })}
-      {entries.map(i=><g key={"entry"+i} pointerEvents="none"><path d={`M${x(i)} ${priceTop}V${volBase}`} stroke={C.entry} strokeDasharray="3 3" opacity=".8"/>
-        <text x={x(i)+4} y={priceTop+12} style={{fill:C.entry}}>Entry</text></g>)}
+      {stratLines.map(l=>{
+        const py=y(l.price), sp=timeSpan(l.start,l.end);
+        if(py<priceTop || py>volBase || !sp) return null;
+        const be=l.kind==="breakeven";
+        return <path key={l.key} pointerEvents="none" d={`M${sp.x0} ${py}H${sp.x1}`} stroke={l.color} strokeDasharray={l.dash||undefined} opacity={be?1:.55}><title>{l.label}</title></path>;
+      })}
+      {entries.map(i=>{ const b=visible[i]; return b && <circle key={"entry"+i} pointerEvents="none" cx={x(i)} cy={y(b.open)} r="3.5" fill={C.entry} stroke={C.bg} strokeWidth="2"><title>Entry</title></circle>; })}
       {signals.filter(s=>s.index>=start && s.index<end).map(s=>{
         const i=s.index-start, b=visible[i], isUp=s.direction==="up";
         const py=isUp?y(b.low)+6:y(b.high)-20;
@@ -394,13 +424,27 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
         return pos>=6 && pos<=volBase && <g>{S.lastLine && <path d={`M0 ${pos}H${axisX}`} stroke={color} strokeDasharray="2 3" opacity=".6"/>}
           {tag(pos, color, sc.label(lastBar.close), ink(color), countdown)}</g>;
       })()}
-      {stratLines.map(l=>{ const py=y(l.price); return py>=priceTop && py<=volBase ? <g key={"tag"+l.key} pointerEvents="none">{tag(py, l.color, sc.label(l.price), "#0b0f14")}</g> : null; })}
+      {overlayTags.map(t=>{ const filled=t.kind==="breakeven";
+        return <g key={"tag"+t.key} pointerEvents="none"><title>{t.label}</title>
+          <path d={`M${axisX-axisPx(4)} ${t.y}H${axisX}`} stroke={t.color}/>
+          <rect x={axisX} y={t.ty-axisPx(9)} width={axisW} height={axisPx(18)} fill={filled?t.color:C.tag}/>
+          {!filled && <rect x={axisX} y={t.ty-axisPx(9)} width="2" height={axisPx(18)} fill={t.color}/>}
+          <text className="cx-axis-label" x={priceLabelX} y={t.ty+labelOffset} style={{fill:filled?"#1a1000":"#a1a1aa",fontWeight:filled?600:400}}>{tagText(t, sc.label)}</text></g>; })}
       {pnlValues && <g pointerEvents="none" aria-label="Strategy P&L today">
         <path d={`M0 ${pnlTop}H${size.width}`} stroke="#1c232d"/>
-        <path d={`M0 ${py2(0)}H${axisX}`} stroke="#2a3340" strokeDasharray="4 4"/>
-        {segments(pnlValues,start,end,x,py2).map((pts,k)=><polyline key={"pnl"+k} points={pts} fill="none" stroke={C.pnl} strokeWidth="1.4"/>)}
-        <text x="10" y={pnlTop+14} style={{fill:"#9aa7b6"}}>P&L today · {pnlSource.name}</text>
-        <text className="cx-axis-label" x={priceLabelX} y={py2(0)+labelOffset}>0</text>
+        <path d={`M0 ${py2(0)}H${axisX}`} stroke="#6e6e78" strokeDasharray="2 3" opacity=".6"/>
+        {(()=>{ const z=py2(0), id="pnlclip-"+String(paneId).replace(/[^\w-]/g,"");
+          const segs=segments(pnlValues,start,end,x,py2);
+          const area=pts=>{ const p=pts.split(" "); return `M${p[0].split(",")[0]} ${z}L${p.join("L")}L${p.at(-1).split(",")[0]} ${z}Z`; };
+          return <><clipPath id={id+"-up"}><rect x="0" y={pnlTop} width={axisX} height={Math.max(0,z-pnlTop)}/></clipPath>
+            <clipPath id={id+"-dn"}><rect x="0" y={z} width={axisX} height={Math.max(0,pnlTop+pnlH-z)}/></clipPath>
+            {segs.map((pts,k)=><g key={"pnla"+k}><path d={area(pts)} fill={up} opacity=".1" clipPath={`url(#${id}-up)`}/><path d={area(pts)} fill={down} opacity=".1" clipPath={`url(#${id}-dn)`}/></g>)}
+            {segs.map((pts,k)=><polyline key={"pnl"+k} points={pts} fill="none" stroke="#b4b4bc" strokeWidth="1.25"/>)}</>; })()}
+        <text x="10" y={pnlTop+14} style={{fill:"#8b8b94"}}>P&L today · {pnlSource.name}</text>
+        {(()=>{ const i=pnlValues.slice(start,end).findLastIndex(Number.isFinite); if(i<0) return null; const v=pnlValues[start+i], c=v>0?up:v<0?down:"#a1a1aa", py=py2(v);
+          return <><circle cx={x(i)} cy={py} r="2.5" fill={c}/>
+            {Math.abs(py-py2(0))>=axisPx(13) && <text className="cx-axis-label" x={priceLabelX} y={py2(0)+labelOffset}>0</text>}
+            <text className="cx-axis-label" x={priceLabelX} y={py+labelOffset} style={{fill:c,fontWeight:600}}>{(v<0?"−":v>0?"+":"")+Math.abs(v).toFixed(2)}</text></>; })()}
       </g>}
       {rsiValues && <g>
         <path d={`M0 ${rsiTop}H${size.width}`} stroke="#1c232d"/>
@@ -412,7 +456,8 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
           {(rsiNow>=70 || rsiNow<=30) && <text x={92} y={rsiTop+16} style={{fill:"#f5b84a"}}>{rsiNow>=70?"Overbought":"Oversold"}</text>}
           <rect x={axisX} y={ry(rsiNow)-axisPx(9)} width={axisW} height={axisPx(18)} fill={rsiStudy.color||C.rsi}/><text className="cx-axis-label" x={priceLabelX} y={ry(rsiNow)+labelOffset} style={{fill:"#140a24",fontWeight:600}}>{rsiNow.toFixed(1)}</text></>}
       </g>}
-      {ticks.map(i=><text className="cx-axis-label" key={i} x={x(i)} textAnchor="middle" y={timeLabelY}>{label(visible[i])}</text>)}
+      {ticks.filter(i=>!entries.some(e=>Math.abs(x(e)-x(i))<axisPx(48))).map(i=><text className="cx-axis-label" key={i} x={x(i)} textAnchor="middle" y={timeLabelY}>{label(visible[i])}</text>)}
+      {entries.map(i=>visible[i] && <text className="cx-axis-label" key={"entryT"+i} x={limit(x(i),axisPx(30),axisX-axisPx(30))} textAnchor="middle" y={timeLabelY} style={{fill:C.entry}}>Entry {label(visible[i])}</text>)}
 
       {hover!==null && tool==="Crosshair" && cursorY<volBase && <><path d={`M0 ${cursorY}H${axisX}`} stroke={C.cross} strokeDasharray="3 3"/>{tag(cursorY, C.tag, sc.label(hoverPrice), "#e6edf3")}</>}
       {hover!==null && tool==="Crosshair" && <path d={`M${x(hover)} 0V${plotBottom}`} stroke={C.cross} strokeDasharray="3 3"/>}
