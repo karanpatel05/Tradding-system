@@ -93,8 +93,8 @@ already a pinned dependency and what QQQ uses. It provides, for any date:
   process, so today's QQQ would fail closed from 2027-12-27, even before calendar.py's
   2028 cliff. A process left running for over a year, or a request more than a year
   ahead, would hit the end sooner still (CODE REVIEWER, #216). So the shared calendar:
-  - is built with explicit bounds: `start` 2015-01-01, which covers every backtest's
-    data, and `end` = today + 2 years;
+  - is built with explicit bounds: `start` no later than the earliest backtest data
+    (BACKEND sets it from the data; 2015-01-01 proposed), and `end` = today + 2 years;
   - is rebuilt at startup and again when the ET date changes (the cache is keyed by the
     build date);
   - fails closed outside those bounds, as now. No hand list is kept;
