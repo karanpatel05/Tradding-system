@@ -44,7 +44,7 @@ def _pnl(snap: dict | None) -> dict | None:
     of fees as booked, total = both or null with the reason."""
     if snap is None:
         return {"open": None, "realized": None, "total": None, "approximate": False,
-                "reason": "Positions unavailable"}
+                "provisional": False, "reason": "Positions unavailable"}
     open_, realized = snap.get("unrealized_pnl"), snap.get("realized_pnl")
     if snap.get("positions") is None:
         open_reason = "The entry order is working; no legs yet"
@@ -60,6 +60,7 @@ def _pnl(snap: dict | None) -> dict | None:
     total = round(open_ + realized, 2) if open_ is not None and realized is not None else None
     return {"open": open_, "realized": realized, "total": total,
             "approximate": bool(snap.get("approximate")) and total is not None,
+            "provisional": snap.get("pnl_status") == "provisional",
             "reason": reason}
 
 
@@ -70,7 +71,7 @@ async def _strategy(strat, as_of: datetime) -> dict:
     close = market.regular_session_close(day)
     out = {"key": strat.key, "name": strat.name, "state": "no_position",
            "day": day.isoformat(), "entry_time": None, "close_time": _utc(close),
-           "pnl": None, "lines": [], "series": []}
+           "banner": None, "pnl": None, "lines": [], "series": []}
     try:
         session = await strat.chart_session(day)
     except Exception:  # noqa: BLE001 - a read failure shows no position, never a 500
@@ -78,7 +79,10 @@ async def _strategy(strat, as_of: datetime) -> dict:
         session = None
     if not session:
         return out
-    out.update(state=session["state"], entry_time=_utc(session.get("entry_time")))
+    out.update(state=session["state"], entry_time=_utc(session.get("entry_time")),
+               banner=session.get("banner"))
+    if session.get("close_time") is not None:          # the strategy's own plan close
+        out["close_time"] = _utc(session["close_time"])
     try:
         snap = await strategy_positions.live_positions(strat, as_of)
     except Exception:  # noqa: BLE001
