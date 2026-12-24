@@ -93,6 +93,21 @@ def _final(o: dict) -> bool:
     return o.get("status") in FINAL_STATUSES and all(_final(l) for l in o.get("legs") or [])
 
 
+def _settled_broker_close(o: dict) -> bool:
+    """One of Alpaca's own options-expiration risk closes from before today (New York):
+    its options have expired, so it can't change any more, whatever status Alpaca still
+    reports (2026-12-23: one from 12-02 on the live account, from the stopped
+    spreadlive daemon, kept every history read paging from 12-02)."""
+    if not is_broker_expiration_close(o):
+        return False
+    t = _ts(o)
+    if t is None:
+        return False
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    return t.astimezone(ny).date() < datetime.now(ny).date()
+
+
 def _ts(o: dict) -> datetime | None:
     return _parse_ts(o.get("submitted_at") or o.get("created_at"))
 
@@ -123,7 +138,8 @@ class _HistoryCache:
         if self.orders.get(oid) == o:
             return
         self.orders[oid] = o
-        (self.live.discard if _final(o) else self.live.add)(oid)
+        done = _final(o) or _settled_broker_close(o)
+        (self.live.discard if done else self.live.add)(oid)
         self.rows = None
 
     def sorted_rows(self) -> list[dict]:
