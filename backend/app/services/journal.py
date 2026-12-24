@@ -101,6 +101,63 @@ async def _provisional(start: date, end: date) -> dict[date, float]:
         return {}
 
 
+UNATTRIBUTED = "unattributed"
+PROVISIONAL_KEY = "qqq_credit_spread"    # the only strategy with provisional P&L today
+
+
+def _strategy_of(key: str | None) -> str:
+    from app.strategies.registry import get_strategy
+    return key if key and get_strategy(key) is not None else UNATTRIBUTED
+
+
+def _strategy_name(key: str) -> str:
+    if key == UNATTRIBUTED:
+        return "Other"
+    from app.strategies.registry import get_strategy
+    strat = get_strategy(key)
+    return strat.name if strat is not None else key
+
+
+def _fee_ups_by_day(ups: dict[tuple[str, str], dict]) -> dict[str, dict[str, float]]:
+    """{ISO day: {strategy: estimated - actual}}: the per-strategy split of
+    fee_reconciler.day_adjustments."""
+    out: dict[str, dict[str, float]] = {}
+    for (key, d), up in ups.items():
+        k = _strategy_of(key)
+        out.setdefault(d, {})
+        out[d][k] = out[d].get(k, 0.0) + up["estimated"] - up["actual"]
+    return out
+
+
+def _by_strategy(closed_trades, closed_opts, fee_ups: dict[str, float] | None,
+                 provisional: float | None) -> list[dict]:
+    """The day's P&L per strategy, net of fees, from the same parts as the day's
+    ``realized_pnl`` (each row rounded to the cent, so their sum can differ from it by a
+    cent). ``fee_ups`` only when the day total applies them. Strategies with no P&L
+    that day are left out; what can't be attributed is "unattributed"."""
+    pnl: dict[str, float] = {}
+
+    def add(k: str, v: float) -> None:
+        pnl[k] = pnl.get(k, 0.0) + v
+    for t in closed_trades:
+        add(_strategy_of(t.strategy_key), t.pnl or 0.0)
+    for o in closed_opts:
+        add(_strategy_of(o.get("source")), o["pnl"] or 0.0)
+    for k, v in (fee_ups or {}).items():
+        add(k, v)
+    if provisional is not None:
+        add(PROVISIONAL_KEY, provisional)
+    rows = []
+    for k in sorted(pnl, key=lambda x: (x == UNATTRIBUTED, x)):
+        prov = provisional is not None and k == PROVISIONAL_KEY
+        row = {"key": k, "name": _strategy_name(k), "pnl": round(pnl[k], 2),
+               "status": "provisional" if prov else "settled"}
+        if prov:
+            row["provisional_pnl"] = provisional
+        rows.append(row)
+    return rows
+
+
 async def get_calendar(start: date, end: date) -> list[dict]:
     """Day-by-day summary between start and end (inclusive), by market (New York)
     date: stored times are UTC, and the UTC date rolls over at 19:00/20:00 ET.
@@ -138,7 +195,9 @@ async def get_calendar(start: date, end: date) -> list[dict]:
                 open_by_day[d] += 1
 
     from app.services.fee_reconciler import day_adjustments, trueups
-    fee_adj = day_adjustments(await trueups())   # ADR-0012: booked days' real fees
+    ups = await trueups()
+    fee_adj = day_adjustments(ups)               # ADR-0012: booked days' real fees
+    fee_split = _fee_ups_by_day(ups)
     provisional = await _provisional(start, end)
 
     days = []
@@ -166,6 +225,10 @@ async def get_calendar(start: date, end: date) -> list[dict]:
             "open_count": open_n,
             "win_count": wins,
             "win_rate": round(wins / closed_n, 4) if closed_n else 0.0,
+            "by_strategy": _by_strategy(
+                day_trades, day_opts,
+                fee_split.get(d.isoformat()) if adj is not None and closed_n else None,
+                provisional.get(d)),
         })
     return days
 
@@ -202,7 +265,8 @@ async def get_day_detail(day: date) -> dict:
     realized = sum(t.pnl or 0.0 for t in day_trades if t.status == "closed") \
              + sum(o["pnl"] or 0.0 for o in day_opts if o["status"] == "closed")
     from app.services.fee_reconciler import day_adjustments, trueups
-    adj = day_adjustments(await trueups()).get(day.isoformat())
+    ups = await trueups()
+    adj = day_adjustments(ups).get(day.isoformat())
     closed_any = any(t.status == "closed" for t in day_trades) or \
         any(o["status"] == "closed" for o in day_opts)
     if adj is not None and closed_any:
@@ -217,6 +281,12 @@ async def get_day_detail(day: date) -> dict:
         **({"pnl_status": "provisional", "provisional_pnl": provisional}
            if provisional is not None else {}),
         "fees": "actual" if adj is not None and closed_any else "estimated",
+        "by_strategy": _by_strategy(
+            [t for t in day_trades if t.status == "closed"],
+            [o for o in day_opts if o["status"] == "closed"],
+            _fee_ups_by_day(ups).get(day.isoformat()) if adj is not None and closed_any
+            else None,
+            provisional),
         "trades": [_trade_to_dict(t) for t in day_trades],
         "option_trades": [
             {"source": o["source"], "underlying": o["underlying"], "status": o["status"],
