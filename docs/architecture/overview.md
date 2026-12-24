@@ -34,7 +34,7 @@ Recent changes, up to 2026-12-15:
   visible, and `broker/legacy_spy.py` retires past legs.
 
 Any merge reaches the live service only after SYSTEM MAINTAINENCE restarts it, outside
-09:30–17:05 ET.
+09:30 ET to the close + 65 min (17:05; 14:05 on a half day; ADR-0007).
 
 ## 1. What the system is
 
@@ -441,9 +441,10 @@ See ADR-0001.
 Operational rules, which are team rules rather than code:
 
 - Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
-- Never restart during **09:30–17:05 ET**; restarts are allowed from 17:05 ET. The
-  window was widened from 16:00 on 2026-12-04, because XSP reads its settlement value
-  from the live stream until about 17:01 and the backtests publish at 17:00.
+- Never restart from **09:30 ET until the session close + 65 min**: 17:05 ET on a normal
+  day, 14:05 ET on a 13:00 half day (ADR-0007). The window was widened from 16:00 on
+  2026-12-04, because XSP reads its settlement value from the live stream until about
+  close + 61 min and the backtests publish from close + 60 min.
 - No live interaction at all in 09:45–09:50 ET (the XSP entry).
 - After a restart, check `/health`:
   - `live_orders_enabled` is unchanged;
