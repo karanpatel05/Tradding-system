@@ -109,3 +109,27 @@ async def test_a_broken_alert_never_breaks_the_probe(monkeypatch):
         raise RuntimeError("x")
     monkeypatch.setattr(st, "_note_result", boom)
     assert await st.probe(force=True) == GRANT
+
+
+
+def test_the_first_ok_after_startup_is_journaled_once(monkeypatch, sent):
+    """After a restart the log's last line may be an old "rejected": say it's connected."""
+    lines = []
+
+    async def journal(message, **kw):
+        lines.append(message)
+    from app.services import journal as journal_mod
+    monkeypatch.setattr(journal_mod, "log_event", journal)
+    feed("ok", "ok", "ok")
+    assert lines == ["Tastytrade connected (checked at startup)."] and sent == []
+
+
+def test_a_rejection_at_startup_is_alerted_not_journaled_as_connected(monkeypatch, sent):
+    lines = []
+
+    async def journal(message, **kw):
+        lines.append(message)
+    from app.services import journal as journal_mod
+    monkeypatch.setattr(journal_mod, "log_event", journal)
+    feed(GRANT)
+    assert len(sent) == 1 and not any("connected (checked" in m for m in lines)

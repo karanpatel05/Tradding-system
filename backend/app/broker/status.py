@@ -51,7 +51,10 @@ _gen = 0            # generation handed to each new refresh
 _written_gen = 0    # generation of the last refresh that wrote the cache
 
 ERROR_STREAK = 2    # rejected results in a row before a (non-grant) rejection alerts
-_alert = {"streak": 0, "alerted": None}   # alerted: the kind last alerted ("grant"/"error")
+_alert = {"streak": 0, "alerted": None, "started": False}
+# alerted: the kind last alerted ("grant"/"error"); started: the first result since this
+# process started was journaled (the alert state is in memory: after a restart the log's
+# last line could otherwise still say "rejected" while it's connected)
 _alert_tasks: set[asyncio.Task] = set()
 
 
@@ -71,6 +74,10 @@ def _note_result(result: str | None) -> None:
     kind = result_kind(result)
     if kind is None:
         return
+    if not _alert["started"]:
+        _alert["started"] = True
+        if kind == "ok":
+            _journal_only("Tastytrade connected (checked at startup).")
     if kind == "ok":
         _alert["streak"] = 0
         if _alert["alerted"] is not None:
@@ -93,6 +100,21 @@ def _note_result(result: str | None) -> None:
         return
     _alert["alerted"] = kind
     _send("tastytrade_rejected", message, "error")
+
+
+def _journal_only(message: str) -> None:
+    async def run() -> None:
+        try:
+            from app.services.journal import log_event
+            await log_event(message, category="system", level="info")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        return
+    _alert_tasks.add(task)
+    task.add_done_callback(_alert_tasks.discard)
 
 
 def _send(kind: str, message: str, level: str) -> None:
