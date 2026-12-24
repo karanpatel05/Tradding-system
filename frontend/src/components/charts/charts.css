@@ -439,3 +439,4 @@
 .cx-pnl-badge.up { color: #4ade9a; border-color: rgba(74, 222, 154, .35); }
 .cx-pnl-badge.down { color: #f47a7a; border-color: rgba(244, 122, 122, .35); }
 .cx-pnl-badge.muted { color: #a1a1aa; }
+.cx-pnl-badge.flag { color: #fff; background: rgba(244, 122, 122, .85); border-color: transparent; font: inherit; cursor: pointer; }

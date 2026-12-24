@@ -4,7 +4,7 @@ import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, def
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { sessionCloseAfter } from "./alerts.js";
-import { badgeModel, entryTimes, overlayLines, pnlByBar, seriesStrategy } from "./chartOverlay.js";
+import { badgeModel, bannerBadge, entryTimes, overlayLines, pnlByBar, seriesStrategy } from "./chartOverlay.js";
 
 const C = {
   grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
@@ -186,6 +186,9 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const py2 = v => pnlTop + 6 + (pnlH-12) * (pnlHi === pnlLo ? 0.5 : (pnlHi - v)/(pnlHi - pnlLo));
   const entries = entryTimes(overlay?.overlay).map(t => barIndexAt(bars, t) - start).filter(i => i >= 0 && i < (end - start));
   const badges = (overlay?.overlay?.strategies || []).map(badgeModel);
+  const flags = (overlay?.overlay?.strategies || []).map(bannerBadge).filter(Boolean);
+  // The pin/shares notice is the app-wide banner above the page: bring it into view.
+  const openNotice = () => document.querySelector(".strategy-notices")?.scrollIntoView({ block: "start", behavior: "smooth" });
 
   // Crosshair sync: publish the hovered bar; draw other panes' hovered time here.
   const [syncTime, syncSource] = useHoverTime();
@@ -282,6 +285,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       {change!==null && <em className={change>=0?"up":"down"}>{change>=0?"+":""}{change.toFixed(2)} ({(change/prevClose*100).toFixed(2)}%)</em>}
       <span className="cx-readout-time">{label(selected)} ET</span>
       {badges.map((b,i)=><span key={i} className={"cx-pnl-badge "+b.tone} title={b.title}>{b.text}</span>)}
+      {flags.map((f,i)=><button key={"flag"+i} type="button" className="cx-pnl-badge flag" title={f.title} onClick={openNotice}>{f.text}</button>)}
       {!badges.length && overlay?.error && <span className="cx-pnl-badge muted" title={overlay.error}>Strategy P&L: —</span>}
     </div>
     <div className="cx-plot-wrap" onPointerLeave={()=>setNearBottom(false)} style={{"--cx-axis-font":axisFont+"px", "--cx-axis-width":axisW+"px", "--cx-axis-height":axisH+"px"}}>

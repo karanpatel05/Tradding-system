@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { activeStrategies, badgeModel, entryTimes, lineStyle, overlayLines, pnlByBar, seriesStrategy, shortName } from "./chartOverlay.js";
+import { activeStrategies, badgeModel, bannerBadge, entryTimes, lineStyle, overlayLines, pnlByBar, seriesStrategy, shortName } from "./chartOverlay.js";
 
 const qqq = {
   key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", state: "open", day: "2026-12-28",
@@ -30,8 +30,9 @@ test("badge: ≈ when approximate; — with the reason when unknown; the states"
   assert.equal(unknown.text, "QQQ Credit Spread: —");
   assert.equal(unknown.title, "short leg has no mark");
   assert.equal(badgeModel(xspNone).text, "XSP Iron Fly: no position today");
-  assert.match(badgeModel({ ...qqq, state: "expiring" }).text, /· expiring$/);
-  assert.match(badgeModel({ ...qqq, state: "expiring" }).title, /provisional/);
+  assert.match(badgeModel({ ...qqq, state: "expiring", pnl: { ...qqq.pnl, provisional: true } }).text, /· provisional$/);
+  assert.match(badgeModel({ ...qqq, state: "expiring" }).title, /Provisional/);
+  assert.match(badgeModel({ ...qqq, state: "open", pnl: { ...qqq.pnl, provisional: true } }).text, /· provisional$/);
   assert.match(badgeModel({ ...qqq, state: "settled", pnl: { ...qqq.pnl, open: 0, total: -40 } }).text, /−\$40\.00 · settled$/);
   assert.equal(badgeModel({ ...qqq, state: "settled", pnl: { ...qqq.pnl, total: -40 } }).tone, "down");
 });
@@ -56,4 +57,11 @@ test("P&L by bar: latest sample within the bar, nothing before the first or afte
   assert.deepEqual(pnlByBar(qqq.series, bars, 60e3), [null, 4, 4, -2, null, null]);
   assert.deepEqual(pnlByBar([], bars, 60e3), [null, null, null, null, null, null]);
   assert.deepEqual(pnlByBar([{ t: "bad", total: 1 }], bars, 60e3), [null, null, null, null, null, null]);
+});
+
+test("banner flag: a red badge for pin or shares, nothing otherwise", () => {
+  assert.deepEqual(bannerBadge({ ...qqq, banner: "shares" }), { kind: "shares", text: "Shares open", title: "Open the notice at the top of the page" });
+  assert.equal(bannerBadge({ ...qqq, banner: "pin" }).text, "Pin day");
+  assert.equal(bannerBadge({ ...qqq, banner: null }), null);
+  assert.equal(bannerBadge(qqq), null);
 });

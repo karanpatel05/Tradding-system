@@ -22,7 +22,9 @@ export function badgeModel(s) {
     return { text: `${name}: no position today`, title: "No session today", tone: "muted", state: "no_position" };
   }
   const p = s.pnl || null;
-  const suffix = s.state === "expiring" ? " · expiring" : s.state === "settled" ? " · settled" : "";
+  // Expiring can last overnight until the booking: its figure is provisional (pnl.provisional).
+  const provisional = s.state === "expiring" || p?.provisional === true;
+  const suffix = provisional ? " · provisional" : s.state === "settled" ? " · settled" : "";
   if (!p || p.total == null || !Number.isFinite(p.total)) {
     return { text: `${name}: —${suffix}`, title: p?.reason || "P&L unavailable", tone: "muted", state: s.state };
   }
@@ -30,7 +32,7 @@ export function badgeModel(s) {
   if (Number.isFinite(p.realized)) parts.push(`Realized (after fees) ${plain(p.realized)}`);
   if (Number.isFinite(p.open)) parts.push(`Open (before closing fees) ${plain(p.open)}`);
   if (p.approximate) parts.push("≈ approximate: a leg is valued at its last mark this session");
-  if (s.state === "expiring") parts.push("Expiring: provisional until the 16:04 classification");
+  if (provisional) parts.push("Provisional: held to expiry, booked when the broker settles it (can be overnight)");
   return {
     text: `${name}: ${p.approximate ? "≈" : ""}${usd(p.total)}${suffix}`,
     title: parts.join("\n"),
@@ -86,3 +88,12 @@ export function pnlByBar(series, bars, barMs) {
 // The strategy whose series feeds the P&L sub-pane: the first active one with samples.
 export const seriesStrategy = (overlay) =>
   activeStrategies(overlay).find((s) => Array.isArray(s.series) && s.series.length) || null;
+
+// The pin/shares banner flag (contract field `banner`): a red badge linking to the
+// existing app-wide banner. Null when there's nothing to flag.
+const BANNER_TEXT = { pin: "Pin day", shares: "Shares open" };
+export function bannerBadge(s) {
+  const kind = s?.banner;
+  if (!kind) return null;
+  return { kind, text: BANNER_TEXT[kind] || String(kind), title: "Open the notice at the top of the page" };
+}

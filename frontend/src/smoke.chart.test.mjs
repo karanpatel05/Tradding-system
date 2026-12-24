@@ -52,6 +52,13 @@ test("chart overlay renders in every state", async (t) => {
       assert.match(html, /QQQ Credit Spread: —/);
       assert.match(html, /short leg has no mark/);
     });
+    await t.test("provisional overnight and the shares banner badge", () => {
+      const html = render("QQQ", { overlay: { symbol: "QQQ", strategies: [{ ...QQQ, state: "expiring", lines: [], banner: "shares",
+        pnl: { ...QQQ.pnl, provisional: true } }] } });
+      assert.match(html, /· provisional/);
+      assert.match(html, /Shares open/);
+      assert.doesNotMatch(html, /Short 520 P/);
+    });
     await t.test("no position: the badge only", () => {
       const html = render("XSP", { overlay: { symbol: "XSP", strategies: [NONE] } });
       assert.match(html, /XSP Iron Fly: no position today/);
