@@ -1,11 +1,82 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
+import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
+import "./journal.css";
 
 const iso = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const fmt = (n) =>
   (n >= 0 ? "+" : "") +
   n.toLocaleString(undefined, { maximumFractionDigits: 0 });
+
+// One month-grid day: the total (or the filtered strategy's figure) and, for All, a
+// compact per-strategy line. History only.
+export function DayCell({ day, dateStr, row, filter = "all", selected = false, loading = false, onSelect }) {
+  const fig = dayFigure(row, filter);
+  const pnl = fig?.pnl ?? 0;
+  const lines = filter === "all" ? breakdown(row) : [];
+  const cls = !fig ? "" : pnl > 0 ? "pos" : pnl < 0 ? "neg" : "flat";
+  return (
+    <button
+      className={`cal-cell ${cls} ${row ? "has-data" : ""} ${fig?.provisional ? "provisional" : ""}`}
+      disabled={!row || loading}
+      aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${fig?.provisional ? ", provisional" : ""}`}
+      title={fig?.provisional ? "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it" : undefined}
+      aria-pressed={selected}
+      onClick={() => row && onSelect?.(dateStr)}
+    >
+      <div className="cal-day">{day}</div>
+      {row && (
+        <>
+          {fig ? (
+            <div className="cal-pnl">${fmt(pnl)}{fig.provisional && <small className="cal-prov"> prov.</small>}</div>
+          ) : (
+            <div className="cal-pnl muted">—</div>
+          )}
+          {lines.length > 0 && (
+            <div className="cal-split" title={lines.map((l) => `${l.name}: ${signedUsd(l.pnl)}${l.provisional ? " (provisional)" : ""}`).join("\n")}>
+              {lines.map((l) => (
+                <span key={l.key} className="cal-split-row">
+                  {l.label} <span className={l.pnl > 0 ? "pos" : l.pnl < 0 ? "neg" : ""}>{signedUsdWhole(l.pnl)}</span>
+                  {l.provisional && <small className="cal-prov"> prov.</small>}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="cal-trades">
+            {row.trade_count} trades
+            {row.open_count > 0 && <span className="cal-open"> · {row.open_count} open</span>}
+          </div>
+        </>
+      )}
+    </button>
+  );
+}
+
+// The selected day's P&L by strategy, net of fees, settled or provisional.
+export function StrategyBreakdown({ detail }) {
+  const rows = breakdown(detail);
+  if (!rows.length) return null;
+  return (
+    <>
+      <h4>By strategy</h4>
+      <table className="table journal-by-strategy">
+        <thead>
+          <tr><th>Strategy</th><th className="num">P&L (net of fees)</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((b) => (
+            <tr key={b.key}>
+              <td>{b.name}</td>
+              <td className={`num ${b.pnl > 0 ? "pos" : b.pnl < 0 ? "neg" : ""}`}>{signedUsd(b.pnl)}</td>
+              <td>{b.provisional ? <span className="cal-prov">Provisional</span> : <span className="muted">Settled</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
 
 export default function CalendarTab() {
   const [month, setMonth] = useState(() => {
@@ -18,6 +89,8 @@ export default function CalendarTab() {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [detailError, setDetailError] = useState(null);
+  // "all" or a strategy key: switches the day cells and the month total.
+  const [filter, setFilter] = useState("all");
 
   const range = useMemo(() => {
     const start = new Date(month.getFullYear(), month.getMonth(), 1);
@@ -87,6 +160,13 @@ export default function CalendarTab() {
   });
   const shift = (n) =>
     setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
+  const rows = Object.values(days);
+  const split = hasSplit(rows);
+  const options = strategiesIn(rows);
+  // A filter for a strategy that has no days this month falls back to All.
+  const active = filter !== "all" && options.some((o) => o.key === filter) ? filter : "all";
+  const total = monthTotal(rows, active);
+  const activeLabel = active === "all" ? "All strategies" : options.find((o) => o.key === active)?.label;
 
   return (
     <div className="calendar-tab">
@@ -121,6 +201,25 @@ export default function CalendarTab() {
           Could not load journal: {error}
         </div>
       )}
+      <div className="journal-toolbar">
+        <div className="journal-month-total">
+          <span className="muted small">{monthLabel} · {activeLabel}</span>
+          <b className={total.pnl > 0 ? "pos" : total.pnl < 0 ? "neg" : ""}>{loading ? "…" : signedUsd(total.pnl)}</b>
+          {total.provisional && <small className="cal-prov"> prov.</small>}
+          <span className="muted small"> · realized, net of fees</span>
+        </div>
+        {split ? (
+          <label className="journal-filter">
+            <span className="muted small">Strategy</span>
+            <select value={active} onChange={(e) => setFilter(e.target.value)}>
+              <option value="all">All strategies</option>
+              {options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </select>
+          </label>
+        ) : (
+          !loading && rows.length > 0 && <span className="muted small">Per-strategy split not available from this server.</span>
+        )}
+      </div>
       <div className="journal-workspace">
         <section className="card journal-calendar">
           {loading && (
@@ -136,44 +235,10 @@ export default function CalendarTab() {
             ))}
             {cells.map((d, i) => {
               if (!d) return <div key={i} className="cal-cell empty" />;
-              const dateStr = iso(
-                new Date(month.getFullYear(), month.getMonth(), d),
-              );
-              const row = days[dateStr];
-              const pnl = row?.realized_pnl ?? 0;
-              const cls = !row
-                ? ""
-                : pnl > 0
-                  ? "pos"
-                  : pnl < 0
-                    ? "neg"
-                    : "flat";
+              const dateStr = iso(new Date(month.getFullYear(), month.getMonth(), d));
               return (
-                <button
-                  key={i}
-                  className={`cal-cell ${cls} ${row ? "has-data" : ""} ${row?.pnl_status === "provisional" ? "provisional" : ""}`}
-                  disabled={!row || loading}
-                  aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${row?.pnl_status === "provisional" ? ", provisional" : ""}`}
-                  title={row?.pnl_status === "provisional" ? "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it" : undefined}
-                  aria-pressed={selected === dateStr}
-                  onClick={() => row && setSelected(dateStr)}
-                >
-                  <div className="cal-day">{d}</div>
-                  {row && (
-                    <>
-                      <div className="cal-pnl">${fmt(pnl)}{row.pnl_status === "provisional" && <small className="cal-prov"> prov.</small>}</div>
-                      <div className="cal-trades">
-                        {row.trade_count} trades
-                        {row.open_count > 0 && (
-                          <span className="cal-open">
-                            {" "}
-                            · {row.open_count} open
-                          </span>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </button>
+                <DayCell key={i} day={d} dateStr={dateStr} row={days[dateStr]} filter={active}
+                  selected={selected === dateStr} loading={loading} onSelect={setSelected} />
               );
             })}
           </div>
@@ -224,6 +289,7 @@ export default function CalendarTab() {
                 confirmed figure once the broker settles it.
               </p>
             )}
+            <StrategyBreakdown detail={detail} />
             <h4>Trades ({detail.trades.length})</h4>
             {detail.trades.length === 0 ? (
               <div className="muted">No trades.</div>

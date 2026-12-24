@@ -1,0 +1,10 @@
+/* Journal: strategy-wise P&L (month total, filter, per-strategy line, day breakdown). */
+.journal-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0 0 14px; }
+.journal-month-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.journal-month-total b { font-family: var(--num); font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.journal-filter { display: inline-flex; align-items: center; gap: 8px; }
+.journal-filter select { background: var(--surface-2, #18181b); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; }
+.cal-split { display: grid; gap: 0; margin-top: 2px; font-size: 10.5px; line-height: 1.35; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cal-split-row { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.journal-by-strategy { margin-bottom: 12px; }
+@media (max-width: 720px) { .cal-split { display: none; } }
