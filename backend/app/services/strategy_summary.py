@@ -125,8 +125,10 @@ def daily_from_sessions(sessions: list[dict]) -> dict[str, dict]:
         provisional = _provisional(s)
         pnl = (round(float(s["realized_pnl"]), 2)
                if _counts_as_session(s) or provisional else None)
+        from app.services.fee_display import session_estimate
         out[d] = {"date": d, "pnl": pnl, "status": s.get("status") or "unknown",
-                  **({"pnl_status": "provisional"} if provisional else {})}
+                  **({"pnl_status": "provisional"} if provisional else {}),
+                  "fees": session_estimate(s)}
     return out
 
 
@@ -162,6 +164,9 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
         if round(today_pnl, 2) != 0 or t in days:
             row = dict(days.get(t) or {"date": t, "status": "open"})
             row.update(pnl=round(today_pnl, 2), partial=True)
+            from app.services.fee_display import gross as _g
+            row.setdefault("fees", None)
+            row.update(fees_status="estimated", gross=_g(row["pnl"], row["fees"]))
             days[t] = row
 
     def total(prefix: str) -> float:
@@ -171,20 +176,32 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
     in_year = sorted((r for d, r in days.items() if d.startswith(f"{year:04d}-")),
                      key=lambda r: r["date"])
     priced = [r for r in in_year if r.get("pnl") is not None]
+    from app.services.fee_display import gross as _gross, rollup
+
+    def fee_block(rows: list[dict], net: float) -> dict:
+        f = rollup(rows)
+        return {**f, "gross": _gross(net, f["fees"])}
+
     months = []
     for m in range(1, 13):
         rows = [r for r in priced if int(r["date"][5:7]) == m]
-        months.append({"month": m, "pnl": round(sum(r["pnl"] for r in rows), 2),
-                       "sessions": len(rows), "wins": sum(1 for r in rows if r["pnl"] > 0)})
+        net = round(sum(r["pnl"] for r in rows), 2)
+        months.append({"month": m, "pnl": net,
+                       "sessions": len(rows), "wins": sum(1 for r in rows if r["pnl"] > 0),
+                       **fee_block(rows, net)})
     return {
         "year": year,
         "years": sorted({int(d[:4]) for d in days} | {today.year}),
         "total": round(sum(r["pnl"] for r in priced), 2),
+        **fee_block(priced, round(sum(r["pnl"] for r in priced), 2)),
         "sessions": len(priced),
         "wins": sum(1 for r in priced if r["pnl"] > 0),
         "months": months,
         "days": in_year,
         "today": (days.get(t) or {}).get("pnl"),
+        "today_fees": ((days.get(t) or {}).get("fees")
+                       if (days.get(t) or {}).get("pnl") is not None else None),
+        "today_gross": _gross((days.get(t) or {}).get("pnl"), (days.get(t) or {}).get("fees")),
         "month_to_date": total(f"{today.year:04d}-{today.month:02d}-"),
         "year_to_date": total(f"{today.year:04d}-"),
     }

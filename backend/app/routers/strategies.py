@@ -286,11 +286,13 @@ async def live_positions(strategy: str | None = Query(default=None, max_length=6
         strategies = [strat]
 
     async def snapshot(strat):
+        from app.services.fee_display import add_live_fees
         try:
-            return await strategy_positions.live_positions(strat, as_of)
+            snap = await strategy_positions.live_positions(strat, as_of)
         except Exception:  # one strategy's unavailable holdings must not hide the other
             logger.exception("Live positions unavailable for %s", strat.key)
             return None
+        return await add_live_fees(strat, snap, as_of.date())
 
     snapshots = await asyncio.gather(*(snapshot(s) for s in strategies))
     return {"session_date": as_of.date().isoformat(),

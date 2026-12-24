@@ -12,4 +12,6 @@ KEY = "qqq_credit_spread"
 @router.get("/sessions")
 async def sessions() -> dict:
     """Recent days: status, spread, fills, checkpoint decision, P&L; daemon state."""
-    return await get_strategy(KEY).status_view()
+    from app.services.fee_display import add_session_fees
+    strat = get_strategy(KEY)
+    return await add_session_fees(strat, await strat.status_view())

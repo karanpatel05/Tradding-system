@@ -105,6 +105,11 @@ UNATTRIBUTED = "unattributed"
 PROVISIONAL_KEY = "qqq_credit_spread"    # the only strategy with provisional P&L today
 
 
+def _gross(net, fees):
+    from app.services.fee_display import gross
+    return gross(net, fees)
+
+
 def _strategy_of(key: str | None) -> str:
     from app.strategies.registry import get_strategy
     return key if key and get_strategy(key) is not None else UNATTRIBUTED
@@ -156,6 +161,38 @@ def _by_strategy(closed_trades, closed_opts, fee_ups: dict[str, float] | None,
             row["provisional_pnl"] = provisional
         rows.append(row)
     return rows
+
+
+async def _with_fees(rows: list[dict], day: date, ups: dict[tuple[str, str], dict],
+                     applied: bool) -> dict:
+    """Each by_strategy row gets ``fees`` (Alpaca's actual when this day's total applied
+    the true-up, else the strategy's same-day estimate: the figure behind that row's
+    pnl), ``fees_status`` and ``gross`` = pnl + fees. "Other" has no fee figure (None).
+    Returns the day's {fees, fees_status}: None when any row's fees are unknown."""
+    from app.services.fee_display import cents, gross
+    from app.strategies.registry import get_strategy
+    d = day.isoformat()
+    for row in rows:
+        fees, status = None, "estimated"
+        strat = get_strategy(row["key"]) if row["key"] != UNATTRIBUTED else None
+        if strat is not None:
+            up = ups.get((row["key"], d))
+            if applied and up is not None:
+                fees, status = cents(up["actual"]), "actual"
+            else:
+                try:
+                    fees = cents(await strat.booked_fees(day))
+                except Exception:  # noqa: BLE001 - fees are display only
+                    logger.warning("Booked fees unavailable for %s %s", row["key"], d,
+                                   exc_info=True)
+        row.update(fees=fees, fees_status=status, gross=gross(row["pnl"], fees))
+    if not rows or any(r["fees"] is None for r in rows):
+        total = None if rows else 0.0
+    else:
+        total = round(sum(r["fees"] for r in rows), 2)
+    status = ("actual" if rows and all(r["fees_status"] == "actual" for r in rows)
+              else "estimated")
+    return {"fees": total, "fees_status": status}
 
 
 async def get_calendar(start: date, end: date) -> list[dict]:
@@ -214,21 +251,24 @@ async def get_calendar(start: date, end: date) -> list[dict]:
         if adj is not None and closed_n:
             pnl += adj
         pnl += provisional.get(d, 0.0)
+        applied = adj is not None and bool(closed_n)
+        by_strategy = _by_strategy(
+            day_trades, day_opts, fee_split.get(d.isoformat()) if applied else None,
+            provisional.get(d))
+        fee_total = await _with_fees(by_strategy, d, ups, applied)
         days.append({
             "date": d.isoformat(),
             "realized_pnl": round(pnl, 2),
             **({"pnl_status": "provisional", "provisional_pnl": provisional[d]}
                if d in provisional else {}),
-            "fees": "actual" if adj is not None and closed_n else "estimated",
+            **fee_total,
+            "gross": _gross(round(pnl, 2), fee_total["fees"]),
             "trade_count": closed_n + open_n,
             "closed_count": closed_n,
             "open_count": open_n,
             "win_count": wins,
             "win_rate": round(wins / closed_n, 4) if closed_n else 0.0,
-            "by_strategy": _by_strategy(
-                day_trades, day_opts,
-                fee_split.get(d.isoformat()) if adj is not None and closed_n else None,
-                provisional.get(d)),
+            "by_strategy": by_strategy,
         })
     return days
 
@@ -274,23 +314,28 @@ async def get_day_detail(day: date) -> dict:
     provisional = (await _provisional(day, day)).get(day)
     if provisional is not None:
         realized += provisional
+    applied = adj is not None and closed_any
+    by_strategy = _by_strategy(
+        [t for t in day_trades if t.status == "closed"],
+        [o for o in day_opts if o["status"] == "closed"],
+        _fee_ups_by_day(ups).get(day.isoformat()) if applied else None,
+        provisional)
+    fee_total = await _with_fees(by_strategy, day, ups, applied)
 
     return {
         "date": day.isoformat(),
         "realized_pnl": round(realized, 2),
         **({"pnl_status": "provisional", "provisional_pnl": provisional}
            if provisional is not None else {}),
-        "fees": "actual" if adj is not None and closed_any else "estimated",
-        "by_strategy": _by_strategy(
-            [t for t in day_trades if t.status == "closed"],
-            [o for o in day_opts if o["status"] == "closed"],
-            _fee_ups_by_day(ups).get(day.isoformat()) if adj is not None and closed_any
-            else None,
-            provisional),
-        "trades": [_trade_to_dict(t) for t in day_trades],
+        **fee_total,
+        "gross": _gross(round(realized, 2), fee_total["fees"]),
+        "by_strategy": by_strategy,
+        # Per-trade fees aren't stored (a strategy books its fees per day); the day's
+        # and each strategy's fees are above.
+        "trades": [{**_trade_to_dict(t), "fees": None} for t in day_trades],
         "option_trades": [
             {"source": o["source"], "underlying": o["underlying"], "status": o["status"],
-             "contracts": o["contracts"], "pnl": o["pnl"],
+             "contracts": o["contracts"], "pnl": o["pnl"], "fees": None,
              "entry_time": o["entry_time"].isoformat() if o["entry_time"] else None,
              "exit_time": o["exit_time"].isoformat() if o["exit_time"] else None}
             for o in day_opts
