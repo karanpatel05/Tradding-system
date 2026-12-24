@@ -2932,16 +2932,22 @@ class IronFlyRunner:
         for leg in [l for l in self._legs_open(s) if l["status"] == "stopping"]:
             await self._stop_leg(s, leg)       # resume a stop interrupted by a restart
         last_sub = None
+        last_close_check = None
         stale = False
         while True:
             confirm_soon = False
             if s["status"] == "error":
                 return
             now = self.clock.now()
-            if self._session_close(s) < close:
-                # The Alpaca morning check lowered today's close after the row was made
-                # (ADR-0027): monitor, flatten and settle off the earlier one.
-                close = s["close_time"] = self._session_close(s)
+            # The Alpaca morning check can lower today's close after the row was made
+            # (ADR-0027): monitor, flatten and settle off the earlier one. A calendar
+            # lookup costs ~70 us, so it runs every 30 s, not on every 2 s pass.
+            latest = None
+            if last_close_check is None or (now - last_close_check).total_seconds() >= 30:
+                last_close_check = now
+                latest = self._session_close(s)
+            if latest is not None and latest < close:
+                close = s["close_time"] = latest
                 if pre_close:
                     flatten_at = close - timedelta(minutes=p.flatten_minutes_before_close)
                 await self._log(f"session close moved earlier to {close:%H:%M} ET "
