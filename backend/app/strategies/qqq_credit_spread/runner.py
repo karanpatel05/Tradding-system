@@ -613,6 +613,7 @@ class QqqSpreadRunner:
             await self._finish(sess, "skipped", why)
             return
         data = sess["data"]
+        min_rule_fund = None           # the fund when the snapshot sized 1 by the minimum rule
         if self.fund_fn is not None:
             # Live: the snapshot position, no max_contracts cap.
             deadline = plan.entry + timedelta(minutes=self.p.grace_minutes)
@@ -649,15 +650,31 @@ class QqqSpreadRunner:
                 await self._finish(sess, "skipped",
                                    f"fund too small: ${f.fund:,.2f} < ${f.per_unit:,.0f}")
                 return
+            if 0 < float(f.fund) < float(f.per_unit):
+                min_rule_fund = float(f.fund)   # checked against the max loss at entry
         else:
+            from app.broker.account_mode import is_live
+            if is_live():
+                # ADR-0025: live sizes only from the fund snapshot, so a large dashboard
+                # cap can never size from max_contracts (tests and replays only).
+                logger.error("QQQ live entry without fund sizing refused (fixed size)")
+                await self._finish(sess, "skipped", "live mode sizes only from the fund "
+                                                    "snapshot (no fixed size)")
+                return
             # Fixed size: every trade is max_contracts spreads.
             qty = int(self.p.max_contracts)
             data.update(max_contracts=self.p.max_contracts)
             if qty < 1:
                 await self._finish(sess, "skipped", "max_contracts is 0 (QQQ_SPREAD_MAX_CONTRACTS)")
                 return
-        from app.broker.account_mode import capped
+        from app.broker.account_mode import capped, note_entry_sized
         sized, qty = qty, capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if waiting and data.get("sized_qty") is not None:
+            # A resumed data wait (after a restart) never trades more than it first sized:
+            # a cap raised meanwhile applies from the next entry, as the dashboard said.
+            qty = min(qty, int(data["sized_qty"]))
+        data["sized_qty"] = qty                              # saved with the wait
+        note_entry_sized("qqq_credit_spread", plan.day)      # a later cap change: next entry
         if qty < sized:
             await self._log(f"QQQ size capped: {sized} -> {qty} spread(s) "
                             f"(QQQ_SPREAD_MAX_SPREADS)", category="signal")
@@ -766,6 +783,22 @@ class QqqSpreadRunner:
                     limit_credit=first.get("natural_limit", credit),
                     natural_credit=first.get("natural"), entry_price=self.p.entry_price,
                     decided_at=first["decided_at"])
+        if min_rule_fund is not None:
+            # The minimum rule (1 spread below one $1,000 unit) trades only when the fund
+            # covers one spread's WORST-CASE max loss (the PM, for the user, 12-23): at the
+            # lowest credit the entry walk may accept (min_credit, never at the first
+            # order's credit - a later try can fill lower), plus the fees of opening and
+            # closing it: (width - min_credit) x 100 + 4 fills' fees (~$98.16).
+            max_loss = round((L.WIDTH - float(self.p.min_credit)) * 100
+                             + 4 * float(self.p.fees_per_contract), 2)
+            data["min_rule"] = {"fund": min_rule_fund, "max_loss": max_loss,
+                                "min_credit": round(float(self.p.min_credit), 2),
+                                "first_credit": round(float(credit), 2)}
+            if min_rule_fund < max_loss:
+                why = (f"fund too small to cover one spread's max loss "
+                       f"(${min_rule_fund:,.2f} < ${max_loss:,.2f})")
+                await self._finish(sess, "skipped", why)    # journals the skip and why
+                return
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
         # below the signal's natural are accepted.

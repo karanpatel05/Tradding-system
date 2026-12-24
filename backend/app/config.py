@@ -152,7 +152,7 @@ class Settings(BaseSettings):
     xsp_fly_entry_time: str = "09:45"            # ET
     xsp_fly_wing_width: float = 10.0             # index points
     xsp_fly_stop_mult: float = 1.5               # per short leg
-    xsp_fly_capital_per_fly: float = 5000.0
+    xsp_fly_capital_per_fly: float = 3000.0      # the user, 2026-12-22 (was 5000)
     xsp_fly_close_before_settlement: bool = False
     # Sizing: 1 fly per capital_per_fly of equity (min 1 while equity covers one fly's
     # max loss), equity = starting equity + the strategy's cumulative realized P&L.

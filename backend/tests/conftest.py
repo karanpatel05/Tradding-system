@@ -75,6 +75,11 @@ def _isolate_broker_probe():
         st._tasks.clear()
         st._inflight = None
         st._inflight_forced = False
+        for task in list(st._alert_tasks):
+            if not task.done():
+                task.cancel()
+        st._alert_tasks.clear()
+        st._alert.update(streak=0, alerted=None, started=False)   # state-change alerts
 
     _reset()
     yield
@@ -163,3 +168,41 @@ def scripted_no_activities(monkeypatch):
         return []
     monkeypatch.setattr(activities, "account_activities", none)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def _isolate_app_login(monkeypatch, tmp_path):
+    """The app password, its sessions' in-memory state and the script tokens live in a
+    temp secrets folder in every test, never ~/Library/Application Support/TradingSystem
+    (ADR-0023): no test sees the user's real password or tokens."""
+    from app.auth import session as app_login
+    monkeypatch.setenv("TS_SECRETS_DIR", str(tmp_path / "secrets"))
+    app_login.reset_state()
+    yield
+    app_login.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_caps():
+    """No saved live caps (ADR-0025) carry between tests: an empty, loaded mirror (so the
+    environment value or 1 applies) and no entry marked as sized."""
+    from app.broker import account_mode
+    from app.services import strategy_caps
+    account_mode.set_db_caps({})
+    account_mode._sized.clear()
+    strategy_caps.reset_state()
+    yield
+    account_mode.set_db_caps({})
+    account_mode._sized.clear()
+
+
+@pytest.fixture(autouse=True)
+def _quiet_kill_followup(monkeypatch):
+    """K1's post-kill reconcile calls each strategy's real hook and schedules a second
+    pass a minute later: off by default (no hooks, no pending task), on in
+    tests/test_kill_followup.py."""
+    from app.engine import kill_followup
+    monkeypatch.setattr(kill_followup, "_hooks", lambda: [])
+    monkeypatch.setattr(kill_followup, "schedule_second_pass", lambda: None)
+    yield
+    kill_followup.reset_state()

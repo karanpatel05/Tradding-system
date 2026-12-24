@@ -419,14 +419,19 @@ async def test_qqq_live_entry_sends_at_most_the_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_qqq_without_a_fund_snapshot_is_capped_too(monkeypatch):
-    from tests.test_qqq_fund_sizing import PLAN, _runner, run_until
+async def test_qqq_live_never_sizes_from_max_contracts(monkeypatch):
+    """ADR-0025: live sizes only from the fund snapshot. The fixed-size branch (no fund_fn,
+    max_contracts) is refused, so a large dashboard cap can never size from it."""
+    from app.strategies.qqq_credit_spread import store
+    from tests.test_qqq_fund_sizing import DAY, KEY, PLAN, _runner, run_until
     await _fresh_qqq_day()
     live(monkeypatch)
-    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", 2)
+    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", 50)
     r, clock, broker = _runner(None, max_contracts=5)
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
-    assert {s["qty"] for s in broker.submits} == {2}
+    assert broker.submits == []
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "fund snapshot" in sess["reason"]
 
 
 @pytest.mark.asyncio
@@ -541,8 +546,10 @@ async def test_live_without_a_password_refuses(monkeypatch, tmp_path):
     assert "live mode requires a password (ADR-0023)" in await am.startup_check(engine)
     await engine.dispose()
     monkeypatch.undo()
+    # undo() also dropped conftest's temp secrets folder: never read the real one
+    monkeypatch.setenv("TS_SECRETS_DIR", str(tmp_path / "no-secrets"))
     am.reset()
-    assert await am.password_is_set() is False      # the real stand-in: no login module yet
+    assert await am.password_is_set() is False      # no password file: still refused
 
 
 @pytest.mark.asyncio
@@ -1123,7 +1130,7 @@ async def test_a_reduced_size_is_logged(monkeypatch, caplog):
     try:
         clock = SimClock(at(D, 9, 0))
         feed = FakeFeed(clock, flat(600.0))
-        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
+        runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=6_000,
                       executor=TestExec(feed, clock))
         await runner.run_session(D)
         assert "XSP size capped: 2 -> 1" in caplog.text

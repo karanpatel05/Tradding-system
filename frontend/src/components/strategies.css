@@ -1135,3 +1135,14 @@
 /* App-wide strategy notices (e.g. QQQ shares open after a pin day, ADR-0022). */
 .strategy-notices { display: grid; gap: 8px; margin: 0 0 12px; }
 .strategy-notices .banner { margin: 0; }
+.alloc-note { color: var(--muted); font-size: 11px; font-weight: 400; }
+
+/* Daily cap editor (ADR-0025) */
+.sd-cap { margin: 20px 0 16px; padding-top: 16px; border-top: 1px solid var(--border-soft); }
+.sd-cap .real-money { display: grid; gap: 4px; margin-top: 10px; }
+.sd-cap-actions { display: flex; gap: 8px; margin-top: 6px; }
+.sd-cap-line { display: block; }
+.sd-cap-history { margin-top: 12px; font-size: 12px; color: var(--muted); }
+.sd-cap-history summary { cursor: pointer; }
+.sd-cap-history ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.sd-cap-history li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-variant-numeric: tabular-nums; }

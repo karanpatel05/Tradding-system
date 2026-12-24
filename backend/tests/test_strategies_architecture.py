@@ -180,7 +180,7 @@ def test_fly_sizing_is_read_only_fund_allocation(client, monkeypatch):
     monkeypatch.setattr(fa, "read_equity", live)
     sizing = directory(client)["strategies"][XSP]["sizing"]
     assert sizing["method"] == "fund_allocation" and sizing["editable"] is False
-    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 4
+    assert sizing["basis"] == "projected" and sizing["amount"] == 20000.0 and sizing["units"] == 6
     assert sizing["budget"] is None and not sizing["applies_to_allocated_capital"]
     refused = client.put(f"/api/strategies/{XSP}/allocation", json={"amount": 9000})
     assert refused.status_code == 409 and "no allocation to set" in refused.json()["detail"]

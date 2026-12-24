@@ -212,7 +212,7 @@ def test_default_params_are_spec_values_and_valid():
     p = IronFlyParams()
     assert (p.ticker, p.entry_time.strftime("%H:%M"), p.wing_width, p.stop_mult,
             p.capital_per_fly, p.close_before_settlement) == ("XSP", "09:45", 10.0, 1.5,
-                                                              5000.0, False)
+                                                              3000.0, False)
     assert p.validate() == []
     assert IronFlyParams(stop_trigger="bid").validate()
     msg = ["unsupported iron fly underlying (XSP only; SPY was removed, ADR-0013)"]

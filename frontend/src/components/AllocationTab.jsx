@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { unitsText } from "./strategyData.js";
+import { fundFor, sizedPosition } from "./allocationSizing.js";
 import { usd } from "./strategyUi.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
@@ -18,9 +19,25 @@ const etWhen = (iso) =>
 // Split-bar colours: the first strategy carries the accent, the rest step through neutrals.
 const SEGMENTS = ["#a5b4fc", "#71717a", "#3f3f46", "#52525b"];
 
-// Same arithmetic as the server: fund rounded to cents, whole units that fit.
-const fundFor = (equity, percent) => Math.round(equity * percent) / 100;
-const positionFor = (fund, perUnit) => Math.floor(Math.round(fund * 100) / 100 / perUnit + 1e-9);
+// The live cap for a row, when the server sends one (null = none or unknown).
+const capOf = (row) => (Number.isInteger(row?.cap) ? row.cap : null);
+
+// "1 spread (min. rule)" / "3 flies · capped at 1": the sized position and why.
+function PositionText({ sized, row }) {
+  const { units, minRule, capped } = sized;
+  const title = [
+    minRule ? `The fund is below one ${row.unit} ($${row.per_unit.toLocaleString("en-US")}): the minimum rule sizes 1` : null,
+    minRule ? `1 ${row.unit} if the fund covers one ${row.unit}'s max loss (else 0)` : null,
+    capped ? `Capped by the live cap (${capOf(row)})` : null,
+  ].filter(Boolean).join(". ");
+  return (
+    <span title={title || undefined}>
+      {unitsText(units, row.unit)}
+      {minRule && <small className="alloc-note"> min. rule, if max loss covered</small>}
+      {capped && <small className="alloc-note"> · capped at {capOf(row)}</small>}
+    </span>
+  );
+}
 
 export default function AllocationTab() {
   const [data, setData] = useState(null);
@@ -122,7 +139,7 @@ export default function AllocationTab() {
                 <dt>{s.name}</dt>
                 <dd>
                   {Number.isFinite(pct) ? `${pct}%` : "—"}
-                  {fund != null ? ` · ${usd(fund)} · ${unitsText(positionFor(fund, s.per_unit), s.unit)}` : ""}
+                  {fund != null && <> · {usd(fund)} · <PositionText sized={sizedPosition(fund, s.per_unit, capOf(s))} row={s} /></>}
                 </dd>
               </div>
             );
@@ -141,7 +158,11 @@ export default function AllocationTab() {
               <th className="num">Fund now</th>
               <th className="num">Position now</th>
               {today && <th className="num">Today's fund</th>}
-              {today && <th className="num">Today's position</th>}
+              {today && (
+                <th className="num" title="Today's snapshot, limited by the cap as it is now; a cap changed after today's entry was sized applies from the next entry">
+                  {rows.some((r) => capOf(r) != null) ? "Today's position (current cap)" : "Today's position"}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -171,9 +192,15 @@ export default function AllocationTab() {
                     </label>
                   </td>
                   <td className="num">{fund != null ? usd(fund) : "—"}</td>
-                  <td className="num">{fund != null ? unitsText(positionFor(fund, s.per_unit), s.unit) : "—"}</td>
+                  <td className="num">{fund != null ? <PositionText sized={sizedPosition(fund, s.per_unit, capOf(s))} row={s} /> : "—"}</td>
                   {today && <td className="num">{frozen ? usd(frozen.fund) : "—"}</td>}
-                  {today && <td className="num">{frozen ? unitsText(frozen.position, frozen.unit) : "—"}</td>}
+                  {today && <td className="num">{frozen ? (
+                    <PositionText row={{ ...s, unit: frozen.unit, per_unit: frozen.per_unit ?? s.per_unit }} sized={{
+                      units: capOf(s) != null ? Math.min(frozen.position, capOf(s)) : frozen.position,
+                      minRule: frozen.min_rule === true && frozen.position > 0,
+                      capped: capOf(s) != null && capOf(s) < frozen.position,
+                    }} />
+                  ) : "—"}</td>}
                 </tr>
               );
             })}

@@ -188,7 +188,7 @@ async def test_the_quantity_stays_as_sized_when_the_credit_shrinks():
         return await real(body, intent, qty)
     alp.submit = submit
     s = await make(clock, feed, replace(PN, entry_fill_cutoff=time(9, 47)),
-                   executor=ex_for(clock, feed, alp), equity=50_000).run_session(D)
+                   executor=ex_for(clock, feed, alp), equity=30_000).run_session(D)
     assert asked and set(asked) == {10}            # never re-cut below the 09:45 size
 
 
@@ -390,7 +390,7 @@ async def test_partial_fills_at_different_prices_never_exceed_the_sized_quantity
         return await real(body, intent, qty)
     alp.submit = submit
     s = await make(clock, feed, PA, executor=ex_for(clock, feed, alp),
-                   equity=50_000).run_session(D)
+                   equity=30_000).run_session(D)
     assert s["status"] in ("open", "settled"), s["reason"]
     target = s["contracts"]
     assert target == 10

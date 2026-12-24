@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { wsUrl } from "../api.js";
+import { sessionCloseReason, signalUnauthorized } from "../session.js";
 
 // Subscribes to the backend snapshot push channel. Auto-reconnects with backoff.
 // Only connects when `enabled` (i.e. authenticated) — the server rejects
@@ -25,8 +26,15 @@ export function useSnapshot(enabled) {
           /* ignore malformed frame */
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setConnected(false);
+        // Refused for login (4401) or origin (4403): don't retry; the gate takes over.
+        const reason = sessionCloseReason(ev?.code);
+        if (reason) {
+          closed = true;
+          signalUnauthorized(reason);
+          return;
+        }
         if (!closed) retryRef.current = setTimeout(connect, 3000);
       };
       ws.onerror = () => ws.close();

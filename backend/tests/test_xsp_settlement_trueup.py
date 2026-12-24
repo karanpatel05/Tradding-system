@@ -274,7 +274,7 @@ async def test_the_2026_12_17_case_long_call_719_booked_719_68_alpaca_719_66_min
     path = ramp(at(D, 10, 0), at(D, 15, 55), 709.0, 719.68)
     feed = FakeFeed(clock, path)
     alp = FakeAlpaca(feed)                 # strikes around 709 (not the 600 fixture)
-    s = await _runner(clock, feed, alp, PA, equity=60_000).run_session(D)
+    s = await _runner(clock, feed, alp, PA, equity=36_000).run_session(D)
     assert s["status"] == "settled" and s["body_strike"] == 709.0
     lc = _leg(s, "long_call")
     assert (lc["strike"], int(lc["qty"])) == (719.0, 12)

@@ -218,11 +218,20 @@ def main() -> None:
       f"{_money(m[('carry15_1m', 0.05, 0.55)]['total_pnl'])} at $0.05, "
       f"{_money(m[('carry15_1m', 0.1, 0.55)]['total_pnl'])} at $0.10.")
     skip_eq = next((c["equity"] for c in curve if c.get("skipped")), None)
-    w(f"- **A $5,000 account wouldn't have survived.** Sized at 1 fly per $5,000 (at least "
-      f"1 while equity covers the day's max loss), it was down to ${skip_eq:,.0f} by "
-      f"{eq5['first_equity_skip']}, the first day it couldn't cover a fly. Its low was "
-      f"${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}. It sat out "
-      f"{eq5['equity_skipped_days']} days in all and ended at ${eq5['end']:,.0f}.")
+    start_eq = eq5.get("start") or 0
+    per = eq5.get("per") or 5000.0       # older summaries carry no "per": they used $5,000
+    if skip_eq is not None:
+        w(f"- **A ${start_eq:,.0f} account wouldn't have survived.** Sized at 1 fly per "
+          f"${per:,.0f} (at least 1 while equity covers the day's max loss), it was down to "
+          f"${skip_eq:,.0f} by {eq5['first_equity_skip']}, the first day it couldn't cover "
+          f"a fly. Its low was ${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}. It "
+          f"sat out {eq5['equity_skipped_days']} days in all and ended at "
+          f"${eq5['end']:,.0f}.")
+    else:
+        w(f"- **A ${start_eq:,.0f} account** sized at 1 fly per ${per:,.0f} (at least 1 while "
+          f"equity covers the day's max loss) never had to sit a day out. Its low was "
+          f"${eq5['min_equity']:,.0f} on {eq5['min_equity_date']}; it ended at "
+          f"${eq5['end']:,.0f}.")
     w(f"- **By year (headline):** " + "; ".join(
         f"{y} {_money(v['pnl'])} on {v['traded']} days" for y, v in py.items() if v["traded"])
       + ". 2024 is the weak year; 2025 and 2026 were positive.")
@@ -259,7 +268,7 @@ def main() -> None:
     w("")
     w("## Results grid (1 fly)")
     w("")
-    w("| Test | Spread/leg | Fee/contract | Days | Total P&L | Avg/day | Win rate | Profit factor | Max DD | $5k ends at |")
+    w("| Test | Spread/leg | Fee/contract | Days | Total P&L | Avg/day | Win rate | Profit factor | Max DD | Account ends at |")
     w("|---|---|---|---|---|---|---|---|---|---|")
     for r in matrix:
         star = "**" if r["headline"] else ""

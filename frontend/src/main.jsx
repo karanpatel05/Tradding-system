@@ -2,6 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles.css";
 import App from "./App.jsx";
+import SessionGate from "./components/SessionGate.jsx";
+import StaleBuildBanner from "./components/StaleBuildBanner.jsx";
 import "./operator.css";
 
 // Discard the retired app credential saved by earlier versions of the console.
@@ -13,6 +15,9 @@ try {
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <App />
+    <StaleBuildBanner />
+    <SessionGate>
+      <App />
+    </SessionGate>
   </React.StrictMode>,
 );

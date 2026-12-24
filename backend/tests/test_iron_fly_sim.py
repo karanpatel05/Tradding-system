@@ -704,7 +704,7 @@ async def test_combo_partial_fills_accumulate_to_target(monkeypatch):
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat(600.0))
     params = replace(P, entry_price_basis="mid")        # the ladder this test walks
-    runner = make(clock, feed, params, equity=10_000,
+    runner = make(clock, feed, params, equity=6_000,
                   executor=TestExec(feed, clock, max_fill_qty=1))
     s = await runner.run_session(D)
     assert s["contracts"] == 2 and all(l["qty"] == 2 for l in s["legs"])
@@ -963,7 +963,7 @@ async def _interrupted_entry(clock, *, combo=True):
     feed = FakeFeed(clock, flat(600.0))
     ex = _HangAfterFirstFill(feed, clock, supports_combo=combo, max_fill_qty=1)
     task = asyncio.ensure_future(
-        make(clock, feed, TWO, equity=10_000, executor=ex).run_session(D))
+        make(clock, feed, TWO, equity=6_000, executor=ex).run_session(D))
     await asyncio.wait_for(ex.hung.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -980,7 +980,7 @@ async def test_restart_mid_combo_entry_manages_the_filled_fly(monkeypatch):
     assert [l["qty"] for l in s0["legs"]] == [1, 1, 1, 1]
     feed2 = FakeFeed(clock, flat(600.0))
     await feed2.contracts("XSP", D)
-    runner = make(clock, feed2, TWO, equity=10_000)
+    runner = make(clock, feed2, TWO, equity=6_000)
     s = await runner.run_session(D)
     assert s["id"] == s0["id"] and len(entry_fills(s)) == 4   # resumed, never re-entered
     assert s["contracts"] == 1 and s["net_credit"] > 0
@@ -998,7 +998,7 @@ async def test_restart_mid_leg_in_unwinds_unmatched_wings():
         "short_call": 0, "short_put": 0, "long_call": 2, "long_put": 2}
     feed2 = FakeFeed(clock, flat(600.0), needs_subscribe=True)   # fresh process: empty cache
     await feed2.contracts("XSP", D)
-    s = await make(clock, feed2, TWO, equity=10_000).run_session(D)
+    s = await make(clock, feed2, TWO, equity=6_000).run_session(D)
     assert s["status"] == "failed" and "unmatched fills unwound" in s["reason"]
     net: dict[str, int] = {}
     for f in s["fills"]:
@@ -1021,7 +1021,7 @@ async def test_entry_interrupted_on_a_prior_day_is_settled_on_the_next_start(mon
     s0 = await _interrupted_entry(clock)
     feed2 = FakeFeed(clock, flat(600.0))
     await feed2.contracts("XSP", D)
-    s = await book_next_morning(make(clock, feed2, TWO, equity=10_000), clock, monkeypatch)
+    s = await book_next_morning(make(clock, feed2, TWO, equity=6_000), clock, monkeypatch)
     # Booked from its own entry fills plus the settlement at intrinsic (no new orders).
     assert [f for f in s["fills"] if f["kind"] != "settle"] == s0["fills"]
     await assert_booked(s)
@@ -1095,7 +1095,7 @@ async def test_excess_unwound_on_restart_keeps_its_fees_out_of_the_legs(restart_
     feed = FakeFeed(clock, flat(600.0))
     ex = _HangAfterThreeBodyFills(feed, clock, supports_combo=False, max_fill_qty=1)
     task = asyncio.ensure_future(
-        make(clock, feed, TWO, equity=10_000, executor=ex).run_session(D))
+        make(clock, feed, TWO, equity=6_000, executor=ex).run_session(D))
     await asyncio.wait_for(ex.hung.wait(), 10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1106,7 +1106,7 @@ async def test_excess_unwound_on_restart_keeps_its_fees_out_of_the_legs(restart_
     feed2 = FakeFeed(clock, flat(600.0))
     await feed2.contracts("XSP", D)
     s = await make(clock, feed2, replace(TWO, fees_per_contract=restart_rate),
-                   equity=10_000).run_session(D)
+                   equity=6_000).run_session(D)
     assert s["status"] == "settled" and s["contracts"] == 1
     assert all(int(l["qty"]) == 1 for l in s["legs"])
     unwinds = [f for f in s["fills"] if f["kind"] == "unwind"]

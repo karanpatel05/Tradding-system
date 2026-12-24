@@ -18,8 +18,9 @@ day, so a mid-day equity move never changes a size already in use.
 - At **09:30 ET** on each trading day, `run_snapshot_scheduler` reads Alpaca equity once
   and freezes:
   - `fund = equity × percent`;
-  - `position = floor(fund / UNIT_CAPITAL)`, where XSP is $5,000 per fly and QQQ is
-    $1,000 per spread.
+  - `position = floor(fund / UNIT_CAPITAL)`, where XSP is $3,000 per fly and QQQ is
+    $1,000 per spread. A positive fund below one unit sizes 1 (the minimum rule). XSP
+    was $5,000 per fly until the user changed it on 2026-12-22.
 
   The write is a get-or-create, unique per day. A page view never creates one.
 - Strategies size only from that snapshot (`fund_sizing(key, day)`). A saved change

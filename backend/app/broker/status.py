@@ -21,6 +21,16 @@ Probe behaviour (stale-while-revalidate, single-flight):
   existing cached result.
 * Every refresh is itself bounded by ``_PROBE_TIMEOUT`` so a hung request can never
   wedge the single-flight slot.
+
+Alerts on a state change (each refresh's result, ``_note_result``), never per probe:
+
+* the stored login revoked (``invalid_grant``, e.g. "Grant deactivated"): at once, since
+  it can't heal by itself; the user must re-authorize in the dashboard's API tab;
+* any other rejection (an outage answering in HTML, a timeout): after
+  ``ERROR_STREAK`` rejected results in a row, so a single blip stays quiet;
+* back to ok after an alert: one "recovered" alert.
+
+One alert per new state; the same state is never alerted twice in a row.
 """
 from __future__ import annotations
 
@@ -40,12 +50,142 @@ _inflight_forced = False
 _gen = 0            # generation handed to each new refresh
 _written_gen = 0    # generation of the last refresh that wrote the cache
 
+ERROR_STREAK = 2    # rejected results in a row before a (non-grant) rejection alerts
+_alert = {"streak": 0, "alerted": None, "started": False}
+# alerted: the kind last alerted ("grant"/"error"); started: the first result since this
+# process started was journaled (the alert state is in memory: after a restart the log's
+# last line could otherwise still say "rejected" while it's connected)
+_alert_tasks: set[asyncio.Task] = set()
+
+
+def result_kind(result: str | None) -> str | None:
+    """None (not configured), "ok", "grant" (a login the user must fix: revoked, a
+    mismatched secret, an unreadable setting) or "error"."""
+    if result is None or result == "ok":
+        return result
+    if ("invalid_grant" in result or "invalid_client" in result
+            or _UNPARSABLE in result):
+        return "grant"
+    return "error"
+
+
+def _note_result(result: str | None) -> None:
+    """Alert on a change of state (see the module docstring). Never raises."""
+    kind = result_kind(result)
+    if kind is None:
+        return
+    if not _alert["started"]:
+        _alert["started"] = True
+        if kind == "ok":
+            _journal_only("Tastytrade connected (checked at startup).")
+    if kind == "ok":
+        _alert["streak"] = 0
+        if _alert["alerted"] is not None:
+            _alert["alerted"] = None
+            _send("tastytrade_recovered", "Tastytrade is connected again: market data and "
+                  "the strategies' entries are back to normal.", "info")
+        return
+    _alert["streak"] += 1
+    if kind == "grant":
+        message = ("Tastytrade login rejected: " + (explain(result) or "") + " Fix it in "
+                   "the dashboard's API tab: until then there is no market data, so XSP "
+                   "and QQQ entries wait and send no order.")
+    elif _alert["streak"] >= ERROR_STREAK:
+        message = ((explain(result) or "Tastytrade is not answering normally.") + " Market "
+                   "data is unavailable, so entries wait and send no order; it is "
+                   "re-checked every few minutes.")
+    else:
+        return
+    if _alert["alerted"] == kind:
+        return
+    _alert["alerted"] = kind
+    _send("tastytrade_rejected", message, "error")
+
+
+def _journal_only(message: str) -> None:
+    async def run() -> None:
+        try:
+            from app.services.journal import log_event
+            await log_event(message, category="system", level="info")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        return
+    _alert_tasks.add(task)
+    task.add_done_callback(_alert_tasks.discard)
+
+
+def _send(kind: str, message: str, level: str) -> None:
+    async def run() -> None:
+        try:
+            from app.services.journal import log_event
+            await log_event(message, category="system", level=level)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            from app.services.alerts import send_alert
+            await asyncio.wait_for(send_alert(kind, message), timeout=10)
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("Tastytrade state alert failed")
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+    except RuntimeError:
+        return
+    _alert_tasks.add(task)
+    task.add_done_callback(_alert_tasks.discard)
+
+
+TT_KEYS = frozenset({"TT_PROVIDER_SECRET", "TT_REFRESH_TOKEN"})
+_UNPARSABLE = "unparsable in .env"
+
+
+def config_problem() -> str | None:
+    """Why the Tastytrade pair isn't configured, in words (None when it is). Names the
+    setting, never its value."""
+    from app import settings_file
+    from app.config import get_settings
+    s = get_settings()
+    if s.tt_provider_secret and s.tt_refresh_token:
+        return None
+    bad = settings_file.unparsable_keys(TT_KEYS)
+    if bad:
+        return (f"{' and '.join(sorted(bad))} {_UNPARSABLE} (a quote or other character "
+                "the settings reader can't parse): re-save it from the API tab")
+    missing = [n for n, v in (("the Tastytrade client secret (TT_PROVIDER_SECRET)",
+                               s.tt_provider_secret),
+                              ("the refresh token (TT_REFRESH_TOKEN)", s.tt_refresh_token))
+               if not v]
+    return " and ".join(missing) + " missing in .env: save them from the API tab"
+
+
+def explain(result: str | None) -> str | None:
+    """A rejected probe in plain words (None when ok or not configured)."""
+    if result is None or result == "ok":
+        return None
+    if _UNPARSABLE in result:
+        return result.removeprefix("rejected: ")
+    if "invalid_client" in result:
+        return ("Client secret mismatch: the secret doesn't match the refresh token's "
+                "OAuth app. Save the client secret of the same app the grant was made in.")
+    if "invalid_grant" in result:
+        return ("The refresh token's grant was revoked or expired: create ONE new grant in "
+                "Tastytrade's OAuth app and save its refresh token (don't regenerate after).")
+    if result == TIMEOUT_RESULT:
+        return "Tastytrade didn't answer in time."
+    return "Tastytrade is not answering normally (" + result.removeprefix(
+        "rejected: ")[:120] + ")."
+
 
 async def _do_probe(force: bool) -> str | None:
     from app.config import get_settings
     s = get_settings()
     if not (s.tt_provider_secret and s.tt_refresh_token):
-        return None
+        problem = config_problem()
+        # Present but unreadable is a broken setting (alerted); never set is just "off".
+        return f"rejected: {problem}" if problem and _UNPARSABLE in problem else None
     try:
         from app.tastytrade.session import get_tt_session
         sess = await get_tt_session()
@@ -66,6 +206,10 @@ async def _run(gen: int, force: bool) -> str | None:
     if gen >= _written_gen:   # a newer (forced) probe already wrote: don't clobber it
         _written_gen = gen
         _cache.update(result=result, at=time.monotonic())
+        try:
+            _note_result(result)
+        except Exception:  # noqa: BLE001 - alerting must never break the probe
+            pass
     return result
 
 

@@ -92,13 +92,34 @@ def account_status() -> dict:
     """The account mode for the dashboard's LIVE badge and the team's checks (ADR-0023:
     it moves off the public /health; the login PR protects this route). Never a key:
     in live mode only whether the live keys are set."""
+    from app import settings_file
     from app.broker import account_mode
     from app.engine import trader_lock
     out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
            "live_orders_enabled": get_settings().enable_live_orders,
-           **trader_lock.health()}             # the reason text lives here, not on /health
+           **trader_lock.health(),             # the reason text lives here, not on /health
+           **settings_file.health()}           # settings_writable (+ settings_reason)
     if (block := account_mode.entries_block_reason()):
         out["entries_blocked"] = block
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()
+    out["tastytrade"] = _tastytrade_state()
+    return out
+
+
+def _tastytrade_state() -> dict:
+    """The Tastytrade (market data) connection for the monitor token's pre-open check
+    (/api/auth/status isn't on its read-only list, and its probe() can start a refresh).
+    From the cached probe ONLY: no request, no refresh, no secret (the cached text is the
+    rejection's own message, cut to 200 characters by the probe)."""
+    from app.broker import status as bs
+    result = bs._cache.get("result")
+    ready = bs.is_ready_cached()
+    out = {"connected": ready, "conn_state": "ready" if ready else "disconnected"}
+    if not ready:
+        if result is None and bs._cache.get("at", 0.0) == 0.0:   # no probe has run yet
+            out["detail"] = out["reason"] = "not checked yet"
+        else:
+            out["detail"] = result if result else "not configured"
+            out["reason"] = bs.explain(result) or bs.config_problem()   # in plain words
     return out

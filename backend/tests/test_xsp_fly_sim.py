@@ -310,30 +310,30 @@ async def test_pre_close_flatten_leaves_an_unbid_wing_to_settle():
 
 # --- sizing and ticks ---------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_sizes_from_the_fund_snapshot_floor_fund_over_5000():
-    """XSP sizes exactly like SPY: floor(fund / $5,000) flies from the snapshot, then
-    the buying-power and per-fly loss checks."""
+async def test_sizes_from_the_fund_snapshot_floor_fund_over_3000():
+    """XSP sizes floor(fund / $3,000) flies from the snapshot (the user, 2026-12-22; was
+    $5,000), then the buying-power and per-fly loss checks."""
     alloc = fa.compute(37000.0, {KEY: 100.0})[KEY]
     assert (alloc["fund"], alloc["position"], alloc["unit"], alloc["per_unit"]) == (
-        37000.0, 7, "fly", 5000.0)
+        37000.0, 12, "fly", 3000.0)
     seen = []
 
     async def fund_fn(d):
         seen.append(d)
         return fa.FundSizing(snapshot_date=d, equity=74000.0, percent=50.0, fund=37000.0,
-                             position=alloc["position"], unit="fly", per_unit=5000.0)
+                             position=alloc["position"], unit="fly", per_unit=3000.0)
     clock = SimClock(at(D, 9, 0))
     runner = make(clock, XspFeed(clock, flat(600.2)),
                   replace(P, max_daily_loss_per_contract=2500), fund_fn=fund_fn)
     plan, why, _ = await runner._plan(D, cal.close_time(D))
     assert plan, why
     by_bp = int(37000.0 // plan["max_loss_est"])
-    assert plan["qty"] == min(7, by_bp) and plan["sizing"]["by_equity"] == 7
+    assert plan["qty"] == min(12, by_bp) and plan["sizing"]["by_equity"] == 12
     assert plan["fund"] == {"snapshot_date": D.isoformat(), "equity": 74000.0,
-                            "percent": 50.0, "fund": 37000.0, "position": 7}
+                            "percent": 50.0, "fund": 37000.0, "position": 12}
     s = await runner.run_session(D)
     assert seen and s["contracts"] == plan["qty"]
-    assert s["reconciliation"]["fund"]["position"] == 7
+    assert s["reconciliation"]["fund"]["position"] == 12
     assert runner._daily_loss_limit(s) == 2500.0 * s["contracts"]
 
 
@@ -344,7 +344,8 @@ async def test_fund_too_small_skips():
                              position=0, unit="fly", per_unit=5000.0)
     clock = SimClock(at(D, 9, 0))
     s = await make(clock, XspFeed(clock, flat()), fund_fn=fund_fn).run_session(D)
-    assert s["status"] == "skipped" and "fund too small: $4,000.00 < $5,000" in s["reason"]
+    # A snapshot that sized 0 (a fund of $0 or less, or one made before the minimum rule).
+    assert s["status"] == "skipped" and "fund snapshot sized 0 flies (fund $4,000.00)" in s["reason"]
 
 
 @pytest.mark.asyncio

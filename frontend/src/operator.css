@@ -1425,6 +1425,16 @@ select:focus {
 /* The extra line a confirmation shows in live mode. */
 .real-money { display: block; font-size: 12px; font-weight: 600; color: var(--neg); }
 
+/* Login (ADR-0023). */
+.login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login-card { width: min(380px, 100%); display: grid; gap: 10px; }
+.login-card h1 { margin: 0; font-size: 22px; }
+.login-card label { font-size: 12px; color: var(--muted); }
+.login-card .input { width: 100%; font-size: 16px; }
+.login-card .banner { margin: 0; }
+.no-password-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.login-origin { margin: 0; }
+
 /* ---- Account summary (Home) and the Positions page ---- */
 .overview-metrics.account-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .overview-metrics.account-summary .stat-feature .stat-value { font-size: 24px; }
@@ -1467,3 +1477,7 @@ select:focus {
   .positions-periods { grid-template-columns: minmax(0, 1fr); }
 }
 .overview-head-actions { display: flex; gap: 8px; }
+.kill-followup { margin: 6px 0; padding-left: 18px; font-family: var(--num); font-size: 12px; }
+.kill-followup-note { display: block; margin-top: 6px; font-size: 12px; opacity: 0.85; }
+.kill-followup-tag { font-weight: 600; }
+.stale-build { position: sticky; top: 0; z-index: 50; margin: 0; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 0; }
