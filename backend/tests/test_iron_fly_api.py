@@ -168,3 +168,51 @@ def test_sizing_equity_is_starting_equity_plus_realized_pnl():
     eq, shown, per_fly = asyncio.run(go())
     assert eq == pytest.approx(5000 + 1442 - 339.5) and shown == pytest.approx(6102.5)
     assert per_fly == 5000           # the Strategies page shows how many flies this equity buys
+
+
+def test_status_view_says_which_account_and_that_live_sizing_is_the_fund_snapshot(monkeypatch):
+    """PM pre-open check (12-24): on the LIVE account the view showed mode "alpaca_paper"
+    and equity $5,000 (the legacy starting_equity + realized P&L of a fresh DB). The view
+    now names the account and carries the fund-snapshot sizing live actually uses; the
+    legacy equity stays for reference, labelled as not used for sizing."""
+    import asyncio
+
+    from app.broker import account_mode
+    from app.strategies.iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+    monkeypatch.setattr(account_mode, "mode", lambda: "live")
+    monkeypatch.setattr(account_mode, "account_label", lambda: "Alpaca LIVE")
+    strat = XspIronFlyStrategy(IronFlyParams())
+
+    async def fake_sizing(state):
+        return {"method": "fund_allocation", "amount": 0.0, "units": 0}
+    monkeypatch.setattr(strat, "sizing", fake_sizing)
+
+    async def go():
+        from app.db.base import init_db
+        await init_db()
+        return await strat.status_view()
+    view = asyncio.run(go())
+    assert view["mode"] == "alpaca_paper"                       # the executor kind
+    assert (view["account"], view["account_label"]) == ("live", "Alpaca LIVE")
+    assert view["sizing"]["method"] == "fund_allocation"
+    assert "not used for sizing" in view["equity_basis"]
+
+
+def test_status_view_survives_a_failing_sizing_preview(monkeypatch):
+    import asyncio
+
+    from app.strategies.iron_fly.params import IronFlyParams
+    from app.strategies.iron_fly.strategy import XspIronFlyStrategy
+    strat = XspIronFlyStrategy(IronFlyParams())
+
+    async def boom(state):
+        raise ConnectionError("alpaca down")
+    monkeypatch.setattr(strat, "sizing", boom)
+
+    async def go():
+        from app.db.base import init_db
+        await init_db()
+        return await strat.status_view()
+    view = asyncio.run(go())
+    assert view["sizing"] is None and view["account"] in ("paper", "live")

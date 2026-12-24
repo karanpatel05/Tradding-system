@@ -283,9 +283,24 @@ class IronFlyStrategy(BaseStrategy):
                 out["reason"] = "legs closed by the kill switch; exit prices unknown"
             return out
 
-        return {"mode": self.params.mode, "halt": await store.halt_reason(key=self.key),
+        from app.broker import account_mode
+        try:
+            sizing = await self.sizing(None)
+        except Exception:  # noqa: BLE001 - a status read never fails on the preview
+            sizing = None
+        # "mode" is the executor kind ("alpaca_paper" = the Alpaca executor, on whichever
+        # account): "account" says which account the app runs on. Live sizing is the
+        # daily fund snapshot ("sizing"); "equity" / "starting_equity" are the legacy
+        # equity path (starting_equity + realized P&L), which only sizes a runner built
+        # without a fund snapshot (never the live strategy), shown for reference.
+        return {"mode": self.params.mode, "account": account_mode.mode(),
+                "account_label": account_mode.account_label(),
+                "halt": await store.halt_reason(key=self.key),
+                "sizing": sizing,
                 "equity": round(await self._equity(), 2),
                 "starting_equity": self.params.starting_equity,
+                "equity_basis": "legacy: not used for sizing (live sizes from the daily "
+                                "fund snapshot, see sizing)",
                 "capital_per_fly": self.params.capital_per_fly,
                 "sessions": [view(s) for s in recent]}
 
