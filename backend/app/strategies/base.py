@@ -126,6 +126,44 @@ class BaseStrategy(ABC):
         closed by an order then. Clients read this flag, never the label text."""
         return []
 
+    #: Chart symbols this strategy overlays (ADR-0028), e.g. ("QQQ",). Empty: none.
+    chart_symbols: tuple[str, ...] = ()
+
+    async def chart_session(self, today) -> dict | None:
+        """Today's session for the chart overlay (ADR-0028), or None with no session:
+        ``{"state": "open"|"expiring"|"settled", "entry_time": aware datetime|None,
+        optional "close_time": aware datetime, optional "banner": "pin"|"shares"|None,
+        ...}``; the whole dict is passed to ``chart_overlay``. The default reads
+        ``session_today``: no row or a status before any order (pending, waiting,
+        skipped, missed, failed) is no position; closed/settled is settled;
+        expiry_pending is expiring; anything else, error included (legs may still be
+        open), is open before the session close and expiring from it until booked.
+        Strategies override it with their own mapping (QQQ LIVE, XSP)."""
+        from datetime import datetime
+
+        from app.services.market import ET, regular_session_close
+
+        sess = await self.session_today(today)
+        if not sess:
+            return None
+        status = sess.get("status")
+        if status in ("pending", "waiting", "skipped", "missed", "failed", "not_entered"):
+            return None
+        if status in ("closed", "settled"):
+            state = "settled"
+        elif status == "expiry_pending":
+            state = "expiring"
+        else:
+            close = regular_session_close(today)
+            state = ("expiring" if close is not None and datetime.now(ET) >= close
+                     else "open")
+        return {**sess, "state": state, "entry_time": sess.get("entry_time")}
+
+    async def chart_overlay(self, session: dict) -> list[dict]:
+        """Price lines for the chart (ADR-0028): ``[{price, kind, label}]`` with kind
+        short|long|body|wing|breakeven. Empty by default; QQQ LIVE and XSP implement it."""
+        return []
+
     async def notices(self) -> list[dict]:
         """App-wide banner notices from this strategy (DB reads only - the strategy
         list polls them): [{strategy_key, kind, level, text, data}]. None by default."""

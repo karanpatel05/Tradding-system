@@ -37,6 +37,7 @@ _monotonic = time.monotonic          # test hook for the cache clock
 class QqqCreditSpreadStrategy(BaseStrategy):
     key = "qqq_credit_spread"
     name = "QQQ First-Hour Credit Spread"
+    chart_symbols = ("QQQ",)          # the chart overlay (ADR-0028)
     ready = True
     # Pause/Stop with a session in flight keeps the worker managing it to the close
     # (status "exiting"), like the XSP fly (the user, 2026-12-16: "Manage until close").
