@@ -38,6 +38,7 @@ FIRST_DAY = date(2000, 1, 3)
 HORIZON_YEARS = 2
 ALERT_LEAD_DAYS = 30
 CHECK_TIME = time(8, 0)          # ET, weekdays: the morning horizon check
+NEXT_SCAN_DAYS = 14              # longest NYSE closure since 2000 is 4 weekdays (2001-09)
 
 _warned: set[int] = set()
 
@@ -145,6 +146,33 @@ def sessions(start: date, end: date) -> list[date]:
     if lo > hi:
         return []
     return [s.date() for s in _xnys().sessions_in_range(lo.isoformat(), hi.isoformat())]
+
+
+def _next(now: datetime, pick) -> datetime | None:
+    """The first ``pick(day)`` strictly after ``now``, scanning forward from today (ET).
+    None (fail closed) as soon as a day without calendar data is reached."""
+    now = now.astimezone(ET)
+    d = now.date()
+    for _ in range(NEXT_SCAN_DAYS):
+        if not covered(d):
+            _uncovered(d)
+            return None
+        at = pick(d)
+        if at is not None and at > now:
+            return at
+        d += timedelta(days=1)
+    return None
+
+
+def next_session_close(now: datetime | None = None) -> datetime | None:
+    """The first session close strictly after ``now`` (ET, aware; 13:00 on a half day),
+    skipping weekends and holidays; None past the calendar's end (fail closed)."""
+    return _next(now or datetime.now(ET), session_close)
+
+
+def next_session_open(now: datetime | None = None) -> datetime | None:
+    """The first session open strictly after ``now`` (ET, aware), as above."""
+    return _next(now or datetime.now(ET), session_open)
 
 
 def horizon_problem(today: date | None = None) -> str | None:
