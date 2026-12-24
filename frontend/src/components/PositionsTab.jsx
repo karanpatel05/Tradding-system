@@ -94,7 +94,7 @@ export function FeesLine({ data }) {
     <p className="pos-fees small" aria-label="Fees today">
       Realized: gross <b className={tone(f.gross)}>{signedUsd(f.gross)}</b> · fees <b>{feesText(f.fees, f.status)}</b> · net{" "}
       <b className={tone(f.net)}>{signedUsd(f.net)}</b>
-      {open && f.toClose != null && <> · est. fees to close <b>{feesText(f.toClose, "estimated")}</b></>}
+      {open && f.toClose > 0 && <> · est. fees to close <b>{feesText(f.toClose, "estimated")}</b></>}
     </p>
   );
 }
@@ -152,11 +152,11 @@ export default function PositionsTab({ onOpenStrategy }) {
         <Stat label="Today" value={totals.total} sub="Realized + open" />
         <Stat label="Open P&L" value={totals.open} sub="At current marks" />
         <Stat label="Realized today" value={totals.realized} sub="Net of fees" />
-        {fees && (
+        {fees && !(fees.fees === 0 && fees.net === 0) && (
           <div className="stat" aria-label="Fees today">
             <div className="stat-label">Fees today</div>
-            <div className="stat-value">{feesText(fees.fees, "actual")}</div>
-            <div className="stat-sub muted">{fees.status === "actual" ? "" : "(est.) "}Gross {signedUsd(fees.gross)} − fees = net {signedUsd(fees.net)}</div>
+            <div className="stat-value">{feesText(fees.fees, "actual")}{fees.status !== "actual" && <small className="pos-est"> est.</small>}</div>
+            <div className="stat-sub muted">Gross {signedUsd(fees.gross)} − fees = net {signedUsd(fees.net)}</div>
           </div>
         )}
       </div>

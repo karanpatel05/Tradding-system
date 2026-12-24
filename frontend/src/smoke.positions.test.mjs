@@ -46,6 +46,8 @@ test("Positions renders without throwing", async (t) => {
       assert.doesNotMatch(html, /fees to close/, "no open legs: no close estimate");
       const open = renderToString(React.createElement(FeesLine, { data: { ...row, positions: [{ symbol: "X" }], fees_to_close_est: 0.08 } })).replace(/<!-- -->/g, "");
       assert.match(open, /est\. fees to close <b>\$0\.08 \(est\.\)<\/b>/);
+      const held = renderToString(React.createElement(FeesLine, { data: { ...row, positions: [{ symbol: "X" }], fees_to_close_est: 0 } })).replace(/<!-- -->/g, "");
+      assert.doesNotMatch(held, /fees to close/, "0 to close (held to expiry / cash-settled): not shown");
       assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: -59.16 } })), "", "no fees from the server: nothing");
       assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: 0, fees: 0, fees_status: "actual", positions: [], closed_positions: [] } })), "", "no trades today: no line of zeros");
     });
