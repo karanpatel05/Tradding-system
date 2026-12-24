@@ -117,7 +117,7 @@ def _tastytrade_state() -> dict:
     ready = bs.is_ready_cached()
     out = {"connected": ready, "conn_state": "ready" if ready else "disconnected"}
     if not ready:
-        if bs._cache.get("at", 0.0) == 0.0:          # no probe has run yet (startup)
+        if result is None and bs._cache.get("at", 0.0) == 0.0:   # no probe has run yet
             out["detail"] = out["reason"] = "not checked yet"
         else:
             out["detail"] = result if result else "not configured"
