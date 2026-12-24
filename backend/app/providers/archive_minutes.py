@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 
@@ -67,9 +68,9 @@ class ArchiveMinuteSource:
                 if event.remove:
                     rows.pop(t, None)
                 else:
-                    rows[t] = {"time": t, "open": float(event.open), "high": float(event.high),
-                               "low": float(event.low), "close": float(event.close),
-                               "volume": float(event.volume)}
+                    row = _row(t, event)
+                    if row is not None:
+                        rows[t] = row
             # DXFeed delivers history newest first. A boundary record may be a
             # removal with zero OHLC when no trade occurred at the requested start.
             if event.snapshot_end or t <= lo:
@@ -79,6 +80,26 @@ class ArchiveMinuteSource:
             if ended and not event.pending:
                 return [rows[t] for t in sorted(rows)]
         raise RuntimeError(f"Archive feed disconnected before completing {symbol}")
+
+
+def _num(x) -> float | None:
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(f) else f
+
+
+def _row(t: int, event) -> dict | None:
+    """One archived minute. A cash index (SPX, XSP) trades no volume, so DXLink sends
+    volume None: stored as 0.0, as the chart's own candle reader does. A candle without
+    a full open/high/low/close is left out (no partial bar stored)."""
+    ohlc = [_num(getattr(event, k, None)) for k in ("open", "high", "low", "close")]
+    if None in ohlc:
+        return None
+    o, h, l, c = ohlc
+    return {"time": t, "open": o, "high": h, "low": l, "close": c,
+            "volume": _num(getattr(event, "volume", None)) or 0.0}
 
 
 @asynccontextmanager

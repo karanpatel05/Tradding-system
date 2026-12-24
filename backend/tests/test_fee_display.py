@@ -178,3 +178,26 @@ def test_live_qqq_fees_are_zero_while_the_spread_is_open():
 
 def test_an_empty_period_is_zero_and_estimated():
     assert fd.rollup([]) == {"fees": 0.0, "fees_status": "estimated"}
+
+
+def test_an_open_qqq_sessions_row_shows_no_fees_beside_a_missing_net(monkeypatch):
+    """CODE REVIEWER #231 nit: the /sessions open-QQQ branch. data.fees is booked at the
+    fill, but none of it is in the net yet, so the row shows 0.0 and never queries."""
+    queried = []
+
+    async def booked(day):
+        queried.append(day)
+        return 0.16
+
+    async def ups(key=None):
+        return {}
+    monkeypatch.setattr(fr, "trueups", ups)
+    strat = SimpleNamespace(key="qqq_credit_spread", booked_fees=booked)
+    view = {"sessions": [{"session_date": "2026-12-24", "realized_pnl": None}]}
+    row = asyncio.run(fd.add_session_fees(strat, view))["sessions"][0]
+    assert row["fees"] == 0.0 and row["gross_pnl"] is None and queried == []
+
+
+def test_an_empty_period_is_the_float_zero():
+    fees = fd.rollup([])["fees"]
+    assert fees == 0.0 and isinstance(fees, float)

@@ -16,8 +16,9 @@ logger = logging.getLogger("trading.minute_archive")
 DAY = timedelta(days=1)
 REFRESH_SECONDS = 300
 FINALIZE_AFTER = timedelta(minutes=20)
-# The chart's index panes (ADR-0028): archived whatever MARKET_ARCHIVE_SYMBOLS says, so a
-# deployment's own symbol list needs no edit. DXLink serves their candles (checked live).
+# The chart's index panes (ADR-0028): archived alongside whatever MARKET_ARCHIVE_SYMBOLS
+# lists, so a deployment's own list needs no edit. An EMPTY list still turns the whole
+# archive off (run_minute_archive's gate), these included. DXLink serves their candles.
 ALWAYS_ARCHIVED = ("SPX", "XSP")
 
 
