@@ -234,8 +234,10 @@ The step-by-step runbook is `docs/process/postgres-cutover-plan.md`.
   - **Proposed, with no second Tastytrade session:**
     - the full suite on Postgres;
     - the migration rehearsed on copies, with a clean report;
-    - an after-hours boot of a migrated copy with order routing off and the trader lock
-      checked;
+    - an after-hours read-only boot of a migrated copy (`--lifespan off`, no broker keys,
+      order routing off), comparing its endpoints with the live service's. The lock and
+      the lock-loss policy are proven by step 2's tests on a scratch Postgres, never with
+      the live keys;
     - the reverse tool rehearsed.
   - A market-hours **paper** session alongside live would need a second Tastytrade
     session. That was never probed (ADR-0024 superseded; ADR-0009 isolation), and it is

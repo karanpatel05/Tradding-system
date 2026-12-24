@@ -33,8 +33,8 @@ files.
    copy, for the rehearsal.
 3. Forward-migrate the copy into a scratch database (`trading_rehearsal`). The report
    must be clean, including the caps, the flags and the stamp.
-4. Boot a second backend against `trading_rehearsal` with `--lifespan off` and order
-   routing off. Compare the app-level endpoints with the live service's.
+4. Boot a second backend against `trading_rehearsal` with `--lifespan off`, no broker
+   keys and order routing off. Compare the app-level endpoints with the live service's.
 5. Reverse-migrate `trading_rehearsal` to a scratch SQLite file, and compare.
 6. Drop the scratch databases. Write down the timings.
 
