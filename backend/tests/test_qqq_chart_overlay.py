@@ -90,10 +90,17 @@ def test_the_state_follows_the_plans_close(d, close, status, at, want):
 
 
 @pytest.mark.parametrize("d", [FULL, HALF])
-@pytest.mark.parametrize("row", [None, "skipped", "missed", "pending", "entering"])
+@pytest.mark.parametrize("row", [None, "skipped", "missed", "pending"])
 def test_nothing_held_is_no_position(d, row):
     r = None if row is None else _row(day=d, status=row, qty=0)
     assert chart.session_state(r, _et(d, 11, 0)) is None
+
+
+@pytest.mark.parametrize("d", [FULL, HALF])
+def test_an_entry_working_with_no_fill_is_open_with_no_lines(d):
+    s = chart.session_state(_row(day=d, status="entering", qty=0), _et(d, 10, 30, 5))
+    assert s["state"] == "open" and s["held"] is False
+    assert chart.overlay_lines(s) == []
 
 
 def test_the_banner_marks_a_pin_or_a_share_day_only():

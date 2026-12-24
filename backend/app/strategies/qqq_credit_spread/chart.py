@@ -7,10 +7,10 @@ P&L: every figure on the chart comes from ``live_positions`` (the router), never
 States (QQQ holds to expiry, ADR-0022; the close is the plan's - 13:00 on a half day,
 ADR-0027):
 
-- ``no_position`` (``None``): no row today, or nothing held (pending, skipped, missed,
-  an entry still working with no fill).
-- ``open``: a spread held before the close - or a pin day's delivered share lot
-  (``shares_open``: its P&L moves with QQQ; no option lines, banner "shares").
+- ``no_position`` (``None``): no row today, or nothing held (pending, skipped, missed).
+- ``open``: a spread held before the close; the entry order still working with no fill
+  yet (no lines until it fills); or a pin day's delivered share lot (``shares_open``:
+  its P&L moves with QQQ; no option lines, banner "shares").
 - ``expiring``: held at or after the close and not booked yet, overnight after the
   16:04 classification included (the provisional P&L); a day in error still holding
   past the bell too.
@@ -48,8 +48,9 @@ def _banner(row: dict) -> str | None:
 def session_state(row: dict | None, now: datetime) -> dict | None:
     """The chart's session for today's row, or None (no position): ``{"state",
     "entry_time", "close_time", "banner", "right", "short_strike", "long_strike",
-    "credit", "status"}`` - the dict ``chart_overlay`` receives. Times are aware."""
-    if not _held(row):
+    "credit", "status", "held"}`` (``held`` False: the entry is working, nothing filled) - the dict ``chart_overlay`` receives. Times are aware."""
+    working = bool(row) and row.get("status") == "entering" and not _held(row)
+    if not _held(row) and not working:
         return None
     data = row.get("data") or {}
     sig = _signal(row)
@@ -65,7 +66,7 @@ def session_state(row: dict | None, now: datetime) -> dict | None:
     else:
         state = "open"
     entry = data.get("entry_time")
-    return {"state": state, "status": status,
+    return {"state": state, "status": status, "held": not working,
             "entry_time": datetime.fromisoformat(entry) if entry else None,
             "close_time": close_time, "banner": _banner(row),
             "right": str(sig.get("right") or "").upper(),
@@ -81,7 +82,7 @@ def overlay_lines(session: dict | None) -> list[dict]:
     """Short and long strikes and the breakeven (put: short - credit per share; call:
     short + credit). [] with no spread, a bad right, or a share-lot day (no option
     legs left); the breakeven is left out while the credit is unknown."""
-    if not session or session.get("status") == "shares_open":
+    if not session or session.get("status") == "shares_open" or not session.get("held", True):
         return []
     right = session.get("right")
     if right not in ("P", "C") or session.get("short_strike") is None \
