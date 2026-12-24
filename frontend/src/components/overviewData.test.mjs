@@ -34,11 +34,11 @@ test("health: each signal's tone and text; loading shows Checking…", () => {
     snapshot: "09:30 ET · $128,019.26",
     notices: [],
   });
-  assert.deepEqual(ok.map((r) => r.tone), ["ok", "ok", "ok", "ok", "ok"]);
+  assert.deepEqual(ok.map((r) => r.tone), ["ok", "ok", "ok", "ok", "ok", "ok"]);
   assert.equal(overallTone(ok), "ok");
   const loading = healthRows({ mode: "unknown", status: null, alpaca: null, tastytrade: null, feedConnected: false, snapshot: undefined, notices: undefined });
   assert.equal(loading[0].text, "Checking…");
-  assert.equal(loading[2].text, "Unknown");
+  assert.equal(loading.find((r) => r.key === "orders").text, "Unknown");
   assert.equal(overallTone(loading), "idle");
 });
 
@@ -56,4 +56,29 @@ test("health: a locked broker is bad, an idle feed or a notice is a warning", ()
   assert.equal(by.snapshot.text, "Not taken yet (09:30 ET)");
   assert.equal(by.notices.text, "1 open");
   assert.equal(overallTone(rows), "bad");
+});
+
+test("order routing: simulated is a warning on a live (or unknown) account, fine on paper", () => {
+  const base = { alpaca: null, tastytrade: null, feedConnected: true, snapshot: null, notices: [] };
+  const live = healthRows({ ...base, mode: "live", status: { live_orders_enabled: false } }).find((r) => r.key === "orders");
+  assert.equal(live.tone, "warn");
+  assert.equal(live.text, "Simulated (no broker orders)");
+  const unknown = healthRows({ ...base, mode: "unknown", status: { live_orders_enabled: false } }).find((r) => r.key === "orders");
+  assert.equal(unknown.tone, "warn");
+  const paper = healthRows({ ...base, mode: "paper", status: { live_orders_enabled: false } }).find((r) => r.key === "orders");
+  assert.equal(paper.tone, "ok");
+  const on = healthRows({ ...base, mode: "live", status: { live_orders_enabled: true } }).find((r) => r.key === "orders");
+  assert.equal(on.tone, "ok");
+});
+
+test("trading row: observer is bad, blocked entries a warning; data shows the plain reason", () => {
+  const base = { mode: "live", alpaca: null, feedConnected: false, snapshot: null, notices: [] };
+  const obs = healthRows({ ...base, status: { trader: false, trader_reason: "live DB already held", live_orders_enabled: true }, tastytrade: null });
+  assert.equal(obs.find((r) => r.key === "trading").tone, "bad");
+  assert.match(obs.find((r) => r.key === "trading").text, /live DB already held/);
+  assert.equal(overallTone(obs), "bad");
+  const blocked = healthRows({ ...base, status: { trader: true, entries_blocked: "morning recheck failed", live_orders_enabled: true }, tastytrade: null });
+  assert.equal(blocked.find((r) => r.key === "trading").tone, "warn");
+  const revoked = healthRows({ ...base, status: { trader: true, live_orders_enabled: true }, tastytrade: { serving: null, configured: true, reason: "grant revoked" } });
+  assert.equal(revoked.find((r) => r.key === "data").text, "Tastytrade · grant revoked");
 });

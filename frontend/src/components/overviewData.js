@@ -32,13 +32,23 @@ export function healthRows({ mode, status, alpaca, tastytrade, feedConnected, sn
   rows.push({ key: "broker", label: "Broker", link: "API",
     tone: !broker ? "idle" : broker.tone === "live" ? "ok" : broker.tone === "down" ? "bad" : "warn",
     text: broker ? broker.text : "Checking…" });
+  // The trader itself: an observer (live refused to start) or blocked entries is never OK.
+  rows.push({ key: "trading", label: "Trading", link: "Strategies",
+    tone: status == null ? "idle" : status.trader === false ? "bad" : status.entries_blocked ? "warn" : "ok",
+    text: status == null ? "Checking…"
+      : status.trader === false ? `Not trading: ${status.trader_reason || "observer mode"}`
+      : status.entries_blocked ? `New entries blocked: ${status.entries_blocked}`
+      : status.trader_note || "Running" });
   const serving = tastytrade?.serving === "tastytrade";
+  // A plain reason (revoked grant, bad secret…) when the server gives one.
+  const ttReason = tastytrade?.reason || status?.tastytrade?.reason || null;
   rows.push({ key: "data", label: "Market data", link: "API",
     tone: tastytrade == null ? "idle" : serving && feedConnected ? "ok" : tastytrade.configured ? "warn" : "bad",
-    text: tastytrade == null ? "Checking…" : serving ? (feedConnected ? "Tastytrade · streaming" : "Tastytrade · feed offline") : tastytrade.configured ? "Tastytrade · idle" : "Not configured" });
+    text: tastytrade == null ? "Checking…" : serving ? (feedConnected ? "Tastytrade · streaming" : "Tastytrade · feed offline") : ttReason ? `Tastytrade · ${ttReason}` : tastytrade.configured ? "Tastytrade · idle" : "Not configured" });
   const live = liveOrdersOf(status);
+  // Live account with routing off trades nothing: a warning, never "OK". Paper: fine.
   rows.push({ key: "orders", label: "Order routing", link: "API",
-    tone: live == null ? "idle" : "ok",
+    tone: live == null ? "idle" : !live && mode !== "paper" ? "warn" : "ok",
     text: live == null ? "Unknown" : live ? "Orders go to the broker" : "Simulated (no broker orders)" });
   rows.push({ key: "snapshot", label: "Today's fund snapshot", link: "Allocation",
     tone: snapshot === undefined ? "idle" : snapshot ? "ok" : "idle",
