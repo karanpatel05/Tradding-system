@@ -132,6 +132,7 @@ class BaseStrategy(ABC):
     async def chart_session(self, today) -> dict | None:
         """Today's session for the chart overlay (ADR-0028), or None with no session:
         ``{"state": "open"|"expiring"|"settled", "entry_time": aware datetime|None,
+        optional "close_time": aware datetime, optional "banner": "pin"|"shares"|None,
         ...}``; the whole dict is passed to ``chart_overlay``. The default reads
         ``session_today``: ``expiry_pending`` is expiring, a closed/settled/error/
         skipped status is settled, any other status is open. Strategies override it

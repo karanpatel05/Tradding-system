@@ -64,7 +64,8 @@ def test_no_session_today_is_no_position(monkeypatch):
     item, = asyncio.run(chart.overlay("QQQ"))["strategies"]
     assert item == {"key": QQQ, "name": get_strategy(QQQ).name, "state": "no_position",
                     "day": "2026-12-28", "entry_time": None,
-                    "close_time": "2026-12-28T21:00:00Z", "pnl": None, "lines": [],
+                    "close_time": "2026-12-28T21:00:00Z", "banner": None, "pnl": None,
+                    "lines": [],
                     "series": []}
     assert calls == []                                   # no positions read
 
@@ -81,7 +82,7 @@ def test_open_pnl_is_live_positions_part_by_part(monkeypatch):
     assert body["as_of"] == "2026-12-28T16:00:00Z"
     assert item["state"] == "open" and item["entry_time"] == "2026-12-28T15:30:12Z"
     assert item["pnl"] == {"open": 12.5, "realized": -0.32, "total": 12.18,
-                           "approximate": False, "reason": None}
+                           "approximate": False, "provisional": False, "reason": None}
     assert item["pnl"]["open"] == snap["unrealized_pnl"]
     assert item["pnl"]["realized"] == snap["realized_pnl"]
 
@@ -101,7 +102,7 @@ def test_an_approximate_total_carries_its_reason(monkeypatch):
                                    "approximate_reason": "Q1 at its last mark 1.10"}})
     pnl = asyncio.run(chart.overlay("QQQ"))["strategies"][0]["pnl"]
     assert pnl == {"open": -4.0, "realized": 0.0, "total": -4.0, "approximate": True,
-                   "reason": "Q1 at its last mark 1.10"}
+                   "provisional": False, "reason": "Q1 at its last mark 1.10"}
 
 
 def test_a_positions_failure_never_raises(monkeypatch):
@@ -184,3 +185,16 @@ def test_login_only_401_without_a_session_403_with_the_monitor_token(monkeypatch
     assert resp.status_code == 200 and resp.json()["strategies"] == []
     assert client.get("/api/chart/strategy-overlay?symbol=$$", headers=ORIGIN
                       ).status_code == 400
+
+
+def test_expiring_carries_provisional_banner_and_the_strategys_close(monkeypatch):
+    half_close = datetime(2026, 12, 28, 13, 0, tzinfo=ET)
+    _session(monkeypatch, QQQ, {"state": "expiring", "entry_time": None, "banner": "pin",
+                                "close_time": half_close})
+    _positions(monkeypatch, {QQQ: {"positions": [{"symbol": "Q1"}], "unrealized_pnl": 0.0,
+                                   "realized_pnl": -180.0, "approximate": False,
+                                   "pnl_status": "provisional"}})
+    item = asyncio.run(chart.overlay("QQQ"))["strategies"][0]
+    assert item["state"] == "expiring" and item["banner"] == "pin"
+    assert item["close_time"] == "2026-12-28T18:00:00Z"
+    assert item["pnl"]["provisional"] is True and item["pnl"]["total"] == -180.0
