@@ -60,7 +60,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "An action fires only within 10 minutes of its scheduled time; a late start "
         "records it as missed.",
         "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
-        "divided by $1,000 per spread, with no contract cap.",
+        "divided by $1,000 per spread (1 spread when the fund is below $1,000), with no "
+        "contract cap.",
         "Hold to expiry: no close order, no stop, no profit target, no model exit. A pin "
         "day (QQQ near or between the strikes at the close) may deliver shares - alerted, "
         "never traded by the app.",
@@ -89,7 +90,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         "An action fires only within 10 minutes of its scheduled time; a late start "
         "records it as missed.",
         "Size: the daily fund snapshot (Alpaca equity x this strategy's allocation %) "
-        "divided by $1,000 per spread, with no contract cap.",
+        "divided by $1,000 per spread (1 spread when the fund is below $1,000), with no "
+        "contract cap.",
         "Hold to the 15:50 close: no stop, no profit target, no model exit.",
     ]
     _exit_logic_close = (

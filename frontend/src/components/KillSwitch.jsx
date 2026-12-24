@@ -2,16 +2,19 @@ import { useState } from "react";
 import { api } from "../api.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { realMoneyWarning } from "./accountMode.js";
+import { flattenText, killSummary } from "./killReport.js";
 
 // Prominent emergency control. Cancels all strategy workers and flattens all
 // positions. Shows the structured report so the user sees whether exposure
-// actually reached zero (fully_flat) — not just "done".
+// actually reached zero (fully_flat) and whether the follow-up (K1) found anything
+// left to resolve — not just "done".
 export default function KillSwitch() {
   const mode = useAccountMode();
   const warning = realMoneyWarning(mode, "close every app position at market");
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState(null);
   const [confirming, setConfirming] = useState(false);
+  const summary = killSummary(report);
 
   const fire = async () => {
     setBusy(true);
@@ -53,22 +56,29 @@ export default function KillSwitch() {
         </div>
       )}
 
-      {report && !report.error && (
-        <div className={`banner ${report.fully_flat ? "ok" : "warn"}`}>
-          {report.fully_flat
-            ? "✓ Zero exposure — fully flat."
-            : "⚠ Partial: not fully flat."}{" "}
-          Cancelled {report.tasks_cancelled.length} worker(s).
-          {report.flatten?.attempted && (
-            <> Flatten: {report.flatten.detail || report.flatten.error}.</>
-          )}
+      {summary && !report.error && (
+        <div className={`banner ${summary.tone}`} role={summary.tone === "ok" ? "status" : "alert"}>
+          {summary.headline}
+          {summary.lines.length > 0 && (
+            <ul className="kill-followup">
+              {summary.lines.map((line, i) => (
+                <li key={i}>
+                  {line.text}
+                  {line.alerted && <span className="kill-followup-tag"> · alerted</span>}
+                </li>
+              ))}
+            </ul>
+          )}{" "}
+          Cancelled {report.tasks_cancelled?.length ?? 0} worker(s).
+          {flattenText(report.flatten) && <> Flatten: {flattenText(report.flatten)}.</>}
           {Object.keys(report.tasks_failed || {}).length > 0 && (
             <> Failed: {Object.keys(report.tasks_failed).join(", ")}.</>
           )}
+          {summary.note && <span className="kill-followup-note">{summary.note}</span>}
         </div>
       )}
-      {report?.error && (
-        <div className="banner error">Kill failed: {report.error}</div>
+      {summary?.tone === "error" && (
+        <div className="banner error" role="alert">{summary.headline}</div>
       )}
     </div>
   );

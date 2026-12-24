@@ -697,7 +697,7 @@ async def test_partial_single_leg_stop_closes_over_ticks(monkeypatch):
     feed = FakeFeed(clock, path)
     alp = await _bound_fake(clock, feed)
     params = replace(PA, max_daily_loss_per_contract=2500)
-    runner = _runner(clock, feed, alp, params, equity=10_000)
+    runner = _runner(clock, feed, alp, params, equity=6_000)
     real_submit = alp.submit
 
     async def one_per_stop(body, intent, qty):           # each stop order fills 1 only

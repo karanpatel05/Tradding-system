@@ -249,3 +249,98 @@ async def test_qqq_entry_block_during_retries_skips_after_success():
     sess = await store.get_session(KEY, DAY)
     assert sess["status"] == "skipped" and sess["reason"] == "guard now blocking"
     assert broker.submits == []
+
+
+# The minimum rule's floor (the PM, for the user, 12-23): below one $1,000 unit QQQ sizes
+# 1 spread only when the fund covers that spread's WORST-CASE max loss - at min_credit (the
+# lowest credit the entry walk accepts, 0.02), not the first order's credit:
+# (1 - 0.02) x 100 + 4 fills' fees = $98.00 here (fees 0), $98.16 at $0.04.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fund", [800.0, 98.0])
+async def test_min_rule_a_fund_covering_the_worst_case_max_loss_trades_one(fund):
+    async def fund_fn(d):
+        return fs(1, fund)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert broker.submits and broker.submits[0]["qty"] == 1
+    sess = await store.get_session(KEY, DAY)
+    assert sess["data"]["min_rule"] == {"fund": fund, "max_loss": 98.0, "min_credit": 0.02,
+                                        "first_credit": 0.25}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fund", [50.0, 75.0, 97.99])
+async def test_min_rule_a_fund_below_the_worst_case_skips_with_no_order(fund):
+    """$75 covers the max loss at the first order's 0.25 credit ($75) - not the worst case
+    a lower fill could carry: skipped."""
+    async def fund_fn(d):
+        return fs(1, fund)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped"
+    assert sess["reason"] == (f"fund too small to cover one spread's max loss "
+                              f"(${fund:,.2f} < $98.00)")
+    assert broker.submits == [] and r.alerts == []
+    assert any("fund too small to cover one spread's max loss" in m for m in r.journal)
+
+
+@pytest.mark.asyncio
+async def test_min_rule_the_max_loss_counts_the_fees():
+    async def fund_fn(d):
+        return fs(1, 98.10)
+    clock = FakeClock(PLAN.open + timedelta(minutes=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, fees_per_contract=0.04)      # 4 fills x $0.04
+    r.fund_fn = fund_fn
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and "($98.10 < $98.16)" in sess["reason"]
+
+
+@pytest.mark.asyncio
+async def test_min_rule_does_not_apply_at_or_above_one_unit():
+    async def fund_fn(d):
+        return fs(1, 1000.0)
+    r, clock, broker = _runner(fund_fn)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    assert broker.submits and "min_rule" not in (await store.get_session(KEY, DAY))["data"]
+
+
+# CODE REVIEWER on #190: the floor with PRODUCTION pricing - the natural entry with the
+# +1c first order (QqqSpreadParams defaults; fees $0.04). The fake book's natural is 0.22,
+# the first order goes out at 0.23; the floor is the worst case at min_credit, $98.16,
+# whatever the first order's credit.
+def _prod_runner(fund):
+    async def fund_fn(d):
+        return fs(1, fund)
+    clock = FakeClock(PLAN.open + timedelta(minutes=5))
+    feed = FakeFeed(clock, day_bars())
+    broker = FakeBroker(feed)
+    r = make(clock, feed, broker, entry_price="natural", improve_cents=1,
+             fees_per_contract=0.04)
+    r.fund_fn = fund_fn
+    return r, clock, broker
+
+
+@pytest.mark.asyncio
+async def test_min_rule_with_production_pricing_trades_at_the_worst_case():
+    r, clock, broker = _prod_runner(98.16)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert broker.submits[0]["price"] == pytest.approx(0.23)           # natural 0.22 + 1c
+    assert sess["data"]["min_rule"] == {"fund": 98.16, "max_loss": 98.16, "min_credit": 0.02,
+                                        "first_credit": 0.23}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fund", [77.16, 98.10])
+async def test_min_rule_with_production_pricing_skips_below_the_worst_case(fund):
+    """$77.16 covers the first order's max loss ((1 - 0.23) x 100 + fees) but not the worst
+    case: skipped, no order."""
+    r, clock, broker = _prod_runner(fund)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
+    sess = await store.get_session(KEY, DAY)
+    assert sess["status"] == "skipped" and f"(${fund:,.2f} < $98.16)" in sess["reason"]
+    assert broker.submits == []

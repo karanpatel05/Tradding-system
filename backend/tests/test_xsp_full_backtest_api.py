@@ -69,9 +69,9 @@ def test_listed_and_shaped_like_a_daily_report(cache):
     assert r["skipped_dates"] == ["2024-07-03"]
     assert r["summary"] == {"trades": 2, "wins": 1, "win_rate_pct": 50.0,
                             "total_pnl": 87.0, "max_drawdown": -5408.7}
-    # QQQ's basis: one fly on a fixed $5,000 account.
-    assert r["performance"] == {"initial_equity": 5000.0, "ending_equity": 4994.75,
-                                "total_return_pct": -0.1, "max_drawdown_pct": -0.2,
+    # QQQ's basis: one fly a day on a fixed account, from $3,000 (user 2026-12-22).
+    assert r["performance"] == {"initial_equity": 3000.0, "ending_equity": 2994.75,
+                                "total_return_pct": -0.17, "max_drawdown_pct": -0.33,
                                 "ytd_year": 2024, "ytd_pnl": -5.25}
     # The compounding $5,000 account is its own view.
     assert r["account_5k"] == {"start": 5000.0, "end": 245.05, "return_pct": -95.1,

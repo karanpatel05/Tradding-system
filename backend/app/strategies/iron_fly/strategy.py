@@ -1,6 +1,6 @@
 """The XSP 0DTE iron fly: the registry-facing strategy. The trading logic lives in
 ``runner.IronFlyRunner``; ``IronFlyStrategy`` wires it to the live feed, the Alpaca paper
-executor, the 09:30 fund-snapshot sizing (floor(fund / $5,000) flies) and alerts.
+executor, the 09:30 fund-snapshot sizing (floor(fund / $3,000) flies, 1 below $3,000) and alerts.
 ``XspIronFlyStrategy`` sets the underlying, default params and description. XSP is
 cash-settled: surviving legs settle at intrinsic against the 4:00 pm PM settlement value.
 (The archived SPY iron fly was removed under ADR-0013; its session rows stay in the DB.)"""
@@ -332,7 +332,8 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "Hold remaining contracts to the PM cash settlement at the close (4:00 pm; 1:00 pm "
         "on a half day), booked at intrinsic "
         "against the XSP settlement value. XSP is cash-settled: no assignment or delivery risk.",
-        "Size floor(fund / $5,000) flies from the 09:30 fund snapshot, subject to buying power, "
+        "Size floor(fund / $3,000) flies from the 09:30 fund snapshot (1 fly when the fund is "
+        "below $3,000), subject to buying power, "
         "the per-fly loss limit and the daily-loss limit.",
     ]
     entry_logic = "09:45 ET: sell the at-the-money XSP iron fly with 10-point wings."

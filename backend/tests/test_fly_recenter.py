@@ -185,7 +185,7 @@ async def test_after_a_partial_fill_it_never_recenters(monkeypatch):
     alp = await _bound_fake(clock, feed)
     alp.fill_cap, alp.fill_once = 1, True          # 1 fly fills, then nothing of that order
     s = await make(clock, feed, NAT, executor=ex_for(clock, feed, alp),
-                   equity=50_000).run_session(D)
+                   equity=30_000).run_session(D)
     asked = [int(b["qty"]) for b in alp.bodies if b.get("order_class") == "mleg"]
     assert asked[0] == 10 and len(asked) >= 2, (asked, s["reason"])    # chased on
     assert set(_bodies(alp)) == {600.0}                        # every order on 600

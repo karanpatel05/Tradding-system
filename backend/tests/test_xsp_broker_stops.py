@@ -1217,7 +1217,7 @@ async def test_a_partly_filled_terminal_unknown_stop_is_booked_once_and_settles(
         return await inner(ref)
     alp.find_by_ref = find
     params = replace(live_params(monkeypatch), broker_stop_retry_seconds=3600.0)
-    task = asyncio.ensure_future(make(clock, feed, params, executor=ex, equity=10000.0)
+    task = asyncio.ensure_future(make(clock, feed, params, executor=ex, equity=6000.0)
                                  .run_session(D))
     ref, leg = await _unresolved_leg(clock, task, st)
     assert leg["qty"] == 2

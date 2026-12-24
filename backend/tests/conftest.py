@@ -194,3 +194,15 @@ def _isolate_live_caps():
     yield
     account_mode.set_db_caps({})
     account_mode._sized.clear()
+
+
+@pytest.fixture(autouse=True)
+def _quiet_kill_followup(monkeypatch):
+    """K1's post-kill reconcile calls each strategy's real hook and schedules a second
+    pass a minute later: off by default (no hooks, no pending task), on in
+    tests/test_kill_followup.py."""
+    from app.engine import kill_followup
+    monkeypatch.setattr(kill_followup, "_hooks", lambda: [])
+    monkeypatch.setattr(kill_followup, "schedule_second_pass", lambda: None)
+    yield
+    kill_followup.reset_state()
