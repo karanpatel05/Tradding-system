@@ -1,0 +1,67 @@
+// Smoke render for the redesigned Strategies list and Details (P3): each piece renders once
+// on the server without throwing, with realistic directory rows (on, off, blocked, external,
+// with and without fund sizing). Same Vite SSR pattern as smoke.render.test.mjs; effects
+// (fetches) don't run, so StrategiesTab/StrategyDetail render their loading states.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+const sizing = { applies_to_allocated_capital: false, amount: 64009.63, percent: 50, units: 1, unit_label: "fly",
+  basis: "today", rule: { per_unit: 3000, max_units: 1 } };
+const base = { key: "xsp_iron_fly", name: "XSP 0DTE Iron Fly", ready: true, category: "Options · 0DTE iron fly",
+  universe: ["XSP"], description: "Sells an at-the-money iron fly at 09:45 ET.", sizing, month_pnl: 2610.4, year_pnl: 2610.4,
+  execution: "Alpaca live", session: { phase: "idle", realized_pnl: 0 } };
+const ROWS = {
+  on: { ...base, running: true, controls: { state: "running", label: "Running", running: true, can_start: false, can_pause: true } },
+  off: { ...base, running: false, controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } },
+  blocked: { ...base, controls: { state: "blocked", label: "Blocked", running: false, can_start: false, can_pause: false, blocked_reason: "Awaiting settlement" } },
+  external: { ...base, key: "qqq_credit_spread", name: "QQQ", external_runner: true, controls: { state: "external", label: "External", running: false } },
+  unsized: { ...base, key: "other", sizing: null, capital_allocation: 5000, month_pnl: null, year_pnl: null },
+};
+const RECORD = { source: "sessions", win_rate: 0.87, wins: 13, count: 15, max_drawdown: -3466.58, net_pnl: 21105.43 };
+const noop = () => {};
+
+test("redesigned Strategies pieces render without throwing", async (t) => {
+  const vite = await createServer({
+    root, logLevel: "error", appType: "custom",
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    const React = (await import("react")).default;
+    const { renderToString } = (await import("react-dom/server")).default;
+    const render = async (path, props) => {
+      const mod = await vite.ssrLoadModule(path);
+      return renderToString(React.createElement(mod.default, props));
+    };
+    for (const [name, s] of Object.entries(ROWS)) {
+      await t.test(`StrategyListCard (${name})`, async () => {
+        const html = await render("/src/components/StrategyListCard.jsx",
+          { s, record: RECORD, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop, onOpenPositions: noop });
+        assert.ok(html.includes(s.name));
+        assert.ok(!/Legs today|Net credit received|Daily-loss limit/.test(html), "list card shows no live/risk figures");
+      });
+    }
+    await t.test("StrategySwitch on and off", async () => {
+      assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.on }), /role="switch"[^>]*aria-checked="true"/);
+      assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.off }), /aria-checked="false"/);
+      assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.blocked }), /disabled=""/);
+    });
+    await t.test("StrategiesTab (loading)", async () => {
+      assert.ok((await render("/src/components/StrategiesTab.jsx", { focus: null, onFocusHandled: noop, onOpenAllocation: noop, onOpenPositions: noop })).length > 0);
+    });
+    await t.test("StrategyDetail (loading) and its tab mapping", async () => {
+      assert.ok((await render("/src/components/StrategyDetail.jsx", { keyName: "xsp_iron_fly", summary: ROWS.on, record: RECORD, onBack: noop })).length > 0);
+      const { tabOf } = await vite.ssrLoadModule("/src/components/StrategyDetail.jsx");
+      assert.equal(tabOf("overview"), "rules");
+      assert.equal(tabOf("backtests"), "backtests");
+      assert.equal(tabOf("performance"), "performance");
+      assert.equal(tabOf(undefined), "rules");
+    });
+  } finally {
+    await vite.close();
+  }
+});
