@@ -117,3 +117,53 @@ async def test_settlement_deadline_is_shared_close_plus_timeout(_clear_override)
     assert "settlement price unavailable" in (s.get("reason") or ""), s
     # close 14:00 + 60 min: the reads stop by 15:00, well before the library close.
     assert at(D2028, 15, 0) <= feed.settle_reads[-1] <= at(D2028, 15, 1)
+
+
+class _LateCalendarFailureClock(SimClock):
+    """From ``when`` (after the session row, with its 16:00 close, was made) the runner's
+    calendar has no close for the day, as after a failed build with no good one or out
+    of range (ARCHITECT 12-24), or the lookup raises. Only the runner's view changes:
+    the fake feed keeps pricing quotes off the real close."""
+
+    def __init__(self, start, when, monkeypatch, *, raises=False):
+        super().__init__(start)
+        self._when, self._mp, self._raises, self.fired = when, monkeypatch, raises, False
+
+    def now(self):
+        t = super().now()
+        if not self.fired and t >= self._when:
+            import types
+            from app.strategies.iron_fly import runner
+
+            def close_time(d):
+                if self._raises:
+                    raise RuntimeError("calendar exploded")
+                return None
+            proxy = types.SimpleNamespace(**{k: getattr(cal, k) for k in dir(cal)
+                                             if not k.startswith("__")})
+            proxy.close_time = close_time
+            self._mp.setattr(runner, "cal", proxy)
+            self.fired = True
+        return t
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_no_shared_close_settles_at_the_stored_close(monkeypatch, raises):
+    clock = _LateCalendarFailureClock(at(D2028, 9, 0), at(D2028, 11, 0), monkeypatch,
+                                      raises=raises)
+    feed = FakeFeed(clock, flat())
+    s = await make(clock, feed).run_session(D2028)
+    assert clock.fired
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s and s.get("reason")
+    assert s["close_time"] == at(D2028, 16, 0)
+    assert feed.settle_reads and at(D2028, 16, 0) < feed.settle_reads[-1] <= at(D2028, 16, 2)
+
+
+@pytest.mark.asyncio
+async def test_no_shared_close_deadline_is_stored_close_plus_timeout(monkeypatch):
+    clock = _LateCalendarFailureClock(at(D2028, 9, 0), at(D2028, 11, 0), monkeypatch)
+    feed = FakeFeed(clock, flat(), settle_none=True)
+    s = await make(clock, feed).run_session(D2028)
+    assert "settlement price unavailable" in (s.get("reason") or ""), s
+    assert at(D2028, 17, 0) <= feed.settle_reads[-1] <= at(D2028, 17, 1)

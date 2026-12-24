@@ -3173,9 +3173,15 @@ class IronFlyRunner:
         """The close the settlement read and its deadline run from: the shared calendar's
         (ADR-0027), which the Alpaca morning check can lower after the session row was
         made, so the earlier of it and the stored close. The live restart window is
-        close + 65 min off the same shared close (ADR-0007), so the two agree."""
+        close + 65 min off the same shared close (ADR-0007), so the two agree. When the
+        calendar has no answer (a failed build with no good one, out of range) the
+        stored close stands."""
         stored = s.get("close_time")
-        shared = cal.close_time(s["session_date"])
+        try:
+            shared = cal.close_time(s["session_date"])
+        except Exception:  # noqa: BLE001 — a calendar fault never skips the settlement read
+            logger.exception("trading calendar close lookup failed; using the stored close")
+            shared = None
         if stored is None or shared is None:
             return stored or shared
         return min(stored, shared)
