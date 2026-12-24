@@ -105,6 +105,9 @@ already a pinned dependency and what QQQ uses. It provides, for any date:
   2022) or a changed observance only arrives with a new `exchange_calendars` version.
   BACKEND bumps the pinned version after hours, with the cross-check test. The Alpaca
   morning cross-check, below, catches a stale rule on the day.
+  **Who watches:** BACKEND owns it. It checks the `exchange_calendars` releases each
+  quarter and whenever an exchange announces a holiday change. Any Alpaca cross-check
+  mismatch alert sends BACKEND to check for a new release.
 - **The live morning check.** Each trading morning, before the first entry, the live
   process compares the day's open and close with Alpaca's `GET /v2/calendar`.
   - On a mismatch it alerts, and **the earlier close wins**.
