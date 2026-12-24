@@ -53,3 +53,15 @@ test("filter options and the cell line come from the split; none without it", ()
   assert.deepEqual(breakdown(old), []);
   assert.deepEqual(breakdown(d2).map((b) => [b.label, b.pnl, b.provisional]), [["QQQ", 500, true]]);
 });
+
+test("by-strategy rows carry fees when the server sends them, and nothing otherwise", async () => {
+  const { breakdown } = await import("./journalData.js");
+  const day = { by_strategy: [
+    { key: "qqq_credit_spread", name: "QQQ", pnl: -59.16, status: "settled", fees: 0.16, fees_status: "estimated" },
+    { key: "xsp_iron_fly", name: "XSP", pnl: 10, status: "settled" },
+  ] };
+  const rows = breakdown(day);
+  assert.equal(rows[0].fees, 0.16);
+  assert.equal(rows[0].fees_status, "estimated");
+  assert.equal("fees" in rows[1], false);
+});

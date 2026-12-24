@@ -68,5 +68,6 @@ export function breakdown(row) {
   return (splitOf(row) || [])
     .filter((s) => s && s.key)
     .map((s) => ({ key: s.key, label: shortName(s.key, s.name), name: s.name || shortName(s.key, s.name),
-      pnl: Number(s.pnl) || 0, provisional: s.status === "provisional" }));
+      pnl: Number(s.pnl) || 0, provisional: s.status === "provisional",
+      ...(Number.isFinite(s.fees) ? { fees: s.fees, fees_status: s.fees_status } : {}) }));
 }

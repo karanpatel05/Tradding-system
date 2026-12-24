@@ -10,6 +10,7 @@ import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositio
 import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { feesText, rowFees, totalFees } from "./feesData.js";
 import "./positions.css";
 
 function Stat({ label, value, sub }) {
@@ -80,6 +81,24 @@ function RiskToday({ risk }) {
   );
 }
 
+// "Realized: gross −$59.00 · fees $0.16 (est.) · net −$59.16" (gross − fees = net),
+// and the estimated fees to close while legs are open. Hidden when the server sends no fees.
+export function FeesLine({ data }) {
+  const f = rowFees(data);
+  if (!f) return null;
+  const open = Array.isArray(data?.positions) && data.positions.length > 0;
+  const closed = Array.isArray(data?.closed_positions) && data.closed_positions.length > 0;
+  // Nothing traded today: no line of zeros.
+  if (!open && !closed && f.fees === 0 && f.net === 0) return null;
+  return (
+    <p className="pos-fees small" aria-label="Fees today">
+      Realized: gross <b className={tone(f.gross)}>{signedUsd(f.gross)}</b> · fees <b>{feesText(f.fees, f.status)}</b> · net{" "}
+      <b className={tone(f.net)}>{signedUsd(f.net)}</b>
+      {open && f.toClose > 0 && <> · est. fees to close <b>{feesText(f.toClose, "estimated")}</b></>}
+    </p>
+  );
+}
+
 function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy }) {
   const credit = netCreditParts(s.session?.entry_credit);
   const held = heldToExpiry(s.session);
@@ -103,6 +122,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy }) {
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
         </p>}
+        <FeesLine data={data} />
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} />
         <RiskToday risk={risk} />
       </div>
@@ -118,6 +138,7 @@ export default function PositionsTab({ onOpenStrategy }) {
   const risks = useStrategyRisk(keys);
   const orders = useOrdersToday();
   const totals = todayTotals(live.snapshot?.strategies);
+  const fees = totalFees(live.snapshot?.strategies);
   return (
     <div className="dashboard positions-page">
       <header className="page-head">
@@ -131,6 +152,13 @@ export default function PositionsTab({ onOpenStrategy }) {
         <Stat label="Today" value={totals.total} sub="Realized + open" />
         <Stat label="Open P&L" value={totals.open} sub="At current marks" />
         <Stat label="Realized today" value={totals.realized} sub="Net of fees" />
+        {fees && !(fees.fees === 0 && fees.net === 0) && (
+          <div className="stat" aria-label="Fees today">
+            <div className="stat-label">Fees today</div>
+            <div className="stat-value">{feesText(fees.fees, "actual")}{fees.status !== "actual" && <small className="pos-est"> est.</small>}</div>
+            <div className="stat-sub muted">Gross {signedUsd(fees.gross)} − fees = net {signedUsd(fees.net)}</div>
+          </div>
+        )}
       </div>
       {tracked.length === 0 ? (
         <div className="card empty">{directory.data ? "No strategy holdings are tracked by this app." : "Loading…"}</div>
