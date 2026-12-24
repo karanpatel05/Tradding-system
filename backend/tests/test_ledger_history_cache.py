@@ -297,3 +297,40 @@ async def test_open_orders_are_copies_too(monkeypatch):
     assert open_orders[0] is not ledger._history.orders["o1"]       # never the cached dict
     open_orders[0]["status"] = "mutated"
     assert (await ledger.app_open_orders())[0][0]["status"] == "new"
+
+
+def _broker_close(day_iso: str, status: str = "done_for_day") -> dict:
+    return {"id": f"bc-{day_iso}", "origin": "broker", "broker_reason": "options_expiration",
+            "client_order_id": "x", "status": status,
+            "submitted_at": f"{day_iso}T19:45:00Z", "legs": []}
+
+
+def test_an_old_broker_expiration_close_is_never_still_open():
+    """12-23: Alpaca's 12-02 expiration close on the live account (from the stopped
+    spreadlive daemon) has a status outside FINAL_STATUSES, and kept every history read
+    paging from 12-02. Its options expired: it can't change, so it isn't "live"."""
+    from app.broker import ledger
+    cache = ledger._HistoryCache()
+    cache.put(_broker_close("2026-12-02"))
+    assert cache.live == set()
+
+
+def test_todays_broker_expiration_close_can_still_change():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.broker import ledger
+    today = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    cache = ledger._HistoryCache()
+    order = _broker_close(today)
+    order["submitted_at"] = datetime.now(ZoneInfo("America/New_York")).isoformat()
+    cache.put(order)
+    assert cache.live == {order["id"]}
+
+
+def test_an_old_app_order_still_open_stays_live():
+    """Only Alpaca's own expiration closes are settled by date; an app order is not."""
+    from app.broker import ledger
+    cache = ledger._HistoryCache()
+    cache.put({"id": "a1", "client_order_id": "tsys-xsp_iron_fly-1", "status": "new",
+               "submitted_at": "2026-12-02T15:00:00Z", "legs": []})
+    assert cache.live == {"a1"}
