@@ -32,6 +32,16 @@ EARLY_CLOSES = {
 }
 
 
+@pytest.fixture
+def on_day(monkeypatch):
+    """Pretend today (ET) is ``d``; the cached build is dropped before and after."""
+    def set_day(d):
+        monkeypatch.setattr(tc, "_today", lambda: d)
+    tc._build.cache_clear()
+    yield set_day
+    tc._build.cache_clear()
+
+
 def _days(year):
     d = date(year, 1, 1)
     while d.year == year:
@@ -62,10 +72,12 @@ def test_the_carter_day_of_mourning_and_this_half_day():
     assert tc.skip_reason(date(2026, 12, 26)) == "weekend"
 
 
-def test_2028_is_covered_now():
+def test_2028_is_covered_now(on_day):
     """The hand list failed closed from 2028; the library has the rules."""
+    on_day(date(2026, 12, 24))
     assert tc.is_trading_day(date(2028, 3, 1))
-    assert not tc.is_trading_day(date(2028, 12, 25))
+    assert tc.covered(date(2028, 7, 4)) and not tc.is_trading_day(date(2028, 7, 4))
+    assert tc.skip_reason(date(2028, 7, 4)) == "exchange holiday"
     assert tc.is_early_close(date(2028, 11, 24))          # the day after Thanksgiving
 
 
@@ -101,16 +113,6 @@ def test_the_market_status_closes_a_half_day_at_13(monkeypatch):
 
 
 # --- ADR-0027 amendment: rolling explicit bounds, daily rebuild, the +30-day alert ---
-
-@pytest.fixture
-def on_day(monkeypatch):
-    """Pretend today (ET) is ``d``; the cached build is dropped before and after."""
-    def set_day(d):
-        monkeypatch.setattr(tc, "_today", lambda: d)
-    tc._build.cache_clear()
-    yield set_day
-    tc._build.cache_clear()
-
 
 def test_built_today_resolves_400_days_ahead_and_the_day_after_the_end_fails_closed(on_day):
     today = date(2026, 12, 24)

@@ -12,11 +12,13 @@ morning if today + 30 days is out of range or the lookup fails.
 Holiday RULES live in the library: a rule change (a new federal holiday, a changed
 observance) needs an exchange_calendars version bump in constraints.txt. BACKEND
 watches its releases quarterly. Ad-hoc closures the library doesn't know yet (a
-national day of mourning announced at short notice) are caught by the morning check
-against Alpaca's own calendar, which keeps the earlier close.
+national day of mourning announced at short notice) are for the morning check against
+Alpaca's own calendar (ADR-0027 part 2, a separate change), which keeps the earlier
+close.
 
-The old hand lists (services/market.py NYSE_HOLIDAYS, the iron fly's) are kept only as
-a test cross-check (tests/test_trading_calendar.py).
+services/market.py's old NYSE_HOLIDAYS hand list is gone; the 2024-2027 hand lists
+live on as a test cross-check (tests/test_trading_calendar.py). The iron fly's own
+calendar moves onto this module separately (XSP).
 """
 from __future__ import annotations
 
@@ -189,4 +191,4 @@ async def run_horizon_check() -> None:
         except Exception:  # noqa: BLE001
             logger.exception("Trading calendar: the horizon check failed")
         now = datetime.now(ET)
-        await asyncio.sleep(max(1.0, (_next_check(now) - now).total_seconds()))
+        await asyncio.sleep(max(1.0, _next_check(now).timestamp() - now.timestamp()))
