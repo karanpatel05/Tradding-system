@@ -31,8 +31,12 @@ export default function StrategySwitch({ s, busy = false, onTurnOn, onTurnOff })
               className={"btn " + (m.on ? "" : m.confirm.realMoney ? "danger" : "primary")}
               disabled={busy}
               onClick={async () => {
-                await (m.on ? onTurnOff?.() : onTurnOn?.());
-                setConfirming(false);
+                // Close the confirm even if the call fails (the parent shows the error).
+                try {
+                  await (m.on ? onTurnOff?.() : onTurnOn?.());
+                } finally {
+                  setConfirming(false);
+                }
               }}
             >
               {busy ? "Working…" : m.confirm.label}

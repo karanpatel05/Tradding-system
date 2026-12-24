@@ -1,10 +1,10 @@
 // The On/Off switch for a strategy (replaces Start/Pause). ON = start (real-money confirm
 // unless the server says paper); OFF = the existing Pause: no new entries, open positions
-// are managed to close. Pure, so it can be tested without React.
+// keep being managed as usual. Pure, so it can be tested without React.
 import { realMoneyWarning } from "./accountMode.js";
 import { canToggle, strategyStatus } from "./strategyData.js";
 
-export const OFF_TEXT = "Turn off: no new entries; open positions are managed to close.";
+export const OFF_TEXT = "Turn off: no new entries; open positions keep being managed as usual (QQQ holds to expiry).";
 
 // {on, enabled, title, confirm: {lines, label, realMoney}} for a directory or detail row.
 export function switchModel(s, mode) {

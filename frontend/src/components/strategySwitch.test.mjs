@@ -20,7 +20,7 @@ test("turning ON in live (or unknown) mode needs the real-money confirm; paper d
   assert.equal(paper.confirm.label, "Turn on");
 });
 
-test("turning OFF is the existing pause: no new entries, positions managed to close", () => {
+test("turning OFF is the existing pause: no new entries, positions managed as usual", () => {
   const m = switchModel(running, "live");
   assert.equal(m.on, true);
   assert.equal(m.enabled, true);
@@ -46,4 +46,10 @@ test("one fund-basis wording and one 'on' rule", async () => {
   assert.equal(isOn({ controls: { running: false }, running: true }), false);
   assert.equal(isOn({ controls: {}, running: true }), true); // controls without the flag fall back
   assert.equal(isOn({ running: false }), false);
+});
+
+test("the OFF text never promises a close (QQQ holds to expiry)", () => {
+  assert.doesNotMatch(OFF_TEXT, /managed to close/);
+  assert.match(OFF_TEXT, /no new entries/);
+  assert.match(OFF_TEXT, /holds to expiry/);
 });
