@@ -388,3 +388,21 @@ class SettingsAudit(Base):
     session: Mapped[str] = mapped_column(String(16), default="")
     client: Mapped[str] = mapped_column(String(64), default="")
     source: Mapped[str] = mapped_column(String(16), default="dashboard")
+
+
+class PnlSample(Base):
+    """One strategy's P&L at one minute (ADR-0028), for the chart's P&L line. Written
+    only by the live service's sampler, from the same live_positions figures as
+    Positions. Kept 365 days."""
+
+    __tablename__ = "pnl_samples"
+    __table_args__ = (UniqueConstraint("strategy_key", "t", name="uq_pnl_samples_key_t"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    strategy_key: Mapped[str] = mapped_column(String(32), index=True)
+    session_date: Mapped[date] = mapped_column(Date, index=True)
+    t: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)  # UTC minute
+    open: Mapped[float | None] = mapped_column(Float, nullable=True)
+    realized: Mapped[float | None] = mapped_column(Float, nullable=True)
+    total: Mapped[float | None] = mapped_column(Float, nullable=True)
+    approximate: Mapped[bool] = mapped_column(Boolean, default=False)

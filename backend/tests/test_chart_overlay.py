@@ -198,3 +198,106 @@ def test_expiring_carries_provisional_banner_and_the_strategys_close(monkeypatch
     assert item["state"] == "expiring" and item["banner"] == "pin"
     assert item["close_time"] == "2026-12-28T18:00:00Z"
     assert item["pnl"]["provisional"] is True and item["pnl"]["total"] == -180.0
+
+
+# --- pnl_samples and the sampler (ADR-0028 §3) ---
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+    from app.db import base
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/pnl.db", poolclass=NullPool)
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    asyncio.run(base.init_db())
+    from app.services import chart_overlay
+    monkeypatch.setattr(chart_overlay, "_pruned_on", None)
+    yield
+    asyncio.run(engine.dispose())
+
+
+def _rows():
+    from sqlalchemy import select
+    from app.db.base import session_scope
+    from app.db.models import PnlSample
+
+    async def go():
+        async with session_scope() as s:
+            return (await s.scalars(select(PnlSample).order_by(PnlSample.t))).all()
+    return asyncio.run(go())
+
+
+def _only(monkeypatch, key):
+    from app.services import chart_overlay
+    from app.strategies import registry
+    monkeypatch.setattr(registry, "list_strategies", lambda: [get_strategy(key)])
+    return chart_overlay
+
+
+OPEN_SNAP = {"positions": [{"symbol": "Q1"}], "unrealized_pnl": 7.0, "realized_pnl": -0.5,
+             "approximate": False}
+
+
+def test_the_sampler_writes_at_most_one_row_a_minute(db, monkeypatch):
+    co = _only(monkeypatch, QQQ)
+    entry = datetime(2026, 12, 28, 10, 30, tzinfo=ET)
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": entry})
+    _positions(monkeypatch, {QQQ: OPEN_SNAP})
+    t = datetime(2026, 12, 28, 11, 0, 5, tzinfo=ET)
+    asyncio.run(co.sample_once(t))
+    asyncio.run(co.sample_once(t.replace(second=40)))           # same minute
+    asyncio.run(co.sample_once(t.replace(minute=1)))
+    rows = _rows()
+    assert [(r.open, r.realized, r.total, r.approximate) for r in rows] == \
+        [(7.0, -0.5, 6.5, False)] * 2
+    assert rows[0].session_date.isoformat() == "2026-12-28"
+
+
+def test_no_sample_before_entry_after_the_close_or_without_a_position(db, monkeypatch):
+    co = _only(monkeypatch, QQQ)
+    entry = datetime(2026, 12, 28, 10, 30, tzinfo=ET)
+    half_close = datetime(2026, 12, 28, 13, 0, tzinfo=ET)
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": entry, "close_time": half_close})
+    _positions(monkeypatch, {QQQ: OPEN_SNAP})
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 10, 0, tzinfo=ET)))
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 13, 0, tzinfo=ET)))  # the close
+    _session(monkeypatch, QQQ, None)
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 11, 0, tzinfo=ET)))
+    _session(monkeypatch, QQQ, {"state": "expiring", "entry_time": entry})
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 11, 1, tzinfo=ET)))
+    assert _rows() == []
+
+
+def test_a_sampler_failure_is_logged_never_raised(db, monkeypatch, caplog):
+    co = _only(monkeypatch, QQQ)
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": None})
+    _positions(monkeypatch, {QQQ: RuntimeError("quotes down")})
+    with caplog.at_level("WARNING", logger="trading.chart_overlay"):
+        asyncio.run(co.sample_once(datetime(2026, 12, 28, 11, 0, tzinfo=ET)))
+    assert _rows() == [] and "P&L sample failed" in caplog.text
+
+
+def test_series_is_returned_in_every_state(db, monkeypatch):
+    co = _only(monkeypatch, QQQ)
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": None})
+    _positions(monkeypatch, {QQQ: OPEN_SNAP})
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 11, 0, tzinfo=ET)))
+    _session(monkeypatch, QQQ, {"state": "settled", "entry_time": None})
+    item = asyncio.run(chart.overlay("QQQ"))["strategies"][0]
+    assert item["state"] == "settled"
+    assert item["series"] == [{"t": "2026-12-28T16:00:00Z", "total": 6.5}]
+
+
+def test_samples_older_than_365_days_are_pruned_once_after_the_close(db, monkeypatch):
+    co = _only(monkeypatch, QQQ)
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": None})
+    _positions(monkeypatch, {QQQ: OPEN_SNAP})
+    old = datetime(2025, 12, 1, 11, 0, tzinfo=ET)
+    asyncio.run(co.sample_once(old))
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 11, 0, tzinfo=ET)))
+    assert len(_rows()) == 2                              # before the close: no prune
+    _session(monkeypatch, QQQ, None)
+    asyncio.run(co.sample_once(datetime(2026, 12, 28, 16, 5, tzinfo=ET)))
+    rows = _rows()
+    assert len(rows) == 1 and rows[0].session_date.isoformat() == "2026-12-28"

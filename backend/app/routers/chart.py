@@ -25,43 +25,11 @@ _cache: dict[str, tuple[float, dict]] = {}
 _locks: dict[str, asyncio.Lock] = {}
 
 
-def _utc(at) -> str | None:
-    if at is None:
-        return None
-    if isinstance(at, str):
-        at = datetime.fromisoformat(at)
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
-    return at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+from app.services.chart_overlay import pnl_parts as _pnl, series as _series_rows, utc_iso as _utc
 
 
 def _overlaid(symbol: str) -> list:
     return [s for s in list_strategies() if symbol in getattr(s, "chart_symbols", ())]
-
-
-def _pnl(snap: dict | None) -> dict | None:
-    """The live_positions figures, unchanged: open = unrealized (gross), realized = net
-    of fees as booked, total = both or null with the reason."""
-    if snap is None:
-        return {"open": None, "realized": None, "total": None, "approximate": False,
-                "provisional": False, "reason": "Positions unavailable"}
-    open_, realized = snap.get("unrealized_pnl"), snap.get("realized_pnl")
-    if snap.get("positions") is None:
-        open_reason = "The entry order is working; no legs yet"
-    else:
-        open_reason = "A leg has no usable mark; open P&L unknown"
-    reason = None
-    if open_ is None:
-        reason = open_reason
-    elif realized is None:
-        reason = "Realized P&L not priced yet"
-    elif snap.get("approximate"):
-        reason = snap.get("approximate_reason")
-    total = round(open_ + realized, 2) if open_ is not None and realized is not None else None
-    return {"open": open_, "realized": realized, "total": total,
-            "approximate": bool(snap.get("approximate")) and total is not None,
-            "provisional": snap.get("pnl_status") == "provisional",
-            "reason": reason}
 
 
 async def _strategy(strat, as_of: datetime) -> dict:
@@ -98,8 +66,13 @@ async def _strategy(strat, as_of: datetime) -> dict:
 
 
 async def _series(key: str, day) -> list[dict]:
-    """Today's pnl_samples, oldest first (STUB: the sampler lands later in this PR)."""
-    return []
+    """Today's pnl_samples in every state (the day's line stays visible after the
+    close); a read failure shows no line, never a 500."""
+    try:
+        return await _series_rows(key, day)
+    except Exception:  # noqa: BLE001
+        logger.exception("Chart overlay: series read failed for %s", key)
+        return []
 
 
 async def overlay(symbol: str) -> dict:
