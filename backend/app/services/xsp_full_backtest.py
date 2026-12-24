@@ -111,11 +111,12 @@ def _method(summary: dict, start: str, end: str) -> str:
     return (f"One XSP 0DTE iron fly per day from {start} to {end}: at 09:45 ET it sells the nearest "
             "listed at-the-money call and put and buys wings 10 points away, entering at the mid. "
             "Each short has its own stop at 1.5 times its entry fill on the ask; wings are never "
-            "stopped. Everything else is held to the 4:00 pm cash settlement at intrinsic against "
-            "the official XSP value (SPX/10). Option prices are Alpaca XSP 0DTE trade prints treated "
+            "stopped. Everything else is held to the cash settlement at the session close (4:00 pm, "
+            "or 1:00 pm on a half day) at intrinsic against the official XSP value (SPX/10). Every "
+            "NYSE trading day trades, half days included, with the live rules (at least 60 minutes "
+            "from entry to the close). Option prices are Alpaca XSP 0DTE trade prints treated "
             "as the mid, with a modeled bid–ask width of $0.05 per leg; index prices are 5-minute XSP "
-            "bars. Days without a usable print for every leg are listed as missing; half days are "
-            "skipped.")
+            "bars. Days without a usable print for every leg are listed as missing.")
 
 
 def read() -> dict | None:

@@ -82,7 +82,8 @@ def trades_by_day(traded: list[dict]) -> dict:
             legs.append({"role": role, "action": action, "right": right, "strike": k + off,
                          "qty": 1, "entry": entry, "exit": exit_,
                          "exit_method": "stop" if stopped else "expiry",
-                         "exit_time": d[f"stop_{side}_time"] if stopped else "16:00",
+                         "exit_time": (d[f"stop_{side}_time"] if stopped
+                                       else d.get("close_et") or "16:00"),
                          "entry_source": "market", "entry_print_carried": role in carried,
                          "pnl": round(sign * (entry - exit_) * 100, 2)})
         out[d["date"]] = {"spot_entry": float(d["spot_945"]), "spot_close": float(d["settle"]),
@@ -122,6 +123,7 @@ def main() -> None:
                 hh = int(d[f"stop_{side}_time"][:2])
                 hours[role]["09:45–10:00" if hh == 9 else f"{hh:02d}:00–{hh + 1:02d}:00"] += 1
     settle_src = Counter(d["settle_src"] for d in traded)
+    summary_half_days = sum(1 for d in traded if d.get("half_day") in ("True", "1", True))
     matrix = []
     for v, label in GRID:
         for tag, x in runs[v]["by_width"].items():
@@ -258,11 +260,16 @@ def main() -> None:
       "opens through (a gap). Wings are never stopped; no profit target.")
     w(f"- **Exit:** everything else is cash-settled at intrinsic against the official XSP "
       f"settlement (SPX close / 10) on {settle_src.get('official SPX/10', 0)} days, or the "
-      f"IBKR 15:55 bar close on the {settle_src.get('IBKR 15:55 close', 0)} recent days "
-      "without it.")
-    w("- **Skips:** early-close days (< 240 minutes from 09:45 to the close) and an "
-      "implausible entry credit are rule skips. Days without option data, or without a usable "
-      "entry print for any leg, are data gaps.")
+      f"IBKR close of the bar 5 minutes before the session close (15:55, or 12:55 on a "
+      f"half day) on the {settle_src.get('IBKR settle-bar close', 0) + settle_src.get('IBKR 15:55 close', 0)} "
+      "recent days without it.")
+    w(f"- **Every trading day trades, half days included** (ADR-0027): the session's own "
+      f"close comes from the shared NYSE calendar (13:00 on a half day; "
+      f"{summary_half_days} half days traded), stops are watched until that close, and the "
+      "live rules apply (at least 60 minutes from 09:45 to the close, the entry before "
+      "min(15:00, close − 30 min)).")
+    w("- **Skips:** an implausible entry credit is a rule skip. Days without option data, or "
+      "without a usable entry print for any leg, are data gaps.")
     w(f"- **Fees:** {FEES_NOTE} Charged on the 4 entry legs and each stop close; cash "
       "settlement is free. The $1.00 rows match the earlier replays.")
     w("")

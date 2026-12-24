@@ -151,6 +151,80 @@ class IronFlyStrategy(BaseStrategy):
                            "hold_to_expiry": True})
         return events
 
+    # --- chart overlay (ADR-0028; BACKEND's #221 hooks) ----------------------------
+    _CHART_NONE = ("waiting", "skipped", "missed", "failed")
+    _CHART_SETTLED = ("settled", "closed", "killed")
+
+    async def chart_session(self, today) -> dict | None:
+        """Today's fly for the XSP chart, or None with no position (the usual case at
+        cap 0: no row, a 09:45 wait, a skip, a miss, or an entry that never filled).
+        state (ARCHITECT's final contract, ADR-0028): "open" from the first fill until
+        the session close; "expiring" from the close until the cash settlement books
+        (read at close + 60 s; the router marks pnl provisional); "settled" once every
+        leg is closed by stops or the settlement. An error/mode-mismatch row follows its
+        legs. No P&L here (live_positions)."""
+        from app.strategies.iron_fly import store
+        s = await store.get_session(self.key, today)
+        if not s or s.get("status") in self._CHART_NONE:
+            return None
+        legs = [l for l in s.get("legs") or [] if int(l.get("qty") or 0) > 0]
+        if not legs:
+            return None                                   # entering, nothing filled
+        status = s.get("status")
+        if status in self._CHART_SETTLED:
+            state = "settled"
+        elif status in ("open", "entering"):
+            state = "open"
+        else:                                             # error, mode_mismatch, ...
+            still = any(int(l["qty"]) > int(l.get("exit_qty") or 0) for l in legs)
+            state = "open" if still else "settled"
+        close = s.get("close_time")
+        if state == "open" and close is not None and _chart_now() >= close:
+            state = "expiring"
+        return {"state": state, "entry_time": s.get("entry_time"), "status": status,
+                "close_time": close,
+                "body_strike": s.get("body_strike"), "net_credit": s.get("net_credit"),
+                "legs": [{"role": l["role"], "strike": float(l["strike"]),
+                          "qty": int(l["qty"]), "exit_qty": int(l.get("exit_qty") or 0)}
+                         for l in legs]}
+
+    async def chart_overlay(self, session: dict) -> list[dict]:
+        """XSP-scale price lines: the body, both wings and the two breakevens."""
+        if not session:
+            return []
+        lines = []
+        body = session.get("body_strike")
+        if body is not None:
+            lines.append({"price": float(body), "kind": "body", "label": f"Body {float(body):g}"})
+        for l in session.get("legs") or []:
+            if l["role"] == "long_call":
+                lines.append({"price": l["strike"], "kind": "wing",
+                              "label": f"Call wing {l['strike']:g}"})
+            elif l["role"] == "long_put":
+                lines.append({"price": l["strike"], "kind": "wing",
+                              "label": f"Put wing {l['strike']:g}"})
+        lo_hi = self.chart_breakevens(session)
+        for px, side in zip(lo_hi, ("Lower", "Upper")):
+            lines.append({"price": px, "kind": "breakeven", "label": f"{side} breakeven {px:.2f}"})
+        return lines
+
+    def chart_breakevens(self, session: dict | None) -> list[float]:
+        """ADR-0028 chart overlay hook (XSP only): the fly's two expiry breakevens on
+        the XSP scale, body - net credit and body + net credit (net credit per share,
+        set when the fly opened). [] when there is no opened fly to draw (no session,
+        a wait or skip, or an entry not yet filled). BACKEND draws the strike lines and
+        takes the P&L from live_positions; this adds no P&L of its own."""
+        if not session:
+            return []
+        body, credit = session.get("body_strike"), session.get("net_credit")
+        try:
+            body, credit = float(body), float(credit)
+        except (TypeError, ValueError):
+            return []
+        if credit <= 0:
+            return []
+        return [round(body - credit, 4), round(body + credit, 4)]
+
     async def has_unfinished_session(self) -> bool:
         from app.strategies.iron_fly import store
         return await store.has_unfinished(self.key)
@@ -283,9 +357,24 @@ class IronFlyStrategy(BaseStrategy):
                 out["reason"] = "legs closed by the kill switch; exit prices unknown"
             return out
 
-        return {"mode": self.params.mode, "halt": await store.halt_reason(key=self.key),
+        from app.broker import account_mode
+        try:
+            sizing = await self.sizing(None)
+        except Exception:  # noqa: BLE001 - a status read never fails on the preview
+            sizing = None
+        # "mode" is the executor kind ("alpaca_paper" = the Alpaca executor, on whichever
+        # account): "account" says which account the app runs on. Live sizing is the
+        # daily fund snapshot ("sizing"); "equity" / "starting_equity" are the legacy
+        # equity path (starting_equity + realized P&L), which only sizes a runner built
+        # without a fund snapshot (never the live strategy), shown for reference.
+        return {"mode": self.params.mode, "account": account_mode.mode(),
+                "account_label": account_mode.account_label(),
+                "halt": await store.halt_reason(key=self.key),
+                "sizing": sizing,
                 "equity": round(await self._equity(), 2),
                 "starting_equity": self.params.starting_equity,
+                "equity_basis": "legacy: not used for sizing (live sizes from the daily "
+                                "fund snapshot, see sizing)",
                 "capital_per_fly": self.params.capital_per_fly,
                 "sessions": [view(s) for s in recent]}
 
@@ -296,6 +385,7 @@ class XspIronFlyStrategy(IronFlyStrategy):
 
     key = "xsp_iron_fly"
     name = "XSP 0DTE Iron Fly"
+    chart_symbols = ("XSP",)          # the chart overlay (ADR-0028)
     universe = ("XSP",)
     _description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
                    "09:45 ET with a separate stop on each short option. Holds surviving "
@@ -357,3 +447,9 @@ class XspIronFlyStrategy(IronFlyStrategy):
     @staticmethod
     def _default_params() -> IronFlyParams:
         return IronFlyParams.for_xsp()
+
+
+def _chart_now():
+    """Now (aware UTC), for the chart's open -> expiring switch at the session close."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)

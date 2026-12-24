@@ -21,6 +21,7 @@ from app.auth.routes import router as auth_router
 from app.auth.session_routes import router as session_router
 from app.config import get_settings
 from app.db import init_db
+from app.routers.chart import router as chart_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
@@ -176,17 +177,25 @@ async def _trader_services():
     stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
     # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
     recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
+    # ADR-0027: alert each weekday morning if the trading calendar can't see 30 days ahead.
+    from app.services.trading_calendar import run_horizon_check
+    calendar_task = asyncio.create_task(run_horizon_check(), name="calendar-horizon-check")
+    # ADR-0028: the chart's P&L line, once a minute (live service only; never trades).
+    from app.services.chart_overlay import run_pnl_sampler
+    pnl_task = asyncio.create_task(run_pnl_sampler(), name="pnl-sampler")
     try:
         yield
     finally:
+        pnl_task.cancel()
         recheck_task.cancel()
         archive_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
         stream_task.cancel()
+        calendar_task.cancel()
         await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             recheck_task, return_exceptions=True)
+                             recheck_task, calendar_task, pnl_task, return_exceptions=True)
         logger.info("Shutting down")
 
 
@@ -301,6 +310,7 @@ app.include_router(iron_fly_router)
 app.include_router(qqq_spread_router)
 app.include_router(allocation_router)
 app.include_router(strategy_caps_router)
+app.include_router(chart_router)
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])
