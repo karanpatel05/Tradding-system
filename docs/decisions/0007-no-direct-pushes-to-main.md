@@ -33,9 +33,16 @@ independent review before deploy.
   local `main` is stale:
   `git fetch origin && git worktree add -b <branch> <path> origin/main`.
   No backend preview runs from the main checkout. (Team rule, PM, 2026-12-03.)
-- A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, outside
-  09:30–17:05 ET (widened from 16:00 on 2026-12-04: XSP settlement reads and the 17:00
-  backtest publish) and with the user's approval.
+- A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, with
+  the user's approval, outside the protected window: **from 09:30 ET until the session
+  close + 65 minutes**. The close comes from the shared calendar (ADR-0027).
+  - On a normal day that is 09:30–17:05 ET; on a 13:00 half day, 09:30–14:05 ET.
+  - The window was widened from 16:00 on 2026-12-04 for the XSP settlement read and the
+    backtest publish. The half-day form was added on 2026-12-24.
+  - The reason: XSP reads its settlement value from the live stream until about close +
+    61 min, and the QQQ backtest publishes at close + 60 min.
+  - The XSP backtest publishes at close + 75 min from the separate refresh agent. It reads
+    bars from the app, and if a restart interrupts it, it retries every 30 minutes.
 
 ## Consequences
 

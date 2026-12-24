@@ -95,7 +95,8 @@ expiry** (ADR-0022).
     - Expires worthless, or max loss: the P&L is marked **provisional** until the next
       morning's booking confirms Alpaca's actual outcome.
     - A pin, or a close that can't be read: there is no provisional figure. Shares may be
-      delivered, and the next morning's booking settles it (ADR-0022).
+      delivered. The next morning's booking settles it, or flags the shares for attention
+      (ADR-0022).
   - A pin day that delivers shares shows a red banner. The app never trades the shares
     unless you press Kill.
 - **Kill on a held day.**
@@ -212,8 +213,9 @@ actions keep their confirmation dialogs.
   - It rebuilds the UI when the commit changes, and serves on port 8765.
   - Install it with `scripts/install_autostart.sh`.
 - **Restarts** are done only by the SYSTEM MAINTAINENCE session, on the user's OK, and
-  never from 09:30 to 17:05 ET (ADR-0007; this covers the XSP settlement reads and the
-  17:00 backtest publish). After a restart, `/health` must show `trader: true`.
+  never from 09:30 ET until the session close + 65 minutes: 17:05 ET on a normal day,
+  14:05 ET on a half day (ADR-0007). This covers the XSP settlement read and the
+  backtest publish. After a restart, `/health` must show `trader: true`.
 - **One trader per database.** A file lock makes a second process an observer, with no
   orders (ADR-0005).
 - **Only the live service writes** the settings (ADR-0008). Writing the database will be
