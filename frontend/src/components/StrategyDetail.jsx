@@ -50,7 +50,7 @@ function BackLink({ onBack }) {
   );
 }
 
-export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement, onOpenAllocation }) {
+export default function StrategyDetail({ keyName, summary, onBack, initialView = "overview", positionSymbols, awaitingSettlement, onOpenAllocation, focusCap = false }) {
   const [detail, setDetail] = useState(null);
   const performanceOverview = hasPerformanceOverview(keyName);
   const [view, setView] = useState(performanceOverview ? "overview" : initialView);
@@ -310,6 +310,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
                 busy={busy}
                 onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
                 keyName={keyName}
+                focusCap={focusCap}
                 onCapSaved={() => load()}
               />
             )}
@@ -323,7 +324,7 @@ export default function StrategyDetail({ keyName, summary, onBack, initialView =
 // How the strategy sizes its positions. QQQ and XSP size from their share of the
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
-function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved }) {
+function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
   const current = detail.capital_allocation || 0;
@@ -347,7 +348,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
               {fund.cap != null && <p>Capped at {unitsText(fund.cap, fund.unit)}</p>}
             </div>
           </div>
-          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} />
+          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} focus={focusCap} />
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab
