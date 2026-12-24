@@ -206,3 +206,12 @@ def _quiet_kill_followup(monkeypatch):
     monkeypatch.setattr(kill_followup, "schedule_second_pass", lambda: None)
     yield
     kill_followup.reset_state()
+
+
+@pytest.fixture(autouse=True)
+def _clear_calendar_overrides():
+    """No test leaves an Alpaca calendar override (a day "closed") for the next."""
+    from app.services import trading_calendar
+    trading_calendar._alpaca.clear()
+    yield
+    trading_calendar._alpaca.clear()

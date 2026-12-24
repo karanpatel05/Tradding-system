@@ -28,6 +28,28 @@ FIRST_DAY = date(2000, 1, 3)
 LAST_DAY = date(2040, 12, 31)
 
 _warned: set[int] = set()
+# Alpaca's own reading of a day, set by services/calendar_check.py when it disagrees
+# with the library: None = Alpaca says closed. The EARLIER close wins (ADR-0027).
+_alpaca: dict[date, datetime | None] = {}
+
+
+def set_alpaca_override(d: date, close: datetime | None) -> None:
+    _alpaca[d] = close
+
+
+def clear_alpaca_override(d: date) -> None:
+    _alpaca.pop(d, None)
+
+
+def _library_session(d: date) -> bool:
+    return bool(_xnys().is_session(d.isoformat()))
+
+
+def library_close(d: date) -> datetime | None:
+    """The library's close alone (no Alpaca override): for the cross-check."""
+    if not covered(d) or not _library_session(d):
+        return None
+    return _xnys().session_close(d.isoformat()).tz_convert(ET).to_pydatetime()
 
 
 @lru_cache(maxsize=1)
@@ -52,7 +74,9 @@ def is_trading_day(d: date) -> bool:
     if not covered(d):
         _uncovered(d)
         return False
-    return bool(_xnys().is_session(d.isoformat()))
+    if d in _alpaca and _alpaca[d] is None:
+        return False                     # Alpaca says closed: the earlier "close" wins
+    return _library_session(d)
 
 
 def session_open(d: date) -> datetime | None:
@@ -67,7 +91,9 @@ def session_close(d: date) -> datetime | None:
     trade."""
     if not is_trading_day(d):
         return None
-    return _xnys().session_close(d.isoformat()).tz_convert(ET).to_pydatetime()
+    close = _xnys().session_close(d.isoformat()).tz_convert(ET).to_pydatetime()
+    alpaca = _alpaca.get(d)
+    return min(close, alpaca) if alpaca is not None else close
 
 
 def is_early_close(d: date) -> bool:
@@ -81,6 +107,8 @@ def skip_reason(d: date) -> str | None:
         return f"exchange calendar has no data for {d.isoformat()} (fail closed)"
     if d.weekday() >= 5:
         return "weekend"
+    if d in _alpaca and _alpaca[d] is None and _library_session(d):
+        return "closed per Alpaca's calendar (the exchange calendar says open)"
     if not is_trading_day(d):
         return "exchange holiday"
     return None
@@ -91,4 +119,5 @@ def sessions(start: date, end: date) -> list[date]:
     lo, hi = max(start, FIRST_DAY), min(end, LAST_DAY)
     if lo > hi:
         return []
-    return [s.date() for s in _xnys().sessions_in_range(lo.isoformat(), hi.isoformat())]
+    days = [s.date() for s in _xnys().sessions_in_range(lo.isoformat(), hi.isoformat())]
+    return [d for d in days if not (d in _alpaca and _alpaca[d] is None)]
