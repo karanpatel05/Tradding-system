@@ -228,3 +228,73 @@ cumulative order averages and `open_qty`.
 **Pinned:** `backend/tests/test_qqq_close_hardening_known_gap.py` has q1, q2 and q3 (with and
 without a restart), plus q3's 1-contract variant (the day closes, but at the limit price),
 all as `xfail(strict=True)`. The fix turns them green and must then remove the markers.
+
+# B2a: the send side (C7, I7a, I7b, C15 for the first close)
+
+ARCHITECT's decisions of 2026-12-22, and the PM's split (B2a now; the FILL-activities
+redesign; then B2b: I7c, C8c and C15's after-a-close case).
+
+| Row | Before | Event | Required | After |
+|---|---|---|---|---|
+| C7a | a close resting; a re-price is due | the replacement is refused (a 422 that isn't an intent mismatch, or a 429) | resend at the cancelled order's limit in the same step (bounded); never "nothing resting" beyond the ~1 s cancel→send gap (accepted) | `closing` with one resting close |
+| C7b | the 15:55 last resort | the cap or back-off is due, or a ledger/account read fails | checked **before** any cancel; a read failure raises with the resting close untouched | the resting close kept |
+| C7c | a close send | a 429 (refused, nothing landed) | never counted toward `CLOSE_MAX_REJECTS`; the last resort's send window rides out a burst | not capped |
+| C7d | the cap is reached anyway | – | alert loudly "close abandoned: holding to expiry"; the day joins the 16:04 hold classification, never silent | `expiry_pending` (or a pin) by the 16:04 path |
+| I7b | the same | each close step | the entry re-check runs before the close path on every pass from `final_close` (already true; pinned) | – |
+| C15 | `open_qty` 1, the ledger 2 (an entry fill not folded yet) | the first close is due | send nothing this pass; the next re-check folds the fill (the entry's own booking, into the still-open legs); then the close sends and books the folded quantity | `closing` for 2 |
+
+**I7a moved to B2b.** With I7a alone, the close goes out beside a still-working entry order.
+A late fill of that order then arrives after the close: I7c's follow-up close and C8c's reopen,
+both in B2b. In B2a it would only be alerted. #154's exception (the close blocked until the
+entry side settles the order, its fill then folded and booked) books that case correctly, so
+it stays until B2b replaces it with I7a, I7c and C8c together (`test_rev6`, `test_rev9_n08`
+and `test_e16` pin it). B2a therefore changes nothing in the entry/close interplay.
+
+**Review round 1 (adversarial, before CODE REVIEWER).** Three reviewers found the same two
+holes, and both are fixed:
+
+- **C7b.** The last resort's confirmed-unfilled cancel now drops that order from
+  `close_unsettled` at once, as the re-price path does. Its listing read is taken before
+  the cancel and reused. No read now stands between that cancel and the takeable send.
+  Before the fix, one failed `get_order` or listing read left nothing resting for 15 s or
+  5 s at 15:55.
+- **C7a "bounded".** A refusal that the old-limit resend absorbed is no longer silent.
+  - A 422 counts toward `CLOSE_MAX_REJECTS` with its back-off, as B1 did, and at the cap
+    the day takes C7d's abandon path.
+  - No resting close is cancelled to re-price while the day is capped, backing off, or
+    paused after a 429.
+  - A 429 the resend absorbed is never counted (C7c). It pauses re-pricing for
+    `CLOSE_REJECT_BACKOFF[0]`.
+
+  Before the fix, a price Alpaca kept refusing caused about 135 silent cancel, refuse and
+  resend cycles from 15:55 to the bell, and about 90 from 15:50 to 15:55. Nothing was
+  counted or alerted. Pinned in `test_qqq_close_hardening_b2a_review.py`.
+- **C7d while a close still works.** An absorbed 422 can now reach the cap while the
+  old-limit close still rests. In that case the ABANDONED alert names that order and its
+  limit, says it stays working until the bell, and says to cancel it before closing by
+  hand. It never says "close by hand" on its own, because a hand close beside it could
+  close twice. If that order then fills, the day is booked `closed` at the order's own
+  prices and is never classified as held.
+- **Random interleaving probe (160 runs: 80 seeds × qty 1/2).** 159 of 160 passed on
+  the fix. The one exception, seed 47 qty 2, is known gap (a). The extra listing read
+  before the cancel shifts the seeded draws, so that seed now runs a different scenario:
+  1. A lost reply.
+  2. The order lands and is adopted.
+  3. It fills 1 of 2.
+  4. Every ledger read times out from then on.
+
+  That leaves the order `filled_unbooked`. `close_unsettled` stays unknown, so nothing
+  more is sent (I4), and the rest is held into the bell. The cause is the qty ≥ 2 booking
+  that the FILL-activities redesign fixes. It is not a B2a send-path issue.
+
+**CODE REVIEWER round 1 (#195 @9789c45).**
+
+- **entry-1, blocking, fixed.** C15's wait is now bounded.
+  - It waits only while entry work is left that could fold the excess (`_entry_pending`), and never past 15:55.
+  - Otherwise the close goes out for what the account and ledger hold, with one alert saying the excess contracts need booking by hand.
+  - Before the fix, an entry whose lost reply was looked up as "missing" but had landed partly filled left U empty. The day then logged about 39 quiet waits, sent no close and was still open at the bell.
+- **send-1, fixed.** A day already abandoned at the cap (`close_abandoned`) seeds the cap at startup. A restarted worker never re-prices it, never cancels the named kept close, and never sends a second ABANDONED alert.
+- **send-2, open.** A 403 (buying power, PDT) is not resent at the old limit. This is the same on main and follows the spec; it is ARCHITECT's call.
+- **send-4.** M07 (a 15:50 re-price 429 outlasting the resend window) and M29 (the reused listing holding the cancelled order) are now pinned.
+
+Pinned in `test_qqq_close_hardening_b2a_review2.py`.
