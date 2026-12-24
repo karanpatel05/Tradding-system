@@ -119,3 +119,23 @@ async def test_an_error_row_follows_its_open_legs(db):
     assert (await S.chart_session(DAY))["state"] == "open"
     await store.save(dict(await store.get_session(KEY, DAY), legs=_legs(exit_all=True)))
     assert (await S.chart_session(DAY))["state"] == "settled"
+
+
+@pytest.mark.asyncio
+async def test_after_the_close_until_settlement_books_it_is_expiring(db, monkeypatch):
+    """ARCHITECT's final contract: open until the close; expiring from the close until
+    the cash settlement books; then settled."""
+    from datetime import datetime, timezone
+    from app.strategies.iron_fly import strategy as st
+    close = datetime(2026, 12, 21, 21, 0, tzinfo=timezone.utc)          # 16:00 ET
+    await _row(status="open", legs=_legs(), body_strike=701.0, net_credit=4.37,
+               close_time=close)
+    monkeypatch.setattr(st, "_chart_now", lambda: datetime(2026, 12, 21, 20, 59, tzinfo=timezone.utc))
+    assert (await S.chart_session(DAY))["state"] == "open"
+    monkeypatch.setattr(st, "_chart_now", lambda: datetime(2026, 12, 21, 21, 0, 30, tzinfo=timezone.utc))
+    cs = await S.chart_session(DAY)
+    assert cs["state"] == "expiring"
+    assert [l["kind"] for l in await S.chart_overlay(cs)].count("breakeven") == 2
+    await store.save(dict(await store.get_session(KEY, DAY), status="settled",
+                          legs=_legs(exit_all=True)))
+    assert (await S.chart_session(DAY))["state"] == "settled"

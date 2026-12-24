@@ -158,10 +158,11 @@ class IronFlyStrategy(BaseStrategy):
     async def chart_session(self, today) -> dict | None:
         """Today's fly for the XSP chart, or None with no position (the usual case at
         cap 0: no row, a 09:45 wait, a skip, a miss, or an entry that never filled).
-        state: "open" from the first fill until the cash settlement is booked (XSP has
-        no "expiring": it settles at the close, read at close + 60 s); "settled" once
-        every leg is closed by stops or the settlement. An error/mode-mismatch row is
-        "open" while any leg is open, else "settled". No P&L here (live_positions)."""
+        state (ARCHITECT's final contract, ADR-0028): "open" from the first fill until
+        the session close; "expiring" from the close until the cash settlement books
+        (read at close + 60 s; the router marks pnl provisional); "settled" once every
+        leg is closed by stops or the settlement. An error/mode-mismatch row follows its
+        legs. No P&L here (live_positions)."""
         from app.strategies.iron_fly import store
         s = await store.get_session(self.key, today)
         if not s or s.get("status") in self._CHART_NONE:
@@ -177,6 +178,9 @@ class IronFlyStrategy(BaseStrategy):
         else:                                             # error, mode_mismatch, ...
             still = any(int(l["qty"]) > int(l.get("exit_qty") or 0) for l in legs)
             state = "open" if still else "settled"
+        close = s.get("close_time")
+        if state == "open" and close is not None and _chart_now() >= close:
+            state = "expiring"
         return {"state": state, "entry_time": s.get("entry_time"), "status": status,
                 "body_strike": s.get("body_strike"), "net_credit": s.get("net_credit"),
                 "legs": [{"role": l["role"], "strike": float(l["strike"]),
@@ -426,3 +430,9 @@ class XspIronFlyStrategy(IronFlyStrategy):
     @staticmethod
     def _default_params() -> IronFlyParams:
         return IronFlyParams.for_xsp()
+
+
+def _chart_now():
+    """Now (aware UTC), for the chart's open -> expiring switch at the session close."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
