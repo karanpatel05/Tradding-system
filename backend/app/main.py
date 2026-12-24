@@ -176,21 +176,27 @@ async def _trader_services():
     stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
     # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
     recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
+    # ADR-0027: alert each weekday morning if the trading calendar can't see 30 days ahead.
+    from app.services.trading_calendar import run_horizon_check
+    calendar_task = asyncio.create_task(run_horizon_check(), name="calendar-horizon-check")
     # ADR-0027: today's session checked against Alpaca's calendar at startup and 08:00 ET.
     from app.services.calendar_check import run_daily as run_calendar_check
-    calendar_task = asyncio.create_task(run_calendar_check(), name="calendar-cross-check")
+    calendar_check_task = asyncio.create_task(run_calendar_check(),
+                                              name="calendar-cross-check")
     try:
         yield
     finally:
         recheck_task.cancel()
-        calendar_task.cancel()
         archive_task.cancel()
         qqq_expiry_task.cancel()
         fund_task.cancel()
         fees_task.cancel()
         stream_task.cancel()
+        calendar_task.cancel()
+        calendar_check_task.cancel()
         await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             recheck_task, calendar_task, return_exceptions=True)
+                             recheck_task, calendar_task, calendar_check_task,
+                             return_exceptions=True)
         logger.info("Shutting down")
 
 

@@ -98,7 +98,7 @@ async def run_daily(now_fn=None, sleep=None) -> None:
             target = datetime.combine(now.date(), CHECK_TIME, tc.ET)
             if now >= target:
                 target += timedelta(days=1)
-            await sleep(max(1.0, (target - now_fn()).total_seconds()))
+            await sleep(max(1.0, target.timestamp() - now_fn().timestamp()))
         first = False
         try:
             today = now_fn().date()
