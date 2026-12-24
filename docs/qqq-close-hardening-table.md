@@ -286,3 +286,15 @@ holes, and both are fixed:
   That leaves the order `filled_unbooked`. `close_unsettled` stays unknown, so nothing
   more is sent (I4), and the rest is held into the bell. The cause is the qty ≥ 2 booking
   that the FILL-activities redesign fixes. It is not a B2a send-path issue.
+
+**CODE REVIEWER round 1 (#195 @9789c45).**
+
+- **entry-1, blocking, fixed.** C15's wait is now bounded.
+  - It waits only while entry work is left that could fold the excess (`_entry_pending`), and never past 15:55.
+  - Otherwise the close goes out for what the account and ledger hold, with one alert saying the excess contracts need booking by hand.
+  - Before the fix, an entry whose lost reply was looked up as "missing" but had landed partly filled left U empty. The day then logged about 39 quiet waits, sent no close and was still open at the bell.
+- **send-1, fixed.** A day already abandoned at the cap (`close_abandoned`) seeds the cap at startup. A restarted worker never re-prices it, never cancels the named kept close, and never sends a second ABANDONED alert.
+- **send-2, open.** A 403 (buying power, PDT) is not resent at the old limit. This is the same on main and follows the spec; it is ARCHITECT's call.
+- **send-4.** M07 (a 15:50 re-price 429 outlasting the resend window) and M29 (the reused listing holding the cancelled order) are now pinned.
+
+Pinned in `test_qqq_close_hardening_b2a_review2.py`.

@@ -421,6 +421,11 @@ class QqqSpreadRunner:
         plan = self.plan(now.date())
         if plan is not None and plan.day != self._close_day:
             self._new_close_day(plan.day)
+            today = await self.store.get_session(self.key, plan.day)
+            if today and (today.get("data") or {}).get("close_abandoned"):
+                # C7d across a restart: the day was abandoned at the cap (alerted, its
+                # kept close named) - a restarted worker never re-prices or re-alerts it.
+                self._close_rejects, self._close_cap_alerted = CLOSE_MAX_REJECTS, True
         if plan is None or now >= plan.close + timedelta(minutes=5):
             if await self._after_close(plan) is False:
                 return            # its entry check failed: retried after a back-off
@@ -2006,14 +2011,27 @@ class QqqSpreadRunner:
                 await self._alert(f"{msg} - part of the spread was closed outside the app; "
                                   f"book that part by hand ({_acct()})")
         qty = min(sq, lq)
-        if not data.get("closes") and qty > int(data.get("open_qty") or 0):
-            # C15: the ledger holds more than the booked position (an entry fill not folded
-            # yet) before the first close: send nothing - the entry re-check folds it at its
-            # own prices first, so the close books exactly what it sends.
-            await self._log(f"QQQ close waits: the ledger holds {qty}, the position "
-                            f"{int(data.get('open_qty') or 0)} - folding the entry fill "
-                            f"first", level="warning")
-            return "fold_pending"
+        open_qty = int(data.get("open_qty") or 0)
+        if not data.get("closes") and qty > open_qty:
+            if self._entry_pending(sess) and self.clock.now() < plan.close_deadline:
+                # C15: the ledger holds more than the booked position (an entry fill not
+                # folded yet) before the first close: send nothing - the entry re-check
+                # folds it at its own prices first, so the close books what it sends.
+                # Bounded: only while entry work is left to fold it, and never past 15:55.
+                await self._log(f"QQQ close waits: the ledger holds {qty}, the position "
+                                f"{open_qty} - folding the entry fill first",
+                                level="warning")
+                return "fold_pending"
+            if not data.get("c15_unfolded_alerted"):
+                # Nothing will fold it (no entry order or fill left to settle), or 15:55:
+                # close everything held - never a day left open waiting - and say once
+                # that the excess isn't booked.
+                data["c15_unfolded_alerted"] = True
+                await self.store.save(sess)
+                await self._alert(
+                    f"QQQ: the {_acct()} account and the app's orders hold {qty} spreads, the "
+                    f"booked position {open_qty} - closing all {qty}; the {qty - open_qty} "
+                    f"unbooked contract(s) (entry and close) need booking by hand")
         if qty < 1:
             if sq or lq:
                 msg = (f"QQQ residual leg (short {sq}, long {lq}) cannot be closed as a "
