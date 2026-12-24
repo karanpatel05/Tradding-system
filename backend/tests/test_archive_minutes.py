@@ -76,3 +76,27 @@ async def test_silence_times_out_and_unsubscribes(monkeypatch):
     with pytest.raises(TimeoutError):
         await archive.ArchiveMinuteSource(dx).fetch("SPY", START, START + timedelta(minutes=2))
     assert dx.calls[-1] == ("remove", "SPY", "1m", True)
+
+
+@pytest.mark.asyncio
+async def test_an_index_candle_without_volume_is_archived_with_zero():
+    """SPX/XSP (cash indices) trade no volume: DXLink sends volume None (the 12-24
+    restart's TypeError). Stored as 0.0; a candle missing its OHLC is left out."""
+    def index(minute, **kw):
+        c = candle(minute, symbol="SPX{=m}", **kw)
+        c.volume = None
+        return c
+    broken = index(1)
+    broken.high = None
+    dx = FakeDX([index(2, begin=True), broken, index(0, end=True)])
+    out = await archive.ArchiveMinuteSource(dx).fetch("SPX", START, START + timedelta(minutes=3))
+    assert [b["time"] for b in out] == [MS, MS + 120_000]          # minute 1 left out
+    assert all(b["volume"] == 0.0 and b["close"] == 101.0 for b in out)
+
+
+def test_the_row_rule_matches_the_chart_reader():
+    nan = float("nan")
+    ok = SimpleNamespace(open=1, high=2, low=0.5, close=1.5, volume=nan)
+    assert archive._row(5, ok) == {"time": 5, "open": 1.0, "high": 2.0, "low": 0.5,
+                                   "close": 1.5, "volume": 0.0}
+    assert archive._row(5, SimpleNamespace(open="x", high=2, low=1, close=1, volume=3)) is None
