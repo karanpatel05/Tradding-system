@@ -42,9 +42,9 @@ same for other strategies too."
   | State | QQQ (holds to expiry, ADR-0022) | XSP |
   | --- | --- | --- |
   | `open` | Live from the marks, until the session close (16:00, or 13:00 on a half day, ADR-0027) | Live from the marks |
-  | `expiring` | From the close until the day is **booked**, including overnight after the 16:04 classification until the next morning's booking (ADR-0022). The P&L is the provisional value `live_positions` returns, with `pnl.provisional` true. A day in `error` that still holds past the bell is also `expiring` | From the close until the cash settlement is booked |
+  | `expiring` | From the close until the day is **booked**, including overnight after the 16:04 classification until the next morning's booking (ADR-0022). The P&L is the value `live_positions` returns, labelled provisional by the UI. A day in `error` that still holds past the bell is also `expiring` | From the close until the cash settlement is booked |
   | `settled` | Booked: an Alpaca liquidation, a hold-off close or the morning expiry booking | Stops booked, and the rest at the cash close |
-  | `no_position` | No session today | No session today (the usual case while XSP's cap is 0) |
+  | `no_position` | No position today (no session, or none entered) | No position today (no session, or none entered; the usual case while XSP's cap is 0) |
 
 ### 3. P&L over time
 
@@ -112,7 +112,9 @@ Field rules:
     share (put spread: short − credit; call spread: short + credit).
   - XSP: the body, both wings, and two breakevens = body ± the net credit.
 - **`series`** holds today's `pnl_samples`, oldest first, at most one point a minute.
-- **`pnl.provisional`** is carried from `live_positions`; it is true during `expiring`.
+- **`pnl.provisional`** is carried from `live_positions` as-is; after the close it can be
+  false (for example `expiry_unconfirmed`). The UI labels every `expiring` figure
+  provisional, whatever the flag.
 - **`banner`** is `"pin"`, `"shares"` or `null` (section 2).
 - **The hooks** on `BaseStrategy`:
   - `chart_symbols`;
