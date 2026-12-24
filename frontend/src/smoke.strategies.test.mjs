@@ -43,8 +43,15 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
           { s, record: RECORD, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop, onOpenPositions: noop });
         assert.ok(html.includes(s.name));
         assert.ok(!/Legs today|Net credit received|Daily-loss limit/.test(html), "list card shows no live/risk figures");
+        // Wired from App: the card links to Positions (not for an external runner).
+        assert.equal(/Today(&#x27;|')s position/.test(html), !s.external_runner);
       });
     }
+    await t.test("StrategyListCard without a Positions callback shows no dead link", async () => {
+      const html = await render("/src/components/StrategyListCard.jsx",
+        { s: ROWS.on, record: RECORD, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop });
+      assert.ok(!/Today(&#x27;|')s position/.test(html));
+    });
     await t.test("StrategySwitch on and off", async () => {
       assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.on }), /role="switch"[^>]*aria-checked="true"/);
       assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.off }), /aria-checked="false"/);
