@@ -238,8 +238,9 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
     const x0 = i0 < 0 ? 0 : x(i0) - step/2;
     const newest = bars.at(-1);
     if (to == null || (newest && to > newest.time + (intervalMs || 0))) return { x0, x1: axisX };
-    const i1 = barIndexAt(bars, to) - start;
-    if (i1 < 0 || (from != null && barIndexAt(bars, from) > barIndexAt(bars, to))) return null;
+    // The last bar that starts before the close: an extended-hours 16:00 bar is after the bell.
+    const i1 = barIndexAt(bars, to - 1) - start;
+    if (i1 < 0 || (from != null && barIndexAt(bars, from) > barIndexAt(bars, to - 1))) return null;
     return { x0, x1: Math.min(axisX, x(i1) + step/2) };
   };
   // Strike and breakeven tags, spread so none overlap each other or the last-price tag.

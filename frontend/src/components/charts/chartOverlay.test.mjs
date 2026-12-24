@@ -115,6 +115,10 @@ test("axis tags never overlap each other or the last-price tag", () => {
   // Packed at the bottom edge: they move up instead of off the chart.
   const low = layoutTags([{ y: 195 }, { y: 198 }], { gap: 16, bottom: 200 });
   assert.ok(low.every((t) => t.ty <= 200) && low[1].ty - low[0].ty >= 16);
+  // Near the bottom with the countdown under the last price: never lands on either fixed tag.
+  const both = layoutTags([{ y: 280 }, { y: 285 }], { gap: 18, bottom: 300, fixed: [282, 294] });
+  for (const t of both) for (const f of [282, 294]) assert.ok(Math.abs(t.ty - f) >= 18, both.map((t) => t.ty).join());
+  assert.ok(both[1].ty - both[0].ty >= 18);
   // Far apart: untouched.
   assert.deepEqual(layoutTags([{ y: 10 }, { y: 80 }], { gap: 16 }).map((t) => t.ty), [10, 80]);
 });

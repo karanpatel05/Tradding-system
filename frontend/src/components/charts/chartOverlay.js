@@ -93,11 +93,12 @@ export function tagText(line, fmt = (p) => p.toFixed(2)) {
 // can. Returns the tags with `ty`, the drawn y (`y` is the true price position).
 export function layoutTags(tags, { gap, top = -Infinity, bottom = Infinity, fixed = [] }) {
   const list = tags.map((t) => ({ ...t, ty: t.y })).sort((a, b) => a.y - b.y);
-  const clear = (ty) => {
+  // Step past the fixed tags, downward (dir 1) or upward (dir -1), until clear of all.
+  const clear = (ty, dir = 1) => {
     for (let guard = 0; guard < fixed.length + 1; guard++) {
       const hit = fixed.find((f) => Math.abs(ty - f) < gap);
       if (hit == null) return ty;
-      ty = hit + gap;
+      ty = hit + dir * gap;
     }
     return ty;
   };
@@ -107,9 +108,7 @@ export function layoutTags(tags, { gap, top = -Infinity, bottom = Infinity, fixe
   if (list.length && list.at(-1).ty > bottom) {
     let next = Infinity;
     for (let i = list.length - 1; i >= 0; i--) {
-      let ty = Math.min(list[i].ty, next - gap, bottom);
-      const hit = fixed.find((f) => Math.abs(ty - f) < gap);
-      if (hit != null) ty = hit - gap;
+      const ty = clear(Math.min(list[i].ty, next - gap, bottom), -1);
       list[i].ty = ty; next = ty;
     }
   }
