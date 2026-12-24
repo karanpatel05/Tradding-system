@@ -43,3 +43,18 @@ async def test_an_existing_stamp_is_never_rewritten(monkeypatch):
     r, clock, broker = _runner(fund_fn)
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     assert (await store.get_session(KEY, DAY))["data"]["account"] == "paper"
+
+
+@pytest.mark.parametrize("key,row,expect", [
+    ("qqq_credit_spread", {"data": {"account": "live"}}, "live"),
+    ("qqq_credit_spread", {"data": {"account": "paper"}}, "paper"),
+    ("qqq_credit_spread", {"data": {}}, "paper"),                  # before the stamp
+    ("qqq_credit_spread", {"reconciliation": {"account": "live"}}, "paper"),  # not QQQ's
+    ("xsp_iron_fly", {"reconciliation": {"account": "live"}}, "live"),
+    ("xsp_iron_fly", {"reconciliation": None}, "paper"),
+    ("xsp_iron_fly", {"data": {"account": "live"}}, "paper"),     # not XSP's field
+    ("qqq_credit_spread", {"data": {"account": "bogus"}}, "paper"),
+    ("qqq_credit_spread", None, "paper"),
+])
+def test_one_reader_for_both_strategies(key, row, expect):
+    assert am.account_of_session(key, row) == expect

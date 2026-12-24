@@ -67,6 +67,16 @@ def account_label() -> str:
     return "Alpaca LIVE" if is_live() else "Alpaca paper"
 
 
+def account_of_session(strategy_key: str, row: dict | None) -> str:
+    """The account a stored trading day ran on: "paper" or "live". QQQ keeps it in the
+    session's ``data["account"]``, XSP in ``reconciliation["account"]`` (both stamped
+    once from mode() when the day starts); a day without it predates the stamp: paper."""
+    row = row or {}
+    where = row.get("reconciliation") if strategy_key == "xsp_iron_fly" else row.get("data")
+    value = (where or {}).get("account") if isinstance(where, dict) else None
+    return value if value in (PAPER, LIVE) else PAPER
+
+
 def live_text(text: str) -> str:
     """A fixed description in the account's words: unchanged in paper; "Alpaca paper" /
     "Alpaca PAPER" become "Alpaca LIVE" in live mode."""
