@@ -578,6 +578,8 @@ class QqqSpreadRunner:
                 or await self.store.get_session(self.key, plan.day))
         if sess["status"] != "pending":
             return
+        from app.broker import account_mode     # the account this day trades on (kept)
+        sess.setdefault("data", {}).setdefault("account", account_mode.mode())
         now = self.clock.now()
         # A day that began waiting for clean data in time (data.entry_waiting, saved when
         # a wait starts) resumes the wait after a restart: the late-start rule is about

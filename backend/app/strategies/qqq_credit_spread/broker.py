@@ -100,7 +100,11 @@ def leg_fill_prices(o: dict | None) -> dict[str, float]:
 class AlpacaSpreadBroker:
     """The runner's order port. Tests substitute a fake with the same methods."""
 
-    name = "alpaca_paper"
+    @property
+    def name(self) -> str:
+        """The account the orders go to, for the journal ("Alpaca paper" / "Alpaca LIVE")."""
+        from app.broker import account_mode
+        return account_mode.account_label()
 
     def __init__(self, strategy_key: str) -> None:
         self.key = strategy_key
