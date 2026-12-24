@@ -1,6 +1,6 @@
 # ADR-0026: Move the database from SQLite to PostgreSQL
 
-Status: **Proposed** (design and plan only; nothing built). · Date: 2026-12-23 · Source:
+Status: **Parked 12-23, user kept SQLite.** (Was: proposed, design and plan only; nothing built.) · Date: 2026-12-23 · Source:
 the user, via the PM: "change database to postgresql". · Reuses the Postgres findings of
 ADR-0020's closed draft (#146, branch `docs/adr-0020-docker-deploy`), re-checked against
 `main` c4463ff. Docker is **not** part of this decision.
