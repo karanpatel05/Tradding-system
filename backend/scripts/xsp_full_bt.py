@@ -5,10 +5,15 @@ Rules (the live fly in PR #36):
     spot = the open of the IBKR XSP 09:45 ET 5-minute bar.
   * Sell the K call and K put, buy the K+10 call and K-10 put: one net-credit combo.
   * Each short leg: stop at 1.5x its entry fill, on the ask. Wings never stopped. No
-    profit target. Everything else held to the 16:00 ET cash settlement at intrinsic
-    against the XSP close (close of the 15:55 ET bar).
-  * Skip early-close days (< 240 min from 09:45 to the close) and days with no usable
-    print for any leg (reported separately as data gaps).
+    profit target. Everything else held to the cash settlement at the session close
+    (16:00, or 13:00 on a half day) at intrinsic against the XSP close (close of the bar
+    5 minutes before the session close).
+  * Every NYSE trading day trades, half days included (ADR-0027): the session's own
+    close comes from the shared calendar (app.services.trading_calendar), 13:00 on a
+    half day. The live rules apply: at least MIN_MINUTES (60) from the 09:45 entry to
+    the close, and the entry inside the fill cutoff min(15:00, close - 30 min). Stops
+    are watched until the session close. Days with no usable print for any leg are
+    skipped as data gaps.
 
 Prices: Alpaca 5-minute XSP option TRADE bars. Trades are not quotes, so each print is
 treated as the mid with a flat modeled bid/ask WIDTH per leg (bid = p - w/2, ask =
@@ -41,7 +46,11 @@ from scripts.xsp_full_bt_data import (ET, OLD_CACHE, OUT, SETTLE_STORE, day_file
 MULT = 100
 WING = 10
 STOP_MULT = 1.5
-MIN_MINUTES = 240
+MIN_MINUTES = 60                 # live min_minutes_to_close (ADR-0027: half days trade)
+ENTRY = time(9, 45)
+ENTRY_CUTOFF = time(15, 0)       # live entry fill cutoff: min(15:00, close - 30 min)
+CUTOFF_BEFORE_CLOSE = timedelta(minutes=30)
+SETTLE_BAR_BEFORE_CLOSE = timedelta(minutes=5)
 # The compounding account's starting equity (user 2026-12-22: $3,000) and the capital
 # per fly it sizes with: $3,000, the live unit the user chose on 2026-12-22
 # (fund_allocation.UNIT_CAPITAL; that change lands in its own sizing PR). At least 1
@@ -52,12 +61,19 @@ CAPITAL_PER_FLY = 3000.0
 ROLES = ("short_call", "short_put", "long_call", "long_put")
 
 
-def _bars(contract: dict) -> list[dict]:
-    """RTH 5-minute bars, ascending, with an ET ``t``."""
+def session_close(d: str) -> datetime | None:
+    """The day's session close (ET; 13:00 on a half day) from the shared calendar, or
+    None when the exchange doesn't trade that day."""
+    from app.services import trading_calendar
+    return trading_calendar.session_close(date.fromisoformat(d))
+
+
+def _bars(contract: dict, close: datetime) -> list[dict]:
+    """Regular-session 5-minute bars (09:30 to the session close), ascending, ET ``t``."""
     out = []
     for b in contract.get("5m") or []:
         t = datetime.fromtimestamp(b["time"] / 1000, ET)
-        if time(9, 30) <= t.time() < time(16, 0):
+        if time(9, 30) <= t.time() and t < close:
             out.append({**b, "t": t})
     return sorted(out, key=lambda b: b["time"])
 
@@ -68,24 +84,36 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
     days = []
     for d, sbars in sorted(spot_days.items()):
         row = {"date": d, "year": d[:4]}
-        last = sbars[-1]["t"]
-        close = last + timedelta(minutes=5)
-        t945 = datetime.combine(date.fromisoformat(d), time(9, 45), tzinfo=ET)
+        close = session_close(d)
+        if close is None:
+            days.append({**row, "status": "skip", "kind": "rule",
+                         "reason": "not an NYSE trading day (shared calendar)"})
+            continue
+        t945 = datetime.combine(date.fromisoformat(d), ENTRY, tzinfo=ET)
         mins = (close - t945).total_seconds() / 60
+        cutoff = min(datetime.combine(t945.date(), ENTRY_CUTOFF, tzinfo=ET),
+                     close - CUTOFF_BEFORE_CLOSE)
         s = spot_945(sbars)
-        row.update(spot_945=s, close_et=close.strftime("%H:%M"))
+        settle_at = close - SETTLE_BAR_BEFORE_CLOSE
+        row.update(spot_945=s, close_et=close.strftime("%H:%M"),
+                   half_day=close.time() < time(16, 0))
         if mins < MIN_MINUTES:
             days.append({**row, "status": "skip", "kind": "rule",
                          "reason": f"early close {close:%H:%M} ET ({mins:.0f} min < {MIN_MINUTES})"})
             continue
-        settle_bar = next((b for b in sbars if (b["t"].hour, b["t"].minute) == (15, 55)), None)
+        if t945 > cutoff:
+            days.append({**row, "status": "skip", "kind": "rule",
+                         "reason": f"09:45 is past the entry cutoff {cutoff:%H:%M} ET "
+                                   "(min(15:00, close - 30 min))"})
+            continue
+        settle_bar = next((b for b in sbars if b["t"] == settle_at), None)
         if s is None or settle_bar is None:
             days.append({**row, "status": "skip", "kind": "gap",
-                         "reason": "XSP CSV missing the 09:45 or 15:55 bar"})
+                         "reason": f"XSP CSV missing the 09:45 or {settle_at:%H:%M} bar"})
             continue
         k = math.floor(s + 0.5)
         # Official XSP settlement (SPX close / 10, from the earlier cache's day file) when
-        # known; otherwise the IBKR XSP close of the 15:55 ET bar.
+        # known; otherwise the IBKR XSP close of the bar at close - 5 (15:55, 12:55 on a half day).
         official = None
         old = OLD_CACHE / f"{d.replace('-', '')}.json"
         if old.exists():
@@ -93,7 +121,7 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
         if not official:
             official = settles.get(d)       # SPX close / 10 saved by the daily refresh
         row.update(body=k, settle=official if official else settle_bar["c"],
-                   settle_src="official SPX/10" if official else "IBKR 15:55 close",
+                   settle_src="official SPX/10" if official else "IBKR settle-bar close",
                    ibkr_close=settle_bar["c"])
         one_min = {}
         f1 = OUT / "days_1m" / f"{d.replace('-', '')}.json"
@@ -112,7 +140,7 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
         syms = leg_symbols(date.fromisoformat(d), k)
         legs, missing = {}, []
         for role, sym in syms.items():
-            bars = _bars(contracts.get(sym) or {})
+            bars = _bars(contracts.get(sym) or {}, close)
             entry = next((b for b in bars if b["t"] == t945), None)
             px, src = (entry["open"], "09:45 print") if entry else (None, None)
             if px is None and carry_minutes:
@@ -124,7 +152,7 @@ def prepare(spot_days: dict, carry_minutes: int) -> list[dict]:
             b1 = []
             for b in one_min.get(sym) or []:
                 tt = datetime.fromtimestamp(b["time"] / 1000, ET)
-                if t945 <= tt and tt.time() < time(16, 0):
+                if t945 <= tt < close:
                     b1.append({**b, "t": tt})
             legs[role] = {"symbol": sym, "entry_print": px, "entry_src": src,
                           "bars1": sorted(b1, key=lambda b: b["time"]),
@@ -309,7 +337,8 @@ CSV_COLS = ["date", "status", "kind", "reason", "spot_945", "body", "settle", "s
             "net_credit", "fill_short_call", "fill_short_put", "fill_long_call",
             "fill_long_put", "stop_call", "stop_call_time", "stop_call_fill", "stop_put",
             "stop_put_time", "stop_put_fill", "exit_short_call", "exit_short_put",
-            "exit_long_call", "exit_long_put", "fees", "pnl_gross", "pnl", "entry_carried"]
+            "exit_long_call", "exit_long_put", "fees", "pnl_gross", "pnl", "entry_carried",
+            "close_et", "half_day"]
 
 
 def write_csv(rows: list[dict], path: Path) -> None:
@@ -355,7 +384,7 @@ def main() -> None:
                     "prints treated as mid with a flat modeled bid/ask width per leg",
            "rules": {"entry": "09:45 ET", "body": "nearest $1 strike to XSP 09:45 spot (x.50 up)",
                      "wings": WING, "stop": f"{STOP_MULT}x short entry fill on the ask",
-                     "exit": "hold to 16:00 cash settlement at intrinsic vs XSP close",
+                     "exit": "hold to the cash settlement at the session close (13:00 on a half day) at intrinsic vs XSP close",
                      "min_minutes_to_close": MIN_MINUTES, "multiplier": MULT},
            "options": {"carry_minutes": a.carry_minutes, "confirm": a.confirm,
                        "stop_bars_minutes": a.stop_bars},

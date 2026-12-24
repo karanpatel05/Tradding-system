@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { nextSessionClose } from "./sessionCalendar.js";
 
 // Price alerts for the chart. They live in this browser, are checked against fresh
 // live quotes while the chart is open, and only notify: nothing here places orders.
@@ -9,40 +10,9 @@ export const CONDITIONS = [
 ];
 export const conditionLabel = c => (CONDITIONS.find(x => x[0] === c) || [c, c])[1];
 
-// Offset of New York from UTC at `date`, in minutes (e.g. -300 in winter).
-function etOffset(date) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(date).map(x => [x.type, x.value]));
-  return (Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(date.getTime() / 1000) * 1000) / 60000;
-}
-
-// NYSE calendar, mirroring backend/app/services/market.py (2026). Full-day closures
-// are skipped; early-close days end at 13:00 ET. Other years fall back to weekdays
-// at 16:00, so extend these tables (and the backend's) each year.
-export const NYSE_HOLIDAYS = new Set([
-  "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
-  "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
-]);
-export const NYSE_EARLY_CLOSE = new Set(["2026-11-27", "2026-12-24"]);
-
-// End of the regular New York session (16:00 ET, 13:00 on early-close days) for today,
-// or the next trading day if today's close has passed, it is a weekend or a holiday.
-export function sessionCloseAfter(now = Date.now()) {
-  for (let d = 0; d < 10; d++) {
-    const probe = new Date(now + d * 86400000);
-    const [y, m, day] = new Intl.DateTimeFormat("en-CA", {timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit"})
-      .format(probe).split("-").map(Number);
-    const key = `${y}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const noonUtc = new Date(Date.UTC(y, m - 1, day, 17));
-    const close = Date.UTC(y, m - 1, day, NYSE_EARLY_CLOSE.has(key) ? 13 : 16) - etOffset(noonUtc) * 60000;
-    const weekday = new Date(Date.UTC(y, m - 1, day)).getUTCDay();
-    if (weekday !== 0 && weekday !== 6 && !NYSE_HOLIDAYS.has(key) && close > now) return close;
-  }
-  return now + 86400000;
-}
-
+// When an "end of session" alert expires comes from the server's NYSE calendar
+// (sessionCalendar.js): no holiday list here. Unknown close → no expiry yet; the engine
+// fills it in on a later poll (fail closed: never a guessed close).
 // Does moving from `prev` to `price` trigger this alert? A crossing needs a prior
 // price, so the first quote after loading never fires a crossing alert.
 export function shouldFire(alert, prev, price) {
@@ -88,11 +58,15 @@ function beep() {
 // One poll of alert processing (pure). Expiry is checked on every poll, live or not.
 // Only fresh live quotes can fire; a stale or missing feed clears the previous prices
 // so a recovering feed cannot fire a crossing from an old price.
-export function stepAlerts(alerts, prev, quotes, now = Date.now()) {
+export function stepAlerts(alerts, prev, quotes, now = Date.now(), close = null) {
   const live = quotes.live && !quotes.stale;
   const fired = [];
   const next = alerts.map(a => {
     if (!a.active) return a;
+    // An end-of-session alert made while the close was unknown gets it once known. It
+    // takes the close known at fill time: in the rare case the session ended meanwhile
+    // (made at 12:58 on a half day, filled after 13:00) that's the next session's close.
+    if (a.expiry === "session" && a.expires == null && close != null) a = {...a, expires: close};
     if (a.expires && now > a.expires) return {...a, active: false, status: "Expired"};
     if (!live) return a;
     const price = quotes.quotes?.[a.symbol]?.price;
@@ -109,17 +83,18 @@ export function stepAlerts(alerts, prev, quotes, now = Date.now()) {
   return { alerts: next, fired, prev: nextPrev, changed: next.some((a, i) => a !== alerts[i]) };
 }
 
-// Re-arm an alert, giving an end-of-session alert a fresh session close.
-export function rearm(alert, now = Date.now()) {
-  return {...alert, active: true, status: "Active", expires: alert.expiry === "never" ? null : sessionCloseAfter(now)};
+// Re-arm an alert, giving an end-of-session alert the next session close (null while
+// unknown; stepAlerts fills it in).
+export function rearm(alert, now = Date.now(), close = nextSessionClose(now)) {
+  return {...alert, active: true, status: "Active", expires: alert.expiry === "never" ? null : (close ?? null)};
 }
 
-export function stepAlertTicks(alerts, prev, ticks, now = Date.now()) {
+export function stepAlertTicks(alerts, prev, ticks, now = Date.now(), close = null) {
   const original = alerts;
   const fired = [];
   for (const { symbol, price, updatesPrice } of ticks) {
     if (updatesPrice === false) continue;
-    const step = stepAlerts(alerts, prev, { live: true, quotes: { [symbol]: { price } } }, now);
+    const step = stepAlerts(alerts, prev, { live: true, quotes: { [symbol]: { price } } }, now, close);
     if (step.changed) alerts = step.alerts;
     prev = step.prev;
     fired.push(...step.fired);
@@ -144,9 +119,10 @@ export function useAlertEngine(alerts, setAlerts, notify) {
   // Process the batch on delivery so even two crossings between React paints
   // can fire. Keep the resulting alert state for another batch in the same turn.
   return useCallback((quotes, ticks) => {
+    const now = Date.now(), close = nextSessionClose(now);
     const step = ticks
-      ? stepAlertTicks(latest.current.alerts, prev.current, ticks)
-      : stepAlerts(latest.current.alerts, prev.current, quotes);
+      ? stepAlertTicks(latest.current.alerts, prev.current, ticks, now, close)
+      : stepAlerts(latest.current.alerts, prev.current, quotes, now, close);
     prev.current = step.prev;
     if (step.changed) {
       latest.current.alerts = step.alerts;

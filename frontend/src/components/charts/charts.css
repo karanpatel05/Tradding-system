@@ -433,3 +433,10 @@
   .cx-scale-modes {opacity:1}
   .cx-foot button {min-width:36px;min-height:32px!important}
 }
+
+/* Strategy P&L badge in the pane header (ADR-0028) */
+.cx-pnl-badge { margin-left: 8px; padding: 1px 8px; border-radius: 99px; border: 1px solid #27272a; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default; }
+.cx-pnl-badge.up { color: #4ade9a; border-color: rgba(74, 222, 154, .35); }
+.cx-pnl-badge.down { color: #f47a7a; border-color: rgba(244, 122, 122, .35); }
+.cx-pnl-badge.muted { color: #a1a1aa; }
+.cx-pnl-badge.flag { color: #fff; background: rgba(244, 122, 122, .85); border-color: transparent; font: inherit; cursor: pointer; }

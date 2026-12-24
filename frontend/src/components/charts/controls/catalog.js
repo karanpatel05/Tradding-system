@@ -1,6 +1,8 @@
-// Symbols offered by search. Only tickers the backend accepts (letters, digits, dot),
-// so no index symbols like $SPX. Any other valid ticker can still be typed directly.
+// Symbols offered by search. Only tickers the backend accepts (letters, digits, dot).
+// XSP and SPX are the cash indices (ADR-0028); SPX is a plain chart, XSP carries the fly's P&L.
+// Any other valid ticker can still be typed directly.
 export const CATALOG = [
+  ["XSP", "Mini-SPX Index (S&P 500 / 10)", "Index", "Cboe"], ["SPX", "S&P 500 Index", "Index", "Cboe"],
   ["QQQ", "Invesco QQQ Trust", "ETF", "NASDAQ"], ["QQQM", "Invesco Nasdaq 100 ETF", "ETF", "NASDAQ"],
   ["TQQQ", "ProShares UltraPro QQQ", "ETF", "NASDAQ"], ["SQQQ", "ProShares UltraPro Short QQQ", "ETF", "NASDAQ"],
   ["SPY", "SPDR S&P 500 ETF Trust", "ETF", "NYSE Arca"], ["VOO", "Vanguard S&P 500 ETF", "ETF", "NYSE Arca"],
@@ -23,7 +25,7 @@ export const SYMBOL_PATTERN = /^[A-Z][A-Z0-9.]{0,9}$/;
 
 export function searchCatalog(query, kind = "All") {
   const q = query.trim().toUpperCase();
-  const pool = kind === "All" ? CATALOG : CATALOG.filter(c => c.type === (kind === "ETFs" ? "ETF" : "Stock"));
+  const pool = kind === "All" ? CATALOG : CATALOG.filter(c => c.type === (kind === "ETFs" ? "ETF" : kind === "Indices" ? "Index" : "Stock"));
   if (!q) return pool.slice(0, 8);
   const starts = pool.filter(c => c.symbol.startsWith(q));
   const contains = pool.filter(c => !c.symbol.startsWith(q) && (c.symbol.includes(q) || c.name.toUpperCase().includes(q)));

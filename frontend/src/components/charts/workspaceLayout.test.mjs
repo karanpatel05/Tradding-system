@@ -33,7 +33,22 @@ test("fresh and uncustomized saved charts start with just volume and collapsed p
     assert.deepEqual([chart.side, chart.bottom], [false, false]);
     assert.equal(chart.panes[0].symbol, "QQQ");
     assert.equal(chart.panes[0].interval, "5m");
+    // ADR-0028: QQQ and XSP side by side by default.
+    assert.equal(chart.panes[1].symbol, "XSP");
+    assert.equal(chart.count, 2);
   }
+});
+
+test("v3: the stock single-QQQ layout opens as QQQ + XSP once; a chosen count or symbol stays", () => {
+  const stock = restore(legacy());
+  assert.deepEqual([stock.count, stock.panes[1].symbol], [2, "XSP"]);
+  assert.equal(stock.layoutVersion, 3);
+  const back = restore({ ...stock, count: 1 });   // the user goes back to one pane: it stays
+  assert.equal(back.count, 1);
+  const twoPanes = restore({ ...legacy(), count: 2 });
+  assert.deepEqual([twoPanes.count, twoPanes.panes[1].symbol], [2, "QQQ"]);
+  const chosen = legacy(); chosen.panes[1].symbol = "IWM";
+  assert.deepEqual([restore(chosen).count, restore(chosen).panes[1].symbol], [1, "IWM"]);
 });
 
 test("older built-in study settings migrate, including the layout saved before RSI existed", () => {
@@ -63,7 +78,8 @@ test("edited studies, removals, library indicators and saved presets survive apa
   chart.preset = structuredClone(oldStudies);
   const migrated = restore(chart);
   assert.deepEqual(migrated.panes[0].studies, volume);
-  assert.deepEqual(migrated.panes.slice(1), chart.panes.slice(1));
+  // Studies survive; the v3 step only renames the stock hidden second pane to XSP.
+  assert.deepEqual(migrated.panes.slice(1), chart.panes.slice(1).map((p, i) => i === 0 ? { ...p, symbol: "XSP" } : p));
   assert.deepEqual(migrated.preset, chart.preset);
   assert.deepEqual([migrated.side, migrated.bottom], [true, true]);
 });
@@ -84,8 +100,11 @@ test("explicit panel combinations and customized layouts keep their panel state"
     customize(chart);
     const restored = restore(chart);
     assert.deepEqual([restored.side, restored.bottom], [true, true]);
+    // The v3 QQQ + XSP step applies only to the stock single-QQQ pane count.
+    const v3 = chart.count === 1 && chart.panes[1].symbol === "QQQ";
     assert.deepEqual(restored, {
-      ...chart, layoutVersion: restored.layoutVersion, panes: chart.panes.map(p => ({ ...p, studies: volume })),
+      ...chart, layoutVersion: restored.layoutVersion, count: v3 ? 2 : chart.count,
+      panes: chart.panes.map((p, i) => ({ ...p, studies: volume, ...(v3 && i === 1 ? { symbol: "XSP" } : {}) })),
     });
   }
 });

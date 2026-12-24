@@ -37,12 +37,29 @@ _monotonic = time.monotonic          # test hook for the cache clock
 class QqqCreditSpreadStrategy(BaseStrategy):
     key = "qqq_credit_spread"
     name = "QQQ First-Hour Credit Spread"
+    chart_symbols = ("QQQ",)          # the chart overlay (ADR-0028)
     ready = True
     # Pause/Stop with a session in flight keeps the worker managing it to the close
     # (status "exiting"), like the XSP fly (the user, 2026-12-16: "Manage until close").
     managed_exit = True
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
+
+    async def chart_session(self, today) -> dict | None:
+        """ADR-0028: today's row mapped to open / expiring / settled (None: no position),
+        from the plan's close (13:00 on a half day); see chart.session_state."""
+        from datetime import datetime
+
+        from app.strategies.qqq_credit_spread import chart
+        from app.strategies.qqq_credit_spread import logic as L
+        from app.strategies.qqq_credit_spread import store
+        row = await store.get_session(self.key, today)
+        return chart.session_state(row, datetime.now(L.ET))
+
+    async def chart_overlay(self, session: dict) -> list[dict]:
+        """ADR-0028: the short and long strikes and the breakeven (no P&L)."""
+        from app.strategies.qqq_credit_spread import chart
+        return chart.overlay_lines(session)
 
     _description_hold = (
         "0DTE QQQ $1-wide ATM credit spread sold on the direction of the first hour and "
