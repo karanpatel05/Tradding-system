@@ -1,8 +1,8 @@
-import { nextSessionClose } from "../sessionCalendar.js";
 import { useEffect, useState } from "react";
 import { Dialog, Segmented, Switch, Swatches } from "./Overlay.jsx";
 import { CHART_TYPES } from "./Menus.jsx";
 import { CONDITIONS, unlockSound } from "../alerts.js";
+import { nextSessionClose } from "../sessionCalendar.js";
 
 export const DEFAULT_SETTINGS = {
   type: "Candles", scale: "auto", up: "#4ade9a", down: "#f47a7a", wickUp: "#4ade9a", wickDown: "#f47a7a",

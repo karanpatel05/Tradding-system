@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { api } from "../../api.js";
 
 const REFRESH_MS = 5 * 60 * 1000;
+const RETRY_MS = 15000; // at most one status request per 15 s from nextSessionClose
 const state = { close: null, open: null, at: 0, inflight: null };
 
 // An ISO time with offset → ms, or null.
@@ -15,14 +16,16 @@ export function parseTime(iso) {
   return Number.isFinite(t) ? t : null;
 }
 
-export function applyStatus(status, now = Date.now()) {
+export function applyStatus(status) {
   state.close = parseTime(status?.next_session_close);
   state.open = parseTime(status?.next_session_open);
-  state.at = now;
 }
 
-export function refreshSessionCalendar() {
+export function refreshSessionCalendar(now = Date.now()) {
   if (state.inflight) return state.inflight;
+  // Stamp the attempt, not just a success: a failing server must not be retried on
+  // every call (every alert poll and countdown render would otherwise send one).
+  state.at = now;
   state.inflight = api.marketStatus()
     .then((s) => applyStatus(s), () => { /* keep the last answer; unknown stays unknown */ })
     .finally(() => { state.inflight = null; });
@@ -33,7 +36,7 @@ export function refreshSessionCalendar() {
 // has passed is not reused: it asks the server again and answers null meanwhile.
 export function nextSessionClose(now = Date.now()) {
   if (state.close != null && state.close > now) return state.close;
-  if (now - state.at > 15000) refreshSessionCalendar();
+  if (now - state.at > RETRY_MS) refreshSessionCalendar(now);
   return null;
 }
 

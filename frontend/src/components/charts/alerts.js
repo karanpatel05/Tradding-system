@@ -63,7 +63,9 @@ export function stepAlerts(alerts, prev, quotes, now = Date.now(), close = null)
   const fired = [];
   const next = alerts.map(a => {
     if (!a.active) return a;
-    // An end-of-session alert made while the close was unknown gets it once known.
+    // An end-of-session alert made while the close was unknown gets it once known. It
+    // takes the close known at fill time: in the rare case the session ended meanwhile
+    // (made at 12:58 on a half day, filled after 13:00) that's the next session's close.
     if (a.expiry === "session" && a.expires == null && close != null) a = {...a, expires: close};
     if (a.expires && now > a.expires) return {...a, active: false, status: "Expired"};
     if (!live) return a;

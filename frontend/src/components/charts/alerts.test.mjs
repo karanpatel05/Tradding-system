@@ -22,10 +22,10 @@ eq(parseTime(null), null, "null close stays unknown");
 eq(parseTime("not a time"), null, "garbage is unknown");
 __resetSessionCalendar();
 const T = Date.UTC(2026, 11, 24, 15);
-applyStatus({ next_session_close: "2026-12-24T13:00:00-05:00", next_session_open: "2026-12-28T09:30:00-05:00" }, T);
+applyStatus({ next_session_close: "2026-12-24T13:00:00-05:00", next_session_open: "2026-12-28T09:30:00-05:00" });
 eq(nextSessionClose(T), Date.UTC(2026, 11, 24, 18), "next close from the server");
 eq(nextSessionClose(Date.UTC(2026, 11, 24, 19)), null, "a passed close is not reused (unknown until the server answers)");
-applyStatus({ next_session_close: null }, T);
+applyStatus({ next_session_close: null });
 eq(nextSessionClose(T), null, "null past the calendar horizon: unknown");
 __resetSessionCalendar();
 // Re-arm and creation use the server's close; unknown leaves expiry unset (fail closed).
