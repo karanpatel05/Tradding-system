@@ -15,10 +15,11 @@ test("the real QQQ day: gross − fees = net to the cent, marked (est.)", () => 
   assert.equal(feesText(0.16, "actual"), "$0.16");
 });
 
-test("gross is derived from the existing net when the server leaves it out", () => {
-  const f = rowFees({ ...qqq, gross_realized: undefined });
-  assert.equal(f.gross, -59);
-  assert.equal(reconciles(f), true);
+test("gross is always the existing net + fees, even if the server's gross disagrees", () => {
+  assert.equal(rowFees({ ...qqq, gross_realized: undefined }).gross, -59);
+  const off = rowFees({ ...qqq, gross_realized: -58.5 });
+  assert.equal(off.gross, -59);
+  assert.equal(reconciles(off), true);
 });
 
 test("unknown fees show nothing (never $0); totals need every row", () => {

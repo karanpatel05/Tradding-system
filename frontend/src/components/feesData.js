@@ -13,12 +13,13 @@ export function feesText(fees, status) {
 }
 
 // {gross, fees, net, status, toClose} for one live-positions strategy row, or null when
-// the server sends no fees. Gross comes from the server; if it's missing it is derived
-// from the existing net so the identity still holds.
+// the server sends no fees. Gross is always the existing net + fees, so the line can
+// never show figures that don't add up (the server's gross_realized is the same by
+// contract; it isn't trusted over the identity).
 export function rowFees(row) {
   if (!row || !Number.isFinite(row.fees) || !Number.isFinite(row.realized_pnl)) return null;
   const net = row.realized_pnl;
-  const gross = Number.isFinite(row.gross_realized) ? row.gross_realized : cents(net + row.fees);
+  const gross = cents(net + row.fees);
   return {
     gross, fees: row.fees, net,
     status: row.fees_status === "actual" ? "actual" : "estimated",
