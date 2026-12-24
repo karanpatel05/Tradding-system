@@ -1,7 +1,8 @@
 """The chart overlay's P&L parts and its once-a-minute P&L sampler (ADR-0028).
 
 ``pnl_parts`` turns a ``strategy_positions.live_positions`` snapshot into the overlay's
-``pnl`` object with no formula of its own. ``run_pnl_sampler`` (live service only,
+``pnl`` object with no formula of its own. ``run_pnl_sampler`` (started by
+``_trader_services``, so only in the process holding the trader lock, the live service,
 ADR-0008) stores one ``pnl_samples`` row per strategy per minute from the entry until
 the session close, and prunes rows older than 365 days once a day after the close. It
 never touches orders: a failure is logged and the minute is skipped.
@@ -138,7 +139,8 @@ async def sample_once(now: datetime | None = None) -> None:
 
 
 async def run_pnl_sampler() -> None:
-    """Live service only: a pass at the start of every minute. Never raises."""
+    """Trader-lock holder only (the live service): a pass at the start of every minute.
+    Never raises; a failed pass is logged and the next minute runs."""
     while True:
         try:
             await sample_once()

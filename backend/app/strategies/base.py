@@ -134,17 +134,29 @@ class BaseStrategy(ABC):
         ``{"state": "open"|"expiring"|"settled", "entry_time": aware datetime|None,
         optional "close_time": aware datetime, optional "banner": "pin"|"shares"|None,
         ...}``; the whole dict is passed to ``chart_overlay``. The default reads
-        ``session_today``: ``expiry_pending`` is expiring, a closed/settled/error/
-        skipped status is settled, any other status is open. Strategies override it
-        with their own mapping (QQQ LIVE, XSP)."""
+        ``session_today``: no row or a status before any order (pending, waiting,
+        skipped, missed, failed) is no position; closed/settled is settled;
+        expiry_pending is expiring; anything else, error included (legs may still be
+        open), is open before the session close and expiring from it until booked.
+        Strategies override it with their own mapping (QQQ LIVE, XSP)."""
+        from datetime import datetime
+
+        from app.services.market import ET, regular_session_close
+
         sess = await self.session_today(today)
         if not sess:
             return None
         status = sess.get("status")
-        if status in ("waiting", "skipped", "missed", "not_entered"):
+        if status in ("pending", "waiting", "skipped", "missed", "failed", "not_entered"):
             return None
-        state = ("expiring" if status == "expiry_pending" else
-                 "settled" if status in ("closed", "settled", "error") else "open")
+        if status in ("closed", "settled"):
+            state = "settled"
+        elif status == "expiry_pending":
+            state = "expiring"
+        else:
+            close = regular_session_close(today)
+            state = ("expiring" if close is not None and datetime.now(ET) >= close
+                     else "open")
         return {**sess, "state": state, "entry_time": sess.get("entry_time")}
 
     async def chart_overlay(self, session: dict) -> list[dict]:

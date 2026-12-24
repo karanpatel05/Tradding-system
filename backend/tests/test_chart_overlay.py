@@ -129,25 +129,49 @@ def test_lines_come_from_the_strategy_hook(monkeypatch):
     assert seen == [session]
 
 
-def test_the_default_session_mapping():
+def _default(monkeypatch, status, now):
+    from app.strategies import base
+    from app.services import market
     strat = get_strategy(QQQ)
 
-    async def mapped(status):
-        async def today(day):
-            return {"status": status, "reason": "", "realized_pnl": None} if status else None
-        strat_session_today = strat.session_today
-        try:
-            object.__setattr__(strat, "session_today", today)
-            from app.strategies.base import BaseStrategy
-            return await BaseStrategy.chart_session(strat, AS_OF.date())
-        finally:
-            object.__setattr__(strat, "session_today", strat_session_today)
+    async def today(day):
+        return {"status": status, "reason": "", "realized_pnl": None} if status else None
+    monkeypatch.setattr(strat, "session_today", today)
 
-    assert asyncio.run(mapped(None)) is None
-    assert asyncio.run(mapped("waiting")) is None
-    assert asyncio.run(mapped("open"))["state"] == "open"
-    assert asyncio.run(mapped("expiry_pending"))["state"] == "expiring"
-    assert asyncio.run(mapped("closed"))["state"] == "settled"
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+    monkeypatch.setattr(base, "datetime", Clock, raising=False)
+    import datetime as dt_mod
+    monkeypatch.setattr(dt_mod, "datetime", Clock)
+    return asyncio.run(base.BaseStrategy.chart_session(strat, now.date()))
+
+
+@pytest.mark.parametrize("status,at,want", [
+    (None, (11, 0), None),
+    ("pending", (11, 0), None),            # a data wait before any order: no flat $0 rows
+    ("waiting", (11, 0), None),
+    ("failed", (11, 0), None),
+    ("open", (11, 0), "open"),
+    ("open", (16, 1), "expiring"),         # after the close, before booking
+    ("error", (11, 0), "open"),            # legs may still be open: follow the clock
+    ("error", (16, 1), "expiring"),
+    ("expiry_pending", (16, 1), "expiring"),
+    ("closed", (16, 1), "settled"),
+    ("settled", (11, 0), "settled"),
+])
+def test_the_default_session_mapping(monkeypatch, status, at, want):
+    now = datetime(2026, 12, 28, *at, tzinfo=ET)
+    got = _default(monkeypatch, status, now)
+    assert (got or {}).get("state") == want
+
+
+def test_the_default_mapping_closes_at_13_on_a_half_day(monkeypatch):
+    assert _default(monkeypatch, "open", datetime(2026, 12, 24, 13, 1, tzinfo=ET)
+                    )["state"] == "expiring"
+    assert _default(monkeypatch, "open", datetime(2026, 12, 24, 12, 59, tzinfo=ET)
+                    )["state"] == "open"
 
 
 def test_the_response_is_cached_for_5_seconds(monkeypatch):
@@ -301,3 +325,47 @@ def test_samples_older_than_365_days_are_pruned_once_after_the_close(db, monkeyp
     asyncio.run(co.sample_once(datetime(2026, 12, 28, 16, 5, tzinfo=ET)))
     rows = _rows()
     assert len(rows) == 1 and rows[0].session_date.isoformat() == "2026-12-28"
+
+
+# --- never-500 hook paths and the sampler loop (CODE REVIEWER M13, M19, M20) ---
+
+def test_a_failing_chart_session_shows_no_position(monkeypatch):
+    async def boom(today):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(get_strategy(QQQ), "chart_session", boom)
+    calls = _positions(monkeypatch, {})
+    item = asyncio.run(chart.overlay("QQQ"))["strategies"][0]
+    assert item["state"] == "no_position" and item["pnl"] is None and calls == []
+
+
+def test_failing_lines_and_series_degrade_to_empty(monkeypatch):
+    _session(monkeypatch, QQQ, {"state": "open", "entry_time": None})
+    _positions(monkeypatch, {QQQ: OPEN_SNAP})
+
+    async def boom(*a):
+        raise RuntimeError("hook down")
+    monkeypatch.setattr(get_strategy(QQQ), "chart_overlay", boom)
+    from app.services import chart_overlay
+    monkeypatch.setattr(chart, "_series_rows", boom)
+    item = asyncio.run(chart.overlay("QQQ"))["strategies"][0]
+    assert item["lines"] == [] and item["series"] == []
+    assert item["pnl"]["total"] == 6.5
+
+
+def test_the_sampler_loop_survives_a_failed_pass(monkeypatch):
+    from app.services import chart_overlay as co
+    passes = []
+
+    async def sample_once():
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("bad pass")
+
+    async def sleep(seconds):
+        if len(passes) >= 2:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(co, "sample_once", sample_once)
+    monkeypatch.setattr(co.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(co.run_pnl_sampler())
+    assert len(passes) == 2                        # the failed pass didn't end the task
