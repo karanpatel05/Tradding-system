@@ -75,7 +75,8 @@ def test_a_provisional_day_is_marked():
     d2 = days["2025-03-04"]
     assert d2["by_strategy"] == [{"key": "qqq_credit_spread",
                                   "name": d2["by_strategy"][0]["name"], "pnl": -310.0,
-                                  "status": "provisional", "provisional_pnl": -310.0}]
+                                  "status": "provisional", "provisional_pnl": -310.0,
+                                  "fees": 0.0, "fees_status": "estimated", "gross": -310.0}]
     assert d2["realized_pnl"] == -310.0
 
 

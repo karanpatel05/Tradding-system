@@ -11,7 +11,9 @@ def fly_routes(key: str) -> APIRouter:
 
     @routes.get("/sessions", name=f"{key}_sessions")
     async def sessions() -> dict:
-        return await get_strategy(key).status_view()
+        from app.services.fee_display import add_session_fees
+        strat = get_strategy(key)
+        return await add_session_fees(strat, await strat.status_view())
 
     @routes.post("/clear-halt", name=f"{key}_clear_halt")
     async def clear_halt() -> dict:

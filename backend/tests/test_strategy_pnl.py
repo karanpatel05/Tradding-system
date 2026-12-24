@@ -25,7 +25,8 @@ def test_daily_from_sessions_prices_only_counted_sessions():
         {"session_date": date(2026, 3, 5), "status": "skipped", "realized_pnl": 0.0},
     ]
     d = ss.daily_from_sessions(rows)
-    assert d["2026-03-02"] == {"date": "2026-03-02", "pnl": 60.0, "status": "settled"}
+    assert d["2026-03-02"] == {"date": "2026-03-02", "pnl": 60.0, "status": "settled",
+                               "fees": None}               # no fee figure on this row
     assert d["2026-03-03"]["pnl"] is None and d["2026-03-03"]["status"] == "missed"
     assert d["2026-03-04"]["pnl"] == -12.5
     assert d["2026-03-05"]["pnl"] is None

@@ -216,20 +216,29 @@ async def trueups(key: str | None = None) -> dict[tuple[str, str], dict]:
 
 
 def apply_to_days(key: str, days: dict[str, dict], ups: dict[tuple[str, str], dict]) -> dict[str, dict]:
-    """Day rows ({date, pnl, ...}) with a booked day's P&L moved from the estimate to
-    Alpaca's actual fees (``pnl + estimated - actual``, never both), flagged ``fees``."""
+    """Day rows ({date, pnl, fees?, ...}) with a booked day's P&L moved from the estimate
+    to Alpaca's actual fees (``pnl + estimated - actual``, never both). Each priced row
+    gets ``fees`` (the amount: the actual once booked, else the row's estimate, None
+    when unknown), ``fees_status`` ("estimated"|"actual") and ``gross`` = pnl + fees
+    (services/fee_display)."""
+    from app.services.fee_display import day_fees, gross
     out = {}
     for d, row in days.items():
         if row.get("pnl") is None:
-            out[d] = row
+            # Unpriced: the fees booked so far stay (today's partial figure uses them);
+            # no gross beside a missing net.
+            out[d] = {**row, "fees": row.get("fees"), "fees_status": "estimated",
+                      "gross": None}
             continue
         up = ups.get((key, d))
+        fees, status = day_fees(key, d, row.get("fees"), ups)
         if up is None:
-            out[d] = {**row, "fees": "estimated"}
+            new = {**row}
         else:
-            out[d] = {**row, "pnl": round(row["pnl"] + up["estimated"] - up["actual"], 2),
-                      "fees": "actual", "fees_estimated": up["estimated"],
-                      "fees_actual": up["actual"]}
+            new = {**row, "pnl": round(row["pnl"] + up["estimated"] - up["actual"], 2),
+                   "fees_estimated": up["estimated"], "fees_actual": up["actual"]}
+        new.update(fees=fees, fees_status=status, gross=gross(new["pnl"], fees))
+        out[d] = new
     return out
 
 

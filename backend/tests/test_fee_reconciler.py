@@ -119,9 +119,14 @@ def test_the_views_add_the_difference_never_both():
             "2026-12-09": {"date": "2026-12-09", "pnl": None, "status": "skipped"}}
     out = fr.apply_to_days("xsp_iron_fly", days, ups)
     assert out["2026-12-07"]["pnl"] == 139.3                          # 120 + (50 - 30.7)
-    assert out["2026-12-07"]["fees"] == "actual"
-    assert out["2026-12-08"] == {**days["2026-12-08"], "fees": "estimated"}
-    assert out["2026-12-09"] == days["2026-12-09"]
+    # fees = the amount behind the net (Alpaca's actual once booked); gross = net + fees.
+    assert out["2026-12-07"]["fees_status"] == "actual"
+    assert out["2026-12-07"]["fees"] == 30.7 and out["2026-12-07"]["gross"] == 170.0
+    assert out["2026-12-07"]["gross"] - out["2026-12-07"]["fees"] == pytest.approx(139.3)
+    assert out["2026-12-08"] == {**days["2026-12-08"], "fees": None,
+                                 "fees_status": "estimated", "gross": None}
+    assert out["2026-12-09"] == {**days["2026-12-09"], "fees": None,
+                                 "fees_status": "estimated", "gross": None}
     assert fr.apply_to_days("qqq_credit_spread", days, ups)["2026-12-07"]["pnl"] == 120.0
     assert fr.day_adjustments(ups) == {"2026-12-07": 19.3}
 
