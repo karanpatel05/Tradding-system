@@ -151,6 +151,13 @@ def daily_from_trades(trades) -> dict[str, dict]:
             for d, v in daily.items()}
 
 
+def _top_fees(rows: list[dict], net: float, name: str) -> dict:
+    """``{name}_fees`` and ``{name}_gross`` (gross = net + fees; None when unknown)."""
+    from app.services.fee_display import gross, rollup
+    fees = rollup(rows)["fees"]
+    return {f"{name}_fees": fees, f"{name}_gross": gross(net, fees)}
+
+
 def pnl_calendar(days: dict[str, dict], year: int, today: date,
                  today_pnl: float | None = None) -> dict:
     """Year, month and day realized P&L for one strategy.
@@ -168,6 +175,9 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
             row.setdefault("fees", None)
             row.update(fees_status="estimated", gross=_g(row["pnl"], row["fees"]))
             days[t] = row
+
+    def period(prefix: str) -> list[dict]:
+        return [r for d, r in days.items() if d.startswith(prefix) and r.get("pnl") is not None]
 
     def total(prefix: str) -> float:
         return round(sum(r["pnl"] for d, r in days.items()
@@ -193,7 +203,7 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
         "year": year,
         "years": sorted({int(d[:4]) for d in days} | {today.year}),
         "total": round(sum(r["pnl"] for r in priced), 2),
-        **fee_block(priced, round(sum(r["pnl"] for r in priced), 2)),
+        **_top_fees(priced, round(sum(r["pnl"] for r in priced), 2), "total"),
         "sessions": len(priced),
         "wins": sum(1 for r in priced if r["pnl"] > 0),
         "months": months,
@@ -203,7 +213,13 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
                        if (days.get(t) or {}).get("pnl") is not None else None),
         "today_gross": _gross((days.get(t) or {}).get("pnl"), (days.get(t) or {}).get("fees")),
         "month_to_date": total(f"{today.year:04d}-{today.month:02d}-"),
+        **_top_fees(period(f"{today.year:04d}-{today.month:02d}-"),
+                    total(f"{today.year:04d}-{today.month:02d}-"), "month_to_date"),
         "year_to_date": total(f"{today.year:04d}-"),
+        **_top_fees(period(f"{today.year:04d}-"), total(f"{today.year:04d}-"),
+                    "year_to_date"),
+        # One status for the selected year: estimated if any priced day in it is.
+        "fees_status": rollup(priced)["fees_status"],
     }
 
 

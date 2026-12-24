@@ -49,10 +49,14 @@ def test_pnl_days_months_year_reconcile_to_the_cent():
     dec = c["months"][11]
     assert dec["fees"] == 0.58 and dec["fees_status"] == "estimated"
     assert dec["gross"] == round(dec["pnl"] + dec["fees"], 2) == 41.5
-    assert c["fees"] == 0.58 and c["gross"] == round(c["total"] + c["fees"], 2)
-    for r in [d7, d8, dec, c]:
-        net = r.get("pnl", r.get("total"))
-        assert round(r["gross"] - r["fees"], 2) == net
+    assert c["total_fees"] == 0.58 and c["total_gross"] == round(c["total"] + 0.58, 2)
+    assert c["fees_status"] == "estimated"
+    assert c["month_to_date_fees"] == 0.58 and c["year_to_date_fees"] == 0.58
+    assert c["month_to_date_gross"] == round(c["month_to_date"] + 0.58, 2)
+    assert c["year_to_date_gross"] == round(c["year_to_date"] + 0.58, 2)
+    for r in [d7, d8, dec]:
+        assert round(r["gross"] - r["fees"], 2) == r["pnl"]
+    assert round(c["total_gross"] - c["total_fees"], 2) == c["total"]
 
 
 def test_a_period_with_an_unknown_fee_has_null_fees():
@@ -60,7 +64,8 @@ def test_a_period_with_an_unknown_fee_has_null_fees():
         SimpleNamespace(status="closed", pnl=10.0, exit_time=__import__("datetime").datetime(
             2026, 12, 7, 18, tzinfo=__import__("datetime").timezone.utc))]), {})
     c = ss.pnl_calendar(days, 2026, date(2026, 12, 10))
-    assert c["fees"] is None and c["gross"] is None and c["months"][11]["fees"] is None
+    assert c["total_fees"] is None and c["total_gross"] is None
+    assert c["months"][11]["fees"] is None and c["year_to_date_fees"] is None
 
 
 def test_an_all_booked_month_is_actual():
