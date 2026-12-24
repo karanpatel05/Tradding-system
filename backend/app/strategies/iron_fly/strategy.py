@@ -296,6 +296,7 @@ class XspIronFlyStrategy(IronFlyStrategy):
 
     key = "xsp_iron_fly"
     name = "XSP 0DTE Iron Fly"
+    chart_symbols = ("XSP",)          # the chart overlay (ADR-0028)
     universe = ("XSP",)
     _description = ("Sells a same-day iron fly on XSP (Mini-SPX: cash-settled, European) at "
                    "09:45 ET with a separate stop on each short option. Holds surviving "

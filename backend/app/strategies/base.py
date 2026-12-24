@@ -126,6 +126,31 @@ class BaseStrategy(ABC):
         closed by an order then. Clients read this flag, never the label text."""
         return []
 
+    #: Chart symbols this strategy overlays (ADR-0028), e.g. ("QQQ",). Empty: none.
+    chart_symbols: tuple[str, ...] = ()
+
+    async def chart_session(self, today) -> dict | None:
+        """Today's session for the chart overlay (ADR-0028), or None with no session:
+        ``{"state": "open"|"expiring"|"settled", "entry_time": aware datetime|None,
+        ...}``; the whole dict is passed to ``chart_overlay``. The default reads
+        ``session_today``: ``expiry_pending`` is expiring, a closed/settled/error/
+        skipped status is settled, any other status is open. Strategies override it
+        with their own mapping (QQQ LIVE, XSP)."""
+        sess = await self.session_today(today)
+        if not sess:
+            return None
+        status = sess.get("status")
+        if status in ("waiting", "skipped", "missed", "not_entered"):
+            return None
+        state = ("expiring" if status == "expiry_pending" else
+                 "settled" if status in ("closed", "settled", "error") else "open")
+        return {**sess, "state": state, "entry_time": sess.get("entry_time")}
+
+    async def chart_overlay(self, session: dict) -> list[dict]:
+        """Price lines for the chart (ADR-0028): ``[{price, kind, label}]`` with kind
+        short|long|body|wing|breakeven. Empty by default; QQQ LIVE and XSP implement it."""
+        return []
+
     async def notices(self) -> list[dict]:
         """App-wide banner notices from this strategy (DB reads only - the strategy
         list polls them): [{strategy_key, kind, level, text, data}]. None by default."""
