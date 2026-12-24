@@ -151,6 +151,23 @@ class IronFlyStrategy(BaseStrategy):
                            "hold_to_expiry": True})
         return events
 
+    def chart_breakevens(self, session: dict | None) -> list[float]:
+        """ADR-0028 chart overlay hook (XSP only): the fly's two expiry breakevens on
+        the XSP scale, body - net credit and body + net credit (net credit per share,
+        set when the fly opened). [] when there is no opened fly to draw (no session,
+        a wait or skip, or an entry not yet filled). BACKEND draws the strike lines and
+        takes the P&L from live_positions; this adds no P&L of its own."""
+        if not session:
+            return []
+        body, credit = session.get("body_strike"), session.get("net_credit")
+        try:
+            body, credit = float(body), float(credit)
+        except (TypeError, ValueError):
+            return []
+        if credit <= 0:
+            return []
+        return [round(body - credit, 4), round(body + credit, 4)]
+
     async def has_unfinished_session(self) -> bool:
         from app.strategies.iron_fly import store
         return await store.has_unfinished(self.key)
