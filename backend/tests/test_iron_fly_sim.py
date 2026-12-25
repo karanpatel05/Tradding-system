@@ -1010,6 +1010,27 @@ async def test_restart_mid_leg_in_unwinds_unmatched_wings():
 
 
 @pytest.mark.asyncio
+async def test_restart_mid_leg_in_after_an_alpaca_lowered_close_unwinds_nothing():
+    """#238 review nit 1, the resume gate: the same interrupted leg-in (wings 2/2, no
+    body), but Alpaca lowered the close to 13:00 and the restart is at 14:00. The stored
+    close is still 16:00; no unwind may be sent past the real close. The filled wings go
+    to settlement as they are."""
+    from app.services import trading_calendar as tc
+    clock = SimClock(at(D, 9, 0))
+    s0 = await _interrupted_entry(clock, combo=False)
+    assert s0["close_time"] == at(D, 16, 0)
+    feed2 = FakeFeed(clock, flat(600.0))
+    await feed2.contracts("XSP", D)
+    tc.set_alpaca_override(D, at(D, 13, 0))     # conftest clears overrides after each test
+    clock.t = at(D, 14, 0)
+    s = await make(clock, feed2, TWO, equity=6_000).run_session(D)
+    assert [f for f in s["fills"] if f["kind"] != "settle"] == s0["fills"]
+    assert {l["role"]: l["qty"] for l in s["legs"]} == {
+        "short_call": 0, "short_put": 0, "long_call": 2, "long_put": 2}
+    assert s["status"] == "settled" and s["close_time"] == at(D, 13, 0)
+
+
+@pytest.mark.asyncio
 async def test_entry_skip_reason_names_stale_option_quotes():
     clock = SimClock(at(D, 9, 0))
     feed = FakeFeed(clock, flat())
