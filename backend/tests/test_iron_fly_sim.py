@@ -141,6 +141,7 @@ class FakeFeed:
         self.spot_stale_until = spot_stale_until
         self.overrides: dict[str, object] = {}
         self.meta: dict[str, tuple[str, float, date]] = {}
+        self._closes: dict[date, datetime] = {}
 
     def sym(self, d: date, right: str, k: float) -> str:
         return f".XSP{d:%y%m%d}{right}{k:g}"
@@ -188,7 +189,9 @@ class FakeFeed:
                 return Quote(o[0], o[1], o[2] if len(o) > 2 and o[2] is not None else now,
                              *o[3:5])
         r, k, exp = self.meta[symbol]
-        close = cal.close_time(exp)
+        close = self._closes.get(exp)
+        if close is None:       # one calendar lookup per expiry, not one per quote
+            close = self._closes[exp] = cal.close_time(exp)
         T = max((close - now).total_seconds(), 0) / (365 * 24 * 3600)
         m = bs_price(self.path(now), k, T, self.iv, 0.0, r)
         return Quote(max(0.0, round(m - self.hs, 2)), round(m + self.hs, 2), now)

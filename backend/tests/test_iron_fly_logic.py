@@ -204,8 +204,12 @@ def test_calendar_holiday_half_day_and_unconfigured_year():
     assert cal.skip_reason(date(2026, 11, 26)) == "exchange holiday"
     assert cal.close_time(date(2026, 11, 27)).hour == 13          # half day
     assert cal.close_time(date(2026, 11, 30)).hour == 16
-    assert not cal.is_trading_day(date(2028, 3, 1))              # fail closed
-    assert "not configured" in cal.skip_reason(date(2028, 3, 1))
+    # ADR-0027: the shared XNYS calendar covers 2028 (the hand list stopped at 2027)...
+    assert cal.is_trading_day(date(2028, 3, 1))
+    # ...and still fails closed past its horizon.
+    far = date(2040, 3, 1)
+    assert not cal.is_trading_day(far) and not cal.calendar_configured(far)
+    assert cal.skip_reason(far) == "exchange calendar has no data for 2040-03-01 (fail closed)"
 
 
 def test_default_params_are_spec_values_and_valid():
