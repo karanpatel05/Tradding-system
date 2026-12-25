@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -233,3 +233,64 @@ def test_a_failed_read_is_retried_then_alerted_once(monkeypatch, sent):
     assert len(calls) == cc.RETRIES + 1
     assert waits[:cc.RETRIES] == [60.0, 120.0, 240.0, 480.0, 960.0]
     assert [k for k, _, _ in sent] == ["calendar_check_failed"]
+
+
+# --- the shared calendar itself is down at 08:00 (found by XSP, 12-25) ---
+
+@pytest.fixture
+def calendar_down(monkeypatch):
+    """No good build of the shared calendar until ``up()``: every day is uncovered."""
+    tc._reset()
+    real, state = tc._build, {"up": False}
+
+    def build(day):
+        if not state["up"]:
+            raise OSError("calendar down")
+        return real(day)
+    monkeypatch.setattr(tc, "_build", build)
+    monkeypatch.setattr(tc, "_alert", lambda kind, message: None)
+
+    def up():
+        state["up"] = True
+        tc._retry_at = None                                 # its backoff has elapsed
+    yield up
+    tc._reset()
+
+
+def test_a_calendar_down_at_08_is_checked_once_it_recovers(monkeypatch, sent, calendar_down):
+    """The library has no build at 08:00 and recovers at 08:05: the cross-check still
+    runs that day and applies Alpaca's unscheduled 13:00 close."""
+    rows = [{"date": f"2026-12-{x}", "open": "09:30", "close": "16:00"}
+            for x in (16, 17, 18, 21, 22, 23, 28, 29, 30)]
+    rows += [{"date": "2026-12-24", "open": "09:30", "close": "13:00"}]
+    rows[5]["close"] = "13:00"                              # DAY closes early at Alpaca
+    alpaca(monkeypatch, rows)
+    clock = [datetime(2026, 12, 23, 8, 0, tzinfo=tc.ET)]
+
+    async def sleep(seconds):
+        clock[0] += timedelta(seconds=seconds)
+        if clock[0] >= datetime(2026, 12, 23, 8, 5, tzinfo=tc.ET):
+            calendar_down()
+        if clock[0].date() != DAY:
+            raise asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cc.run_daily(now_fn=lambda: clock[0], sleep=sleep))
+    assert tc.session_close(DAY).time() == time(13, 0)
+    assert len(_alerts(sent)) == 1
+    assert not [k for k, _, _ in sent if k == "calendar_check_failed"]
+
+
+def test_a_calendar_that_stays_down_is_alerted_once_and_says_so(monkeypatch, sent,
+                                                                calendar_down):
+    alpaca(monkeypatch, [])                                 # never reached
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) > cc.RETRIES:
+            raise asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cc.run_daily(now_fn=lambda: PRE_OPEN, sleep=sleep))
+    assert waits[:cc.RETRIES] == [60.0, 120.0, 240.0, 480.0, 960.0]
+    assert [k for k, _, _ in sent] == ["calendar_check_failed"]
+    assert "shared trading calendar is unavailable" in sent[0][1]

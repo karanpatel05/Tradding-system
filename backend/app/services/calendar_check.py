@@ -87,13 +87,16 @@ def _fmt(close: datetime | None) -> str:
 
 async def check_day(d: date, now: datetime | None = None) -> str | None:
     """Cross-check ``d``: None when they agree (an earlier override is cleared), the
-    mismatch text (journaled and alerted) when they don't, READ_FAILED when Alpaca's
-    answer can't be believed (the library stands). The EARLIER close wins, except
+    mismatch text (journaled and alerted) when they don't, READ_FAILED when the shared
+    calendar is unavailable or Alpaca's answer can't be believed (the library stands). The EARLIER close wins, except
     that a "closed" answer is never applied to a session that has already opened (a
     mid-day restart while a position is held): that is alerted only. A different open
     is reported, not applied (the shared calendar keeps the library's open)."""
     if not tc.covered(d):
-        return None
+        # The shared calendar has no build to compare with: not "done for today". Retry,
+        # so an unscheduled early close isn't missed once the calendar recovers.
+        logger.warning("Calendar cross-check for %s: the shared calendar is unavailable", d)
+        return READ_FAILED
     cal = await _alpaca_calendar(d)
     if cal is None:
         return READ_FAILED
@@ -146,8 +149,8 @@ async def _report(text, d, lib_close, alp_close, used) -> None:
 
 async def run_daily(now_fn=None, sleep=None) -> None:
     """At startup, then each weekday at CHECK_TIME ET: cross-check today, once per day.
-    A failed read is retried 1, 2, 4, 8 and 16 minutes later, then alerted once
-    (calendar_check_failed). Never raises.
+    A failed read (Alpaca's, or no shared calendar to compare with) is retried 1, 2, 4,
+    8 and 16 minutes later, then alerted once (calendar_check_failed). Never raises.
 
     The override lives in this process's memory (the trader-lock holder, the live
     service); an observer process serves the library's times, and a restart re-checks
@@ -183,8 +186,13 @@ async def run_daily(now_fn=None, sleep=None) -> None:
 
 
 async def _failed(d: date) -> None:
-    text = (f"Couldn't read Alpaca's calendar for {d.isoformat()} after {RETRIES + 1} "
-            "tries; the exchange calendar stands for today.")
+    if tc.covered(d):
+        text = (f"Couldn't read Alpaca's calendar for {d.isoformat()} after {RETRIES + 1} "
+                "tries; the exchange calendar stands for today.")
+    else:
+        text = (f"The shared trading calendar is unavailable: {d.isoformat()} wasn't checked "
+                f"against Alpaca's after {RETRIES + 1} tries, and is treated as closed until "
+                "the calendar recovers. An unscheduled early close today would be missed.")
     logger.warning(text)
     try:
         from app.services.alerts import send_alert
