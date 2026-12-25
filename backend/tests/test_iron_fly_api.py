@@ -15,6 +15,23 @@ KEY = "xsp_iron_fly"
 FLY = "xsp_iron_fly"        # the registered fly: routes, halt, kill switch
 
 
+@pytest.fixture(autouse=True)
+def _leave_no_fly_sessions():
+    """This file's rows must not reach other files: the XSP replay test uses the same key
+    and dates, and a leftover "settled" row makes it skip its day (test order, 12-25)."""
+    yield
+
+    async def clean():
+        from sqlalchemy import delete
+
+        from app.db.base import init_db, session_scope
+        from app.db.models import IronFlySession
+        await init_db()
+        async with session_scope() as s:
+            await s.execute(delete(IronFlySession).where(IronFlySession.strategy_key == KEY))
+    asyncio.run(clean())
+
+
 @pytest.fixture
 def client():
     from app.db.base import init_db

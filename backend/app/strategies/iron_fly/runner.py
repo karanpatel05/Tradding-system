@@ -26,6 +26,8 @@ from app.strategies.iron_fly import store
 from app.strategies.iron_fly.params import IronFlyParams
 
 logger = logging.getLogger("trading.iron_fly")
+CALENDAR_DOWN = "trading calendar unavailable"      # trading_calendar.skip_reason's prefix
+PAUSED_IN_WAIT = "paused during the calendar wait"
 _SETTLE_PX = re.compile(r"XSP_px=([0-9]+(?:\.[0-9]+)?)")
 ET = ZoneInfo("America/New_York")
 
@@ -81,6 +83,9 @@ class IronFlyRunner:
         self._spot_at_quote: dict[str, tuple] = {}
         self._close_lookup_failing: set[date] = set()   # days whose lookup is failing
         self._skip_alerted: set[date] = set()           # fail-closed skips already raised
+        # day -> (first, last) time the calendar was seen down. On the runner, so an error
+        # mid-wait and run_forever's retry don't restart the clock.
+        self._calendar_down: dict[date, tuple[datetime, datetime]] = {}
         self._held_alerted: set[tuple] = set()
         self._reject_alerted: set = set()
         self._bs_polled: dict = {}        # (date, role) -> last broker-stop read
@@ -117,6 +122,66 @@ class IronFlyRunner:
         msg = f"{d}: {self.p.ticker} fly skipped{' at entry' if at_entry else ''}, {reason}"
         await self._log(msg, level="error" if "fail closed" in reason else "warning")
         await self._alert(f"{self._alert_prefix}_day_skipped", msg)
+
+    def _calendar_day(self, d: date) -> tuple[str | None, datetime | None]:
+        """(why the day doesn't trade or None, its close). A lookup that raises reads as
+        CALENDAR_DOWN, so it is waited out and reported like a calendar never built."""
+        try:
+            return cal.skip_reason(d), cal.close_time(d)
+        except Exception as exc:  # noqa: BLE001 - a calendar fault must not lose the day
+            return f"{CALENDAR_DOWN} (lookup failed: {exc!r}; fail closed)", None
+
+    def _saw_calendar_down(self, d: date) -> None:
+        now = self.clock.now()
+        self._calendar_down[d] = (self._calendar_down.get(d, (now, now))[0], now)
+
+    def _held_by_calendar(self, d: date, grace_end: datetime) -> bool:
+        """The calendar, not a late start, is why the entry is late: it was down when the
+        day's signal could still be met, and still down within the last grace window. A
+        blip at 08:00, or the process asleep during the wait, then waking at 13:30, is a
+        late start ("missed"), never a 13:30 entry (CODE REVIEWER #241)."""
+        if d not in self._calendar_down:
+            return False
+        first, last = self._calendar_down[d]
+        return (first <= grace_end and self.clock.now() - last
+                <= timedelta(seconds=self.p.entry_grace_seconds))
+
+    async def _await_calendar(self, d: date, reason: str, held: dict | None,
+                              manage_only: bool) -> tuple[str | None, datetime | None]:
+        """No calendar build has succeeded yet, or the lookup fails. trading_calendar
+        retries a build (30 s to 5 min apart), so re-check until the regular-day entry
+        cutoff rather than lose the day (user 2026-12-24: trade every trading day).
+        Returns _calendar_day's answer once there is one (reason None: it trades), or as
+        the reason PAUSED_IN_WAIT if entries were paused, or the last failure at the
+        cutoff. A real half day's earlier cutoff is applied by the caller, once the
+        calendar can name it. ``held``: a "waiting" row from before a restart."""
+        cutoff = datetime.combine(d, self.p.entry_fill_cutoff, tzinfo=ET)
+        self._saw_calendar_down(d)
+        if self.clock.now() < cutoff:
+            await self._log(f"{d}: {reason}; re-checking until the {cutoff:%H:%M} ET entry "
+                            "cutoff", level="warning")
+        while True:
+            if manage_only or await self._entries_paused():
+                if held is None:
+                    return PAUSED_IN_WAIT, None
+                held.update(status="skipped", closed_time=self.clock.now(),
+                            reason="strategy paused during the entry wait (no order was sent)")
+                await store.save(held)
+                return PAUSED_IN_WAIT, None
+            if self.clock.now() >= cutoff:
+                why = f"{reason}, still down at the {cutoff:%H:%M} ET entry cutoff"
+                if held is not None:
+                    held.update(status="skipped", reason=why, closed_time=self.clock.now())
+                    await store.save(held)
+                return why, None
+            await self.clock.sleep(5.0)
+            latest, close = self._calendar_day(d)
+            if not (latest or "").startswith(CALENDAR_DOWN):
+                await self._log(f"{d}: trading calendar available again "
+                                f"({latest or 'a trading day'})", level="warning")
+                return latest, close
+            self._saw_calendar_down(d)
+            reason = latest
 
     async def _sleep_until(self, dt: datetime) -> None:
         while (rem := (dt - self.clock.now()).total_seconds()) > 0:
@@ -228,11 +293,28 @@ class IronFlyRunner:
             raise
 
     async def run_session(self, d: date, *, manage_only: bool = False) -> dict | None:
-        reason = cal.skip_reason(d)
+        reason, close_dt = self._calendar_day(d)
+        if reason and "fail closed" in reason:
+            held = await store.get_session(self.key, d)
+            if held is not None and held["status"] != "waiting":
+                # A restart with the calendar down. The day already traded or ended, so it
+                # isn't lost; a held fly is managed off its stored close. "Fail closed"
+                # stops new entries, never the exits.
+                if held["status"] in ("entering", "open"):
+                    await self._log(f"{d}: {reason}; managing the open session off its "
+                                    "stored close", level="warning")
+                reason = None
+            elif reason.startswith(CALENDAR_DOWN):
+                if d.weekday() >= 5:
+                    return None                  # a weekend, calendar or not
+                if held is None and (manage_only or await self._entries_paused()):
+                    return None                  # no entry to wait for
+                reason, close_dt = await self._await_calendar(d, reason, held, manage_only)
+                if reason == PAUSED_IN_WAIT:
+                    return None
         if reason:
             await self._skip_notice(d, reason)
             return None
-        close_dt = cal.close_time(d)
         s = await store.get_session(self.key, d)
         if s is not None and s["status"] == "waiting":
             # A 09:45 wait that began in time (user 2026-12-15, like QQQ's
@@ -254,9 +336,10 @@ class IronFlyRunner:
             if manage_only or await self._entries_paused():
                 return None
             now = self.clock.now()
-            if now >= close_dt:
-                return None
             entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
+            grace_end = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
+            if now >= close_dt and d not in self._calendar_down:
+                return None
             if now < entry_dt:
                 prime_at = entry_dt - timedelta(seconds=self.p.prime_seconds_before)
                 if self.p.prime_seconds_before:
@@ -267,13 +350,28 @@ class IronFlyRunner:
                 await self._sleep_until(entry_dt)
                 if await self._entries_paused():
                     return None
-            reason = cal.skip_reason(d)
+            reason, latest = self._calendar_day(d)
+            if (reason or "").startswith(CALENDAR_DOWN):   # the lookup broke since 08:00
+                reason, latest = await self._await_calendar(d, reason, None, manage_only)
+                if reason == PAUSED_IN_WAIT:
+                    return None
             if reason:                  # e.g. the morning check said closed after 08:00
                 await self._skip_notice(d, reason, at_entry=True)
                 return None
-            close_dt = cal.close_time(d) or close_dt       # a close lowered since 08:00
+            close_dt = latest or close_dt                  # a close lowered since 08:00
             now = self.clock.now()
-            if now > entry_dt + timedelta(seconds=self.p.entry_grace_seconds):
+            # In time for the signal but held up by the calendar: like a data wait, the
+            # entry may still go until the cutoff. A late start stays "missed".
+            late_ok = self._held_by_calendar(d, grace_end)
+            if late_ok and now >= (cutoff := self._cutoff_for(d, close_dt)):
+                why = (f"the trading calendar was unavailable until {now:%H:%M} ET, past the "
+                       f"{cutoff:%H:%M} ET entry cutoff (no order sent)")
+                s = await store.create_session(self.key, d, status="skipped", reason=why,
+                                               mode=self.p.mode, ticker=self.p.ticker,
+                                               closed_time=now)
+                await self._skip_notice(d, why)
+                return s
+            if now > grace_end and not late_ok:
                 s = await store.create_session(
                     self.key, d, status="missed", mode=self.p.mode, ticker=self.p.ticker,
                     reason=f"worker started at {now:%H:%M:%S} ET, after the "
@@ -281,7 +379,7 @@ class IronFlyRunner:
                 if s is not None:
                     await self._log(f"{d}: entry missed ({s['reason']})")
                 return s
-            s = await self._enter(d, close_dt)
+            s = await self._enter(d, close_dt, late=late_ok and now > grace_end)
         if s is None or s["status"] != "open":
             return s
         await self._manage(s)
@@ -901,13 +999,14 @@ class IronFlyRunner:
                 "fund": fund, "close": close_eff}, "", False
 
     async def _enter(self, d: date, close_dt: datetime,
-                     waiting: dict | None = None) -> dict | None:
+                     waiting: dict | None = None, late: bool = False) -> dict | None:
         """The 09:45 signal: plan, wait out bad data or a stub (saved as a "waiting" row so
-        a restart resumes it), then the entry. ``waiting``: that row, on a resume."""
+        a restart resumes it), then the entry. ``waiting``: that row, on a resume.
+        ``late``: the trading calendar came back after the grace window."""
         entry_dt = datetime.combine(d, self.p.entry_time, tzinfo=ET)
         deadline = entry_dt + timedelta(seconds=self.p.entry_grace_seconds)
-        if waiting is not None:
-            # A resumed wait: the fund snapshot gets its own grace from the resume.
+        if waiting is not None or late:
+            # A resumed wait, or one the calendar held up: its own grace from now.
             deadline = max(deadline, self.clock.now()
                            + timedelta(seconds=self.p.entry_grace_seconds))
         row = waiting                         # the day's "waiting" row, once one is saved

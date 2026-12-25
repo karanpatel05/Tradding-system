@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+import pytest_asyncio
 
 from app.strategies.iron_fly.backtest import (BarSeries, SimClock, TradePrintFeed,
                                                   aggregate, path_price, replay)
@@ -52,6 +53,25 @@ def test_series_carries_last_print_forward_without_look_ahead():
     assert s.price_at(at(9, 45)) == 2.1                   # carried close, not the 10:00 bar
     assert s.price_at(at(9, 59, 59)) == 2.1
     assert s.price_at(at(10, 0)) == 3.0
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_fly_sessions():
+    """A replay creates the day's session row, so one left by another test (or by the
+    replay before it) would make it skip the day. Start clean and leave nothing."""
+    from sqlalchemy import delete
+
+    from app.db.base import init_db, session_scope
+    from app.db.models import IronFlySession
+
+    async def clean():
+        async with session_scope() as s:
+            await s.execute(delete(IronFlySession)
+                            .where(IronFlySession.strategy_key == "xsp_iron_fly"))
+    await init_db()
+    await clean()
+    yield
+    await clean()
 
 
 def _day():
