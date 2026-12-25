@@ -39,6 +39,8 @@ def close_time(d: date) -> datetime | None:
 
 
 def skip_reason(d: date) -> str | None:
-    """None on a trading day, else "weekend", "exchange holiday", or "exchange calendar
-    has no data for YYYY-MM-DD (fail closed)"."""
+    """None on a trading day, else "weekend", "exchange holiday", "closed per Alpaca's
+    calendar (the exchange calendar says open)", "exchange calendar has no data for
+    YYYY-MM-DD (fail closed)" or "trading calendar unavailable (build failed; fail
+    closed)"."""
     return _tc.skip_reason(d)

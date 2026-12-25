@@ -167,3 +167,64 @@ async def test_no_shared_close_deadline_is_stored_close_plus_timeout(monkeypatch
     s = await make(clock, feed).run_session(D2028)
     assert "settlement price unavailable" in (s.get("reason") or ""), s
     assert at(D2028, 17, 0) <= feed.settle_reads[-1] <= at(D2028, 17, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_close_lookup_logs_once_per_episode(monkeypatch, caplog):
+    """CODE REVIEWER #238 nit 2: a raising lookup on every 2 s monitor pass logs one
+    traceback for the episode, not one per pass."""
+    import logging
+    clock = _LateCalendarFailureClock(at(D2028, 9, 0), at(D2028, 11, 0), monkeypatch,
+                                      raises=True)
+    with caplog.at_level(logging.ERROR, logger="trading.iron_fly"):
+        s = await make(clock, FakeFeed(clock, flat())).run_session(D2028)
+    assert s["status"] == "settled", s.get("reason")
+    hits = [r for r in caplog.records if "close lookup failed" in r.getMessage()]
+    assert len(hits) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lowered_close_is_saved_before_settlement(_clear_override):
+    """CODE REVIEWER #238 nit 3: a crash between the lowering and settlement leaves the
+    lowered close in the DB for the next start's settlement read."""
+    from app.strategies.iron_fly import store
+    from tests.test_iron_fly_alpaca import _crash_at
+    clock = _LateOverrideClock(at(D2028, 9, 0), at(D2028, 11, 0), D2028, at(D2028, 14, 0))
+    r = make(clock, FakeFeed(clock, flat()))
+    await _crash_at(r.run_session(D2028), clock, at(D2028, 12, 0))
+    saved = await store.get_session(r.key, D2028)
+    assert saved["status"] == "open" and saved["close_time"] == at(D2028, 14, 0)
+
+
+@pytest.mark.asyncio
+async def test_alpaca_closed_after_0800_skips_the_entry(_clear_override):
+    """CODE REVIEWER #238 nit 4: the morning check can answer after run_session's first
+    look; a "closed" answer before 09:45 means no entry."""
+    clock = _LateOverrideClock(at(D2028, 8, 0), at(D2028, 8, 30), D2028, None)
+    feed = FakeFeed(clock, flat())
+    s = await make(clock, feed).run_session(D2028)
+    assert clock.fired and s is None
+    from app.strategies.iron_fly import store
+    assert await store.get_session(make(clock, feed).key, D2028) is None
+
+
+@pytest.mark.asyncio
+async def test_a_never_built_calendar_skip_is_logged_and_alerted_once(monkeypatch):
+    """CODE REVIEWER #238 nit 5 / PM 12-24: with no calendar build ever, the day fails
+    closed; under the never-skip rule that is never silent: one error log and one alert
+    per day, however often run_session is called. A weekend stays quiet."""
+    from app.services import trading_calendar as tc
+    from app.strategies.iron_fly import store
+    alerts: list = []
+    clock = SimClock(at(D2028, 9, 0))
+    r = make(clock, FakeFeed(clock, flat()), alerts=alerts)
+    assert await r.run_session(date(2028, 1, 8)) is None        # a Saturday
+    assert alerts == []
+    monkeypatch.setattr(tc, "_xnys", lambda: None)
+    for _ in range(3):
+        assert await r.run_session(D2028) is None
+    assert len(alerts) == 1
+    kind, msg = alerts[0]
+    assert kind == "xsp_fly_day_skipped"
+    assert "trading calendar unavailable (build failed; fail closed)" in msg
+    assert await store.get_session(r.key, D2028) is None
