@@ -79,6 +79,8 @@ class IronFlyRunner:
         # option symbol -> (receive time of its newest quote, underlying price when first seen):
         # how far the index has moved since a (possibly quiet) leg last quoted.
         self._spot_at_quote: dict[str, tuple] = {}
+        self._close_lookup_failing: set[date] = set()   # days whose lookup is failing
+        self._skip_alerted: set[date] = set()           # fail-closed skips already raised
         self._held_alerted: set[tuple] = set()
         self._reject_alerted: set = set()
         self._bs_polled: dict = {}        # (date, role) -> last broker-stop read
@@ -102,6 +104,19 @@ class IronFlyRunner:
                 await self.alert_fn(kind, msg, data)
             except Exception:  # noqa: BLE001
                 logger.exception("alert failed")
+
+    async def _skip_notice(self, d: date, reason: str, *, at_entry: bool = False) -> None:
+        """A day the calendar says not to trade. A weekend or exchange holiday is quiet.
+        A fail-closed skip (no calendar build, or a day past its horizon) could be a
+        real trading day lost, so under the never-skip rule (user 2026-12-24) it is
+        logged and alerted, once per day; so is an Alpaca "closed" (calendar_check
+        alerts the mismatch too)."""
+        if reason in ("weekend", "exchange holiday") or d in self._skip_alerted:
+            return
+        self._skip_alerted.add(d)
+        msg = f"{d}: {self.p.ticker} fly skipped{' at entry' if at_entry else ''}, {reason}"
+        await self._log(msg, level="error" if "fail closed" in reason else "warning")
+        await self._alert(f"{self._alert_prefix}_day_skipped", msg)
 
     async def _sleep_until(self, dt: datetime) -> None:
         while (rem := (dt - self.clock.now()).total_seconds()) > 0:
@@ -215,8 +230,7 @@ class IronFlyRunner:
     async def run_session(self, d: date, *, manage_only: bool = False) -> dict | None:
         reason = cal.skip_reason(d)
         if reason:
-            if reason.startswith("exchange calendar"):
-                await self._log(f"{d}: skipped, {reason}", level="warning")
+            await self._skip_notice(d, reason)
             return None
         close_dt = cal.close_time(d)
         s = await store.get_session(self.key, d)
@@ -253,6 +267,11 @@ class IronFlyRunner:
                 await self._sleep_until(entry_dt)
                 if await self._entries_paused():
                     return None
+            reason = cal.skip_reason(d)
+            if reason:                  # e.g. the morning check said closed after 08:00
+                await self._skip_notice(d, reason, at_entry=True)
+                return None
+            close_dt = cal.close_time(d) or close_dt       # a close lowered since 08:00
             now = self.clock.now()
             if now > entry_dt + timedelta(seconds=self.p.entry_grace_seconds):
                 s = await store.create_session(
@@ -364,7 +383,8 @@ class IronFlyRunner:
             # off, or a crash before the stop was saved: the restart check above has
             # already cancelled any unrecorded order on its symbol) gets one now. Legs
             # whose stop is working, paused, rejected or ended keep their state.
-            if s.get("close_time") and self.clock.now() < s["close_time"] and self.p.broker_stops:
+            close = self._session_close(s)       # earlier of stored and shared (ADR-0027)
+            if close and self.clock.now() < close and self.p.broker_stops:
                 await self._place_broker_stops(s)
                 # The restart check swept the day's symbols (nothing unrecorded rests on
                 # them); an unresolved stop whose ref is confirmed absent is placed again.
@@ -411,8 +431,8 @@ class IronFlyRunner:
             await store.save(s)
             await self._log(f"{d}: {s['reason']}", level="warning")
             return s
-        close = s.get("close_time") or cal.close_time(d)
-        if self.clock.now() < close:
+        close = self._session_close(s)           # earlier of stored and shared (ADR-0027)
+        if close and self.clock.now() < close:
             f = min(int(l.get("qty") or 0) for l in legs)
             excess = [l for l in legs if int(l.get("qty") or 0) > f]
             if excess:
@@ -2940,8 +2960,9 @@ class IronFlyRunner:
                 return
             now = self.clock.now()
             # The Alpaca morning check can lower today's close after the row was made
-            # (ADR-0027): monitor, flatten and settle off the earlier one. A calendar
-            # lookup costs ~70 us, so it runs every 30 s, not on every 2 s pass.
+            # (ADR-0027): monitor, flatten and settle off the earlier one, and save it
+            # now so a crash before settlement leaves the right close for the read. A
+            # calendar lookup costs ~70 us, so it runs every 30 s, not every 2 s pass.
             latest = None
             if last_close_check is None or (now - last_close_check).total_seconds() >= 30:
                 last_close_check = now
@@ -2950,6 +2971,7 @@ class IronFlyRunner:
                 close = s["close_time"] = latest
                 if pre_close:
                     flatten_at = close - timedelta(minutes=p.flatten_minutes_before_close)
+                await store.save(s)
                 await self._log(f"session close moved earlier to {close:%H:%M} ET "
                                 "(trading calendar)", level="warning")
             if now >= close or (flatten_at and now >= flatten_at):
@@ -3183,11 +3205,19 @@ class IronFlyRunner:
         calendar has no answer (a failed build with no good one, out of range) the
         stored close stands."""
         stored = s.get("close_time")
+        d = s["session_date"]
         try:
-            shared = cal.close_time(s["session_date"])
+            shared = cal.close_time(d)
         except Exception:  # noqa: BLE001 — a calendar fault never skips the settlement read
-            logger.exception("trading calendar close lookup failed; using the stored close")
+            if d not in self._close_lookup_failing:          # once per failing episode
+                self._close_lookup_failing.add(d)
+                logger.exception("trading calendar close lookup failed for %s; using the "
+                                 "stored close until it recovers", d)
             shared = None
+        else:
+            if d in self._close_lookup_failing:
+                self._close_lookup_failing.discard(d)
+                logger.warning("trading calendar close lookup recovered for %s", d)
         if stored is None or shared is None:
             return stored or shared
         return min(stored, shared)

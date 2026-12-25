@@ -1592,3 +1592,33 @@ async def test_a_stream_ahead_of_rest_wakes_once_not_every_second(monkeypatch):
     assert _leg(await store.get_session(KEY, D), "short_call")["status"] == "stopped"
     clock.release()
     await task
+
+
+@pytest.mark.asyncio
+async def test_restart_after_an_alpaca_lowered_close_places_no_stops(monkeypatch):
+    """CODE REVIEWER #238 nit 1: restart recovery gates on the earlier of the stored and
+    the shared close. The fly opened (16:00 close stored, no broker stops), then Alpaca's
+    morning check lowered the close to 13:00 and the process restarted at 14:00: recovery
+    must not place stops (or anything else) after the real close."""
+    from app.services import trading_calendar as tc
+    clock = SimClock(at(D, 9, 0))
+    feed, ex, alp = _setup(clock, flat(600.2))
+    await _crash_at(make(clock, feed, live_params(monkeypatch, broker_stops=False),
+                         executor=ex).run_session(D), clock, at(D, 11, 0))
+    mid = await store.get_session(KEY, D)
+    assert mid["status"] == "open" and mid["close_time"] == at(D, 16, 0)
+    assert _stops(alp) == []
+    tc.set_alpaca_override(D, at(D, 13, 0))
+    try:
+        clock.t = at(D, 14, 0)
+        task = asyncio.ensure_future(make(clock, feed, live_params(monkeypatch),
+                                          executor=TestExec(feed, clock)).run_session(D))
+        await _run_to(clock, task, at(D, 14, 5))
+        assert _stops(alp) == []                    # nothing placed past the real close
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    finally:
+        tc.clear_alpaca_override(D)
