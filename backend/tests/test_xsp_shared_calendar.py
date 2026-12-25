@@ -411,3 +411,68 @@ async def test_a_lookup_that_keeps_raising_skips_with_the_real_reason(monkeypatc
     assert len(_day_alerts(alerts)) == 1
     assert "calendar exploded" in _day_alerts(alerts)[0]
     assert "15:00 ET entry cutoff" in _day_alerts(alerts)[0]
+
+
+# ---- a late start is never turned into a late entry (CODE REVIEWER #241)
+def _asleep(r, clock, start, to):
+    """The process is suspended (Mac sleep, a stalled prime) at ``start``: the sleep that
+    reaches it wakes at ``to``."""
+    real = clock.sleep
+
+    async def sleep(seconds):
+        if clock.now() < to and clock.now() + timedelta(seconds=seconds) >= start:
+            clock.t = to
+            return
+        await real(seconds)
+    clock.sleep = sleep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("down_until,asleep_from", [
+    (None, (9, 45)),                    # no calendar trouble: the rule as it was
+    ((8, 0, 10), (9, 45)),              # an 08:00 blip, long over
+    ((9, 40), (9, 45)),                 # over just before the signal
+    ((11, 0), (9, 0)),                  # asleep during the wait itself
+    ((11, 0), (10, 30))])
+async def test_a_late_wake_is_missed_whatever_the_calendar_did_earlier(monkeypatch, down_until,
+                                                                      asleep_from):
+    clock = SimClock(at(D2028, 8, 0))
+    if down_until:
+        _calendar_down(monkeypatch, clock, at(D2028, *down_until))
+    r = make(clock, FakeFeed(clock, flat()))
+    _asleep(r, clock, at(D2028, *asleep_from), at(D2028, 13, 30))
+    s = await r.run_session(D2028)
+    assert s["status"] == "missed" and not s["fills"], (s["status"], s.get("entry_time"))
+
+
+@pytest.mark.asyncio
+async def test_a_calendar_back_right_at_the_grace_end_still_enters(monkeypatch):
+    """Last seen down inside the grace window, back just after it: not a late start."""
+    clock = SimClock(at(D2028, 8, 0))
+    _calendar_down(monkeypatch, clock, at(D2028, 9, 47, 1))
+    s = await make(clock, FakeFeed(clock, flat())).run_session(D2028)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s and s.get("reason")
+    assert at(D2028, 9, 47) <= s["entry_time"] <= at(D2028, 9, 48)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails_at", [(9, 50), (9, 59, 58)])
+async def test_an_error_during_the_wait_does_not_restart_its_clock(monkeypatch, fails_at):
+    """run_forever retries 30 s after an error; the wait still counts from 08:00, also
+    when the calendar came back during those 30 s."""
+    clock, failed = SimClock(at(D2028, 8, 0)), []
+    _calendar_down(monkeypatch, clock, at(D2028, 10, 0))
+    r = make(clock, FakeFeed(clock, flat()))
+
+    async def paused():
+        if clock.now() >= at(D2028, *fails_at) and not failed:
+            failed.append(clock.now())
+            raise RuntimeError("db blip")
+        return False
+    r.entries_paused_fn = paused
+    with pytest.raises(RuntimeError):
+        await r.run_session(D2028)
+    clock.t += timedelta(seconds=30)
+    s = await r.run_session(D2028)
+    assert s["status"] == "settled" and len(entry_fills(s)) == 4, s and s.get("reason")
+    assert at(D2028, 10, 0) <= s["entry_time"] <= at(D2028, 10, 1)
