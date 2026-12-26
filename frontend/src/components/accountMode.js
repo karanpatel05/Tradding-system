@@ -23,8 +23,9 @@ export const needsRealMoneyCare = (mode) => !isPaper(mode);
 export const brokerLabel = (mode) =>
   isLive(mode) ? "Alpaca live" : isPaper(mode) ? "Alpaca paper" : mode === "invalid" ? "Alpaca (mode invalid)" : "Alpaca";
 
-// The toolbar badge: text, tone and an explanation. The trader may refuse to start (live
-// startup check, an invalid mode): the status then reports trader false and why.
+// The toolbar badge: text, tone and an explanation. trader false has several causes (a live
+// startup check, an invalid mode, another backend holding the lock, a process not started
+// as the live service), so the badge gives the server's trader_reason, never a fixed cause.
 export function modeBadge(status) {
   const mode = accountModeOf(status);
   const off = status?.trader === false;
@@ -34,10 +35,11 @@ export function modeBadge(status) {
   }
   if (mode === "invalid") return { tone: "live", text: "Mode invalid — trading off", title: `ALPACA_ACCOUNT_MODE is not paper or live${why}` };
   if (mode === "live") {
-    if (off) return { tone: "live", text: "LIVE — trading off", title: `The live startup check refused; nothing trades${why}` };
+    if (off) return { tone: "live", text: "LIVE — trading off", title: `Not trading${why}` };
     if (status?.live_keys_set === false) return { tone: "live", text: "LIVE — keys missing", title: "Live mode without live Alpaca keys" };
     return { tone: "live", text: "LIVE — real money", title: "Orders go to the live Alpaca account" };
   }
+  if (off) return { tone: "paper", text: "PAPER — trading off", title: `Not trading${why}` };
   return { tone: "paper", text: "PAPER", title: "Orders go to the Alpaca paper account" };
 }
 
