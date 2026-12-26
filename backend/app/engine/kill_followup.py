@@ -24,6 +24,8 @@ The contract (ARCHITECT, CODE REVIEWER on #189):
   restarts it), alerts anything still unresolved. It skips a strategy started again in
   the meantime (running, or no longer "stopped"): it never touches a new day's orders.
   A restart in that minute loses it (the live-order lines were already alerted).
+  It then closes the records of legs whose kill close filled meanwhile (``kill_records``,
+  read-only at Alpaca; the five-minute expiry pass repeats that and survives a restart).
 """
 from __future__ import annotations
 
@@ -217,6 +219,11 @@ async def second_pass(delay: float | None = None) -> list[str]:
     except Exception:  # noqa: BLE001
         logger.exception("Kill follow-up (second pass) could not run")
         problems, failures = {}, {"kill_followup": "the follow-up could not run"}
+    try:        # after the hooks: they book a strategy's own close at its price first
+        from app.engine.kill_records import close_flat_records
+        await close_flat_records()
+    except Exception:  # noqa: BLE001 - the five-minute expiry pass retries
+        logger.exception("Kill follow-up: the trade-record re-check failed")
     lines = _lines(problems, failures)
     if lines:
         message = ("After the kill switch, still unresolved a minute later: "

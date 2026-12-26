@@ -152,6 +152,12 @@ async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
                      "action": action, "trade": tr})
     if not legs:
         raise Ambiguous("No open leg trade records to reconcile")
+    for side, tr in records.items():
+        if tr["status"] != "open" and tr["pnl"] is None:
+            # The kill switch closed this leg at an unknown price and left the other one:
+            # booking only the open leg would show half a spread as the day's result.
+            raise Ambiguous(f"The {'short' if side == 'sell' else 'long'} leg was closed with "
+                            f"no exit price on record (the kill switch): book the day by hand")
     return legs, records
 
 
@@ -966,6 +972,11 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
         await run_pass(now)
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill share close pass failed")
+    try:        # legs a kill left open whose close filled since (BACKEND; after the bookings above)
+        from app.engine.kill_records import close_flat_records
+        await close_flat_records()
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill records re-check failed")
     try:
         await alert_open_shares(now)
     except Exception:  # noqa: BLE001
