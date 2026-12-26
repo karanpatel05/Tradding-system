@@ -272,7 +272,7 @@ def current() -> dict:
         return _cache["value"]
     try:
         value = comparison(_read(path))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):   # InvalidData too
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):   # InvalidData too
         logger.warning("Strategy comparison snapshot is not usable", exc_info=True)
         return {"status": "unreadable", "detail": "The published comparison can't be read. Publish it again."}
     _cache.update(key=key, value=value)

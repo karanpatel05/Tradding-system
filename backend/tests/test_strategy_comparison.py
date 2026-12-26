@@ -284,7 +284,8 @@ def test_a_missing_snapshot_says_not_published(cache, client):
 
 
 @pytest.mark.parametrize("text", ["", "{", "[]", "{}", '{"schema": 1}', '{"schema": 99}',
-                                  '{"schema":1,"published_at":"2026-12-26T15:00:00+00:00","daily":{"x":[1]},"strategies":[]}'])
+                                  '{"schema":1,"published_at":"2026-12-26T15:00:00+00:00","daily":{"x":[1]},"strategies":[]}',
+                                  "[" * 200_000], ids=[f"case{n}" for n in range(8)])
 def test_a_damaged_snapshot_is_a_state_not_a_500(cache, client, text):
     path = sc.snapshot_path(cache)
     path.parent.mkdir(parents=True)
