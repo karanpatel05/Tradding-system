@@ -97,6 +97,7 @@ def account_status() -> dict:
     from app import settings_file
     from app.broker import account_mode
     from app.engine import order_arming
+    from app.release import release
     out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
            "live_orders_enabled": get_settings().enable_live_orders,
            **order_arming.health(),            # the reason text lives here, not on /health
@@ -106,6 +107,7 @@ def account_status() -> dict:
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()
     out["tastytrade"] = _tastytrade_state()
+    out["release"] = release()                 # ADR-0030: {running, recorded, problem}
     return out
 
 

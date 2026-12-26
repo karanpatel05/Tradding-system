@@ -117,6 +117,9 @@ async def kill_switch() -> dict:
     Idempotent and partial-failure-aware (see EngineManager.kill_all). Returns a
     structured report so the UI can show whether exposure actually reached zero.
     """
+    from app.engine import order_arming
+    if (why := order_arming.block_reason()) is not None:
+        return await _kill_nothing_sent(why)
     pressed_at = _now_et()                     # KH2 decides from when Kill was pressed
     report = await engine_manager.kill_all(flatten=flatten_all)
     # The workers are cancelled: end any saved entry wait now, before the ledger reads
@@ -211,6 +214,16 @@ async def kill_switch() -> dict:
         logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped
     return result
+
+
+async def _kill_nothing_sent(why: str) -> dict:
+    """Kill in a process that can't send orders (ADR-0029): say so, never flat or partly
+    done, and leave every record alone - closing them would only hide what is still held."""
+    report = await engine_manager.kill_all(flatten=flatten_all)      # refuses, says why
+    logger.error("KILL SWITCH: nothing was sent: %s", why)
+    return {**report.to_dict(), "nothing_sent": why, "fully_flat": False, "followup": [],
+            "followup_alerted": [], "followup_recheck": False, "trades_closed": 0,
+            "strategies_stopped": []}
 
 
 async def _stop_mark_failed() -> None:

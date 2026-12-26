@@ -26,7 +26,7 @@ from datetime import datetime
 import httpx
 
 from app.broker import alpaca_client as ac
-from app.broker.alpaca_client import AlpacaError, PaperLockError
+from app.broker.alpaca_client import AlpacaError, NotArmedError, PaperLockError
 from app.config import get_settings
 
 logger = logging.getLogger("trading.broker.orders")
@@ -91,12 +91,22 @@ def _observer_blocked() -> dict | None:
 
 
 def _unarmed_blocked() -> dict | None:
-    """The blocked dict when this process isn't the armed live service (ADR-0029)."""
-    from app.engine import order_arming
-    if (why := order_arming.block_reason()) is not None:
-        logger.error("Order refused: %s", why)
-        return {"transmitted": False, "detail": f"blocked: {why}"}
+    """The blocked dict when this process isn't the armed live service (ADR-0029). Asks the
+    one gate every write passes, ``trading_base``; its other refusals have their own text."""
+    try:
+        ac.trading_base()
+    except NotArmedError as exc:
+        logger.error("Order refused: %s", exc)
+        return _not_armed(exc)
+    except PaperLockError:
+        pass
     return None
+
+
+def _not_armed(exc: Exception) -> dict:
+    """``not_armed``: nothing is wrong with the order, this process may not send it. A caller
+    that keeps state must leave it to be sent by the live service, not mark it failed."""
+    return {"transmitted": False, "detail": f"blocked: {exc}", "not_armed": True}
 
 
 def _paper_lock_blocked() -> dict | None:
@@ -192,6 +202,9 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     body = {**body, "client_order_id": ac.tag(ref)}
     try:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
+    except NotArmedError as exc:     # disarmed between the check and the POST (shutdown)
+        logger.error("%s refused: %s (ref %s)", what, exc, ref)
+        return {**_not_armed(exc), "ref": ref}
     except PaperLockError:       # base URL changed between the check and the POST
         logger.error("%s refused by paper lock (ref %s)", what, ref)
         return {"transmitted": False, "detail": _blocked_detail(), "ref": ref}

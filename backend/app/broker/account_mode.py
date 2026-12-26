@@ -362,6 +362,21 @@ async def stamp_db(engine) -> None:
 
 
 # --- the startup check ----------------------------------------------------------------------
+_startup_passed = False
+
+
+def record_startup_result(why: str | None) -> None:
+    """main.py's startup records how its own check ended; ``order_arming.arm`` reads it.
+    Nothing else calls this: the 09:15 re-check runs the same check and must neither arm a
+    process nor take a running one's pass away."""
+    global _startup_passed
+    _startup_passed = why is None
+
+
+def startup_check_passed() -> bool:
+    return _startup_passed
+
+
 async def startup_check(engine) -> str | None:
     """Before the trader starts (and each morning in live mode): None if it may trade,
     else the reason it must not (the caller makes the process an observer and alerts).
@@ -585,6 +600,39 @@ async def daily_recheck(now_fn=None, sleep=None) -> None:
                 logger.exception("Account mode alert failed")
 
 
+async def unfinished_text() -> str:
+    """" Not managed meanwhile: ..." naming every trading day still in flight, for the alert
+    of a live service that can't trade. Only the live service says it (a backend started by
+    hand can't know who manages them). Never raises: the alert goes out either way."""
+    import asyncio
+
+    from app import settings_file
+    if not settings_file.is_live_service():
+        return ""
+    try:
+        days = await asyncio.wait_for(_unfinished_days(), timeout=5)
+    except Exception:  # noqa: BLE001 - e.g. a database this version hasn't migrated yet
+        logger.exception("Unfinished trading days could not be read")
+        return " The list of unfinished trading days could not be read: check Alpaca."
+    return f" Not managed meanwhile: {', '.join(days)}." if days else ""
+
+
+async def _unfinished_days() -> list[str]:
+    from sqlalchemy import select
+
+    from app.db.base import session_scope
+    from app.db.models import IronFlySession, QqqSpreadSession
+    live = ("entering", "open", "closing", "expiry_pending", "shares_open")
+    out = []
+    async with session_scope() as db:
+        for model in (QqqSpreadSession, IronFlySession):
+            rows = (await db.execute(select(model.strategy_key, model.session_date, model.status)
+                                     .where(model.status.in_(live))
+                                     .order_by(model.session_date))).all()
+            out += [f"{key} {day} ({status})" for key, day, status in rows]
+    return out
+
+
 async def refuse_trading(reason: str) -> None:
     """Make this process an observer (every write refused) and alert once."""
     from app.engine import trader_lock
@@ -596,7 +644,8 @@ async def refuse_trading(reason: str) -> None:
         await asyncio.wait_for(send_alert(
             "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
             f"Nothing trades and Kill doesn't work until the service is restarted, which is "
-            f"needed once the cause is gone. Close anything still open in Alpaca's own app.",
+            f"needed once the cause is gone. Close anything still open in Alpaca's own app."
+            f"{await unfinished_text()}",
             {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop this
         logger.exception("Account mode alert failed")

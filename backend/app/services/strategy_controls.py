@@ -152,6 +152,12 @@ async def pause(strat) -> dict:
     stopped = await engine_manager.stop_worker(key)
     await _end_entry_wait(strat)
     if strat.managed_exit and await strat.has_unfinished_session():
+        from app.engine import order_arming
+        if (why := order_arming.block_reason()) is not None:
+            # "exiting" stays saved: the live service manages it at its next start.
+            note = f"{underlying} entries paused, but the open session is NOT managed here: {why}"
+            await log_event(note, level="error", category="action", strategy_key=key)
+            return {"key": key, "status": "exiting", "was_running": stopped, "note": note}
         await engine_manager.start_worker(key, strat.manage_existing())
         await log_event(managing, category="action", strategy_key=key)
         return {"key": key, "status": "exiting", "was_running": stopped}

@@ -233,6 +233,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                          f"account and start the QQQ worker to classify it", None)
         return res
 
+    async def shutdown(self) -> None:
+        """App shutdown: end a classification still waiting after a kill. The day stays as
+        it is and the next start settles it."""
+        task = self._kill_classify_task
+        if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+            task.cancel()
+            await asyncio.wait({task}, timeout=10.0)
+
     async def _classify_after_kill_guarded(self, now, day) -> str | None:
         try:
             return await self.classify_after_kill(now, day=day)
