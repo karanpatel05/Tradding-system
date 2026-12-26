@@ -169,6 +169,7 @@ def test_bind_mounted_file_is_rewritten_in_place(settings_writer, monkeypatch, h
     settings_writer.write_text("A=1\nLONG_LINE=" + "x" * 200 + "\n")
     os.chmod(settings_writer, 0o640)
     inode = os.stat(settings_writer).st_ino
+    monkeypatch.setattr(settings_file.sys, "platform", "linux")      # the hosted stack
     if how == "ismount":
         real_ismount = os.path.ismount
         monkeypatch.setattr(os.path, "ismount",
@@ -292,6 +293,7 @@ def test_an_edit_made_during_the_save_is_not_overwritten(settings_writer, monkey
 def test_a_failed_in_place_write_puts_the_old_file_back(settings_writer, monkeypatch):
     settings_writer.write_text("A=1\nTT_REFRESH_TOKEN=keep\n")
     monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    monkeypatch.setattr(settings_file.sys, "platform", "linux")      # the hosted stack
     real, calls = os.fsync, []
 
     def full_disk(fd):
@@ -304,6 +306,39 @@ def test_a_failed_in_place_write_puts_the_old_file_back(settings_writer, monkeyp
         settings_file.write_env({"A": "a-much-longer-value"})
     assert settings_writer.read_text() == "A=1\nTT_REFRESH_TOKEN=keep\n"
     assert _leftovers(settings_writer.parent) == []
+
+
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EXDEV])
+def test_the_mac_never_writes_in_place(settings_writer, monkeypatch, code):
+    settings_writer.write_text("A=1\n")
+    monkeypatch.setattr(settings_file.sys, "platform", "darwin")
+    monkeypatch.setattr(settings_file, "_write_in_place",
+                        lambda *a: pytest.fail("a non-atomic write"))
+
+    def refuse(src, dst):
+        raise OSError(code, os.strerror(code))
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        settings_file.write_env({"A": "2"})
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    with pytest.raises(OSError):
+        settings_file.write_env({"A": "2"})
+    assert settings_writer.read_text() == "A=1\n" and _leftovers(settings_writer.parent) == []
+
+
+def test_a_save_waits_briefly_for_the_lock_then_refuses(settings_writer, monkeypatch):
+    import fcntl
+    settings_writer.write_text("A=1\n")
+    monkeypatch.setattr(settings_file, "_LOCK_WAIT", 0.05)
+    lock = settings_writer.parent / settings_file.LOCK_NAME
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        with pytest.raises(settings_file.SettingsFileProblem, match="another program"):
+            settings_file.write_env({"A": "2"})
+        assert settings_writer.read_text() == "A=1\n"
+    settings_file.write_env({"A": "2"})                 # released
+    assert settings_writer.read_text() == "A=2\n"
+    assert settings_file._LOCK_WAIT <= 0.5              # it runs on the event loop
 
 
 def test_old_leftover_copies_are_removed_and_nothing_else(settings_writer, monkeypatch):
@@ -335,9 +370,10 @@ def test_the_writers_temp_name_is_one_the_cleanup_and_git_know(settings_writer, 
     settings_file.write_env({"A": "1"})
     assert settings_file._TMP_NAME.fullmatch(seen[0])
     if (BACKEND.parent / ".git").exists():
-        r = subprocess.run(["git", "check-ignore", "-q", f"backend/{seen[0]}"],
-                           cwd=BACKEND.parent)
-        assert r.returncode == 0
+        for name in (seen[0], settings_file.LOCK_NAME):
+            r = subprocess.run(["git", "check-ignore", "-q", f"backend/{name}"],
+                               cwd=BACKEND.parent)
+            assert r.returncode == 0, name
 
 
 # --- one path, one writer ----------------------------------------------------------

@@ -11,3 +11,4 @@ dist/
 *.log
 .env.live
 .env.*.tmp
+.env.lock

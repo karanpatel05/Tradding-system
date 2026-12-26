@@ -19,18 +19,23 @@ and never in an observer.
   (``SettingsFileProblem``, nothing written) when the file has gone missing, so a save
   never replaces lost settings with a file of one line, and when the file changed
   while it was saving. An in-place write only when the target is a bind-mounted single
-  file (the hosted stack), where ``os.replace`` fails with EBUSY/EXDEV; it puts the
-  old content back if that write fails. Saves are serialized within the process.
+  file (the hosted Linux stack), where ``os.replace`` fails with EBUSY/EXDEV; it puts
+  the old content back if that write fails. On macOS (the live service) there is no
+  such fallback: a save is atomic or it fails. Saves are serialized within the process
+  and, through the ``.env.lock`` file beside it, with ``scripts/clean_env.py``.
 * ``clean_leftovers()``: a crash mid-save can leave a ``.env.*.tmp`` copy (0600); the
   live service removes it at startup and before each save.
 """
 from __future__ import annotations
 
+import contextlib
 import errno
+import fcntl
 import logging
 import os
 import re
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -209,7 +214,7 @@ def write_env(updates: dict[str, str]) -> None:
         raise SettingsReadOnly(why)
     target = os.path.realpath(path)
     directory = os.path.dirname(target) or "."
-    with _lock:
+    with _lock, _file_lock(directory):
         _remove_leftovers(directory)
         try:
             current, before = _read(target)
@@ -230,7 +235,7 @@ def write_env(updates: dict[str, str]) -> None:
                 os.fsync(fh.fileno())
             os.chmod(tmp, mode)
             _check_unchanged(target, before)
-            if before is not None and os.path.ismount(target):
+            if before is not None and _in_place_allowed() and os.path.ismount(target):
                 _write_in_place(target, content, current)
             else:
                 try:
@@ -238,13 +243,46 @@ def write_env(updates: dict[str, str]) -> None:
                     tmp = None
                     _fsync_dir(directory)
                 except OSError as exc:
-                    if exc.errno not in (errno.EBUSY, errno.EXDEV) or before is None:
+                    if (exc.errno not in (errno.EBUSY, errno.EXDEV) or before is None
+                            or not _in_place_allowed()):
                         raise
                     _write_in_place(target, content, current)
             _seen.add(target)
         finally:
             if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
+
+
+def _in_place_allowed() -> bool:
+    """Only the hosted Linux stack mounts the settings file on its own."""
+    return sys.platform.startswith("linux")
+
+
+LOCK_NAME = ".env.lock"             # the same name in scripts/clean_env.py
+_LOCK_WAIT = 0.5                    # s: saves run on the event loop, so never wait long
+
+
+@contextlib.contextmanager
+def _file_lock(directory: str):
+    """An advisory lock between this writer and scripts/clean_env.py. The empty lock file
+    stays: deleting it would let two holders lock different files."""
+    fd = os.open(os.path.join(directory, LOCK_NAME),
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SettingsFileProblem(
+                        "The settings file is being changed by another program. Nothing was "
+                        "saved: try again in a moment.") from None
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)                    # releases the lock
 
 
 def _check_unchanged(target: str, before: os.stat_result | None) -> None:
