@@ -1,18 +1,19 @@
 # ADR-0007: Changes reach `main` only by pull request
 
-> **Changed by [ADR-0030](0030-released-version.md)** (approved 2026-12-26, not built): once it is
-> live, a restart runs the released commit, not the newest `main`.
+> **Changed by [ADR-0030](0030-released-version.md)** (approved 2026-12-26; built in the launcher
+> and `scripts/release_live.sh`): once it is installed on the Mac, a restart runs the released
+> commit, not the newest `main`.
 
 Status: Accepted as a **team convention**. GitHub does not enforce it: `main` has no branch protection.
 Date: 2026-11-25 (team rule) · Source: PM rules of 2026-11-25; PR #5 (the service serves `origin/main`)
-· Changed by ADR-0030 (2026-12-26): the service runs the **released** commit, not the newest `main`.
 
 ## Context
 
-Until ADR-0030, the live service served `origin/main` on every start (`scripts/run_live.sh`,
-PR #5): whatever landed on `main` traded at the next restart, or after a crash or reboot.
-Since ADR-0030 it runs the commit in its release record, and a merge alone changes nothing
-live. The rule below still matters: `main` is what gets released.
+Until ADR-0030 is installed, the live service serves `origin/main` on every start
+(`scripts/run_live.sh`, PR #5): whatever lands on `main` trades at the next restart, or after
+a crash or reboot. Once it is installed, the service runs the commit in its release record,
+and a merge alone changes nothing live. The rule below still matters: `main` is what gets
+released.
 
 Some changes went straight to `main` with no PR. The last one was on 2026-12-01.
 Examples:
