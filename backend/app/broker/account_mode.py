@@ -594,7 +594,9 @@ async def refuse_trading(reason: str) -> None:
         import asyncio
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
-            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}",
+            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
+            f"Nothing trades and Kill doesn't work until the service is restarted, which is "
+            f"needed once the cause is gone. Close anything still open in Alpaca's own app.",
             {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop this
         logger.exception("Account mode alert failed")

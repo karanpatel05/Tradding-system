@@ -285,6 +285,41 @@ async def test_a_signal_that_came_before_the_wait_still_counts(monkeypatch):
         signal.signal(signal.SIGTERM, old)
 
 
+@pytest.mark.asyncio
+async def test_the_lock_is_released_even_if_closing_alpaca_fails(monkeypatch):
+    from app import main
+    from app.engine import trader_lock
+    released = []
+
+    async def stopped(check):
+        released.clear()                                # taking the lock resets it first
+        raise sr.StartupStopped("stopped while waiting to start")
+
+    async def boom():
+        raise RuntimeError("close failed")
+    monkeypatch.setattr(sr, "wait_for_check", stopped)
+    monkeypatch.setattr(ac, "aclose", boom)
+    monkeypatch.setattr(trader_lock, "release", lambda: released.append(1))
+    with pytest.raises(sr.StartupStopped):
+        async with main.lifespan(main.app):
+            pass
+    assert released == [1]
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_alert_says_a_restart_is_needed_and_kill_does_not_work(monkeypatch):
+    from app.engine import trader_lock
+    sent = []
+
+    async def send_alert(kind, message, data=None):
+        sent.append(message)
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    monkeypatch.setattr(trader_lock, "force_observer", lambda reason: None)
+    await am.refuse_trading("the database is locked; still so after 3 minutes of retries")
+    assert "still so after 3 minutes" in sent[0]
+    assert "Kill doesn't work until the service is restarted" in sent[0]
+
+
 # --- a real process, a real signal ---------------------------------------------------
 SERVER = """
 import asyncio, sys, uvicorn
