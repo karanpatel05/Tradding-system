@@ -294,7 +294,7 @@ async def execute_pending(now: datetime | None = None) -> str | None:
         if not out.get("transmitted"):
             if out.get("unarmed"):
                 # The process is shutting down (ADR-0029): nothing was sent and nothing is
-                # wrong with the close. It stays pending; the next start sends it.
+                # wrong with the close. It stays "pending" or "sending"; the next start sends it.
                 return "blocked"
             if out.get("unknown_state") or out.get("http_status") == 429:
                 return await _retrying(state, now, str(out.get("detail")))

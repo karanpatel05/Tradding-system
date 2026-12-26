@@ -117,11 +117,19 @@ async def lifespan(app: FastAPI):
 
 async def _stop_senders() -> None:
     """Shutdown, while this process still holds the lock: end everything that can still
-    write to Alpaca (the background tasks ended with ``_trader_services``). One step that
-    fails never skips the next."""
+    write to Alpaca (the background tasks ended with ``_trader_services``). A step that
+    fails doesn't skip the next one; the disarm follows whatever happens here."""
     from app.engine import kill_followup, kill_records, kill_share_close, trader_lock
     from app.engine.manager import engine_manager
-    from app.strategies.registry import list_strategies
+
+    async def strategies() -> None:
+        from app.strategies.registry import list_strategies
+        for strat in list_strategies():
+            if hasattr(strat, "shutdown"):
+                try:
+                    await strat.shutdown()
+                except Exception:  # noqa: BLE001 - the others must stop too
+                    logger.exception("Stopping %s's own tasks failed", strat.key)
 
     async def workers() -> None:
         if not trader_lock.is_observer():
@@ -133,8 +141,7 @@ async def _stop_senders() -> None:
     steps = [("the kill follow-up", kill_followup.shutdown),
              ("the kill's share close", kill_share_close.shutdown),
              ("the kill's record re-check", kill_records.shutdown),
-             *((f"{s.key}'s own tasks", s.shutdown) for s in list_strategies()
-               if hasattr(s, "shutdown")),
+             ("the strategies' own tasks", strategies),
              ("the strategy workers", workers)]
     for what, step in steps:
         try:

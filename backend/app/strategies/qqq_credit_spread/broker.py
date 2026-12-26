@@ -193,7 +193,7 @@ class AlpacaSpreadBroker:
             logger.info("cancel %s: %s", order_id, exc)
         except httpx.HTTPError as exc:
             logger.warning("cancel %s transport error: %r", order_id, exc)
-        except ac.PaperLockError as exc:         # this process may not write: nothing was sent
+        except ac.NotArmedError as exc:          # this process may not write: nothing was sent
             logger.error("cancel %s refused: %s", order_id, exc)
         loops = max(1, int(wait / step))
         o = None

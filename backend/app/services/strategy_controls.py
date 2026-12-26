@@ -154,7 +154,7 @@ async def pause(strat) -> dict:
     if strat.managed_exit and await strat.has_unfinished_session():
         from app.engine import order_arming
         if (why := order_arming.block_reason()) is not None:
-            # "exiting" stays saved: the live service manages it at its next start.
+            # "exiting" stays saved, for whichever process next trades this database.
             note = f"{underlying} entries paused, but the open session is NOT managed here: {why}"
             await log_event(note, level="error", category="action", strategy_key=key)
             return {"key": key, "status": "exiting", "was_running": stopped, "note": note}

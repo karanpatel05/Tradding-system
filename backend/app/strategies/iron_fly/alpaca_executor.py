@@ -174,7 +174,7 @@ class AlpacaPort:
             except httpx.HTTPError as exc:
                 logger.warning("cancel %s transport error: %r", order_id, exc)
                 return
-            except ac.PaperLockError as exc:     # this process may not write: nothing was sent
+            except ac.NotArmedError as exc:      # this process may not write: nothing was sent
                 logger.error("cancel %s refused: %s", order_id, exc)
                 return
 

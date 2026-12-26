@@ -47,6 +47,7 @@ def live_service(monkeypatch):
     monkeypatch.setattr(trader_lock, "ACQUIRE_WAIT_SECONDS", 0.0)
     trader_lock.release()
     yield
+    order_arming.disarm()
     trader_lock.release()
 
 
@@ -84,14 +85,36 @@ def alerts(monkeypatch):
     return sent
 
 
+HELD = "QQQ301115C00660000"
+
+
+def _account(req):
+    """Alpaca's answers to reads: one app order still working and one contract the app holds,
+    so that every cancel and the flatten get as far as their own write."""
+    working = {"id": "made-up", "client_order_id": "tsys-w", "symbol": "QQQ", "side": "buy",
+               "status": "new", "order_class": "simple", "qty": "1", "filled_qty": "0",
+               "asset_class": "us_equity", "submitted_at": "2026-12-01T15:00:00Z", "legs": None}
+    entry = {**working, "id": "entry", "client_order_id": "tsys-e", "symbol": HELD,
+             "status": "filled", "filled_qty": "1", "asset_class": "us_option"}
+    path = req.url.path
+    if path == "/v2/orders":
+        return httpx.Response(200, json=[working, entry])
+    if path.startswith("/v2/orders/"):
+        return httpx.Response(200, json=working)
+    if path == "/v2/positions":
+        return httpx.Response(200, json=[{"symbol": HELD, "qty": "1", "side": "long",
+                                          "asset_class": "us_option"}])
+    return httpx.Response(200, json={} if path == "/v2/account" else [])
+
+
 def _reads_only(monkeypatch):
-    """An empty Alpaca account that fails the test on any write."""
+    """That account, failing the test on any write."""
     real = httpx.AsyncClient
 
     def broker(req):
         if req.method != "GET":
             pytest.fail(f"a write went out: {req.method} {req.url}")
-        return httpx.Response(200, json=[])
+        return _account(req)
     monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **kw: real(**{**kw, "transport": httpx.MockTransport(broker)}))
 
@@ -101,10 +124,10 @@ async def _every_order_call(before=lambda: None, after=lambda name: None):
     from app.broker import account
     from app.strategies.iron_fly.alpaca_executor import AlpacaPort
     from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
-    leg = {"expiry": date(2026, 12, 28), "right": "P"}
+    leg = {"expiry": date(2030, 11, 15), "right": "P"}
     legs = [{**leg, "strike": 600.0, "action": "SELL"}, {**leg, "strike": 599.0, "action": "BUY"}]
-    s, l = "QQQ261228P00600000", "QQQ261228P00599000"
-    fly = {"order_class": "simple", "symbol": "XSP261228P00600000", "side": "buy",
+    s, l = "QQQ301115P00600000", "QQQ301115P00599000"
+    fly = {"order_class": "simple", "symbol": "XSP301115P00600000", "side": "buy",
            "type": "limit", "limit_price": "1.00", "qty": "1", "position_intent": "buy_to_close"}
     port, spread = AlpacaPort("xsp_iron_fly"), AlpacaSpreadBroker("qqq_credit_spread")
     calls = {
@@ -328,9 +351,30 @@ def test_alpacas_keys_and_address_are_used_only_where_listed():
     writes = [f"{rel}:{c.lineno} {ast.unparse(c.func)}" for rel in _READ_ONLY
               for c in _calls(ast.parse((BACKEND / rel).read_text()), _WRITES)
               # ac.request is guarded, a literal GET only reads, the cache is a dict of ours.
-              if not (ast.unparse(c.func).startswith(("ac.", "alpaca_client.", "cache."))
+              if not (ast.unparse(c.func) in ("ac.request", "alpaca_client.request", "cache.put")
                       or c.args and ast.unparse(c.args[0]) == "'GET'")]
     assert writes == []
+
+
+def test_nobody_borrows_the_clients_connection_or_credentials():
+    """``ac._client()`` or a bare ``headers`` would carry a write past ``trading_base``."""
+    offenders = []
+    for path in [*(BACKEND / "app").rglob("*.py"), *(BACKEND / "scripts").rglob("*.py")]:
+        rel = path.relative_to(BACKEND).as_posix()
+        if rel == "app/broker/alpaca_client.py":
+            continue
+        tree = ast.parse(path.read_text())
+        offenders += [f"{rel}:{n.lineno} {a.name}" for n in ast.walk(tree)
+                      if isinstance(n, ast.ImportFrom) and (n.module or "").endswith("alpaca_client")
+                      for a in n.names if a.name in ("_client", "_clients", "headers", "base_url",
+                                                     "trading_base", "*")]
+        offenders += [f"{rel}:{n.lineno} {ast.unparse(n)}" for n in ast.walk(tree)
+                      if isinstance(n, ast.Attribute) and n.attr in ("_client", "_clients")
+                      and ast.unparse(n.value) in ("ac", "alpaca_client")]
+    assert offenders == []
+
+
+_COMMANDS = ("['sh', '-n'", "['git', 'check-ignore'")       # these never use the network
 
 
 def test_tests_start_processes_only_through_the_helper():
@@ -342,7 +386,7 @@ def test_tests_start_processes_only_through_the_helper():
                                                       "create_subprocess_exec", "system"}):
             text = ast.unparse(c)
             if text.startswith(("subprocess.", "os.system", "asyncio.create_subprocess")) \
-                    and "sys.executable" in text:
+                    and not (c.args and ast.unparse(c.args[0]).startswith(_COMMANDS)):
                 offenders.append(f"{path.name}:{c.lineno}")
     assert offenders == []
 
@@ -599,6 +643,23 @@ def test_an_unarmed_process_starts_nothing_that_belongs_to_the_account(quiet_sta
         assert "recovery" not in quiet_startup
 
 
+@pytest.mark.asyncio
+async def test_the_manager_itself_starts_no_worker_in_an_unarmed_process(caplog):
+    async def work():
+        raise AssertionError("ran")
+    coro = work()
+    await engine_manager.start_worker("w", coro)
+    assert not engine_manager.is_running("w") and coro.cr_frame is None          # closed
+    assert "Worker w NOT started: this process can't send orders" in caplog.text
+
+
+def test_an_observer_gives_its_own_reason_not_the_flags(live_service, monkeypatch):
+    """The real live service that lost the lock isn't "not started as the live service"."""
+    monkeypatch.setattr(trader_lock._state, "observer", True)
+    monkeypatch.setattr(trader_lock._state, "reason", "pid 1 holds the lock")
+    assert order_arming.block_reason() == "this process can't send orders: pid 1 holds the lock"
+
+
 async def _open_day(status="open"):
     from app.db import init_db
     from app.db.base import session_scope
@@ -708,7 +769,7 @@ def test_kill_in_an_unarmed_process_says_nothing_was_sent_and_hides_nothing(
         async with session_scope() as db:
             if add:
                 for sent in (True, False):
-                    db.add(TradeRecord(strategy_key="guard-test", symbol="QQQ261228P00600000",
+                    db.add(TradeRecord(strategy_key="guard-test", symbol="QQQ301115P00600000",
                                        side="sell", quantity=1.0, status="open", transmitted=sent))
             rows = (await db.execute(select(TradeRecord.status).where(
                 TradeRecord.strategy_key == "guard-test"))).scalars().all()
@@ -740,10 +801,13 @@ LIVE_ID, LIVE_SECRET = "AKMADEUPMADEUPMADEUP", "livemadeupmadeup"
 @pytest.mark.expects_blocked_network
 @pytest.mark.parametrize("mode", ["paper", "live"])
 @pytest.mark.asyncio
-async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatch, mode):
-    """Armed by force, made-up keys, the switch on, the REAL HTTP client: every way to
-    place or cancel an order is stopped at the first name lookup. The headers are checked
-    first: if the block ever failed, what got out would carry no real key."""
+async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, armed, monkeypatch, mode):
+    """Armed, made-up keys, the switch on, the REAL HTTP transport for every write: each way
+    to place or cancel an order gets as far as its own write and is stopped at the first name
+    lookup. The headers are checked first: if the block ever failed, what got out would carry
+    no real key."""
+    from app.db import init_db
+    await init_db()
     host, key, secret = HOST, "PKMADEUPMADEUPMADEUP", "madeupmadeupmadeup"
     if mode == "live":
         host, key, secret = "api.alpaca.markets", LIVE_ID, LIVE_SECRET
@@ -754,8 +818,20 @@ async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatc
     assert ac.headers() == {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
     assert not am.live_file_path().exists()
     assert type(asyncio.get_running_loop()).__module__.split(".")[0] == "asyncio"
-    monkeypatch.setattr(order_arming, "_armed", True)
-    monkeypatch.setattr(httpx, "AsyncHTTPTransport", REAL_TRANSPORT)
+    writes = []
+
+    class ScriptedReads(httpx.AsyncBaseTransport):
+        def __init__(self, *args, **kwargs):
+            self.real = REAL_TRANSPORT(*args, **kwargs)
+
+        async def handle_async_request(self, req):
+            if req.method == "GET":
+                return _account(req)
+            writes.append(req.method)
+            return await self.real.handle_async_request(req)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", ScriptedReads)
+    monkeypatch.setattr(orders, "_CANCEL_WAIT", 0)
+    monkeypatch.setattr(orders, "_FLATTEN_WAIT", 0)
     assert ac.trading_base() == f"https://{host}"       # nothing else is in the way
     await ac.aclose()
 
@@ -763,13 +839,21 @@ async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatc
         return {"close_time": datetime(2099, 1, 1, tzinfo=timezone.utc)}
     from app.strategies.iron_fly import store as fly_store
     monkeypatch.setattr(fly_store, "get_session", fly_day)
-    refused = {}
-    for name, result in await _every_order_call(
-            before=_net_guard.attempts.clear,
-            after=lambda name: refused.update({name: set(_net_guard.attempts)})):
+    refused, sent = {}, {}
+
+    def before():
+        _net_guard.attempts.clear()
+        writes.clear()
+
+    def after(name):
+        refused[name], sent[name] = set(_net_guard.attempts), sorted(set(writes))
+    for name, result in await _every_order_call(before, after):
         if isinstance(result, dict):
             assert not result.get("transmitted"), (name, result)
-    # Each one got as far as the network, and only Alpaca was tried.
+    # Each one got as far as its own write, and only Alpaca was tried.
+    deletes = {"cancel symbol", "cancel one", "fly cancel", "spread cancel", "raw delete"}
+    assert sent == {name: ["DELETE", "POST"] if name == "flatten" else
+                    ["DELETE"] if name in deletes else ["POST"] for name in refused}
     assert refused == {name: {f"socket.getaddrinfo {host}"} for name in refused}
     assert len(refused) == 14
     for method, path in (("POST", "/v2/orders"), ("DELETE", "/v2/orders/x")):
@@ -792,6 +876,43 @@ def test_the_network_guard_blocks_names_and_addresses_this_machine_included():
             s.connect(address)
     with pytest.raises(ImportError):
         import uvloop  # noqa: F401 - it would connect behind the guard's back
+    with pytest.raises(_net_guard.NetworkBlocked):
+        socket.getnameinfo(("192.0.2.1", 443), 0)
+    with socket.socket(socket.AF_UNIX) as s, pytest.raises(_net_guard.NetworkBlocked):
+        s.connect("/var/run/made-up.sock")
+
+
+def test_a_child_process_has_the_same_network_block(tmp_path):
+    """If the gate ever broke, a child must not be able to reach Alpaca either."""
+    from tests._subprocess import start_python
+    code = ("import socket\n"
+            "for what in (lambda: socket.getaddrinfo('paper-api.alpaca.markets', 443),\n"
+            "             lambda: socket.create_connection(('192.0.2.1', 443), 1),\n"
+            "             lambda: socket.create_connection(('127.0.0.1', 8765), 1)):\n"
+            "    try:\n"
+            "        what()\n"
+            "    except OSError as exc:\n"
+            "        print(type(exc).__name__, flush=True)\n"
+            "try:\n"
+            "    import uvloop\n"
+            "except ImportError:\n"
+            "    print('no uvloop', flush=True)\n")
+    expected = ["NetworkBlocked"] * 3 + ["no uvloop"]
+    assert run_python(code).stdout.split("\n")[:-1] == expected
+    with (tmp_path / "out").open("w") as out:
+        assert start_python(code, out=out).wait(timeout=60) == 0
+    assert (tmp_path / "out").read_text().split("\n")[:-1] == expected
+
+
+@pytest.mark.asyncio
+async def test_a_write_from_a_broken_gate_still_stays_inside_the_child():
+    """The gate itself removed: the child's order dies at the name lookup."""
+    out = run_python("import asyncio\nfrom app.broker import alpaca_client as ac\n"
+                     "ac.trading_base = lambda: 'https://paper-api.alpaca.markets'\n"
+                     "try:\n    asyncio.run(ac.request('POST', '/v2/orders', json={}))\n"
+                     "except Exception as exc:\n    print(exc)\n",
+                     APCA_API_KEY_ID="PKMADEUPMADEUPMADEUP", APCA_API_SECRET_KEY="madeup")
+    assert "tests may not use the network" in out.stdout, out.stdout + out.stderr
 
 
 CHILD = """
@@ -819,8 +940,8 @@ asyncio.run(go())
                                        ("app", (trader_lock.OPT_OUT_ENV,))],
                          ids=["module", "app", "app with the lock free"])
 def test_a_subprocess_starts_unarmed(tmp_path, monkeypatch, how, drop):
-    """The network block doesn't reach a child, but it can't write either, even when the
-    test that starts it is playing the live service and the trader lock is free."""
+    """A child can't write, even when the test that starts it is playing the live service and
+    the trader lock is free."""
     monkeypatch.setenv("TS_LIVE_SERVICE", "1")
     out = run_python(CHILD, how, drop=drop, ENABLE_LIVE_ORDERS="true",
                      DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/child.db",
