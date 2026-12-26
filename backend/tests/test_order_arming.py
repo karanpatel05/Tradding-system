@@ -8,7 +8,7 @@ import ast
 import asyncio
 import json
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -96,7 +96,7 @@ def _reads_only(monkeypatch):
                         lambda **kw: real(**{**kw, "transport": httpx.MockTransport(broker)}))
 
 
-async def _every_order_call():
+async def _every_order_call(before=lambda: None, after=lambda name: None):
     """(name, result) of each way the app can place or cancel an order."""
     from app.broker import account
     from app.strategies.iron_fly.alpaca_executor import AlpacaPort
@@ -129,11 +129,13 @@ async def _every_order_call():
     }
     out = []                    # a call built with wrong arguments would prove nothing
     for name, call in calls.items():
+        before()
         try:
             out.append((name, await call))
         except Exception as exc:  # noqa: BLE001 - the outcome is what's checked
             assert not isinstance(exc, (TypeError, KeyError, AttributeError)), (name, exc)
             out.append((name, exc))
+        after(name)
     return out
 
 
@@ -299,6 +301,7 @@ _READ_ONLY = {
     "scripts/build_qqq_hold_snapshot.py": "GET calendar and market data",
     "scripts/daily_backtest.py": "GET calendar and market data",
     "scripts/fetch_xsp_alpaca_history.py": "GET market data",
+    "scripts/refresh_comparison_backtest.py": "GET market data",
     "scripts/refresh_xsp_backtest.py": "GET calendar",
     "scripts/xsp_full_bt_data.py": "GET market data",
 }
@@ -630,6 +633,40 @@ def test_the_live_alert_names_the_days_nobody_manages(live_service, quiet_startu
     assert "qqq_credit_spread 2020-01-02 (open)" in alerts[0][1]
 
 
+@pytest.mark.asyncio
+async def test_an_error_day_counts_while_a_leg_of_it_is_still_open(monkeypatch):
+    """"position still open after the close": its expiry still has to be booked."""
+    from sqlalchemy import delete
+
+    from app.db import init_db
+    from app.db.base import session_scope
+    from app.db.models import QqqSpreadSession, TradeRecord
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    await init_db()
+    days = date(2020, 1, 2), date(2020, 1, 3)
+    async with session_scope() as db:
+        for day, status in zip(days, ("open", "closed")):
+            db.add(QqqSpreadSession(strategy_key="qqq_credit_spread", session_date=day,
+                                    status="error", data={}))
+            db.add(TradeRecord(strategy_key="qqq_credit_spread", symbol="QQQ200102P00200000",
+                               side="sell", quantity=1.0, status=status, transmitted=True,
+                               entry_time=datetime(day.year, 1, day.day, 16, tzinfo=timezone.utc)))
+    try:
+        text = await am.unfinished_text()
+    finally:
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.session_date.in_(days)))
+            await db.execute(delete(TradeRecord).where(TradeRecord.symbol == "QQQ200102P00200000"))
+    assert "2020-01-02 (error)" in text and "2020-01-03" not in text
+
+
+def test_the_lock_alarm_is_only_for_a_process_that_trades(quiet_startup, monkeypatch, alerts):
+    monkeypatch.setattr(trader_lock, "failure", lambda: "made-up")
+    with TestClient(main.app):
+        pass
+    assert alerts == []
+
+
 def test_the_live_alert_goes_out_even_if_the_days_cannot_be_read(live_service, quiet_startup,
                                                                 monkeypatch, alerts):
     async def boom():
@@ -721,10 +758,20 @@ async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatc
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", REAL_TRANSPORT)
     assert ac.trading_base() == f"https://{host}"       # nothing else is in the way
     await ac.aclose()
-    for name, result in await _every_order_call():
+
+    async def fly_day(key, day):            # or the fly's order stops at its missing cutoff
+        return {"close_time": datetime(2099, 1, 1, tzinfo=timezone.utc)}
+    from app.strategies.iron_fly import store as fly_store
+    monkeypatch.setattr(fly_store, "get_session", fly_day)
+    refused = {}
+    for name, result in await _every_order_call(
+            before=_net_guard.attempts.clear,
+            after=lambda name: refused.update({name: set(_net_guard.attempts)})):
         if isinstance(result, dict):
             assert not result.get("transmitted"), (name, result)
-    assert set(_net_guard.attempts) == {f"socket.getaddrinfo {host}"}, "only Alpaca was tried"
+    # Each one got as far as the network, and only Alpaca was tried.
+    assert refused == {name: {f"socket.getaddrinfo {host}"} for name in refused}
+    assert len(refused) == 14
     for method, path in (("POST", "/v2/orders"), ("DELETE", "/v2/orders/x")):
         _net_guard.attempts.clear()
         with pytest.raises(Exception, match="tests may not use the network"):

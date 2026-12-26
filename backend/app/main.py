@@ -224,7 +224,6 @@ async def _trader_services():
     await seed_strategy_state()
     from app.services import strategy_caps
     await strategy_caps.refresh()               # the saved live caps, before any worker
-    await _alert_lock_failure()
     logger.info("Database initialized")
     from app.release import alert_problem
     await alert_problem()                       # ADR-0030: a wrong or unknown version, once
@@ -236,6 +235,7 @@ async def _trader_services():
     from app.engine import order_arming
     armed = order_arming.is_armed()
     if armed:
+        await _alert_lock_failure()
         await _startup_recovery()
         await _resume_active_workers()
     else:

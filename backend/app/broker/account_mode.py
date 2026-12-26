@@ -621,15 +621,21 @@ async def _unfinished_days() -> list[str]:
     from sqlalchemy import select
 
     from app.db.base import session_scope
-    from app.db.models import IronFlySession, QqqSpreadSession
+    from app.db.models import IronFlySession, QqqSpreadSession, TradeRecord
+    from app.services.strategy_summary import et_date
     live = ("entering", "open", "closing", "expiry_pending", "shares_open")
     out = []
     async with session_scope() as db:
+        # An "error" day is unfinished while a leg of it is still open: its expiry is booked.
+        legs = {(t.strategy_key, et_date(t.entry_time)) for t in (await db.execute(
+            select(TradeRecord).where(TradeRecord.status == "open",
+                                      TradeRecord.transmitted.is_(True)))).scalars()}
         for model in (QqqSpreadSession, IronFlySession):
             rows = (await db.execute(select(model.strategy_key, model.session_date, model.status)
-                                     .where(model.status.in_(live))
+                                     .where(model.status.in_((*live, "error")))
                                      .order_by(model.session_date))).all()
-            out += [f"{key} {day} ({status})" for key, day, status in rows]
+            out += [f"{key} {day} ({status})" for key, day, status in rows
+                    if status != "error" or (key, day) in legs]
     return out
 
 
