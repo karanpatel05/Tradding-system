@@ -1,5 +1,100 @@
 # Multi-Strategy Automated Trading System
 
+This is an automated options-trading system with its own web dashboard, running with real
+money on its owner's Mac. Each trading day it checks the market calendar, reads the account
+balance, decides whether there is a trade, sizes it, places the order, follows it to
+settlement and records the result, with no one at the keyboard. The interesting engineering
+is in the failure cases: lost replies, restarts in the middle of a trade, bad prices and
+early market closes. When something is uncertain, the system is built to look it up or wait
+before it sends another order.
+
+### How it fits together
+
+```mermaid
+flowchart TD
+    prices["Tastytrade<br/>live market prices"]
+    subgraph service["Trading service (Python, FastAPI)"]
+        calendar["Market calendar"]
+        strategies["Strategies"]
+        sizing["Sizing and limits"]
+        orders["Order execution"]
+        ledger["Trade records"]
+        calendar --> strategies --> sizing --> orders --> ledger
+    end
+    broker["Alpaca<br/>broker account"]
+    db[("SQLite<br/>database")]
+    backtests["Daily backtests"]
+    dashboard["React dashboard<br/>view and control"]
+    monitor["Read-only monitoring"]
+    prices --> strategies
+    orders -- orders --> broker
+    broker -- fills --> ledger
+    ledger <--> db
+    ledger --> dashboard
+    backtests --> dashboard
+    ledger --> monitor
+```
+
+### One trading day
+
+This is the QQQ strategy. Dashed boxes are the safe exits, where nothing is traded.
+
+```mermaid
+flowchart TD
+    cal["Before the open<br/>Is the market open today?"]
+    snap["9:30 am<br/>Save the account balance"]
+    on["10:30 am<br/>Is the strategy on?"]
+    size["Set the trade size<br/>from balance and limit"]
+    signal["Read the first hour<br/>Up or down?"]
+    order["Place the order"]
+    fill["Order filled"]
+    hold["Hold until the options expire<br/>at the close"]
+    settle["Settle the result"]
+    book["Update the journal<br/>Actual fees the next day"]
+    x1["Closed: no trade"]
+    x2["Paused: no trade"]
+    x3["Limit is 0: no trade"]
+    x4["No signal: no trade"]
+    x5["Not filled in time:<br/>order cancelled"]
+    cal -- open --> snap --> on
+    on -- yes --> size
+    size --> signal
+    signal -- yes --> order --> fill --> hold --> settle --> book
+    cal -.-> x1
+    on -.-> x2
+    size -.-> x3
+    signal -.-> x4
+    order -.-> x5
+    classDef exit stroke-dasharray: 5 5
+    class x1,x2,x3,x4,x5 exit
+```
+
+### Engineering highlights
+
+- **No blind retries.** Every order carries its own id. If a reply is lost, the retry reuses
+  that id, and the system finds the order that already exists
+  ([`orders.py`](backend/app/broker/orders.py)).
+- **Only one trader at a time.** A lock turns a second copy of the app into a read-only
+  observer ([`trader_lock.py`](backend/app/engine/trader_lock.py),
+  [ADR-0005](docs/decisions/0005-single-trader-lock.md)).
+- **The right account, or no trading.** At startup it checks that the keys, broker address,
+  account and database all match ([`account_mode.py`](backend/app/broker/account_mode.py)).
+- **Restarts are expected.** It compares its records with the broker's when it starts, then
+  resumes the strategies that were on ([`recovery.py`](backend/app/engine/recovery.py)).
+- **Protection that lives at the broker.** The iron fly strategy's stop orders rest at Alpaca,
+  so they don't depend on this app staying up
+  ([ADR-0006](docs/decisions/0006-broker-stop-limits.md)).
+- **Two calendars, cross-checked.** Each morning it compares its exchange calendar with the
+  broker's. If they disagree, the earlier close wins
+  ([`calendar_check.py`](backend/app/services/calendar_check.py)).
+- **Real costs.** Estimated fees are replaced with the broker's actual fees the next day
+  ([`fee_reconciler.py`](backend/app/services/fee_reconciler.py),
+  [ADR-0012](docs/decisions/0012-book-real-alpaca-fees.md)).
+- **Tested on every change.** More than 2,000 automated tests run on each pull request
+  ([`ci.yml`](.github/workflows/ci.yml), [`backend/tests`](backend/tests)).
+
+## Details
+
 A local trading app that runs two same-day (0DTE) options strategies:
 
 - **QQQ first-hour credit spread** (`qqq_credit_spread`);
