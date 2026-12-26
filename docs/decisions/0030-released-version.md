@@ -20,57 +20,87 @@ keeps approved work waiting.
 **The released version is one commit, recorded on the Mac. Every start runs that commit.** Only
 SYSTEM MAINTAINENCE's release command changes the record, on the user's OK.
 
-### 1. The record
+### 1. What is kept on the Mac
 
-- **Where:** `released` in `~/Library/Application Support/TradingSystem/`, next to the installed
-  launcher. It isn't in the repo, so no branch switch, merge or other session changes it.
-- **What it holds:** one line, the full 40-character commit id. The file is 0600.
-- **How it's written:** to a temporary file in the same folder, flushed to disk, then renamed
-  over the old one. A crash or power cut leaves either the old record or the new one, never half
-  of one.
-- **History:** `releases.log` gets one line per change: time, old commit, new commit, reason.
-- **Keeping the commits:** each release also gets a local git reference,
-  `refs/releases/<commit>`, so git's clean-up can't remove a version we may go back to.
+All of it is in `~/Library/Application Support/TradingSystem/`, next to the installed launcher and
+outside the repo. Every file is 0600 and is replaced in one step: written to a temporary file,
+flushed to disk, then renamed. A crash or power cut leaves the old file or the new one, never half
+of one.
+
+| File | What it holds | Who writes it |
+| --- | --- | --- |
+| `released` | The released commit and the one before it, so both always change together | The launcher only |
+| `release-request` | A move to another commit, valid for 2 minutes | The release command |
+| `last-started` | The commit the launcher last started the app with | The launcher only |
+| `ui/<commit>/` | The built screens for the released commit and the one before it | The release command |
+| `releases.log` | One line per change: time, old commit, new commit, reason | The launcher only |
+
+Each release also gets a local git reference, `refs/releases/<commit>`, created before anything
+names that commit. The launcher starts only commits that have one, so a stray or hand-written
+commit id is refused.
 
 ### 2. What the launcher does at every start
 
-1. Reads the record. It doesn't contact GitHub, so a start needs no network.
-2. Checks that it is a full commit id and that the commit exists in the repo.
-3. Puts the live checkout (`<repo>-live`) on that commit, discarding local edits as today.
-4. Reinstalls frontend packages or rebuilds the UI only if the commit changed. A crash or reboot
-   changes nothing, so it does neither.
-5. Logs `serving released <commit>` and starts the app as today.
+1. **Reads `released`.** It doesn't contact GitHub or npm, so a start needs no network.
+2. **Looks for a release request.** It accepts one only if it is less than 2 minutes old, names the
+   current released commit as its starting point, and has its reference and built screens. Anything
+   else is ignored, removed and reported.
+3. **Puts the live checkout on the chosen commit,** always by force, and copies in that commit's
+   built screens. It never builds or installs packages.
+4. **For an accepted request,** it now writes the new `released` record and removes the request.
+5. Writes `last-started`, logs `serving released <commit>` and starts the app as today. The `.env`
+   link and the removal of `.env.live` stay exactly as they are.
 
-**If the record is missing, damaged or names a commit that isn't there,** the launcher starts
-the version that ran last, and never the newest `main`.
+**Why the launcher changes the record, not the release command.** A command that wrote the record
+and then restarted could die in between. The service would keep running the old version, and the
+next crash would release the new one with nobody watching. This way an interrupted release leaves
+only a request that expires. If the launcher is interrupted, the record still names a complete
+version, and the next start puts everything back to it.
 
-- The version that ran last is the commit the live checkout is on. Only the launcher moves that
-  checkout, so it needs no second record that could be wrong too.
-- It passes the problem to the app, which alerts and shows it in `/api/system/status`.
-- It doesn't repair the record. SYSTEM MAINTAINENCE does, with the release command.
-- If the live checkout can't be read either, the service doesn't start and the log says why.
-  Guessing a version for a real-money service would be worse.
+**If the record is missing, damaged or names a commit that can't be started,** the launcher starts
+the one in `last-started`, and never the newest `main`.
+
+- The problem goes to the app, which alerts and shows it. SYSTEM MAINTAINENCE repairs the record.
+- The live checkout itself isn't used as a guide. Sessions work in that folder, and a checkout can
+  be on a commit that never started.
+- If `last-started` can't be used either, the service doesn't start and the log says why. Guessing a
+  version for a real-money service would be worse.
+
+**If the screens for a commit are missing or incomplete,** trading matters more. The service starts
+with the other kept copy, if there is one, and reports the mismatch. A copy counts as complete only
+with the stamp written after a successful build.
+
+**The live checkout is protected:** `git worktree lock` stops clean-ups from removing it. If it is
+gone anyway, the launcher makes it again from the released commit. A git lock file left by a power
+cut is removed when no git process holds it. Git hooks are off for these steps.
 
 ### 3. What the app shows
 
-`/api/system/status` gains `release: {running, recorded, problem}`. `running` is the commit the
-process was started from. TRADING MONITOR checks that the two match and that there is no problem.
-Today the running commit appears only in the launcher's log.
+`/api/system/status` gains `release: {running, recorded, screens, packages_match, problem}`:
+
+- `running` is the commit the process was started from, and `screens` is the one the dashboard was
+  built from;
+- `packages_match` compares the installed Python packages with that commit's `constraints.txt`.
+
+TRADING MONITOR checks that the three commits are equal and that there is no problem. Today the
+running commit appears only in the launcher's log, and a dashboard from another version isn't
+reported anywhere.
 
 ### 4. Everything else that uses the live checkout
 
 | What | Effect |
 | --- | --- |
-| The backtest refresh job | It runs its scripts from the live checkout, so it moves with a release and not before. Its install steps don't change |
-| `scripts.monitor_get` | The same |
-| The installed launcher | A separate copy. It changes only when `install_autostart.sh` is run, which also restarts the service, so it counts as a restart |
+| The backtest refresh job | It runs its scripts from the live checkout, so it moves with a release and not before. A release waits for a running refresh, then restarts the job, because its loop keeps the old script open |
+| `scripts.monitor_get` | The same checkout, so the same version |
+| The installed launcher | A separate copy. The installer takes it from the released commit, checks the restart window and restarts the service, so it counts as a restart |
 | `.venv` (Python packages) | **Not part of the released version.** One folder is shared by the live service, the refresh job and development. See below |
-| The database | Not part of it either. Going back a version doesn't undo a database change |
+| `backend/.env` and `.env.live` | Not part of it. An edit takes effect at the next start, a crash included, so edits by hand need the user's OK. A pull request that adds or renames a setting says so |
+| The database | Not part of it. Going back a version doesn't undo a database change |
 
-**Python packages.** The release command compares the installed packages with the target commit's
-`constraints.txt`. If they differ, it stops and lists them. SYSTEM MAINTAINENCE installs them as
-part of the approved restart. Until each release has its own `.venv`, nobody installs packages
-into the shared one at any other time, because the next crash or reboot would run with them.
+**Python packages.** A release refuses if the installed packages differ from the target commit's
+`constraints.txt`, and lists them. Starting never refuses for this; it only reports. Only SYSTEM
+MAINTAINENCE installs packages, as part of an approved restart. Until each release has its own
+`.venv`, nobody installs into the shared one at any other time.
 
 ### 5. The release command
 
@@ -80,13 +110,17 @@ into the shared one at any other time, because the next crash or reboot would ru
 - **`release <commit>`** moves to a new version:
   1. It fetches, then checks that the commit is on `origin/main` and that the packages match.
   2. It lists the pull requests this puts live. The user's OK names this commit.
-  3. It checks the restart window (ADR-0007) through `/api/market/status`. If it can't read it,
-     it refuses.
-  4. It saves the old commit as `released.previous`, writes the new record and restarts the
-     service, in one step. A record written earlier would go live at the next crash.
-  5. It waits for the app and reports: the log line, `trader: true`, and `running` equal to
-     `recorded`. No answer yet can also mean the app is waiting for the network.
-- **`rollback`** does the same with `released.previous`. It works without GitHub.
+  3. It builds the screens in a temporary checkout, while the service keeps running, and keeps them
+     only if the build succeeds.
+  4. It checks the restart window (ADR-0007) through `/api/market/status`, that no backtest refresh
+     is running, and that the service is loaded. If any check fails or can't be read, it refuses.
+  5. It writes the request and restarts the service. If the restart command fails, it removes the
+     request, and nothing has changed.
+  6. It reports what it finds: the log line, `trader: true`, and the three commits equal. No answer
+     yet can also mean the app is waiting for the network.
+- **`rollback`** requests the previous commit in the same way. Its screens are kept, so it needs no
+  build, no GitHub and no npm. A running refresh only gives a warning.
+- **Releasing the commit that is already released** changes nothing, so the way back is never lost.
 - **A plain restart** runs the same version. It still needs the user's OK and the restart window.
 
 **Rolling back needs the user's OK too.** SYSTEM MAINTAINENCE asks for it together with the
@@ -104,27 +138,32 @@ database in a way the previous version can't read must say so. Then rollback isn
 
 It changes only the launcher. The app keeps running the same commit.
 
-1. **Rehearse** in a throwaway folder: a temporary repo, a stand-in for `run_web.sh`, and no real
-   keys, database or port. Run every case under "Tests".
-2. **Back up** the installed launcher and the LaunchAgent file.
-3. **Record the commit that is running now,** read from the live checkout and compared with the
-   last `serving` line in the log.
-4. **Install the new launcher** from a checkout of the merged commit, on the user's OK, inside
-   the restart window. Installing restarts the service.
-5. **Check:** the log says `serving released` with the same commit as before, `trader: true`, and
-   the backtest job still runs.
+1. **Rehearse** with SYSTEM MAINTAINENCE's method: a shared clone of the repo and a temporary live
+   folder, with no real keys, database or port. For the offline cases, GitHub points at an address
+   that doesn't exist. Run every case under "Tests".
+2. **Back up** the installed launcher and the LaunchAgent file, under names that say what they are.
+3. **Set the starting point:** the commit that is running now, read from the live checkout and
+   compared with the last `serving` line in the log. Create its reference, copy its built screens,
+   write `released` and `last-started`, and lock the live checkout.
+4. **Install the new launcher** from the merged commit, on the user's OK and inside the restart
+   window. This once, it can't come from the released commit. Installing restarts the service.
+5. **Check:** the log says `serving released` with the same commit as before, the usual restart
+   checks pass (account mode, account check, `trader: true`, market data, both strategies' state),
+   and the backtest job still runs.
 6. **Prove it:** restart once more while `origin/main` is ahead, and confirm that the same commit
    comes back.
-7. **To undo:** put the old launcher and LaunchAgent file back and restart. That also brings back
-   "newest `main`", so the merge hold must still be on.
+7. **To undo:** put the two backups back and restart. That also brings back "newest `main`", so the
+   merge hold must still be on.
 
-An old copy of `install_autostart.sh` would silently bring the old behaviour back. The log line
-(`serving released` or `serving origin/main`) shows which launcher is running.
+The support folder also holds an older launcher (`run_local_release.sh`) and an older LaunchAgent
+file. Either would start the wrong version, on the paper database. Nothing uses them. Moving them to
+`retired-launchagents/` is the user's decision.
 
 ## Order
 
-**Before the order guard (ADR-0029, PR A).** The full order: Kill fix, startup retry, **this**,
-the guard, a full QQQ day, then the switch's removal.
+**Before the order guard (ADR-0029, A1).** The full order: Kill fix, startup retry, **this**, A1, a
+full QQQ day, A2, then the switch's removal. The Kill fix and the startup retry still use today's way
+of going back. From A1 on, only the release command is used.
 
 - It is small, and it changes no trading code: the launcher, one new script, and a read-only
   status field.
@@ -133,7 +172,7 @@ the guard, a full QQQ day, then the switch's removal.
 
 | PR | Who | What |
 | --- | --- | --- |
-| 1 | BACKEND | The `release` status field and the alert. Harmless with today's launcher |
+| 1 | BACKEND | The `release` status field and the alert. Empty and harmless with today's launcher |
 | 2 | SYSTEM MAINTAINENCE | The launcher, the release command, their tests, and the documents below |
 
 PR 1 goes live first, in the same restart as the startup retry if both are ready. PR 2's
@@ -148,14 +187,22 @@ comments in `run_live.sh` and `install_autostart.sh`.
 Run against temporary repos in CI, with no network:
 
 - `main` moves ahead, and a restart still serves the released commit;
-- the record is missing, empty, cut short, not a commit id, or names an unknown commit: the last
-  version starts and the problem is reported;
-- the record and the live checkout are both unusable: nothing starts;
-- a write interrupted at each step leaves a complete old or new record;
-- the same commit starts without a rebuild or a package install;
-- `release` refuses a commit that isn't on `origin/main`, packages that don't match, a closed
-  restart window and an unreadable window;
-- `rollback` returns to the previous commit with GitHub unreachable.
+- the record is missing, empty, cut short, not a commit id, names an unknown commit or one without a
+  reference: `last-started` runs and the problem is reported;
+- `released` and `last-started` are both unusable: nothing starts;
+- **an interrupted release:** the command is killed after writing the request, or the restart fails.
+  An old request, or one from the wrong starting point, is ignored;
+- **an interrupted launcher:** it is killed at each step, and the next start reaches a complete
+  version with matching screens;
+- `release` of the same commit twice, and `rollback` afterwards, still goes back correctly;
+- a failed or interrupted UI build is never served, and `rollback` works with GitHub and npm both
+  unreachable, even when the frontend packages differ;
+- the live checkout is deleted, or holds a leftover git lock file;
+- `release` refuses a commit that isn't on `origin/main`, packages that don't match, a running
+  refresh, a closed or unreadable restart window, and a service that isn't loaded.
+
+The tests replace the source of the restart window and the package list directly. The real command
+has no setting for that, because a stray one could open the window.
 
 ## What this doesn't do
 
