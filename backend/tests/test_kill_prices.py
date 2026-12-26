@@ -141,6 +141,49 @@ async def test_no_alert_when_the_price_is_booked_in_the_same_pass(p):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("priced", [True, False])
+async def test_a_slow_recheck_still_finishes_after_the_kills_reply(p, monkeypatch, priced):
+    """The reply stops waiting, the re-check goes on: what it closes is priced or alerted."""
+    from app.routers import dashboard
+    monkeypatch.setattr(dashboard, "RECHECK_WAIT", 0.0)
+    if not priced:
+        await _hide_prices(monkeypatch)
+    _clock(monkeypatch, AT_1550)
+    await _day_spread(p)
+    _liquidate(p, (C663, "buy", 0.30))                  # the re-check closes this one's record
+    out = await _kill()
+    assert out["fully_flat"] is True and kill_records._running
+    await asyncio.gather(*list(kill_records._running))
+    await asyncio.gather(*list(kf._bg))
+    assert {s for s, _, _ in (await _legs()).values()} == {"closed"}
+    alerted = any("price unknown" in m for _, m in p.state["alerts"])
+    assert alerted is not priced
+    assert ((await store.get_session(KEY, DEC2))["realized_pnl"] is not None) is priced
+
+
+@pytest.mark.asyncio
+async def test_rechecks_never_overlap(p, monkeypatch):
+    active, most = [], []
+
+    async def slow():
+        active.append(1)
+        most.append(len(active))
+        await asyncio.sleep(0.01)
+        active.pop()
+        return []
+    monkeypatch.setattr(kill_records, "close_flat_records", slow)
+    await asyncio.gather(*(kill_records.recheck() for _ in range(3)))
+    assert most == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_the_no_price_alert_is_once_per_day_whatever_its_words(p, monkeypatch):
+    await _left(p, monkeypatch, C664)
+    sess = await store.get_session(KEY, DEC2)
+    assert "kill-no-price" in sess["data"]["expiry_alerts"]
+
+
+@pytest.mark.asyncio
 async def test_an_unreadable_liquidation_holds_back_only_its_own_day(p, monkeypatch):
     from app.broker import ledger
     await _day_spread(p)

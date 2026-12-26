@@ -354,7 +354,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         prices, stock = _settlement(legs, evidence) if legs else ({}, None)
     except Ambiguous as exc:
         leg = _unpriced(records)
-        await _alert_once(sess, f"{exc}; {_no_price(leg)}" if leg else str(exc))
+        await _alert_once(sess, f"{exc}; {_no_price(leg)}" if leg else str(exc), key=str(exc))
         return sess
 
     closes, gross, premium, fees, fill_fees = [], 0.0, 0.0, 0.0, 0.0
@@ -463,7 +463,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
         if unpriced:
-            await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}")
+            await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
             msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
                    f"{XSP_BUYING_POWER_NOTE}")

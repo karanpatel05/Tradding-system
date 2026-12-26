@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import date
 
@@ -206,8 +205,8 @@ async def kill_switch() -> dict:
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
     try:        # a leg Alpaca liquidated itself whose other leg this kill just closed
-        from app.engine.kill_records import recheck
-        result["trades_closed"] += await asyncio.wait_for(recheck(), RECHECK_WAIT)
+        from app.engine.kill_records import recheck_within
+        result["trades_closed"] += await recheck_within(RECHECK_WAIT)
     except Exception:  # noqa: BLE001 - the +60 s and five-minute passes retry
         logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped

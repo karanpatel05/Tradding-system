@@ -23,7 +23,9 @@ Each close is alerted and journaled once: the price is unknown, so the day's P&L
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -32,6 +34,8 @@ from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, StrategyState, TradeRecord
 
 logger = logging.getLogger("trading.kill_records")
+_locks = weakref.WeakKeyDictionary()        # one per event loop: one re-check at a time
+_running: set[asyncio.Task] = set()
 
 
 async def _expired_unbookable(db, account: dict | None) -> set[int]:
@@ -161,6 +165,30 @@ async def close_flat_records() -> list[int]:
 async def recheck() -> int:
     """Close what is proven gone, then book the kill's real prices. What closed here and has
     no price even then is alerted once. Returns the closed count."""
+    async with _locks.setdefault(asyncio.get_running_loop(), asyncio.Lock()):
+        return await _recheck()
+
+
+async def recheck_within(seconds: float) -> int:
+    """``recheck`` for the kill's reply: wait that long, then let it finish by itself. It is
+    never cancelled: records it has closed always get their price or their alert."""
+    task = asyncio.get_running_loop().create_task(recheck())
+    _running.add(task)
+    task.add_done_callback(_finished)
+    done, _ = await asyncio.wait({task}, timeout=seconds)
+    if not done:
+        logger.warning("Kill records re-check still running after %.0f s; it goes on", seconds)
+        return 0
+    return 0 if task.cancelled() or task.exception() else task.result()
+
+
+def _finished(task: asyncio.Task) -> None:
+    _running.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("Kill records re-check failed", exc_info=task.exception())
+
+
+async def _recheck() -> int:
     closed = await close_flat_records()
     from app.engine.kill_prices import book_kill_prices
     try:
