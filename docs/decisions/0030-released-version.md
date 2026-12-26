@@ -50,8 +50,9 @@ The window comes from the app's calendar module and the clock, never from the ru
 broken version doesn't answer. Rolling back while the window is closed (09:30 ET to the close + 65
 minutes, not only market hours) takes an explicit option and the user's OK for that rollback. Even
 then, a rollback isn't started from 09:40 ET, so it can't run into 09:45–09:50 (a restart can take
-minutes, with a UI build); nothing is started until 09:50. For the same reason neither a release
-nor a rollback is started from 09:15 ET, so a restart can't still be running at the open.
+minutes, with a UI build); nothing is started until 09:50. For the same reason a release isn't
+started from 09:15 ET, so a restart can't still be running at the open; from 09:15 a rollback
+counts as inside the closed window (`--closed-window` and the user's OK).
 
 Releasing the commit that is already released doesn't change the record, so the way back isn't lost.
 

@@ -62,6 +62,13 @@ PGREP = """#!/usr/bin/env bash
 exit 1
 """
 
+# The clock check (09:40-09:50 ET by `date +%u%H%M`): a fixed Saturday noon unless the test
+# sets ctl/clock (weekday 1-7 then HHMM); every other date call is the real one.
+DATE = """#!/usr/bin/env bash
+if [[ "$1" == "+%u%H%M" ]]; then cat "{ctl}/clock" 2>/dev/null || echo 61200; exit 0; fi
+exec /bin/date "$@"
+"""
+
 NPM = """#!/usr/bin/env bash
 case "$1" in ci) mkdir -p node_modules;; run) mkdir -p dist;; esac
 """
@@ -110,6 +117,7 @@ class Rig:
         _write_exec(self.bin / "curl", CURL.format(**fmt))
         _write_exec(self.bin / "pgrep", PGREP.format(**fmt))
         _write_exec(self.bin / "npm", NPM)
+        _write_exec(self.bin / "date", DATE.format(**fmt))
         self.c1 = self.commit("one")
         _git(self.repo, "push", "-q", "origin", "main")
         _git(self.repo, "fetch", "-q", "origin")
@@ -301,6 +309,36 @@ def test_no_answer_yet_advice_depends_on_the_command():
     assert "then consider rollback" in release_line and "don't run rollback" not in release_line
 
 
+def test_releasing_over_a_record_naming_an_unknown_commit_keeps_the_way_back(rig):
+    _released_on(rig, rig.c1)                              # c1 runs
+    rig.record.write_text("released=" + "b" * 40 + f"\nprevious={rig.c1}\n")
+    c2 = rig.commit("two"); rig.push()
+    out = rig.release("release", c2)
+    assert _last(out) == f"RELEASED {c2[:7]}: trader true", out.stdout + out.stderr
+    assert rig.read_record() == (c2, rig.c1)               # never the unknown bbbb…
+    back = rig.release("rollback", "--to", rig.c1[:7])
+    assert back.returncode == 0 and rig.running() == rig.c1
+
+
+def test_status_on_a_record_naming_an_unknown_commit(rig):
+    _released_on(rig, rig.c1)
+    rig.record.write_text("released=" + "b" * 40 + "\nprevious=\n")
+    out = rig.release("status")
+    assert "names a commit the repo doesn't have" in out.stdout
+    assert f"next start runs the live checkout's commit {rig.c1[:7]}" in out.stdout
+
+
+def test_a_failed_restart_over_a_damaged_record_puts_those_bytes_back(rig):
+    _released_on(rig, rig.c1)
+    rig.record.write_text("released=abc\n")
+    c2 = rig.commit("two"); rig.push()
+    rig.set("kickstart_fail")
+    out = rig.release("release", c2)
+    assert out.returncode == 5 and "as it was before" in _last(out)
+    assert rig.record.read_text() == "released=abc\n"
+    assert not (rig.record.parent / "released.undo").exists()
+
+
 def test_release_refuses_a_commit_not_on_origin_main(rig):
     _released_on(rig, rig.c1)
     local_only = rig.commit("local")                       # never pushed
@@ -349,7 +387,7 @@ def test_a_failed_restart_puts_the_old_record_back(rig):
     c2 = rig.commit("two"); rig.push()
     rig.set("kickstart_fail")
     out = rig.release("release", c2)
-    assert out.returncode == 5 and "the old record is back" in _last(out)
+    assert out.returncode == 5 and "the record is as it was before" in _last(out)
     assert rig.read_record() == (rig.c1, "") and rig.running() == rig.c1
 
 
@@ -449,8 +487,45 @@ def test_a_second_rollback_is_never_silent(rig):
     c2 = _two_releases(rig)                                # c2 is the bad release
     assert rig.release("rollback", "--to", rig.c1[:7]).returncode == 0
     again = rig.release("rollback")                        # would go FORWARD to c2
-    assert again.returncode == 2 and f"back to {c2[:7]}" in _last(again)
+    assert again.returncode == 2 and f"previous commit {c2[:7]} is NEWER" in _last(again)
     assert rig.read_record() == (rig.c1, c2) and rig.running() == rig.c1
+
+
+@pytest.mark.parametrize("window", ["closed", "broken"])
+def test_the_clock_alone_stops_a_rollback_at_0942(rig, window):
+    # Even if the window check can't run ("broken" reads as closed), --closed-window
+    # never starts a rollback at 09:40-09:50 ET.
+    c2 = _two_releases(rig)
+    rig.set("window", window)
+    rig.set("clock", "10942")                              # Monday 09:42 ET
+    out = rig.release("rollback", "--to", rig.c1[:7], "--closed-window")
+    assert out.returncode == 2 and "by the clock alone" in _last(out)
+    assert rig.read_record() == (c2, rig.c1) and rig.kickstarts() == 1
+    rig.set("clock", "60942")                              # Saturday 09:42: no rule
+    rig.set("window", "open")
+    assert rig.release("rollback", "--to", rig.c1[:7]).returncode == 0
+
+
+def test_a_bare_rollback_after_a_rollback_warns_it_goes_forward(rig):
+    c2 = _two_releases(rig)
+    assert rig.release("rollback", "--to", rig.c1[:7]).returncode == 0   # record (c1, c2)
+    again = rig.release("rollback")
+    assert again.returncode == 2 and "NEWER" in _last(again) and "FORWARD" in _last(again)
+    assert "run: release_live.sh rollback --to" not in _last(again)
+
+
+def test_a_lock_held_by_a_pid_that_isnt_release_live_is_stale(rig):
+    _released_on(rig, rig.c1)
+    lock = rig.record.parent / "release_live.lock"
+    lock.mkdir()
+    other = subprocess.Popen(["sleep", "60"])              # alive, but not release_live
+    (lock / "pid").write_text(f"{other.pid}\n")
+    c2 = rig.commit("two"); rig.push()
+    try:
+        out = rig.release("release", c2)
+    finally:
+        other.kill(); other.wait()
+    assert "removing a stale lock" in out.stdout and _last(out).startswith("RELEASED")
 
 
 def test_rollback_without_a_previous_commit_refuses(rig):
@@ -525,6 +600,34 @@ def test_a_reinstall_refuses_while_the_window_is_closed(rig):
     out = _install(rig)
     assert out.returncode == 1 and "window isn't open" in out.stderr
     assert _plist(rig) == before and (rig.ctl / "launchctl.calls").read_text().count("bootstrap") == 1
+
+
+def test_a_first_install_refuses_at_0942_and_takes_no_extra_arguments(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    rig.set("clock", "20942")                              # Tuesday 09:42 ET
+    out = _install(rig)
+    assert out.returncode == 1 and "09:40-09:50" in out.stderr
+    rig.clear("clock")
+    assert _install(rig, "--account-mode").returncode == 1
+    assert _install(rig, "--account-mode", "live", "extra").returncode == 1
+    assert not (rig.home / "Library/LaunchAgents/com.tradingsystem.web.plist").exists()
+
+
+def test_an_install_copies_the_committed_launcher_not_a_local_edit(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    launcher = rig.repo / "scripts/run_live.sh"
+    launcher.write_text(launcher.read_text() + "\n# LOCAL EDIT\n")
+    assert _install(rig).returncode == 0
+    installed = (rig.home / "Library/Application Support/TradingSystem/run_live.sh").read_text()
+    assert "LOCAL EDIT" not in installed
+
+
+def test_an_install_warns_when_the_record_differs_from_what_runs(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    c2 = rig.commit("two"); rig.push()
+    rig.write_record(c2, rig.c1)
+    out = _install(rig)
+    assert out.returncode == 0 and f"the record names {c2[:7]}" in out.stderr
 
 
 def test_an_install_refuses_a_checkout_not_on_origin_main(rig):

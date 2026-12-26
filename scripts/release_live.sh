@@ -28,9 +28,10 @@
 #   Releasing the commit that is already released leaves the record as it is (so the
 #   way back isn't lost) and just restarts.
 # rollback: steps 2 and 3 with the previous commit, asking neither GitHub nor the app. A
-#   running backtest refresh only warns. Inside the closed window (09:30 ET to the close
-#   + 65 min) it needs --closed-window, and the user's OK for that rollback. It is never
-#   started from 09:40 to 09:50 ET, so a restart can't run into 09:45-09:50.
+#   running backtest refresh only warns. Inside the closed window (from 09:15 ET to the
+#   close + 65 min on a trading day) it needs --closed-window, and the user's OK for that
+#   rollback. It is never started from 09:40 to 09:50 ET (checked by the clock alone too,
+#   in case the window check can't run), so a restart can't run into 09:45-09:50.
 #   A rollback swaps the two commits, so a second one would go FORWARD again: every
 #   rollback must name its target (--to <previous commit>, as status shows it). After
 #   "NO ANSWER YET" from a rollback, check status first.
@@ -69,27 +70,59 @@ record_ok() {   # the launcher's own rule: one released=<sha>, one previous=[<sh
     && [[ "$(grep -cvE '^(released|previous)=([0-9a-f]{40})?$' "$1")" == 0 ]]
 }
 
-record_get() {   # record_get released|previous -> sha, or empty when the record is unusable
+record_get() {   # record_get released|previous -> sha, or empty when unusable: the
+                 # launcher's rule, format AND a commit the repo has (git cat-file -e)
+  local v
   [[ -f "$RECORD" ]] && record_ok "$RECORD" 2>/dev/null || return 0
-  sed -n "s/^$1=\([0-9a-f]\{40\}\)\$/\1/p" "$RECORD" | head -n 1
+  v="$(sed -n "s/^$1=\([0-9a-f]\{40\}\)\$/\1/p" "$RECORD" | head -n 1)"
+  [[ -n "$v" ]] && git -C "$ROOT" cat-file -e "$v^{commit}" 2>/dev/null && echo "$v"
+  return 0
+}
+
+record_state() {   # none | damaged | unknown (well formed, commit not in the repo) | ok
+  if [[ ! -e "$RECORD" ]]; then echo none
+  elif ! record_ok "$RECORD" 2>/dev/null; then echo damaged
+  elif [[ -z "$(record_get released)" ]]; then echo unknown
+  else echo ok; fi
+}
+
+no_touch_now() {   # 09:40-09:50 ET on a weekday, from the clock alone: no python needed, so it
+                   # holds even when the window check can't run (holidays included: harmless)
+  local now; now="$(TZ=America/New_York date +%u%H%M)"
+  # 10#: "0942" is decimal, not octal
+  (( 10#${now:0:1} <= 5 && 10#${now:1} >= 940 && 10#${now:1} < 950 ))
 }
 
 LOCKDIR="$SUPPORT/release_live.lock"
 take_lock() {   # one release_live.sh at a time (mkdir is atomic; no flock(1) on macOS)
-  local other
+  local other age
   mkdir -p "$SUPPORT"
   if ! mkdir "$LOCKDIR" 2>/dev/null; then
     other="$(cat "$LOCKDIR/pid" 2>/dev/null)"
-    if [[ -n "$other" ]] && kill -0 "$other" 2>/dev/null; then
-      refuse "another release_live.sh (pid $other) is running"
+    if [[ -z "$other" ]]; then
+      # Another run may be between its mkdir and writing its pid: busy unless it's old.
+      age=$(( $(date +%s) - $(stat -f %m "$LOCKDIR" 2>/dev/null || stat -c %Y "$LOCKDIR" 2>/dev/null || echo 0) ))
+      [[ $age -gt 60 ]] || refuse "another release_live.sh is starting (lock $LOCKDIR)"
+    elif kill -0 "$other" 2>/dev/null && ps -p "$other" -o command= 2>/dev/null | grep -q release_live; then
+      refuse "another release_live.sh (pid $other) is running (lock $LOCKDIR)"
     fi
-    say "removing a stale lock (pid ${other:-unknown} is gone)"
+    say "removing a stale lock $LOCKDIR (pid ${other:-none} isn't a running release_live.sh)"
     rm -rf "$LOCKDIR"
     mkdir "$LOCKDIR" 2>/dev/null || refuse "couldn't take the lock $LOCKDIR"
   fi
-  echo $$ > "$LOCKDIR/pid"
-  trap 'rm -rf "$LOCKDIR"' EXIT
+  echo $$ > "$LOCKDIR/pid.tmp" && mv -f "$LOCKDIR/pid.tmp" "$LOCKDIR/pid"
+  trap 'rm -rf "$LOCKDIR"; rm -f "$RECORD.undo"' EXIT
   trap 'exit 130' INT TERM HUP
+}
+
+record_keep() {   # keep the record as it is now, to put back exactly if the restart fails
+  rm -f "$RECORD.undo"
+  [[ -e "$RECORD" ]] && cp -p "$RECORD" "$RECORD.undo"
+  return 0
+}
+
+record_putback() {   # the record as it was before this run (the same bytes, damaged or not)
+  if [[ -e "$RECORD.undo" ]]; then mv -f "$RECORD.undo" "$RECORD"; else rm -f "$RECORD"; fi
 }
 
 record_write() {   # record_write <released> <previous>: one step, never half written
@@ -127,8 +160,8 @@ restart_and_check() {   # restart_and_check <sha> <old released> <old previous>
   old_pid="$(service_pid)"
   say "restarting $LABEL onto $(short "$sha")"
   if ! launchctl kickstart -k "gui/$(id -u)/$LABEL"; then
-    if [[ -n "$2" ]]; then record_write "$2" "$3"; else rm -f "$RECORD"; fi
-    finish 5 "FAILED: the restart couldn't be sent; the old record is back; still on $(short "$(running_sha)")"
+    record_putback
+    finish 5 "FAILED: the restart couldn't be sent; the record is as it was before; still on $(short "$(running_sha)")"
   fi
   for ((i = 0; i < WAIT_SECONDS; i += 3)); do
     sleep 3
@@ -138,8 +171,8 @@ restart_and_check() {   # restart_and_check <sha> <old released> <old previous>
     body="$(curl -s -m 3 "$HEALTH_URL" 2>/dev/null)" || body=""
     [[ "$body" == *'"status":"ok"'* ]] || continue
     if [[ "$(running_sha)" != "$sha" ]]; then
-      if [[ -n "$2" ]]; then record_write "$2" "$3"; else rm -f "$RECORD"; fi
-      finish 5 "FAILED: the service started $(short "$(running_sha)"), not $(short "$sha"); the old record is back. Run status"
+      record_putback
+      finish 5 "FAILED: the service started $(short "$(running_sha)"), not $(short "$sha"); the record is as it was before. Run status"
     fi
     if [[ "$body" == *'"trader":true'* ]]; then
       finish 0 "RELEASED $(short "$sha"): trader true"
@@ -161,11 +194,11 @@ cmd_status() {
   else
     newest="$(git -C "$ROOT" rev-parse --short origin/main 2>/dev/null) (last fetched; GitHub not reached)"
   fi
-  if [[ ! -e "$RECORD" ]]; then
-    echo "record:   NONE ($RECORD)"
-  elif [[ -z "$rel" ]]; then
-    echo "record:   DAMAGED ($RECORD)"
-  fi
+  case "$(record_state)" in
+    none) echo "record:   NONE ($RECORD)" ;;
+    damaged) echo "record:   DAMAGED ($RECORD)" ;;
+    unknown) echo "record:   names a commit the repo doesn't have ($RECORD): the launcher ignores it" ;;
+  esac
   echo "released: ${rel:-none}"
   echo "previous: ${prev:-none}"
   echo "running:  ${run:-unknown} (the live checkout, $LIVE)"
@@ -189,6 +222,7 @@ cmd_release() {
   sha="$(git -C "$ROOT" rev-parse --verify --quiet "$want^{commit}")" || refuse "$want isn't a commit in the repo"
   git -C "$ROOT" merge-base --is-ancestor "$sha" origin/main || refuse "$(short "$sha") isn't on origin/main"
   rel="$(record_get released)"; prev="$(record_get previous)"
+  no_touch_now && refuse "it's 09:40-09:50 ET (by the clock alone): nothing is started then"
   line="$(window)"; rc=$?
   say "window: $line"
   [[ $rc -eq 0 ]] || refuse "the restart window isn't open ($line)"
@@ -197,6 +231,7 @@ cmd_release() {
       | grep -E 'Merge pull request #[0-9]+')"; then
     say "this puts live:"; echo "$prs"
   fi
+  record_keep
   if [[ "$sha" == "$rel" ]]; then
     say "$(short "$sha") is already released: the record stays as it is"
   else
@@ -225,9 +260,13 @@ cmd_rollback() {
   # Every rollback names where it goes. A rollback swaps the two commits, so a second one
   # would go FORWARD again to the version just rolled back from: never without saying so.
   if [[ -z "$to" ]]; then
-    refuse "say where to go: this would go from $(short "$rel") back to $(short "$prev"). Check that's the version you want (status), then run: release_live.sh rollback --to $(short "$prev")"
+    if [[ -n "$rel" ]] && git -C "$ROOT" merge-base --is-ancestor "$rel" "$prev" 2>/dev/null; then
+      refuse "say where to go. CAREFUL: the previous commit $(short "$prev") is NEWER than the released $(short "$rel"), so this would go FORWARD (as after an earlier rollback). Check status first; to do it anyway, name it with --to"
+    fi
+    refuse "say where to go: this would go from $(short "${rel:-?}") back to $(short "$prev"). Check that's the version you want (status), then run: release_live.sh rollback --to $(short "$prev")"
   fi
   [[ "$prev" == "$to"* && ${#to} -ge 7 ]] || refuse "--to $to isn't the previous commit $(short "$prev"); check status"
+  no_touch_now && refuse "it's 09:40-09:50 ET (by the clock alone): a rollback isn't started from 09:40, so it can't run into 09:45-09:50"
   line="$(window)"; rc=$?
   say "window: $line"
   if [[ $rc -eq 2 ]]; then
@@ -236,6 +275,7 @@ cmd_rollback() {
     refuse "the restart window is closed ($line); a rollback now needs --closed-window and the user's OK for it"
   fi
   refresh_running && say "WARNING: a backtest refresh is running; rolling back anyway (check its next run)"
+  record_keep
   record_write "$prev" "$rel" || finish 5 "FAILED: couldn't write the record; nothing changed"
   say "recorded $(short "$prev") (previous $(short "${rel:-none}"))"
   restart_and_check "$prev" "$rel" "$prev"

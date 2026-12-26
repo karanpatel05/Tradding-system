@@ -44,9 +44,9 @@ HOST="${RUN_WEB_HOST:-${CURRENT_HOST:-127.0.0.1}}"
 # shell is ignored, so it can never switch a live service by accident.
 CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null)" || CURRENT_MODE=""
 MODE="${CURRENT_MODE:-paper}"
-case "${1:-}" in
-  "") ;;
-  --account-mode) MODE="${2:-}" ;;
+case "$#:${1:-}" in
+  0:) ;;
+  2:--account-mode) MODE="$2" ;;
   *) echo "usage: install_autostart.sh [--account-mode paper|live]" >&2; exit 1 ;;
 esac
 case "$MODE" in paper|live) ;; *) echo "--account-mode must be paper or live" >&2; exit 1 ;; esac
@@ -67,14 +67,17 @@ git -C "$HERE" merge-base --is-ancestor "$SRC" origin/main 2>/dev/null || {
   echo "Refusing: this checkout ($(git -C "$HERE" rev-parse --short HEAD)) isn't on origin/main;" >&2
   echo "install from a worktree at origin/main." >&2
   exit 1; }
-# Installing restarts the service: only while the restart window is open (ADR-0007).
-if [[ -e "$PLIST" ]]; then
-  RC=0
-  WINDOW="$(DATABASE_URL="sqlite+aiosqlite:///:memory:" "$ROOT/.venv/bin/python" "$HERE/release_window.py" "$LIVE/backend" 2>&1)" || RC=$?
-  if [[ $RC -ne 0 ]]; then
-    echo "Refusing: the restart window isn't open (${WINDOW:-the window check failed}); nothing changed." >&2
-    exit 1
-  fi
+# Installing (re)starts the service: only while the restart window is open (ADR-0007), on a
+# first install too. 09:40-09:50 ET is refused by the clock alone as well.
+NOW="$(TZ=America/New_York date +%u%H%M)"
+if (( 10#${NOW:0:1} <= 5 && 10#${NOW:1} >= 940 && 10#${NOW:1} < 950 )); then
+  echo "Refusing: it's 09:40-09:50 ET; nothing changed." >&2; exit 1
+fi
+RC=0
+WINDOW="$(DATABASE_URL="sqlite+aiosqlite:///:memory:" "$ROOT/.venv/bin/python" "$HERE/release_window.py" "$LIVE/backend" 2>&1)" || RC=$?
+if [[ $RC -ne 0 ]]; then
+  echo "Refusing: the restart window isn't open (${WINDOW:-the window check failed}); nothing changed." >&2
+  exit 1
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents" "$LOGDIR" "$SUPPORT/backups"
@@ -82,8 +85,11 @@ mkdir -p "$HOME/Library/LaunchAgents" "$LOGDIR" "$SUPPORT/backups"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 [[ -e "$LAUNCHER" ]] && cp -p "$LAUNCHER" "$SUPPORT/backups/run_live.sh.before-install-$STAMP"
 [[ -e "$PLIST" ]] && cp -p "$PLIST" "$SUPPORT/backups/$LABEL.plist.before-install-$STAMP"
-install -m 0755 "$HERE/run_live.sh" "$LAUNCHER"
+# The COMMITTED launcher of that commit, never a locally edited working copy.
+git -C "$HERE" show "$SRC:scripts/run_live.sh" > "$LAUNCHER.tmp.$$"
+install -m 0755 "$LAUNCHER.tmp.$$" "$LAUNCHER" && rm -f "$LAUNCHER.tmp.$$"
 echo "==> Installed the launcher from ${SRC:0:7} (backups: $SUPPORT/backups/*.before-install-$STAMP)"
+echo "    host $HOST, account mode $MODE"
 
 # ADR-0030: the release record. Written here only when there is none, with the commit
 # that runs now; afterwards only scripts/release_live.sh moves it.
@@ -97,7 +103,13 @@ if [[ ! -e "$RECORD" ]]; then
     echo "    start until one exists (scripts/release_live.sh release <commit>)." >&2
   fi
 else
-  echo "==> Release record kept: $(sed -n 's/^released=//p' "$RECORD" | cut -c1-7)"
+  KEPT="$(sed -n 's/^released=//p' "$RECORD")"
+  echo "==> Release record kept: ${KEPT:0:7}"
+  NOWRUN="$(git -C "$LIVE" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+  if [[ -n "$NOWRUN" && "$KEPT" != "$NOWRUN" ]]; then
+    echo "==> WARNING: the record names ${KEPT:0:7} but the live checkout is on ${NOWRUN:0:7}:" >&2
+    echo "    the restart now starts ${KEPT:0:7}. If that's not intended, stop and run release_live.sh status." >&2
+  fi
 fi
 
 cat > "$PLIST" <<PLIST

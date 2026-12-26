@@ -472,8 +472,10 @@ Run it from the live worktree. While that worktree is on a commit from before th
 
 Its last line says how it ended: `RELEASED <commit>: trader true`, `REFUSED: …`,
 `RELEASED <commit>: TRADER FALSE …`, `NO ANSWER YET: …` or `FAILED: …`. Only one runs at a
-time (a lock in the support folder). A release or rollback isn't started from 09:15 ET
-either: a restart can take minutes and must not still be running at the open.
+time (a lock in the support folder). A release isn't started from 09:15 ET, and from 09:15 a
+rollback counts as inside the closed window. Both refuse 09:40–09:50 by the clock alone too,
+in case the window check can't run. A restart can take minutes and must not still be
+running at the open.
 
 To undo the switch-over to this launcher: put back the launcher and plist from `backups/`,
 rename `released` (for example to `released.undone`) so a later reinstall can't bring back
