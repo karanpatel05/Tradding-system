@@ -1,5 +1,8 @@
 # ADR-0025: Live quantity caps editable from the dashboard
 
+> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
+> order routing will no longer be a setting.
+
 Status: **Proposed**. · Date: 2026-12-22.
 
 Source: the user, relayed by the PM: the app goes **live only**, one account, no paper

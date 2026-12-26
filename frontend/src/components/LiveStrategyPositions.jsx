@@ -77,12 +77,12 @@ function PnlFigure({ label, value, title, approx = false }) {
   );
 }
 
-function PositionLegs({ name, legs, closed = false, stops = null }) {
+function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread = false }) {
   if (!Array.isArray(legs)) {
     return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : "Open positions unavailable"}</p>;
   }
   if (!legs.length) {
-    return <p className="strat-live-empty">{closed ? "No positions closed today" : "No open positions"}</p>;
+    return <p className="strat-live-empty">{closed ? "No positions closed today" : brokerUnread ? "No open positions in the app's records. Alpaca can't confirm it right now." : "No open positions"}</p>;
   }
   // Broker stops (Positions only): a column when any open leg has one.
   const stopOf = (leg) => stops?.[String(leg.symbol).replace(/\s+/g, "")] || null;
@@ -133,7 +133,7 @@ function PositionLegs({ name, legs, closed = false, stops = null }) {
 }
 
 // Notes and leg tables for one strategy's live row (open legs, then legs closed today).
-export function StrategyLegs({ strategy, data, loading, stops = null }) {
+export function StrategyLegs({ strategy, data, loading, stops = null, brokerUnread = false }) {
   return (
     <>
       {data?.inconsistent && <p className="strat-expiry-note" role="status">
@@ -152,7 +152,7 @@ export function StrategyLegs({ strategy, data, loading, stops = null }) {
       {loading || !data ? (
         <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>
       ) : <>
-        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} />
+        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} brokerUnread={brokerUnread} />
         <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
       </>}
     </>

@@ -29,13 +29,13 @@ docker compose version
 For a public repository, clone it over HTTPS.
 
 ```bash
-git clone --branch main https://github.com/karanpatel05/Tradding-system.git /opt/trading-system
+git clone --branch main https://github.com/karanpatel05/kesha-capitals.git /opt/trading-system
 ```
 
 For a private repository, generate a key **on the fresh Droplet** with `ssh-keygen -t ed25519` and accept the default path. Add the contents of `~/.ssh/id_ed25519.pub` to the GitHub repository under **Settings → Deploy keys → Add deploy key**. Leave write access unchecked. Then clone with the SSH command below. [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
 
 ```bash
-git clone --branch main git@github.com:karanpatel05/Tradding-system.git /opt/trading-system
+git clone --branch main git@github.com:karanpatel05/kesha-capitals.git /opt/trading-system
 ```
 
 ## 3. Create the two settings files

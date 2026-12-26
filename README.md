@@ -1,4 +1,11 @@
-# Multi-Strategy Automated Trading System
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-stacked-on-dark.svg">
+  <img src="docs/brand/logo-stacked-on-light.svg" alt="KESHA Capitals logo" height="96">
+</picture>
+
+# KESHA Capitals
+
+**Multi-Strategy Automated Trading System**
 
 This is an automated options-trading system with its own web dashboard, running with real
 money on its owner's Mac. Each trading day it checks the market calendar, reads the account
