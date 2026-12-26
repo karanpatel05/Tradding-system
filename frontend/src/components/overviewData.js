@@ -1,5 +1,5 @@
 // Pure helpers for the account-only Overview: Today's schedule and System health.
-import { brokerStatus, liveOrdersOf } from "./accountMode.js";
+import { brokerStatus } from "./accountMode.js";
 import { scheduledMinutes, strategyStatus } from "./strategyData.js";
 
 const hhmm = (m) => (Number.isFinite(m) ? `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}` : "—");
@@ -45,11 +45,6 @@ export function healthRows({ mode, status, alpaca, tastytrade, feedConnected, sn
   rows.push({ key: "data", label: "Market data", link: "API",
     tone: tastytrade == null ? "idle" : serving && feedConnected ? "ok" : tastytrade.configured ? "warn" : "bad",
     text: tastytrade == null ? "Checking…" : serving ? (feedConnected ? "Tastytrade · streaming" : "Tastytrade · feed offline") : ttReason ? `Tastytrade · ${ttReason}` : tastytrade.configured ? "Tastytrade · idle" : "Not configured" });
-  const live = liveOrdersOf(status);
-  // Live account with routing off trades nothing: a warning, never "OK". Paper: fine.
-  rows.push({ key: "orders", label: "Order routing", link: "API",
-    tone: live == null ? "idle" : !live && mode !== "paper" ? "warn" : "ok",
-    text: live == null ? "Unknown" : live ? "Orders go to the broker" : "Simulated (no broker orders)" });
   rows.push({ key: "snapshot", label: "Today's fund snapshot", link: "Allocation",
     tone: snapshot === undefined ? "idle" : snapshot ? "ok" : "idle",
     text: snapshot === undefined ? "Checking…" : snapshot ? snapshot : "Not taken yet (09:30 ET)" });

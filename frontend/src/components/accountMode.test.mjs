@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  accountModeOf, brokerLabel, brokerStatus, isLive, liveOrdersOf, modeBadge, needsRealMoneyCare, pageTitle, realMoneyWarning,
+  accountModeOf, brokerLabel, brokerStatus, isLive, modeBadge, needsRealMoneyCare, pageTitle, realMoneyWarning,
 } from "./accountMode.js";
 
 test("only an explicit paper is paper; anything unreadable is unknown (fail safe)", () => {
@@ -60,12 +60,4 @@ test("the broker chip reads the status mode and host_ok, locking writes on a mis
   assert.deepEqual(brokerStatus({ status: "ok", mode: "live", host_ok: true, paper: false }, "live"), { tone: "live", text: "Alpaca live · ok" });
   assert.deepEqual(brokerStatus({ status: "ok", mode: "live", host_ok: false, paper: false }, "live"), { tone: "down", text: "Alpaca · writes locked" });
   assert.deepEqual(brokerStatus({ status: "ok", mode: "paper" }, "live"), { tone: "down", text: "Alpaca · writes locked" });
-});
-
-test("order routing is unknown, not off, when the field is missing", () => {
-  assert.equal(liveOrdersOf({ live_orders_enabled: true }), true);
-  assert.equal(liveOrdersOf({ live_orders_enabled: false }), false);
-  // ADR-0023's trimmed /health, a failed read, or a missing field.
-  assert.equal(liveOrdersOf({ status: "ok", trader: true, settings_writable: true }), null);
-  assert.equal(liveOrdersOf(null), null);
 });
