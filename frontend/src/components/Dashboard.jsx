@@ -10,6 +10,7 @@ import TodaySchedule from "./TodaySchedule.jsx";
 import SystemHealth from "./SystemHealth.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
+import { pickAccount } from "./accountData.js";
 
 const dateLabel = (iso) => {
   const d = iso ? new Date(iso + "T12:00:00Z") : new Date();
@@ -29,7 +30,7 @@ export default function Dashboard({
   const { directory, cards, today, periods } = useAccountFigures();
   const health = useSystemHealth(feedConnected);
   const mode = useAccountMode();
-  const acct = snapshot?.account || account;
+  const acct = pickAccount(snapshot?.account, account);
   return (
     <div className="dashboard">
       <header className="page-head">
@@ -40,9 +41,9 @@ export default function Dashboard({
         </div>
         <MarketStatus status={snapshot?.market_status} />
       </header>
-      {accountError && !snapshot?.account && (
+      {accountError && !acct && (
         <div className="banner warn" role="status">
-          Account balances unavailable: {accountError}.{" "}
+          Account balances unavailable, check Alpaca: {accountError}. P&L below comes from the app's own records.{" "}
           <button className="link-btn" onClick={onConnections}>Open Connections</button>
         </div>
       )}

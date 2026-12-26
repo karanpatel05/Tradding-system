@@ -6,6 +6,8 @@
 // wording. The note says "re-checked" only when the server says a re-check is scheduled.
 const UNEXPECTED = "The follow-up came back in an unexpected format; check the broker's positions and orders.";
 
+export const nothingSent = (report) => Boolean(report?.nothing_sent);
+
 export function killSummary(report) {
   if (!report) return null;
   if (report.error) return { tone: "error", headline: `Kill failed: ${report.error}`, lines: [], note: null };
@@ -19,6 +21,13 @@ export function killSummary(report) {
     if (!text) return;
     lines.push({ text, alerted: alertedOk && report.followup_alerted[i] === true });
   });
+  // This backend can't send orders (nothing_sent: the reason): no order or cancel left it.
+  // It wins over fully_flat and the follow-up, so the banner never says flat or partial.
+  if (nothingSent(report)) {
+    const why = typeof report.nothing_sent === "string" ? report.nothing_sent.trim().replace(/\.+$/, "") : "";
+    return { tone: "error", lines, note: null,
+      headline: `⚠ Nothing was sent to Alpaca${why ? `: ${why}` : ""}. Positions may still be open. Check them at Alpaca directly.` };
+  }
   const flat = report.fully_flat === true;
   let tone = "ok";
   let headline = "✓ Zero exposure — fully flat.";
