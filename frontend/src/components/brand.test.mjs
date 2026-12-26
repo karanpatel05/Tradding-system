@@ -29,3 +29,11 @@ test("every icon the page and the manifest name exists", () => {
   assert.equal(files.length, 5);
   for (const f of [...files, ...m.icons.map((i) => i.src)]) assert.ok(existsSync(new URL(`../../public${f}`, import.meta.url)), f);
 });
+
+test("the README shows the name and a logo for GitHub's light and dark themes", () => {
+  const md = read("../../../README.md");
+  assert.match(md, /^# KESHA Capitals$/m);
+  const logos = [...md.matchAll(/(?:src|srcset)="(docs\/brand\/[^"]+)"/g)].map((x) => x[1]);
+  assert.deepEqual(logos, ["docs/brand/logo-stacked-on-dark.svg", "docs/brand/logo-stacked-on-light.svg"]);
+  for (const f of logos) assert.ok(existsSync(new URL(`../../../${f}`, import.meta.url)), f);
+});
