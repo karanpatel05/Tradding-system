@@ -165,13 +165,6 @@ def daily_from_trades(trades) -> dict[str, dict]:
             for d, v in daily.items()}
 
 
-def _top_fees(rows: list[dict], net: float, name: str) -> dict:
-    """``{name}_fees`` and ``{name}_gross`` (gross = net + fees; None when unknown)."""
-    from app.services.fee_display import gross, rollup
-    fees = rollup(rows)["fees"]
-    return {f"{name}_fees": fees, f"{name}_gross": gross(net, fees)}
-
-
 def mark_unpriced(days: dict[str, dict], unpriced: set[date]) -> dict[str, dict]:
     """Day rows with ``unpriced_count`` (always sent): a day whose result isn't known has no
     P&L, fees or gross, whatever its session row booked before the unknown close."""
@@ -204,42 +197,41 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
     def period(prefix: str) -> list[dict]:
         return [r for d, r in days.items() if d.startswith(prefix) and r.get("pnl") is not None]
 
-    def total(prefix: str) -> float:
-        return round(sum(r["pnl"] for d, r in days.items()
-                         if d.startswith(prefix) and r.get("pnl") is not None), 2)
-
-    in_year = sorted((r for d, r in days.items() if d.startswith(f"{year:04d}-")),
-                     key=lambda r: r["date"])
-    priced = [r for r in in_year if r.get("pnl") is not None]
-    from app.services.fee_display import gross as _gross, rollup
-
     def left_out(prefix: str) -> int:
         return sum(r.get("unpriced_count") or 0 for d, r in days.items() if d.startswith(prefix))
 
-    def fee_block(rows: list[dict], net: float) -> dict:
+    def figures(prefix: str) -> dict:
+        """{pnl, fees, fees_status, gross} of the priced days under ``prefix``. All three
+        amounts are None, never 0, when the only days there have an unknown price; a period
+        with no days at all stays 0."""
+        rows = period(prefix)
         f = rollup(rows)
-        return {**f, "gross": _gross(net, f["fees"])}
+        if not rows and left_out(prefix):
+            return {**f, "pnl": None, "fees": None, "gross": None}
+        net = round(sum(r["pnl"] for r in rows), 2)
+        return {**f, "pnl": net, "gross": _gross(net, f["fees"])}
 
+    def named(name: str, prefix: str) -> dict:
+        f = figures(prefix)
+        return {name: f["pnl"], f"{name}_fees": f["fees"], f"{name}_gross": f["gross"],
+                f"{name}_unpriced_count": left_out(prefix)}
+
+    from app.services.fee_display import gross as _gross, rollup
+    in_year = sorted((r for d, r in days.items() if d.startswith(f"{year:04d}-")),
+                     key=lambda r: r["date"])
+    priced = [r for r in in_year if r.get("pnl") is not None]
     months = []
     for m in range(1, 13):
-        rows = [r for r in priced if int(r["date"][5:7]) == m]
-        net = round(sum(r["pnl"] for r in rows), 2)
-        months.append({"month": m, "pnl": net,
-                       "sessions": len(rows), "wins": sum(1 for r in rows if r["pnl"] > 0),
-                       "unpriced_count": left_out(f"{year:04d}-{m:02d}-"),
-                       **fee_block(rows, net)})
+        prefix = f"{year:04d}-{m:02d}-"
+        rows = period(prefix)
+        months.append({"month": m, "sessions": len(rows),
+                       "wins": sum(1 for r in rows if r["pnl"] > 0),
+                       "unpriced_count": left_out(prefix), **figures(prefix)})
     return {
         "year": year,
         "years": sorted({int(d[:4]) for d in days} | {today.year}),
-        "total": round(sum(r["pnl"] for r in priced), 2),
-        **_top_fees(priced, round(sum(r["pnl"] for r in priced), 2), "total"),
-        "total_unpriced_count": left_out(f"{year:04d}-"),
+        **named("total", f"{year:04d}-"),
         "today_unpriced_count": left_out(t),
-        "month_to_date_unpriced_count": left_out(f"{today.year:04d}-{today.month:02d}-"),
-        "year_to_date_unpriced_count": left_out(f"{today.year:04d}-"),
-        # Nothing with a known price in the period: its 0 is not a result.
-        "month_to_date_known": bool(period(f"{today.year:04d}-{today.month:02d}-")),
-        "year_to_date_known": bool(period(f"{today.year:04d}-")),
         "sessions": len(priced),
         "wins": sum(1 for r in priced if r["pnl"] > 0),
         "months": months,
@@ -248,12 +240,8 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
         "today_fees": ((days.get(t) or {}).get("fees")
                        if (days.get(t) or {}).get("pnl") is not None else None),
         "today_gross": _gross((days.get(t) or {}).get("pnl"), (days.get(t) or {}).get("fees")),
-        "month_to_date": total(f"{today.year:04d}-{today.month:02d}-"),
-        **_top_fees(period(f"{today.year:04d}-{today.month:02d}-"),
-                    total(f"{today.year:04d}-{today.month:02d}-"), "month_to_date"),
-        "year_to_date": total(f"{today.year:04d}-"),
-        **_top_fees(period(f"{today.year:04d}-"), total(f"{today.year:04d}-"),
-                    "year_to_date"),
+        **named("month_to_date", f"{today.year:04d}-{today.month:02d}-"),
+        **named("year_to_date", f"{today.year:04d}-"),
         # One status for the selected year: estimated if any priced day in it is.
         "fees_status": rollup(priced)["fees_status"],
     }

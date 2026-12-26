@@ -412,6 +412,16 @@ async def test_month_and_year_figures(p, monkeypatch, known):
     assert cal["total_unpriced_count"] == cal["month_to_date_unpriced_count"] == 1
     assert cal["today_unpriced_count"] == 0 and cal["wins"] == int(known)
     assert cal["months"][10]["unpriced_count"] == 0
+    # Every period figure: the known day's, or null when nothing in it is known - never 0.
+    periods = [(december["pnl"], december["fees"], december["gross"]),
+               *((cal[n], cal[f"{n}_fees"], cal[f"{n}_gross"])
+                 for n in ("total", "month_to_date", "year_to_date"))]
+    assert periods == [(25.0, 0.0, 25.0) if known else (None, None, None)] * 4
+    # A period with no trade at all keeps its plain 0.
+    november = cal["months"][10]
+    assert (november["pnl"], november["fees"], november["gross"]) == (0, 0, 0)
+    past = await r._calendar(strat, 2025, today, [])
+    assert (past["total"], past["total_fees"], past["total_unpriced_count"]) == (0, 0, 0)
     monkeypatch.setattr(r, "list_strategies", lambda: [strat])
     monkeypatch.setattr("app.services.strategy_summary.today_et", lambda *a: today)
     monkeypatch.setattr(strategy_positions, "positions_as_of", lambda: AFTER_DEC2)
