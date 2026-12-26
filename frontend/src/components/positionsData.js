@@ -1,5 +1,6 @@
 // Pure helpers for Positions (today only): broker stops per leg, account totals for
 // today, and today's orders.
+import { unpricedCount } from "./unpriced.js";
 
 // Today's date in New York as YYYY-MM-DD.
 export function nyDate(now = new Date()) {
@@ -59,7 +60,9 @@ export function todayTotals(rows) {
 // How many of these strategies have no complete figure: the totals leave them out, so the
 // page says "partial" instead of showing a smaller number as the whole.
 export function missingFigures(rows, keys) {
-  return (keys || []).filter((k) => !Number.isFinite(rows?.[k]?.realized_pnl) || !Number.isFinite(rows?.[k]?.unrealized_pnl)).length;
+  // A realized figure missing only because a price is unknown has its own note.
+  return (keys || []).filter((k) => (!Number.isFinite(rows?.[k]?.realized_pnl) && !unpricedCount(rows?.[k]))
+    || !Number.isFinite(rows?.[k]?.unrealized_pnl)).length;
 }
 
 // The Positions page shows the app's own records, so it stays filled (or empty) when

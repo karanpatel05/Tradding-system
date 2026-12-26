@@ -1,6 +1,7 @@
 // The account at a glance: balances from the broker, and today's / this month's / this
 // year's P&L across the strategies (the same figures as the Strategies page, added up).
 import { signedUsd } from "./strategyUi.jsx";
+import { unpricedNote } from "./unpriced.js";
 
 const money = (n) =>
   n == null ? "—" : Number(n).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -23,12 +24,13 @@ const partial = (missing) => (missing ? `partial: ${missing} without data` : nul
 const periodTitle = (span) =>
   `P&L this ${span} across all strategies, archived included, net of fees (New York dates). ` +
   "Includes today's figure, which can hold open and provisional P&L.";
-const periodSub = (label, today, periods) =>
+const periodSub = (label, today, periods, unpriced, value) =>
   periods
     ? [
         `${label}, incl. today`,
         today?.provisional != null ? `incl. ${signedUsd(today.provisional)} provisional` : null,
         partial(periods.missing),
+        unpricedNote(unpriced, value != null),
       ].filter(Boolean).join(" · ")
     : "Loading…";
 
@@ -43,6 +45,7 @@ export function PnlStats({ today, periods, onOpenPositions }) {
         sub={[
           today?.live ? "Realized + open" : "Realized today",
           partial(today?.missing),
+          unpricedNote(today?.unpriced, today?.value != null),
           today?.provisional != null ? `incl. ${signedUsd(today.provisional)} provisional` : null,
         ].filter(Boolean).join(" · ")}
         extra={onOpenPositions && <> · <button className="strat-inline-link" onClick={onOpenPositions}>By position</button></>}
@@ -52,14 +55,14 @@ export function PnlStats({ today, periods, onOpenPositions }) {
         value={periods?.month == null ? "—" : signedUsd(periods.month)}
         color={tone(periods?.month)}
         title={periodTitle("month")}
-        sub={periodSub("This month", today, periods)}
+        sub={periodSub("This month", today, periods, periods?.monthUnpriced, periods?.month)}
       />
       <Stat
         label="YTD"
         value={periods?.year == null ? "—" : signedUsd(periods.year)}
         color={tone(periods?.year)}
         title={periodTitle("year")}
-        sub={periodSub("This year", today, periods)}
+        sub={periodSub("This year", today, periods, periods?.yearUnpriced, periods?.year)}
       />
     </>
   );
