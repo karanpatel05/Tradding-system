@@ -289,15 +289,46 @@ async def test_the_recheck_keeps_everything_when_alpaca_cant_be_read(x):
     assert await _records() == {C663: OPEN, C664: OPEN}
 
 
+def _other_order(oid, symbol, side):
+    return {"id": oid, "client_order_id": ac.tag(oid), "symbol": symbol, "side": side,
+            "order_class": "simple", "asset_class": "us_option", "qty": "1", "filled_qty": "1",
+            "status": "filled", "legs": None}
+
+
+# What Alpaca returned instead of the full history: the entry order is missing from each.
+WITHOUT_THE_ENTRY = {
+    "nothing at all": [],
+    "only another day's orders": [_other_order("o1", "QQQ261201C00660000", "sell"),
+                                  _other_order("o2", "QQQ261201C00660000", "buy")],
+    "only the closes": [_other_order("c1", C663, "buy"), _other_order("c2", C664, "sell")]}
+
+
 @pytest.mark.asyncio
-async def test_an_empty_order_history_is_never_proof_of_flat(x):
-    """Alpaca answers 200 with no orders at all: the entry itself is missing, so the
-    records stay open, at the kill and at the re-check."""
+@pytest.mark.parametrize("history", WITHOUT_THE_ENTRY.values(), ids=WITHOUT_THE_ENTRY)
+async def test_a_history_without_the_entry_never_closes_a_record_at_the_kill(x, history):
     await _spread(x)
     x.state["orders"].clear()
+    x.state["orders"].update({o["id"]: o for o in history})
     assert (await _kill())["trades_closed"] == 0
-    await kf.second_pass(0)
     assert await _records() == {C663: OPEN, C664: OPEN}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("history", WITHOUT_THE_ENTRY.values(), ids=WITHOUT_THE_ENTRY)
+async def test_a_history_without_the_entry_never_closes_a_record_at_the_recheck(x, history):
+    """The same two filled legs close as soon as the full history is back."""
+    from app.engine.kill_records import close_flat_records
+    await _flat_behind_the_records(x, "stopped")
+    full = dict(x.state["orders"])
+    x.state["orders"].clear()
+    x.state["orders"].update({o["id"]: o for o in history})
+    ledger._history.clear()                              # a fresh process's first read
+    assert await close_flat_records() == 0
+    assert await _records() == {C663: OPEN, C664: OPEN}
+    x.state["orders"].clear()
+    x.state["orders"].update(full)
+    ledger._history.clear()
+    assert await close_flat_records() == 2
 
 
 @pytest.mark.asyncio
