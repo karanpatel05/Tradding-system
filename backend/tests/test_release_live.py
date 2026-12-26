@@ -187,16 +187,17 @@ def test_the_launcher_never_contacts_github(rig):
     assert "git -C \"$REPO\" fetch" not in (REAL / "scripts/run_live.sh").read_text()
 
 
-@pytest.mark.parametrize("record, problem", [
-    (None, "no release record"),
-    ("", "the release record is damaged"),
-    ("released=abc123\n", "the release record is damaged"),                    # cut short
-    ("released=" + "a" * 40 + "\n", "the release record is damaged"),          # no previous line
-    ("garbage\n", "the release record is damaged"),
-    ("released={c1}\nreleased={c1}\nprevious=\n", "the release record is damaged"),
-    ("released=" + "b" * 40 + "\nprevious=\n", "which the repo doesn't have"),
+@pytest.mark.parametrize("record, problem, detail", [
+    (None, "record_missing", "no release record"),
+    ("", "record_unusable", "the release record is damaged"),
+    ("released=abc123\n", "record_unusable", "the release record is damaged"),          # cut short
+    ("released=" + "a" * 40 + "\n", "record_unusable", "the release record is damaged"),  # no previous
+    ("garbage\n", "record_unusable", "the release record is damaged"),
+    ("released={c1}\nreleased={c1}\nprevious=\n", "record_unusable", "the release record is damaged"),
+    ("released=" + "b" * 40 + "\nprevious=\n", "record_unusable", "which the repo doesn't have"),
 ])
-def test_an_unusable_record_starts_the_checkouts_commit_and_reports_it(rig, record, problem):
+def test_an_unusable_record_starts_the_checkouts_commit_and_reports_it(rig, record, problem,
+                                                                        detail):
     rig.write_record(rig.c1)
     assert rig.launcher().returncode == 0                  # the checkout exists, on c1
     rig.commit("two")
@@ -209,8 +210,9 @@ def test_an_unusable_record_starts_the_checkouts_commit_and_reports_it(rig, reco
     out = rig.launcher()
     assert out.returncode == 0, out.stderr
     run_web = [line for line in out.stdout.splitlines() if line.startswith("RUN_WEB")][0]
-    assert f"sha={rig.c1} running={rig.c1} recorded= problem=" in run_web
-    assert problem in run_web and "started the live checkout's commit" in run_web
+    # The app gets a fixed code and full shas; the words go to the service log.
+    assert run_web.endswith(f"sha={rig.c1} running={rig.c1} recorded= problem={problem}")
+    assert detail in out.stdout and "started the live checkout's commit" in out.stdout
     assert rig.running() == rig.c1                         # never the newest main
 
 

@@ -9,7 +9,8 @@
 # scripts/release_live.sh (status | release <commit> | rollback), on the user's OK.
 # If the record is missing, damaged or names a commit the repo doesn't have, it starts
 # the commit the live checkout is already on (normally the one that ran last), never the
-# newest main, and passes the problem to the app (TS_RELEASE_PROBLEM), which alerts. If
+# newest main, and passes the problem to the app (TS_RELEASE_PROBLEM: record_missing or
+# record_unusable; the detail goes to the log), which alerts. If
 # the checkout can't be read either, nothing starts.
 #
 # It then rebuilds the UI when the commit changed and runs the app against the repo's
@@ -36,15 +37,16 @@ record_ok() {   # exactly one released=<sha> line, one previous=[<sha>] line, no
     && [[ "$(grep -cvE '^(released|previous)=([0-9a-f]{40})?$' "$1")" == 0 ]]
 }
 RECORDED=""
-PROBLEM=""
+PROBLEM=""        # a fixed code for the app (record_missing | record_unusable); detail in the log
+DETAIL=""
 if [[ ! -e "$RECORD" ]]; then
-  PROBLEM="no release record"
+  PROBLEM="record_missing"; DETAIL="no release record ($RECORD)"
 elif ! record_ok "$RECORD" 2>/dev/null; then
-  PROBLEM="the release record is damaged"
+  PROBLEM="record_unusable"; DETAIL="the release record is damaged"
 else
   RECORDED="$(sed -n 's/^released=//p' "$RECORD")"
   if ! git -C "$REPO" cat-file -e "$RECORDED^{commit}" 2>/dev/null; then
-    PROBLEM="the release record names ${RECORDED:0:7}, which the repo doesn't have"
+    PROBLEM="record_unusable"; DETAIL="the release record names ${RECORDED:0:7}, which the repo doesn't have"
     RECORDED=""
   fi
 fi
@@ -52,10 +54,10 @@ fi
 if [[ -n "$RECORDED" ]]; then
   TARGET="$RECORDED"
 elif [[ -e "$LIVE/.git" ]] && TARGET="$(git -C "$LIVE" rev-parse --verify --quiet 'HEAD^{commit}')"; then
-  PROBLEM="$PROBLEM: started the live checkout's commit ${TARGET:0:7} instead"
-  log "WARNING: $PROBLEM"
+  DETAIL="$DETAIL: started the live checkout's commit ${TARGET:0:7} instead"
+  log "WARNING: $DETAIL ($PROBLEM)"
 else
-  log "ERROR: ${PROBLEM:-no usable release record}, and the live checkout $LIVE can't be read; not starting"
+  log "ERROR: ${DETAIL:-no usable release record}, and the live checkout $LIVE can't be read; not starting"
   exit 1
 fi
 
@@ -74,7 +76,7 @@ SHA="$(git -C "$LIVE" rev-parse HEAD)"
 if [[ -n "$RECORDED" ]]; then
   log "serving released commit ${SHA:0:7}"
 else
-  log "serving ${SHA:0:7} (NOT the release record: $PROBLEM)"
+  log "serving ${SHA:0:7} (NOT the release record: $DETAIL)"
 fi
 # For the app's /api/system/status release block (ADR-0030); TRADING MONITOR checks
 # that running and recorded match.
