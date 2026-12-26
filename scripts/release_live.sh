@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# Move the live service's released commit (ADR-0030). Run only by SYSTEM MAINTAINENCE, on
+# the user's OK for a named commit, from the LIVE checkout (<repo>-live/scripts/), so the
+# released version's own script runs, never a dev branch's.
+#
+#   release_live.sh status                    # released, previous, running, newest main
+#   release_live.sh release <commit>          # check, then record it and restart
+#   release_live.sh rollback [--closed-window] # record the previous commit and restart
+#   release_live.sh init                      # first switch-over only: record what runs now
+#
+# The record is ~/Library/Application Support/TradingSystem/released: two lines,
+# "released=<sha>" and "previous=<sha>". scripts/run_live.sh starts the released commit at
+# every start and never contacts GitHub. The record is replaced in one step (temporary
+# file, then rename), so it is never half written.
+#
+# release <commit>:
+#   1. the commit must be on origin/main (fetched first; the last fetch if GitHub is down);
+#      the pull requests it puts live are listed;
+#   2. the restart window (scripts/release_window.py: the released code's calendar and
+#      this machine's clock, never the app) must be open, and no backtest refresh may be
+#      running;
+#   3. LAST: the record is written and the service restarted. If the restart can't be
+#      sent, the old record is put back.
+#   Releasing the commit that is already released leaves the record as it is (so the
+#   way back isn't lost) and just restarts.
+# rollback: steps 2 and 3 with the previous commit, asking neither GitHub nor the app. A
+#   running backtest refresh only warns. Inside the closed window (09:30 ET to the close
+#   + 65 min) it needs --closed-window, and the user's OK for that rollback; never at
+#   09:45-09:50 ET.
+#
+# The last line says how it ended (exit code in brackets):
+#   RELEASED <sha>: trader true                  (0)
+#   REFUSED: <why>; nothing changed              (2)
+#   RELEASED <sha>: TRADER FALSE ...             (3)  started, but may not trade or Kill
+#   NO ANSWER YET: <sha> recorded ...            (4)  restarted, the app isn't answering
+#   FAILED: ...                                  (5)
+# A session killed between the record and the restart leaves the old version running and
+# the next start bringing up the new one: `status` then says "next start runs <commit>".
+# Finish the release or roll back the same evening, never overnight.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# The main repo checkout (not the linked live worktree), wherever this runs from.
+ROOT="$(cd "$HERE" && cd "$(git rev-parse --git-common-dir)/.." && pwd)"
+LIVE="$ROOT-live"
+SUPPORT="$HOME/Library/Application Support/TradingSystem"
+RECORD="$SUPPORT/released"
+LABEL="com.tradingsystem.web"
+HEALTH_URL="http://127.0.0.1:8765/health"
+WAIT_SECONDS=180            # a changed commit rebuilds the UI (and npm ci if the lock moved)
+PY="$ROOT/.venv/bin/python"
+
+say() { echo "[release_live $(date '+%F %T')] $*"; }
+finish() { echo "$2"; exit "$1"; }
+refuse() { finish 2 "REFUSED: $*; nothing changed"; }
+short() { echo "${1:0:7}"; }
+
+record_get() {   # record_get released|previous -> sha or empty
+  [[ -f "$RECORD" ]] || return 0
+  sed -n "s/^$1=\([0-9a-f]\{40\}\)\$/\1/p" "$RECORD" | head -n 1
+}
+
+record_write() {   # record_write <released> <previous>: one step, never half written
+  mkdir -p "$SUPPORT"
+  local tmp="$RECORD.tmp.$$"
+  printf 'released=%s\nprevious=%s\n' "$1" "$2" > "$tmp" || { rm -f "$tmp"; return 1; }
+  sync
+  mv -f "$tmp" "$RECORD" || { rm -f "$tmp"; return 1; }
+  sync
+}
+
+running_sha() { git -C "$LIVE" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null; }
+
+window() {   # prints the window line; returns 0 open, 1 closed, 2 no-touch
+  local out rc
+  out="$("$PY" "$HERE/release_window.py" "$LIVE/backend" 2>&1)"; rc=$?
+  if [[ $rc -gt 2 || -z "$out" ]]; then
+    echo "closed: the window check itself failed ($out)"; return 1
+  fi
+  echo "$out"; return $rc
+}
+
+refresh_running() {   # a backtest refresh run (QQQ or XSP) is in progress
+  pgrep -f 'scripts\.refresh_(qqq|xsp)_backtest' >/dev/null 2>&1
+}
+
+service_pid() {   # the web service's current pid from launchd, or empty
+  launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -n 1
+}
+
+restart_and_check() {   # restart_and_check <sha> <old released> <old previous>
+  local sha="$1" body i old_pid pid
+  old_pid="$(service_pid)"
+  say "restarting $LABEL onto $(short "$sha")"
+  if ! launchctl kickstart -k "gui/$(id -u)/$LABEL"; then
+    if [[ -n "$2" ]]; then record_write "$2" "$3"; else rm -f "$RECORD"; fi
+    finish 5 "FAILED: the restart couldn't be sent; the old record is back; still on $(short "$(running_sha)")"
+  fi
+  for ((i = 0; i < WAIT_SECONDS; i += 3)); do
+    sleep 3
+    # Only a NEW process counts: the old one may still answer for a moment.
+    pid="$(service_pid)"
+    [[ -n "$old_pid" && ( -z "$pid" || "$pid" == "$old_pid" ) ]] && continue
+    body="$(curl -s -m 3 "$HEALTH_URL" 2>/dev/null)" || body=""
+    [[ "$body" == *'"status":"ok"'* ]] || continue
+    if [[ "$(running_sha)" != "$sha" ]]; then
+      if [[ -n "$2" ]]; then record_write "$2" "$3"; else rm -f "$RECORD"; fi
+      finish 5 "FAILED: the service started $(short "$(running_sha)"), not $(short "$sha"); the old record is back. Run status"
+    fi
+    if [[ "$body" == *'"trader":true'* ]]; then
+      finish 0 "RELEASED $(short "$sha"): trader true"
+    fi
+    finish 3 "RELEASED $(short "$sha"): TRADER FALSE - it can't trade or Kill; read trader_reason in /api/system/status and consider rollback"
+  done
+  finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log, then status"
+}
+
+cmd_status() {
+  local rel prev run newest
+  rel="$(record_get released)"; prev="$(record_get previous)"; run="$(running_sha)"
+  if GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=20 \
+      git -C "$ROOT" fetch --quiet origin main 2>/dev/null; then
+    newest="$(git -C "$ROOT" rev-parse --short origin/main 2>/dev/null)"
+  else
+    newest="$(git -C "$ROOT" rev-parse --short origin/main 2>/dev/null) (last fetched; GitHub not reached)"
+  fi
+  if [[ ! -e "$RECORD" ]]; then
+    echo "record:   NONE ($RECORD)"
+  elif [[ -z "$rel" ]]; then
+    echo "record:   DAMAGED ($RECORD)"
+  fi
+  echo "released: ${rel:-none}"
+  echo "previous: ${prev:-none}"
+  echo "running:  ${run:-unknown} (the live checkout, $LIVE)"
+  echo "newest:   origin/main $newest"
+  if [[ -n "$rel" && "$rel" != "$run" ]]; then
+    echo "next start runs $(short "$rel") (the record differs from what is running: finish the release or roll back this evening)"
+  elif [[ -n "$rel" ]]; then
+    echo "next start runs $(short "$rel") (the same as now)"
+  else
+    echo "next start runs the live checkout's commit $(short "$run") (no usable record)"
+  fi
+}
+
+cmd_release() {
+  local want sha rel prev line rc prs
+  want="${1:-}"; [[ -n "$want" ]] || refuse "name the commit: release_live.sh release <commit>"
+  if ! GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=20 \
+      git -C "$ROOT" fetch --quiet origin main; then
+    say "WARNING: GitHub not reached; checking against the last fetched origin/main"
+  fi
+  sha="$(git -C "$ROOT" rev-parse --verify --quiet "$want^{commit}")" || refuse "$want isn't a commit in the repo"
+  git -C "$ROOT" merge-base --is-ancestor "$sha" origin/main || refuse "$(short "$sha") isn't on origin/main"
+  rel="$(record_get released)"; prev="$(record_get previous)"
+  line="$(window)"; rc=$?
+  say "window: $line"
+  [[ $rc -eq 0 ]] || refuse "the restart window isn't open ($line)"
+  refresh_running && refuse "a backtest refresh is running; try again when it has finished"
+  if [[ -n "$rel" ]] && prs="$(git -C "$ROOT" log --first-parent --format='  %s' "$rel..$sha" 2>/dev/null \
+      | grep -E 'Merge pull request #[0-9]+')"; then
+    say "this puts live:"; echo "$prs"
+  fi
+  if [[ "$sha" == "$rel" ]]; then
+    say "$(short "$sha") is already released: the record stays as it is"
+  else
+    record_write "$sha" "$rel" || finish 5 "FAILED: couldn't write the record; nothing changed"
+    say "recorded $(short "$sha") (previous $(short "${rel:-none}"))"
+  fi
+  restart_and_check "$sha" "$rel" "$prev"
+}
+
+cmd_rollback() {
+  local closed_ok="" rel prev line rc
+  case "${1:-}" in
+    "") ;;
+    --closed-window) closed_ok=1 ;;
+    *) refuse "unknown option ${1}" ;;
+  esac
+  rel="$(record_get released)"; prev="$(record_get previous)"
+  [[ -n "$prev" ]] || refuse "the record has no previous commit to go back to"
+  git -C "$ROOT" cat-file -e "$prev^{commit}" 2>/dev/null || refuse "the previous commit $(short "$prev") isn't in the repo"
+  line="$(window)"; rc=$?
+  say "window: $line"
+  if [[ $rc -eq 2 ]]; then
+    refuse "it's 09:45-09:50 ET, never touched, even for a rollback"
+  elif [[ $rc -ne 0 && -z "$closed_ok" ]]; then
+    refuse "the restart window is closed ($line); a rollback now needs --closed-window and the user's OK for it"
+  fi
+  refresh_running && say "WARNING: a backtest refresh is running; rolling back anyway (check its next run)"
+  record_write "$prev" "$rel" || finish 5 "FAILED: couldn't write the record; nothing changed"
+  say "recorded $(short "$prev") (previous $(short "${rel:-none}"))"
+  restart_and_check "$prev" "$rel" "$prev"
+}
+
+cmd_init() {
+  local run
+  [[ -e "$RECORD" ]] && refuse "a record already exists ($RECORD); use status"
+  run="$(running_sha)" || refuse "the live checkout $LIVE can't be read"
+  [[ -n "$run" ]] || refuse "the live checkout $LIVE can't be read"
+  record_write "$run" "" || finish 5 "FAILED: couldn't write the record"
+  finish 0 "RECORDED $(short "$run") (what runs now); nothing restarted"
+}
+
+case "${1:-}" in
+  status) cmd_status ;;
+  release) shift; cmd_release "$@" ;;
+  rollback) shift; cmd_rollback "$@" ;;
+  init) cmd_init ;;
+  *) echo "usage: release_live.sh status | release <commit> | rollback [--closed-window] | init" >&2; exit 1 ;;
+esac

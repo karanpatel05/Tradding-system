@@ -3,10 +3,13 @@
 # server — API + built UI on http://127.0.0.1:8765 — on login (quietly, no browser) and
 # restarts it if it exits. Re-running it replaces the agent (e.g. after moving the repo).
 #
-# It ALWAYS serves GitHub's `main`: scripts/run_live.sh keeps a service-owned worktree
-# (<repo>-live, detached at origin/main) and pulls it from GitHub on every start, so switching branches
-# in the dev checkout never changes what the server runs. Data (.env, trading.db,
-# data_cache) stays in the repo's backend/.
+# It serves the RELEASED commit (ADR-0030): scripts/run_live.sh keeps a service-owned
+# worktree (<repo>-live, detached) and puts it on the commit in the release record
+# (~/Library/Application Support/TradingSystem/released) at every start, without contacting
+# GitHub. So neither switching branches in the dev checkout nor merging to main changes what
+# the server runs; only scripts/release_live.sh does. Data (.env, trading.db, data_cache)
+# stays in the repo's backend/. Before the first install with this launcher, record what
+# runs now: <repo>-live/scripts/release_live.sh init.
 #
 #   ./scripts/install_autostart.sh                   # keep the installed host (default 127.0.0.1)
 #   RUN_WEB_HOST=0.0.0.0 ./scripts/install_autostart.sh   # also reachable on the LAN
@@ -25,7 +28,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # The main repo checkout (not a linked worktree), even when run from a worktree.
-ROOT="$(cd "$(git -C "$HERE" rev-parse --git-common-dir)/.." && pwd)"
+ROOT="$(cd "$HERE" && cd "$(git rev-parse --git-common-dir)/.." && pwd)"
 LABEL="com.tradingsystem.web"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOGDIR="$HOME/Library/Logs"
@@ -38,7 +41,7 @@ HOST="${RUN_WEB_HOST:-${CURRENT_HOST:-127.0.0.1}}"
 CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null || true)"
 MODE="${ALPACA_ACCOUNT_MODE:-${CURRENT_MODE:-paper}}"
 case "$MODE" in paper|live) ;; *) echo "ALPACA_ACCOUNT_MODE must be paper or live" >&2; exit 1 ;; esac
-# The service always serves `main` from its own worktree (see scripts/run_live.sh).
+# The service serves the released commit from its own worktree (see scripts/run_live.sh).
 # The launcher is copied outside the repo so it works whatever branch ROOT is on.
 LIVE="$ROOT-live"
 SUPPORT="$HOME/Library/Application Support/TradingSystem"
@@ -66,7 +69,6 @@ cat > "$PLIST" <<PLIST
     <key>RUN_WEB_HOST</key><string>$HOST</string>
     <key>TS_REPO</key><string>$ROOT</string>
     <key>TS_LIVE</key><string>$LIVE</string>
-    <key>TS_BRANCH</key><string>main</string>
     <key>ALPACA_ACCOUNT_MODE</key><string>$MODE</string>
   </dict>
   <key>RunAtLoad</key><true/>
@@ -82,12 +84,18 @@ echo "==> Wrote $PLIST"
 
 # Reload cleanly: bootout if already loaded (ignore errors), then bootstrap.
 launchctl bootout "$GUI" "$PLIST" 2>/dev/null || true
-launchctl bootstrap "$GUI" "$PLIST"
+# launchd can briefly keep the old job while a bootout finishes: retry like
+# scripts/install_backtest_refresh.py does.
+for attempt in 1 2 3 4 5; do
+  launchctl bootstrap "$GUI" "$PLIST" && break
+  [[ $attempt -lt 5 ]] || { echo "Could not load $PLIST" >&2; exit 1; }
+  sleep 1
+done
 launchctl enable "$GUI/$LABEL" 2>/dev/null || true
 
 echo "==> Loaded LaunchAgent '$LABEL' (starts on login, restarts on exit)."
-echo "    Serves GitHub's 'main' (origin/main, pulled on every restart) from $LIVE."
-echo "    After merging on GitHub: launchctl kickstart -k $GUI/$LABEL"
+echo "    Serves the released commit (~/Library/Application Support/TradingSystem/released) from $LIVE."
+echo "    To put a merged commit live: $LIVE/scripts/release_live.sh release <commit> (on the user's OK)"
 echo "    Logs: $LOGDIR/trading-system.{out,err}.log"
 echo "    Status: launchctl print $GUI/$LABEL | head"
 echo "    Server: http://127.0.0.1:8765  (give it a few seconds to boot)"

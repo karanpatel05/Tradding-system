@@ -33,8 +33,9 @@ Recent changes, up to 2026-12-15:
 - **The SPY iron fly is removed (ADR-0013),** live on 9e24a7d. Past SPY days stay
   visible, and `broker/legacy_spy.py` retires past legs.
 
-Any merge reaches the live service only after SYSTEM MAINTAINENCE restarts it, outside
-09:30 ET to the close + 65 min (17:05; 14:05 on a half day; ADR-0007).
+Any merge reaches the live service only after SYSTEM MAINTAINENCE releases it
+(`scripts/release_live.sh`, ADR-0030), outside 09:30 ET to the close + 65 min (17:05;
+14:05 on a half day; ADR-0007). A crash or reboot starts the same released commit again.
 
 ## 1. What the system is
 
@@ -44,7 +45,7 @@ A single-process paper-trading system for options strategies:
 - **Market data** comes only from **Tastytrade**: quotes, option chains, candles and the DXLink stream. Tastytrade is never sent an order.
 - A **FastAPI** backend runs the strategies, the broker ledger and the API.
 - The same process serves a built **React** operator console from the same origin.
-- On the operator's Mac, a LaunchAgent runs the server from GitHub `origin/main` on port 8765, on the LAN.
+- On the operator's Mac, a LaunchAgent runs the server's **released** commit (ADR-0030) on port 8765, on the LAN.
 
 Live strategies, both on the Alpaca paper account:
 
@@ -425,11 +426,15 @@ See ADR-0001.
 `scripts/run_live.sh` to the user's Application Support folder. On every start
 `run_live.sh`:
 
-1. Fetches `origin/main` from GitHub. It never prompts, gives up on a stalled transfer,
-   and with no network serves the last fetched `origin/main`. It fast-forwards local
-   `main` when it can.
-2. Pins a service-owned worktree, `<repo>-live`, detached at `origin/main`. Local edits
-   there are discarded.
+1. Reads the release record, `~/Library/Application Support/TradingSystem/released`
+   (ADR-0030): `released=<commit>` and `previous=<commit>`. It never contacts GitHub. If
+   the record is missing, damaged or names a commit the repo lacks, it starts the commit
+   the live worktree is already on (never the newest `main`) and passes the problem to
+   the app; if the worktree can't be read either, nothing starts.
+2. Pins a service-owned worktree, `<repo>-live`, detached at that commit, and locks it
+   against `git worktree prune`. Local edits there are discarded. It exports
+   `TS_RELEASE_RUNNING`, `TS_RELEASE_RECORDED` and `TS_RELEASE_PROBLEM` for the status
+   page.
 3. Symlinks the repo's **real** `backend/.env` and `.venv` into the live worktree.
 4. Rebuilds the frontend when the commit changes, and runs `npm ci` when the lockfile
    changes.
@@ -438,9 +443,27 @@ See ADR-0001.
    (ADR-0008). It then runs `scripts/run_web.sh` (uvicorn on `RUN_WEB_HOST:8765`; LAN
    uses `0.0.0.0`).
 
+`scripts/release_live.sh` moves the record, run by SYSTEM MAINTAINENCE from the live
+worktree:
+
+- `status`: the released, previous, running and newest commits, and "next start runs
+  <commit>" when the record differs from what is running;
+- `release <commit>`: checks that the commit is on `origin/main`, that the restart window
+  is open (from the released code's calendar module and the clock, never the app; the
+  strict 17:05 rule if the calendar can't be read) and that no backtest refresh is
+  running; then, last, writes the record (temporary file, then rename) and restarts. If
+  the restart can't be sent, or starts a different commit, the old record is put back;
+- `rollback`: the same with the previous commit, without GitHub or the app. A running
+  refresh only warns. Inside the closed window it needs `--closed-window` and the user's
+  OK for that rollback; never at 09:45–09:50 ET;
+- `init`: the first switch-over only, recording the commit that runs now.
+
+Its last line says how it ended: `RELEASED <commit>: trader true`, `REFUSED: …`,
+`RELEASED <commit>: TRADER FALSE …`, `NO ANSWER YET: …` or `FAILED: …`.
+
 Operational rules, which are team rules rather than code:
 
-- Only SYSTEM MAINTAINENCE restarts the service, with the user's approval.
+- Only SYSTEM MAINTAINENCE releases or restarts the service, with the user's approval.
 - Never restart from **09:30 ET until the session close + 65 min**: 17:05 ET on a normal
   day, 14:05 ET on a 13:00 half day (ADR-0007). The window was widened from 16:00 on
   2026-12-04, because XSP reads its settlement value from the live stream until about
@@ -452,7 +475,7 @@ Operational rules, which are team rules rather than code:
     places no orders; an alert also fires (#57);
   - `"settings_writable": true`. `false` means the launcher didn't set
     `TS_LIVE_SERVICE`. Settings saves are then refused, but trading continues.
-- The installed plist (branch, host) can differ from the repo defaults. SYSTEM
+- The installed plist (host, account mode) can differ from the repo defaults. SYSTEM
   MAINTAINENCE checks the installed state; this document describes the scripts.
 
 ## 10. Development and test safety

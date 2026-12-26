@@ -2,11 +2,14 @@
 
 Status: Accepted as a **team convention**. GitHub does not enforce it: `main` has no branch protection.
 Date: 2026-11-25 (team rule) · Source: PM rules of 2026-11-25; PR #5 (the service serves `origin/main`)
+· Changed by ADR-0030 (2026-12-26): the service runs the **released** commit, not the newest `main`.
 
 ## Context
 
-The live service serves `origin/main` on every restart (`scripts/run_live.sh`, PR #5).
-Whatever lands on `main` is what trades at the next restart.
+Until ADR-0030, the live service served `origin/main` on every start (`scripts/run_live.sh`,
+PR #5): whatever landed on `main` traded at the next restart, or after a crash or reboot.
+Since ADR-0030 it runs the commit in its release record, and a merge alone changes nothing
+live. The rule below still matters: `main` is what gets released.
 
 Some changes went straight to `main` with no PR. The last one was on 2026-12-01.
 Examples:
@@ -33,14 +36,19 @@ independent review before deploy.
   local `main` is stale:
   `git fetch origin && git worktree add -b <branch> <path> origin/main`.
   No backend preview runs from the main checkout. (Team rule, PM, 2026-12-03.)
-- A merged change goes live only after SYSTEM MAINTAINENCE restarts the service, with
-  the user's approval, outside the protected window: **from 09:30 ET until the session
-  close + 65 minutes**. The close comes from the shared calendar (ADR-0027).
+- A merged change goes live only when SYSTEM MAINTAINENCE releases it
+  (`scripts/release_live.sh release <commit>`, ADR-0030), with the user's approval for that
+  commit, outside the protected window: **from 09:30 ET until the session close + 65
+  minutes**. The close comes from the shared calendar (ADR-0027); the release command
+  reads it from the released code's calendar module and the clock, never from the app,
+  and uses the strict 17:05 rule if it can't.
   - On a normal day that is 09:30–17:05 ET; on a 13:00 half day, 09:30–14:05 ET.
   - The user chose this rule on 2026-12-24 ("Close + 65 min").
   - On a weekend or exchange holiday there is no protected window.
-  - To check it, read `GET /api/market/status`, which is on the monitor list:
+  - To check it by hand, read `GET /api/market/status`, which is on the monitor list:
     `is_trading_day`, and `regular_close_et`, the day's close ("13:00" on a half day).
+  - A rollback inside the window needs `rollback --closed-window` and the user's OK for
+    that rollback. Never at 09:45–09:50 ET.
   - The window was widened from 16:00 on 2026-12-04 for the XSP settlement read and the
     backtest publish. The half-day form was added on 2026-12-24.
   - The reason: XSP reads its settlement value from the live stream until about close +
@@ -58,5 +66,6 @@ independent review before deploy.
 
 ## Where
 
-- `scripts/run_live.sh`: serves `origin/main`;
+- `scripts/run_live.sh`: runs the released commit (ADR-0030);
+- `scripts/release_live.sh`: status, release and rollback;
 - `docs/architecture/ownership.md`: who may change what.
