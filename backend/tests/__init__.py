@@ -30,6 +30,10 @@ if _problem:
 # test that exercises a settings write opts in with monkeypatch (see conftest's
 # ``settings_writer`` fixture).
 os.environ.pop("TS_LIVE_SERVICE", None)
+from tests._subprocess import is_private as _is_private  # noqa: E402
+
+for _key in [k for k in os.environ if _is_private(k)]:      # live keys, account mode, proxies
+    del os.environ[_key]
 os.environ["APP_ENV_FILE"] = ""
 
 # Tests never see real credentials and never route orders unless a test opts in

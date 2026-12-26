@@ -97,16 +97,16 @@ def _unarmed_blocked() -> dict | None:
         ac.trading_base()
     except NotArmedError as exc:
         logger.error("Order refused: %s", exc)
-        return _not_armed(exc)
+        return _unarmed(exc)
     except PaperLockError:
         pass
     return None
 
 
-def _not_armed(exc: Exception) -> dict:
-    """``not_armed``: nothing is wrong with the order, this process may not send it. A caller
+def _unarmed(exc: Exception) -> dict:
+    """``unarmed``: nothing is wrong with the order, this process may not send it. A caller
     that keeps state must leave it to be sent by the live service, not mark it failed."""
-    return {"transmitted": False, "detail": f"blocked: {exc}", "not_armed": True}
+    return {"transmitted": False, "detail": f"blocked: {exc}", "unarmed": True}
 
 
 def _paper_lock_blocked() -> dict | None:
@@ -204,7 +204,7 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
     except NotArmedError as exc:     # disarmed between the check and the POST (shutdown)
         logger.error("%s refused: %s (ref %s)", what, exc, ref)
-        return {**_not_armed(exc), "ref": ref}
+        return {**_unarmed(exc), "ref": ref}
     except PaperLockError:       # base URL changed between the check and the POST
         logger.error("%s refused by paper lock (ref %s)", what, ref)
         return {"transmitted": False, "detail": _blocked_detail(), "ref": ref}

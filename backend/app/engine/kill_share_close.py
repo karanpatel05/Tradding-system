@@ -292,7 +292,7 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _alert(f"kill switch share close at the open failed: {exc}; retrying")
             return "failed"
         if not out.get("transmitted"):
-            if out.get("not_armed"):
+            if out.get("unarmed"):
                 # The process is shutting down (ADR-0029): nothing was sent and nothing is
                 # wrong with the close. It stays pending; the next start sends it.
                 return "blocked"

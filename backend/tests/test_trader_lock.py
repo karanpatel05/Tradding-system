@@ -7,9 +7,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,8 +17,8 @@ from app.broker import orders
 from app.config import get_settings
 from app.engine import trader_lock
 from app.engine.manager import engine_manager
+from tests._subprocess import run_python
 
-BACKEND = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -225,11 +222,7 @@ def test_other_process_sees_observer_while_first_instance_trades(lock_on, routin
             "    print('HEALTH=' + json.dumps(c.get('/health').json()))\n"
             "    print('STATUS=' + json.dumps(c.get('/api/system/status').json()))\n"
         )
-        env = {k: v for k, v in os.environ.items() if k != trader_lock.OPT_OUT_ENV}
-        env.update(APCA_API_KEY_ID="", APCA_API_SECRET_KEY="", ENABLE_LIVE_ORDERS="false",
-                   TT_PROVIDER_SECRET="", TT_REFRESH_TOKEN="")
-        proc = subprocess.run([sys.executable, "-c", script], cwd=BACKEND, env=env,
-                              capture_output=True, text=True, timeout=120)
+        proc = run_python(script, drop=(trader_lock.OPT_OUT_ENV,))
         line = next((l for l in proc.stdout.splitlines() if l.startswith("HEALTH=")), None)
         assert line, proc.stdout + proc.stderr
         health = json.loads(line[len("HEALTH="):])

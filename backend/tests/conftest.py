@@ -17,24 +17,46 @@ def _never_write_real_env(monkeypatch, tmp_path):
     monkeypatch.delenv("TS_LIVE_SERVICE", raising=False)
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item):
+    """After every fixture is undone, the process must be unarmed again (ADR-0029)."""
+    result = yield
+    from app.engine import order_arming
+    if order_arming.is_armed():
+        order_arming._armed = False
+        pytest.fail(f"{item.nodeid} left the process able to send orders", pytrace=False)
+    return result
+
+
 @pytest.fixture(autouse=True)
 def _no_network_attempts(request):
-    """A test that tried to reach another machine fails, even if the code under test
+    """A test that tried to use the network fails, even if the code under test
     swallowed the error (tests/_net_guard.py blocks the attempt itself)."""
     from tests import _net_guard
     _net_guard.attempts.clear()
     yield
     if _net_guard.attempts and not request.node.get_closest_marker("expects_blocked_network"):
-        pytest.fail(f"{request.node.nodeid} tried to reach another machine: "
+        pytest.fail(f"{request.node.nodeid} tried to use the network: "
                     f"{sorted(set(_net_guard.attempts))}", pytrace=False)
 
 
 @pytest.fixture(autouse=True)
 def _never_armed(monkeypatch):
-    """Every test starts in a process that can't write to Alpaca (ADR-0029)."""
+    """Every test starts and ends in a process that can't write to Alpaca (ADR-0029)."""
     from app.engine import order_arming
     monkeypatch.setattr(order_arming, "_armed", False)
     monkeypatch.setattr(order_arming, "_why", order_arming.NOT_LIVE)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_key_file(monkeypatch, tmp_path):
+    """No test reads the user's live keys, whatever the account mode (ADR-0029)."""
+    from app.broker import account_mode
+    monkeypatch.setattr(account_mode, "live_file_path", lambda: tmp_path / "absent" / ".env.live")
+    monkeypatch.setattr(account_mode, "_startup_passed", False)
+    account_mode.reset()
+    yield
+    account_mode.reset()
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +76,8 @@ def _offline_alpaca(monkeypatch):
 
 @pytest.fixture
 def armed(_never_armed, _offline_alpaca, monkeypatch):
-    """The one way a test gets a process that may write to (a fake) Alpaca."""
+    """The one way a test gets a process that may write to (a fake) Alpaca. Always
+    cleared, and pytest_runtest_teardown checks it."""
     from app.engine import order_arming
     monkeypatch.setattr(order_arming, "_armed", True)
 

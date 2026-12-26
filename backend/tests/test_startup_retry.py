@@ -2,13 +2,9 @@
 (ADR-0029 section 4), and a restart can always end that wait at once."""
 import asyncio
 import fcntl
-import os
 import signal
 import socket
-import subprocess
-import sys
 import time
-from pathlib import Path
 
 import httpx
 import pytest
@@ -17,9 +13,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.broker import account_mode as am
 from app.broker import alpaca_client as ac
 from app.engine import startup_retry as sr
+from tests._subprocess import start_python
 from tests.test_live_mode import GOOD, live
-
-BACKEND = Path(__file__).resolve().parents[1]
 
 
 # --- which failures are retried: through the real Alpaca client -------------------------
@@ -342,11 +337,10 @@ def test_a_real_signal_ends_the_wait_and_frees_the_lock(tmp_path, how, sig):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     url = f"sqlite+aiosqlite:///{tmp_path}/s.db"
-    env = {k: v for k, v in os.environ.items() if k != trader_lock.OPT_OUT_ENV}
     log = tmp_path / "out.log"
     with log.open("w") as out:
-        proc = subprocess.Popen([sys.executable, "-c", SERVER, str(port), how], cwd=BACKEND,
-                                env={**env, "DATABASE_URL": url}, stdout=out, stderr=out)
+        proc = start_python(SERVER, str(port), how, out=out, drop=(trader_lock.OPT_OUT_ENV,),
+                            DATABASE_URL=url)
     try:
         ready = "HUNG" if how == "hung" else "Startup is waiting"
         deadline = time.monotonic() + 60

@@ -7,9 +7,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
-import os
-import subprocess
-import sys
+import re
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -24,6 +23,7 @@ from app.config import get_settings
 from app.engine import order_arming, trader_lock
 from app.engine.manager import engine_manager
 from tests import _net_guard
+from tests._subprocess import run_python
 
 BACKEND = Path(__file__).resolve().parents[1]
 HOST = "paper-api.alpaca.markets"
@@ -63,6 +63,10 @@ def quiet_startup(monkeypatch):
 
     async def idle(*a, **k):
         await asyncio.sleep(3600)
+    from app.broker import trade_stream
+    from app.services import fund_allocation
+    monkeypatch.setattr(trade_stream, "run_shadow", idle)
+    monkeypatch.setattr(fund_allocation, "run_snapshot_scheduler", idle)
     monkeypatch.setattr(calendar_check, "run_daily", idle)
     monkeypatch.setattr(alpaca_status, "alpaca_refresher", idle)
     monkeypatch.setattr(status, "refresher", idle)
@@ -94,8 +98,6 @@ def _reads_only(monkeypatch):
 
 async def _every_order_call():
     """(name, result) of each way the app can place or cancel an order."""
-    from datetime import date
-
     from app.broker import account
     from app.strategies.iron_fly.alpaca_executor import AlpacaPort
     from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
@@ -203,27 +205,25 @@ def test_a_lock_file_that_cannot_be_taken_still_arms(live_service, monkeypatch):
     assert order_arming.arm() is None
 
 
+@pytest.mark.parametrize("why, passed", [(None, True), ("no", False)])
+def test_only_startups_own_record_counts(why, passed):
+    am.record_startup_result(why)
+    assert am.startup_check_passed() is passed
+
+
 @pytest.mark.asyncio
-async def test_the_startup_checks_own_result_is_what_arms(monkeypatch):
-    async def result():
-        return why
+async def test_running_the_check_again_changes_no_record(monkeypatch):
+    """The 09:15 re-check runs the same check: it can neither arm a process nor take the
+    recorded pass away."""
+    results = {"why": None}
 
     async def checks(engine):
-        return await result()
+        return results["why"]
     monkeypatch.setattr(am, "_checks", checks)
-    why = None
-    await am.startup_check(None)
-    assert am.startup_check_passed() is True
-    why = "no"
-    await am.startup_check(None)
-    assert am.startup_check_passed() is False
-
-    async def crash(engine):
-        raise RuntimeError("x")
-    monkeypatch.setattr(am, "_startup_passed", True)
-    monkeypatch.setattr(am, "_checks", crash)
-    await am.startup_check(None)
-    assert am.startup_check_passed() is False
+    assert await am.startup_check(None) is None and not am.startup_check_passed()
+    am.record_startup_result(None)
+    results["why"] = "no"
+    assert await am.startup_check(None) == "no" and am.startup_check_passed()
 
 
 @pytest.mark.asyncio
@@ -241,7 +241,7 @@ async def test_a_failed_morning_recheck_never_disarms(armed, monkeypatch, alerts
     monkeypatch.setattr(am, "revalidate_live_keys", fine)
     monkeypatch.setattr(am, "_entries_block", None)
     assert await am.morning_recheck(engine=object(), sleep=no_wait)
-    assert am.entries_block_reason() and not am.startup_check_passed()
+    assert am.entries_block_reason()
     assert order_arming.is_armed() and ac.trading_base().startswith("https://")
 
 
@@ -267,6 +267,87 @@ def test_only_the_lifespan_arms_and_disarms():
         if rel != "backend/app/engine/order_arming.py":
             assert "_armed" not in text.replace("is_armed", "").replace("_unarmed", ""), rel
     assert found == {"backend/app/main.py": ["arm", "disarm"]}
+
+
+def test_only_the_lifespan_records_the_startup_check():
+    found = [p.relative_to(BACKEND).as_posix() for p in (BACKEND / "app").rglob("*.py")
+             if list(_calls(ast.parse(p.read_text()), {"record_startup_result"}))]
+    assert found == ["app/main.py"]
+
+
+def test_strategies_and_orders_ask_only_the_one_gate():
+    """``trading_base`` is where permission to write is asked; the module itself is read
+    only to start work, to answer Kill and to show the state (ARCHITECT)."""
+    users = {p.relative_to(BACKEND / "app").as_posix() for p in (BACKEND / "app").rglob("*.py")
+             if "order_arming" in p.read_text()}
+    assert users - {"engine/order_arming.py"} == {
+        "main.py", "broker/account_mode.py", "broker/alpaca_client.py", "engine/manager.py",
+        "routers/dashboard.py", "routers/system.py", "services/strategy_controls.py"}
+
+
+# Outside alpaca_client and account_mode, who may name Alpaca's keys, address or headers, and
+# why that is safe. A new name here needs a review: it must only read.
+_READ_ONLY = {
+    "app/config.py": "the settings fields",
+    "app/settings_file.py": "refuses to save the live keys",
+    "app/broker/ledger.py": "the key id, to notice another account's order history",
+    "app/broker/trade_stream.py": "the order stream: connects on trading_base(), listens only",
+    "app/services/alpaca_status.py": "GET /v2/account",
+    "app/services/alpaca_option_costs.py": "a link to Alpaca's fee schedule",
+    "app/services/xsp_full_backtest.py": "a link to Alpaca's fee schedule",
+    "app/strategies/iron_fly/expiry_evidence.py": "compares the address, sends nothing",
+    "scripts/build_qqq_hold_snapshot.py": "GET calendar and market data",
+    "scripts/daily_backtest.py": "GET calendar and market data",
+    "scripts/fetch_xsp_alpaca_history.py": "GET market data",
+    "scripts/refresh_xsp_backtest.py": "GET calendar",
+    "scripts/xsp_full_bt_data.py": "GET market data",
+}
+_WRITES = {"post", "put", "patch", "delete", "request", "stream", "build_request", "urlopen",
+           "Request"}
+
+
+def test_alpacas_keys_and_address_are_used_only_where_listed():
+    pattern = re.compile(r"alpaca\.markets|apca_api_(key_id|secret_key)|APCA_(API|LIVE)_"
+                         r"|live_keys\(|(ac|alpaca_client)\.(headers|base_url|_client)\(")
+    found = {}
+    for path in [*(BACKEND / "app").rglob("*.py"), *(BACKEND / "scripts").rglob("*.py")]:
+        rel = path.relative_to(BACKEND).as_posix()
+        if rel in ("app/broker/alpaca_client.py", "app/broker/account_mode.py"):
+            continue
+        code = ast.parse(path.read_text())
+        for node in ast.walk(code):                       # comments and docstrings don't count
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                    and ast.get_docstring(node):
+                node.body = node.body[1:] or [ast.Pass()]
+        if pattern.search(ast.unparse(code)):
+            found[rel] = True
+    assert set(found) == set(_READ_ONLY)
+    writes = [f"{rel}:{c.lineno} {ast.unparse(c.func)}" for rel in _READ_ONLY
+              for c in _calls(ast.parse((BACKEND / rel).read_text()), _WRITES)
+              if not ast.unparse(c.func).startswith(("ac.", "alpaca_client."))]   # guarded
+    assert writes == []
+
+
+def test_tests_start_processes_only_through_the_helper():
+    offenders = []
+    for path in (BACKEND / "tests").glob("*.py"):
+        if path.name == "_subprocess.py":
+            continue
+        for c in _calls(ast.parse(path.read_text()), {"run", "Popen", "check_output", "check_call",
+                                                      "create_subprocess_exec", "system"}):
+            text = ast.unparse(c)
+            if text.startswith(("subprocess.", "os.system", "asyncio.create_subprocess")) \
+                    and "sys.executable" in text:
+                offenders.append(f"{path.name}:{c.lineno}")
+    assert offenders == []
+
+
+def test_a_child_gets_nothing_that_could_make_it_live(monkeypatch):
+    from tests._subprocess import child_env
+    for name in ("TS_LIVE_SERVICE", "ALPACA_ACCOUNT_MODE", "APCA_LIVE_API_KEY_ID", "TS_REPO",
+                 "APCA_LIVE_API_SECRET_KEY", "HTTPS_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "x")
+        assert name not in child_env(), name
 
 
 # Every module that can make an HTTP or websocket request, and whether it may write.
@@ -405,72 +486,295 @@ def test_trading_without_the_lock_file_is_alerted(live_service, quiet_startup, m
     assert "trader_lock_failed" in alerts_mod._ERROR_KINDS
 
 
+# --- shutdown: nothing that can write outlives the arming -----------------------------------------
+@pytest.mark.parametrize("broken", [None, "kill_followup", "kill_share_close", "kill_records",
+                                    "qqq", "worker"])
+def test_shutdown_ends_every_sender_before_it_disarms(live_service, quiet_startup, monkeypatch,
+                                                      broken):
+    """Each one is running when the app stops; one that fails never keeps the process armed
+    or the next one alive."""
+    from app.engine import kill_followup, kill_records, kill_share_close
+    from app.strategies.registry import get_strategy
+    qqq = get_strategy("qqq_credit_spread")
+    ended, state = [], {}
+
+    def running(name):
+        async def work():
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                ended.append((name, order_arming.is_armed()))
+        return work()
+
+    async def resume():
+        loop = asyncio.get_running_loop()
+        await engine_manager.start_worker("w", running("worker"))
+        kill_share_close._task = loop.create_task(running("share close"))
+        qqq._kill_classify_task = loop.create_task(running("classification"))
+        kill_followup._second = loop.create_task(running("follow-up"))
+        recheck = loop.create_task(running("re-check"))
+        kill_records._running.add(recheck)
+        recheck.add_done_callback(kill_records._running.discard)
+        await asyncio.sleep(0)
+    monkeypatch.setattr(main, "_resume_active_workers", resume)
+    real_wait = asyncio.wait
+
+    async def short(tasks, timeout=None, **kw):
+        return await real_wait(tasks, timeout=min(timeout or 0.2, 0.2), **kw)
+    monkeypatch.setattr(kill_records.asyncio, "wait", short)
+
+    async def boom(*a):
+        raise RuntimeError("made-up")
+    target = {"kill_followup": (kill_followup, "shutdown"), "kill_records": (kill_records, "shutdown"),
+              "kill_share_close": (kill_share_close, "shutdown"), "qqq": (type(qqq), "shutdown"),
+              "worker": (engine_manager, "stop_worker")}.get(broken)
+    if target:
+        monkeypatch.setattr(*target, boom)
+    real_release = trader_lock.release
+    monkeypatch.setattr(trader_lock, "release",
+                        lambda: (state.update(armed=order_arming.is_armed()), real_release()))
+    try:
+        with TestClient(main.app):
+            assert order_arming.is_armed()
+    finally:
+        kill_share_close._task = qqq._kill_classify_task = None
+        kill_records._running.clear()
+        engine_manager._tasks.clear()
+    assert state["armed"] is False
+    stopped = {name for name, armed_then in ended if armed_then}
+    skipped = {None: set(), "kill_followup": {"follow-up"}, "kill_share_close": {"share close"},
+               "kill_records": {"re-check"}, "qqq": {"classification"}, "worker": {"worker"}}[broken]
+    assert stopped == {"worker", "share close", "classification", "follow-up", "re-check"} - skipped
+
+
+@pytest.mark.asyncio
+async def test_a_share_close_refused_by_the_guard_stays_pending(armed, keys, monkeypatch):
+    """Disarmed between its check and its send: nothing is wrong with the close, so the next
+    start sends it. "failed" would never be retried."""
+    from app.engine import kill_share_close as ksc
+    marks = []
+
+    async def state():
+        return {"status": "pending", "ref": None}
+
+    async def mark(update, *, only=None):
+        marks.append(update.get("status"))
+
+    async def held(*a, **k):
+        return {"QQQ": -100}
+
+    async def account(*a, **k):
+        return {"QQQ": {"qty": -100}}
+
+    async def no(*a, **k):
+        return False
+
+    async def intent(*a, **k):
+        order_arming.disarm()                       # shutdown reaches the disarm right here
+        return "ref-1"
+    from app.broker import ledger
+    from app.engine import order_store
+    for obj, name, fn in ((ksc, "_state", state), (ksc, "_mark", mark), (ksc, "_alert", no),
+                          (ksc, "_alpaca_liquidating", no), (ledger, "app_net_positions", held),
+                          (ledger, "account_positions", account),
+                          (order_store, "record_intent", intent)):
+        monkeypatch.setattr(obj, name, fn)
+    monkeypatch.setattr(ksc, "can_send_now", lambda now: True)
+    monkeypatch.setattr(ac, "_client", lambda: pytest.fail("a request was made"))
+    assert await ksc.execute_pending() == "blocked"
+    assert marks == ["sending"]                      # picked up again by rearm()
+
+
+# --- a process that can't trade ---------------------------------------------------------------------
+def test_an_unarmed_process_starts_nothing_that_belongs_to_the_account(quiet_startup):
+    names = {name for name, _ in main._background(False)}
+    assert names == {"tastytrade-status", "market-minute-archive", "calendar-horizon-check"}
+    assert names < {name for name, _ in main._background(True)}
+    with TestClient(main.app):
+        assert "recovery" not in quiet_startup
+
+
+async def _open_day(status="open"):
+    from app.db import init_db
+    from app.db.base import session_scope
+    from app.db.models import QqqSpreadSession
+    await init_db()
+    async with session_scope() as db:
+        db.add(QqqSpreadSession(strategy_key="qqq_credit_spread", session_date=date(2020, 1, 2),
+                                status=status, data={}))
+
+
+@pytest.fixture
+def open_day():
+    from sqlalchemy import delete
+
+    from app.db.base import session_scope
+    from app.db.models import QqqSpreadSession
+
+    async def clear():
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(
+                QqqSpreadSession.session_date == date(2020, 1, 2)))
+    asyncio.run(_open_day())
+    yield
+    asyncio.run(clear())
+
+
+def test_the_live_alert_names_the_days_nobody_manages(live_service, quiet_startup, monkeypatch,
+                                                      alerts, open_day):
+    monkeypatch.setattr(order_arming, "_problem", lambda: "a fact is missing")
+    _refused_start(monkeypatch, alerts)
+    assert "Not managed meanwhile: " in alerts[0][1]
+    assert "qqq_credit_spread 2020-01-02 (open)" in alerts[0][1]
+
+
+def test_the_live_alert_goes_out_even_if_the_days_cannot_be_read(live_service, quiet_startup,
+                                                                monkeypatch, alerts):
+    async def boom():
+        raise RuntimeError("no such table")
+    monkeypatch.setattr(am, "_unfinished_days", boom)
+    monkeypatch.setattr(order_arming, "_problem", lambda: "a fact is missing")
+    _refused_start(monkeypatch, alerts)
+    assert "could not be read: check Alpaca" in alerts[0][1]
+
+
+@pytest.mark.asyncio
+async def test_only_the_live_service_lists_unfinished_days(monkeypatch, open_day):
+    assert await am.unfinished_text() == ""            # a backend started by hand can't know
+
+
+@pytest.mark.asyncio
+async def test_pausing_an_open_session_here_says_nobody_manages_it(monkeypatch, open_day):
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy, seed_strategy_state
+    await seed_strategy_state()
+    out = await strategy_controls.pause(get_strategy("qqq_credit_spread"))
+    assert out["status"] == "exiting" and "NOT managed here" in out["note"]
+    assert not engine_manager.is_running("qqq_credit_spread")
+
+
 # --- Kill -----------------------------------------------------------------------------------------
 @pytest.mark.parametrize("with_keys", [True, False])
-def test_kill_in_an_unarmed_process_never_reports_flat(quiet_startup, monkeypatch, with_keys,
-                                                       request):
+def test_kill_in_an_unarmed_process_says_nothing_was_sent_and_hides_nothing(
+        quiet_startup, monkeypatch, with_keys, request):
+    from sqlalchemy import delete, select
+
+    from app.db.base import session_scope
+    from app.db.models import TradeRecord
     if with_keys:
         request.getfixturevalue("keys")
         _reads_only(monkeypatch)
+
+    async def records(add=False, clear=False):
+        async with session_scope() as db:
+            if add:
+                for sent in (True, False):
+                    db.add(TradeRecord(strategy_key="guard-test", symbol="QQQ261228P00600000",
+                                       side="sell", quantity=1.0, status="open", transmitted=sent))
+            rows = (await db.execute(select(TradeRecord.status).where(
+                TradeRecord.strategy_key == "guard-test"))).scalars().all()
+            if clear:
+                await db.execute(delete(TradeRecord).where(TradeRecord.strategy_key == "guard-test"))
+            return rows
     with TestClient(main.app) as client:
-        body = client.post("/api/kill").json()
-    assert body["fully_flat"] is False
-    assert "nothing was sent" in json.dumps(body) and "can't send orders" in json.dumps(body)
+        asyncio.run(records(add=True))
+        reason = client.get("/api/system/status").json()["trader_reason"]
+        reply = client.post("/api/kill")
+        assert asyncio.run(records(clear=True)) == ["open", "open"]
+    body = reply.json()
+    assert reply.status_code == 200 and body["fully_flat"] is False
+    assert body["nothing_sent"] == reason and "can't send orders" in reason
+    assert body["trades_closed"] == 0 and body["strategies_stopped"] == []
+    assert body["followup"] == body["followup_alerted"] == []
+    assert "nothing was sent" in body["flatten"]["error"]
+
+
+def test_a_kill_that_can_send_has_no_nothing_sent(live_service, quiet_startup, monkeypatch):
+    with TestClient(main.app) as client:
+        assert "nothing_sent" not in client.post("/api/kill").json()
 
 
 # --- the proof: no test can reach Alpaca -------------------------------------------------------------
+LIVE_ID, LIVE_SECRET = "AKMADEUPMADEUPMADEUP", "livemadeupmadeup"
+
+
 @pytest.mark.expects_blocked_network
+@pytest.mark.parametrize("mode", ["paper", "live"])
 @pytest.mark.asyncio
-async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatch):
+async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatch, mode):
     """Armed by force, made-up keys, the switch on, the REAL HTTP client: every way to
-    place or cancel an order is stopped at the first name lookup."""
+    place or cancel an order is stopped at the first name lookup. The headers are checked
+    first: if the block ever failed, what got out would carry no real key."""
+    host, key, secret = HOST, "PKMADEUPMADEUPMADEUP", "madeupmadeupmadeup"
+    if mode == "live":
+        host, key, secret = "api.alpaca.markets", LIVE_ID, LIVE_SECRET
+        monkeypatch.setenv(am.ENV, "live")
+        monkeypatch.setenv(am.LIVE_KEY_ID, key)
+        monkeypatch.setenv(am.LIVE_SECRET, secret)
+        am.reset()
+    assert ac.headers() == {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+    assert not am.live_file_path().exists()
     assert type(asyncio.get_running_loop()).__module__.split(".")[0] == "asyncio"
     monkeypatch.setattr(order_arming, "_armed", True)
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", REAL_TRANSPORT)
-    assert ac.trading_base() == f"https://{HOST}"       # nothing else is in the way
+    assert ac.trading_base() == f"https://{host}"       # nothing else is in the way
     await ac.aclose()
     for name, result in await _every_order_call():
         if isinstance(result, dict):
             assert not result.get("transmitted"), (name, result)
-    assert set(_net_guard.attempts) == {f"socket.getaddrinfo {HOST}"}, "only Alpaca was tried"
+    assert set(_net_guard.attempts) == {f"socket.getaddrinfo {host}"}, "only Alpaca was tried"
     for method, path in (("POST", "/v2/orders"), ("DELETE", "/v2/orders/x")):
         _net_guard.attempts.clear()
-        with pytest.raises(Exception, match="tests may not reach another machine"):
+        with pytest.raises(Exception, match="tests may not use the network"):
             await ac.request(method, path)
         assert _net_guard.attempts, method
     await ac.aclose()
 
 
 @pytest.mark.expects_blocked_network
-def test_the_network_guard_blocks_names_and_addresses_but_not_this_machine():
+def test_the_network_guard_blocks_names_and_addresses_this_machine_included():
+    """A local proxy could carry a request out; the live service listens on 127.0.0.1."""
     import socket
-    for host in ("example.com", b"example.com"):
+    for host in ("example.com", b"example.com", "localhost"):
         with pytest.raises(_net_guard.NetworkBlocked):
             socket.getaddrinfo(host, 443)
-    with socket.socket() as s, pytest.raises(_net_guard.NetworkBlocked):
-        s.connect(("192.0.2.1", 443))
-    with socket.socket() as server, socket.socket() as client:
-        server.bind(("127.0.0.1", 0))
-        server.listen()
-        client.connect(server.getsockname())
+    for address in (("192.0.2.1", 443), ("127.0.0.1", 8765)):
+        with socket.socket() as s, pytest.raises(_net_guard.NetworkBlocked):
+            s.connect(address)
     with pytest.raises(ImportError):
         import uvloop  # noqa: F401 - it would connect behind the guard's back
 
 
-@pytest.mark.parametrize("extra", [{}, {"TS_LIVE_SERVICE": "1"}])
-def test_a_subprocess_starts_unarmed(extra):
-    """The guard doesn't reach subprocesses, but they can't write: even one that calls
-    itself the live service isn't armed until the app's startup has run."""
-    code = ("import asyncio\n"
-            "from app.broker import alpaca_client as ac\n"
-            "async def go():\n"
-            "    try:\n"
-            "        await ac.request('POST', '/v2/orders', json={})\n"
-            "    except ac.NotArmedError as exc:\n"
-            "        print('REFUSED', exc)\n"
-            "asyncio.run(go())\n")
-    env = {**os.environ, **extra, "ENABLE_LIVE_ORDERS": "true", "APP_ENV_FILE": "",
-           "APCA_API_KEY_ID": "PKMADEUPMADEUPMADEUP", "APCA_API_SECRET_KEY": "madeup"}
-    out = subprocess.run([sys.executable, "-c", code], cwd=BACKEND, env=env,
-                         capture_output=True, text=True, timeout=60)
-    assert out.stdout.startswith("REFUSED"), out.stdout + out.stderr
+CHILD = """
+import asyncio, sys
+from app.broker import alpaca_client as ac
+from app.engine import order_arming
+async def go():
+    if sys.argv[1] == "app":
+        import app.main as main
+        async with main.lifespan(main.app):
+            print("ARMED", order_arming.is_armed())
+            await write()
+    else:
+        await write()
+async def write():
+    try:
+        await ac.request("POST", "/v2/orders", json={})
+    except ac.NotArmedError as exc:
+        print("REFUSED", exc)
+asyncio.run(go())
+"""
+
+
+@pytest.mark.parametrize("how, drop", [("module", ()), ("app", ()),
+                                       ("app", (trader_lock.OPT_OUT_ENV,))],
+                         ids=["module", "app", "app with the lock free"])
+def test_a_subprocess_starts_unarmed(tmp_path, monkeypatch, how, drop):
+    """The network block doesn't reach a child, but it can't write either, even when the
+    test that starts it is playing the live service and the trader lock is free."""
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    out = run_python(CHILD, how, drop=drop, ENABLE_LIVE_ORDERS="true",
+                     DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/child.db",
+                     APCA_API_KEY_ID="PKMADEUPMADEUPMADEUP", APCA_API_SECRET_KEY="madeup")
+    assert "REFUSED this process can't send orders" in out.stdout, out.stdout + out.stderr
+    assert "ARMED True" not in out.stdout

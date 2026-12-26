@@ -1,14 +1,8 @@
 """The tests and the research replay refuse both real databases, however they are spelled."""
-import os
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 
 from scripts.real_db import real_database
-
-BACKEND = Path(__file__).resolve().parents[1]
+from tests._subprocess import run_python
 
 
 @pytest.mark.parametrize("name", ["trading.db", "trading-live.db"])
@@ -35,8 +29,6 @@ def test_a_scratch_database_is_fine(tmp_path):
 
 @pytest.mark.parametrize("name", ["trading.db", "trading-live.db", "Trading-Live.db"])
 def test_the_test_package_refuses_to_load(tmp_path, name):
-    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/{name}"}
-    out = subprocess.run([sys.executable, "-c", "import tests"], cwd=BACKEND, env=env,
-                         capture_output=True, text=True, timeout=60)
+    out = run_python("import tests", DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/{name}")
     assert out.returncode != 0 and f"against {name.lower()}" in out.stderr
     assert not list(tmp_path.iterdir())
