@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { signedUsd, tone } from "./strategyUi.jsx";
+import { PRICE_UNKNOWN } from "./unpriced.js";
 
 const refreshMs = 5000;
 const nyTime = new Intl.DateTimeFormat("en-US", {
@@ -109,7 +110,7 @@ function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread =
                   <td className="num">{leg.quantity ?? "—"}</td>
                   <td className="num">{premium(leg.entry_price)}</td>
                   <td className="num">
-                    {premium(closed ? leg.exit_price : leg.mark)}
+                    {closed && leg.price_unknown && leg.exit_price == null ? PRICE_UNKNOWN : premium(closed ? leg.exit_price : leg.mark)}
                     {leg.outcome && <small className="strat-leg-time">{leg.outcome}</small>}
                     {!leg.outcome && Number.isFinite(exitTime) && <time dateTime={leg.exit_time} className="strat-leg-time">
                       {nyTime.format(exitTime)}
@@ -117,7 +118,7 @@ function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread =
                   </td>
                   <td className={"num " + tone(pnl)}
                     title={!closed && leg.approximate ? "No current quote: valued at its last mark this session, or $0" : undefined}>
-                    {signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
+                    {closed && leg.price_unknown && pnl == null ? PRICE_UNKNOWN : signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
                   </td>
                   {showStops && <td className={stopOf(leg)?.warn ? "stop-warn" : undefined}>{stopOf(leg)?.text || "—"}</td>}
                 </tr>

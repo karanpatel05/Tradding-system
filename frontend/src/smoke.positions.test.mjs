@@ -51,6 +51,17 @@ test("Positions renders without throwing", async (t) => {
       assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: -25.16 } })), "", "no fees from the server: nothing");
       assert.equal(renderToString(React.createElement(FeesLine, { data: { realized_pnl: 0, fees: 0, fees_status: "actual", positions: [], closed_positions: [] } })), "", "no trades today: no line of zeros");
     });
+    await t.test("price unknown: the leg, and the strategy's realized line", async () => {
+      const { UnpricedLine } = await vite.ssrLoadModule("/src/components/PositionsTab.jsx");
+      const { StrategyLegs } = await vite.ssrLoadModule("/src/components/LiveStrategyPositions.jsx");
+      const html = (c, props) => renderToString(React.createElement(c, props)).replace(/<!-- -->/g, "");
+      const leg = { symbol: "QQQ261228P00520000", side: "short", quantity: 1, entry_price: 0.4, exit_price: null, realized_pnl: null, price_unknown: true };
+      const data = { realized_pnl: null, unrealized_pnl: 0, unpriced_count: 1, positions: [], closed_positions: [leg] };
+      assert.equal(html(StrategyLegs, { strategy: { name: "QQQ" }, data }).match(/price unknown/g).length, 2);
+      assert.match(html(UnpricedLine, { data }), /Realized today: 1 trade, price unknown/);
+      assert.match(html(UnpricedLine, { data: { ...data, realized_pnl: 12 } }), /Realized today: excludes 1 trade, price unknown/);
+      assert.equal(html(UnpricedLine, { data: { realized_pnl: 0, unpriced_count: 0 } }), "");
+    });
   } finally {
     await vite.close();
   }

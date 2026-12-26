@@ -25,6 +25,7 @@ import { basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
+import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 // The session date as Overview shows it ("Tue, Dec 23"), from the server's session_date.
 const sessionLabel = (iso) =>
@@ -253,8 +254,10 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
           {tab === "performance" && (
             <div className="sd-main">
               <dl className="sd-perf-figs" aria-label="Performance">
-                <div title="Realized this month (New York dates), net of fees"><dt>Month to date</dt><dd className={tone(summary?.month_pnl)}>{signedUsd(summary?.month_pnl)}</dd></div>
-                <div title="Realized this year (New York dates), net of fees"><dt>Year to date</dt><dd className={tone(summary?.year_pnl)}>{signedUsd(summary?.year_pnl)}</dd></div>
+                <div title="Realized this month (New York dates), net of fees"><dt>Month to date</dt><dd className={tone(summary?.month_pnl)}>{signedUsd(summary?.month_pnl)}</dd>
+                  {unpricedCount(summary, "month_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "month_unpriced_count"), summary.month_pnl != null)}</p>}</div>
+                <div title="Realized this year (New York dates), net of fees"><dt>Year to date</dt><dd className={tone(summary?.year_pnl)}>{signedUsd(summary?.year_pnl)}</dd>
+                  {unpricedCount(summary, "year_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "year_unpriced_count"), summary.year_pnl != null)}</p>}</div>
                 <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
                   <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
                   {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
