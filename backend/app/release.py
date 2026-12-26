@@ -47,7 +47,8 @@ def release() -> dict:
 
 
 async def alert_problem() -> None:
-    """Once at startup. Never raises, never holds startup up for long."""
+    """Once per start, whether this process trades or came up as a read-only observer: then
+    it matters most. Never raises, never holds startup up for long."""
     r = release()
     if r["problem"] is None:
         return
@@ -55,8 +56,8 @@ async def alert_problem() -> None:
     def short(commit: str | None) -> str:
         return commit[:7] if commit else "not known"
     message = (f"Release check: {PROBLEMS[r['problem']]}. Running {short(r['running'])}, released "
-               f"{short(r['recorded'])}. The app runs normally; the version needs a look before "
-               f"the next restart.")
+               f"{short(r['recorded'])}. This doesn't stop the app, but the version needs a look "
+               f"before the next restart.")
     logger.error(message)
     try:
         from app.services.alerts import send_alert

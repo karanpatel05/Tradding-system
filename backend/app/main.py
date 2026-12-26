@@ -82,6 +82,8 @@ async def lifespan(app: FastAPI):
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
             if not trader_lock.forced():      # the account check already alerted, once
                 await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
+            from app.release import alert_problem
+            await alert_problem()       # a wrong version may be why it can't trade
             yield
             return
         async with _trader_services():
