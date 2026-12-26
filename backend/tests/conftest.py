@@ -170,9 +170,11 @@ def _no_trade_stream(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_startup_fee_reads(monkeypatch):
-    """Starting the app in a test never reads Alpaca's fee activities (its own tests,
-    test_fee_reconciler.py, call the reconciler's steps directly)."""
+def _no_startup_fee_reads(request, monkeypatch):
+    """Starting the app in a test never reads Alpaca's fee activities. The reconciler's
+    own tests keep the real loop (they script what it reads)."""
+    if request.module.__name__.endswith("test_fee_reconciler"):
+        return
     import asyncio
 
     from app.services import fee_reconciler
