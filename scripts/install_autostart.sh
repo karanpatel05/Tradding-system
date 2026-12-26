@@ -101,11 +101,11 @@ echo "==> Wrote $PLIST"
 
 # Reload cleanly: bootout if already loaded (ignore errors), then bootstrap.
 launchctl bootout "$GUI" "$PLIST" 2>/dev/null || true
-# launchd can briefly keep the old job while a bootout finishes: retry like
-# scripts/install_backtest_refresh.py does.
-for attempt in 1 2 3 4 5; do
-  launchctl bootstrap "$GUI" "$PLIST" && break
-  [[ $attempt -lt 5 ]] || { echo "Could not load $PLIST" >&2; exit 1; }
+# launchd keeps the old job until its process has stopped (the app takes a few seconds):
+# retry for about 30 s, so the service is never left unloaded.
+for attempt in $(seq 1 30); do
+  launchctl bootstrap "$GUI" "$PLIST" 2>/dev/null && break
+  [[ $attempt -lt 30 ]] || { echo "Could not load $PLIST after 30 s: run launchctl bootstrap $GUI $PLIST" >&2; exit 1; }
   sleep 1
 done
 launchctl enable "$GUI/$LABEL" 2>/dev/null || true

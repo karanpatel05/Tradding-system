@@ -29,8 +29,10 @@
 #   way back isn't lost) and just restarts.
 # rollback: steps 2 and 3 with the previous commit, asking neither GitHub nor the app. A
 #   running backtest refresh only warns. Inside the closed window (09:30 ET to the close
-#   + 65 min) it needs --closed-window, and the user's OK for that rollback; never at
-#   09:45-09:50 ET.
+#   + 65 min) it needs --closed-window, and the user's OK for that rollback. It is never
+#   started from 09:40 to 09:50 ET, so a restart can't run into 09:45-09:50.
+#   A rollback swaps the two commits: running it twice goes FORWARD again. After
+#   "NO ANSWER YET" don't run rollback again; check status first.
 #
 # The last line says how it ended (exit code in brackets):
 #   RELEASED <sha>: trader true                  (0)
@@ -118,7 +120,7 @@ restart_and_check() {   # restart_and_check <sha> <old released> <old previous>
     fi
     finish 3 "RELEASED $(short "$sha"): TRADER FALSE - it can't trade or Kill; read trader_reason in /api/system/status and consider rollback"
   done
-  finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log, then status"
+  finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log, then status; don't run rollback again (it would swap back)"
 }
 
 cmd_status() {
@@ -169,8 +171,12 @@ cmd_release() {
   if [[ "$sha" == "$rel" ]]; then
     say "$(short "$sha") is already released: the record stays as it is"
   else
-    record_write "$sha" "$rel" || finish 5 "FAILED: couldn't write the record; nothing changed"
-    say "recorded $(short "$sha") (previous $(short "${rel:-none}"))"
+    # A missing or damaged record has no "released": the way back is then what runs now.
+    local back="$rel"
+    [[ -n "$back" ]] || back="$(running_sha)"
+    [[ "$back" == "$sha" ]] && back=""
+    record_write "$sha" "$back" || finish 5 "FAILED: couldn't write the record; nothing changed"
+    say "recorded $(short "$sha") (previous $(short "${back:-none}"))"
   fi
   restart_and_check "$sha" "$rel" "$prev"
 }
@@ -188,7 +194,7 @@ cmd_rollback() {
   line="$(window)"; rc=$?
   say "window: $line"
   if [[ $rc -eq 2 ]]; then
-    refuse "it's 09:45-09:50 ET, never touched, even for a rollback"
+    refuse "it's 09:40-09:50 ET: a rollback isn't started from 09:40, so it can't run into 09:45-09:50"
   elif [[ $rc -ne 0 && -z "$closed_ok" ]]; then
     refuse "the restart window is closed ($line); a rollback now needs --closed-window and the user's OK for it"
   fi

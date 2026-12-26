@@ -278,6 +278,26 @@ def test_releasing_the_released_commit_keeps_the_record(rig):
     assert rig.read_record() == (c2, rig.c1)              # the way back isn't lost
 
 
+@pytest.mark.parametrize("bad", ["missing", "damaged"])
+def test_releasing_over_a_bad_record_keeps_the_way_back(rig, bad):
+    _released_on(rig, rig.c1)                              # c1 runs
+    if bad == "missing":
+        rig.record.unlink()
+    else:
+        rig.record.write_text("released=abc\n")
+    c2 = rig.commit("two"); rig.push()
+    out = rig.release("release", c2)
+    assert _last(out) == f"RELEASED {c2[:7]}: trader true", out.stdout + out.stderr
+    assert rig.read_record() == (c2, rig.c1)               # the commit that was running
+    back = rig.release("rollback")
+    assert _last(back) == f"RELEASED {rig.c1[:7]}: trader true" and rig.running() == rig.c1
+
+
+def test_no_answer_yet_says_not_to_roll_back_again():
+    text = (REAL / "scripts/release_live.sh").read_text()
+    assert "don't run rollback again" in text
+
+
 def test_release_refuses_a_commit_not_on_origin_main(rig):
     _released_on(rig, rig.c1)
     local_only = rig.commit("local")                       # never pushed
@@ -378,7 +398,7 @@ def test_rollback_in_the_closed_window_needs_the_explicit_option(rig):
     assert forced.returncode == 0 and rig.read_record() == (rig.c1, c2)
 
 
-def test_rollback_never_runs_at_0945_0950_even_with_the_option(rig):
+def test_rollback_never_starts_from_0940_to_0950_even_with_the_option(rig):
     c2 = _two_releases(rig)
     rig.set("window", "no_touch")
     out = rig.release("rollback", "--closed-window")
@@ -473,8 +493,9 @@ def _at(h, m, s=0, day=(2026, 12, 28)):
 
 
 @pytest.mark.parametrize("now, state", [
-    (_at(9, 29, 59), "open"), (_at(9, 30), "closed"), (_at(9, 44, 59), "closed"),
-    (_at(9, 45), "no_touch"), (_at(9, 49, 59), "no_touch"), (_at(9, 50), "closed"),
+    (_at(9, 29, 59), "open"), (_at(9, 30), "closed"), (_at(9, 39, 59), "closed"),
+    (_at(9, 40), "no_touch"), (_at(9, 44, 59), "no_touch"), (_at(9, 45), "no_touch"),
+    (_at(9, 49, 59), "no_touch"), (_at(9, 50), "closed"),
     (_at(16, 0), "closed"), (_at(17, 4, 59), "closed"), (_at(17, 5), "open"), (_at(22, 0), "open"),
 ])
 def test_window_on_a_normal_day(now, state):

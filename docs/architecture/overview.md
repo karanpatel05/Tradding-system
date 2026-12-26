@@ -455,7 +455,9 @@ worktree:
   the restart can't be sent, or starts a different commit, the old record is put back;
 - `rollback`: the same with the previous commit, without GitHub or the app. A running
   refresh only warns. Inside the closed window it needs `--closed-window` and the user's
-  OK for that rollback; never at 09:45–09:50 ET;
+  OK for that rollback, and is never started from 09:40 to 09:50 ET, so it can't run into
+  09:45–09:50. It swaps the two commits, so running it twice goes forward again: after
+  `NO ANSWER YET`, check `status` instead;
 - `init`: records the commit that runs now when there is no record. `install_autostart.sh`
   does the same on its first install, so the switch-over brings back the same commit.
 

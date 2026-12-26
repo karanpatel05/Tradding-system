@@ -2,8 +2,9 @@
 
 The window is CLOSED from 09:30 ET until the session close + 65 minutes on a trading day
 (17:05 normally, 14:05 on a 13:00 half day), and open otherwise: before 09:30, after that,
-and all day on weekends and exchange holidays. 09:45-09:50 ET is never touched, not even by
-an explicit rollback.
+and all day on weekends and exchange holidays. Nothing is started from 09:40 to 09:50 ET,
+not even an explicit rollback, so a restart (which can take minutes, with a UI build) can't
+run into the 09:45-09:50 XSP entry.
 
 The day's close comes from the app's own calendar module (app.services.trading_calendar)
 in the given backend folder, and the time from this machine's clock. It never asks the
@@ -15,7 +16,7 @@ environment variable): only the tests call ``decide`` with their own values.
 
     python release_window.py <live backend folder>
 
-prints one line and exits 0 = open, 1 = closed, 2 = the 09:45-09:50 no-touch minutes.
+prints one line and exits 0 = open, 1 = closed, 2 = the 09:40-09:50 no-touch minutes.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ ET = ZoneInfo("America/New_York")
 OPEN = time(9, 30)
 STRICT_CLOSE = time(16, 0)        # the strict rule's close: 16:00 + 65 min = 17:05
 AFTER_CLOSE = timedelta(minutes=65)
-NO_TOUCH = (time(9, 45), time(9, 50))
+NO_TOUCH = (time(9, 40), time(9, 50))   # 09:45-09:50 is the XSP entry; 5 min of margin
 
 OPEN_, CLOSED, NO_TOUCH_ = "open", "closed", "no_touch"
 EXIT = {OPEN_: 0, CLOSED: 1, NO_TOUCH_: 2}
@@ -44,7 +45,7 @@ def decide(now: datetime, close: datetime | None) -> tuple[str, str]:
     end = close + AFTER_CLOSE
     if datetime.combine(now.date(), NO_TOUCH[0], ET) <= now < datetime.combine(
             now.date(), NO_TOUCH[1], ET):
-        return NO_TOUCH_, "09:45-09:50 ET: never touched"
+        return NO_TOUCH_, "09:40-09:50 ET: nothing is started (the 09:45-09:50 XSP entry)"
     if start <= now < end:
         return CLOSED, f"closed until {end:%H:%M} ET (close {close:%H:%M} + 65 min)"
     return OPEN_, f"open (today's window was 09:30-{end:%H:%M} ET)"
