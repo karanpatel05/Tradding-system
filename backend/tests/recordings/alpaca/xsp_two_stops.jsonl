@@ -1,0 +1,201 @@
+{"format": 1, "day": "xsp_two_stops"}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP-<ref-1>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123C00600000"}, {"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123P00600000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123C00610000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123P00590000"}], "limit_price": "-3.74", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-1>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-1>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-1>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP-<ref-2>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123C00600000"}, {"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123P00600000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123C00610000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123P00590000"}], "limit_price": "-3.73", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"repeat": 3, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-2>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-2>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-2>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP-<ref-3>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123C00600000"}, {"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123P00600000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123C00610000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123P00590000"}], "limit_price": "-3.72", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-3>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-3>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-3>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP-<ref-4>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123C00600000"}, {"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123P00600000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123C00610000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123P00590000"}], "limit_price": "-3.71", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-4>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-4>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-4>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP-<ref-5>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123C00600000"}, {"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "XSP261123P00600000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123C00610000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "XSP261123P00590000"}], "limit_price": "-3.7", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-5>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-6>", "limit_price": "3.15", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "stop_price": "2.75", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "stop_limit"}}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-7>", "limit_price": "3.15", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "stop_price": "2.75", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "stop_limit"}}
+{"repeat": 1031, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-6>", "params": {"nested": "true"}, "body": null}, {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-6>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-6>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-6>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-8>", "limit_price": "2.83", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-8>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-8>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-8>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-9>", "limit_price": "2.84", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-9>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-9>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-9>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-9>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-10>", "limit_price": "2.85", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-10>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-10>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-10>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-10>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-11>", "limit_price": "2.86", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-11>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-11>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-11>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-11>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-12>", "limit_price": "2.87", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-12>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-12>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-12>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-12>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-13>", "limit_price": "2.88", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-13>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 4, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-13>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-13>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-13>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-14>", "limit_price": "2.89", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-14>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-14>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-14>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-14>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-15>", "limit_price": "2.9", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-15>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-15>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-15>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-16>", "limit_price": "2.91", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-16>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-16>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-16>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-17>", "limit_price": "2.92", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-17>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-17>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-17>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-18>", "limit_price": "2.93", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-18>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-18>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-18>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-19>", "limit_price": "2.94", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-19>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-19>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-19>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-20>", "limit_price": "2.95", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-20>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-20>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-20>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-21>", "limit_price": "2.96", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-21>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-21>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-21>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-22>", "limit_price": "2.97", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-22>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-22>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-22>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-23>", "limit_price": "2.98", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-23>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-23>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-23>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-24>", "limit_price": "2.99", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-24>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"repeat": 5, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-24>", "params": {"nested": "true"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-24>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-24>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123C006000-<ref-25>", "limit_price": "3.05", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-25>", "params": {"nested": "true"}, "body": null}
+{"repeat": 1229, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T14:45:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-26>", "limit_price": "2.83", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-26>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-26>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-26>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-27>", "limit_price": "2.84", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-27>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-27>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-27>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-28>", "limit_price": "2.85", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-28>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-28>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-28>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-29>", "limit_price": "2.86", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-29>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-29>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-29>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-30>", "limit_price": "2.87", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-30>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-30>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-30>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-31>", "limit_price": "2.88", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-31>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-31>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-31>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-32>", "limit_price": "2.89", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-32>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-32>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-32>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-33>", "limit_price": "2.9", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-33>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-33>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-33>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-34>", "limit_price": "2.91", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-34>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-34>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-34>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-35>", "limit_price": "2.92", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-35>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-35>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-35>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-36>", "limit_price": "2.93", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-36>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-36>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-36>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-37>", "limit_price": "2.94", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-37>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-37>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-37>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-38>", "limit_price": "2.95", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-38>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-38>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-38>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-39>", "limit_price": "2.96", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 7, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-39>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-39>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-39>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-40>", "limit_price": "2.97", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-40>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-40>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-40>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-41>", "limit_price": "2.98", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 8, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-41>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-41>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-41>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-42>", "limit_price": "2.99", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"repeat": 15, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-42>", "params": {"nested": "true"}, "body": null}]}
+{"method": "DELETE", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-42>", "params": null, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-42>", "params": {"nested": "true"}, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-xsp_iron_fly-XSP261123P006000-<ref-43>", "limit_price": "3.05", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-43>", "params": {"nested": "true"}, "body": null}
