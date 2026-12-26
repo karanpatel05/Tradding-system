@@ -50,19 +50,53 @@ arming came later, they would be refused, and the stream would stop for good.
 | Process | What it is | Can it send an order or a cancel? |
 | --- | --- | --- |
 | The live service | Armed | Yes |
-| The live service, if it can't arm | A read-only observer, with an alert | No |
-| Any process without the flag on `trading.db` or `trading-live.db` | A read-only observer. It never takes the trader lock | No |
+| The live service, if it can't arm | An observer, with an alert | No |
+| Any process without the flag on a real database | It refuses to start | No |
 | A backend started by hand on another database | Unarmed. It can change its own database | No, paper orders included. The user approved this |
 | Tests, CI, previews, worktrees, scripts | Unarmed | No, even with real keys |
 
-An observer already refuses Kill and every other change except sign-in and a saved cap, with
-a clear reason. The third row
-finishes ADR-0008's phase 2b, which the user approved on 2026-12-03. It also stops a
-hand-started backend from taking the lock and turning the real service into the observer.
-
 Reads aren't affected, except Alpaca's order-update stream, which uses the same check.
 
-### 3. Kill, closes and stops gain no new way to be blocked
+### 3. Without the flag, a process won't open a real database
+
+The two real databases are `trading.db` and `trading-live.db`. A process without
+`TS_LIVE_SERVICE=1` stops with a clear message: use a copy under another name.
+
+- **Why it refuses rather than opening read-only.** An observer still writes sign-ins and saved
+  caps. It also can't tell whether the live service is running, so its alerts would be false.
+- **Where the check is:** where the app sets up its database connection. It then also covers
+  `uvicorn --lifespan off`, which skips startup. `TRADER_LOCK=off` doesn't affect it.
+- **How a database is recognised:** by the file name after links are resolved, ignoring upper
+  and lower case. `file:` addresses are read the same way. A SQLite address that can't be read
+  counts as real.
+- **The effect on previews:** a copy named `trading.db` is refused too, so copies need another
+  name.
+- **Tests use the same check.** Today their guard looks for the text "trading.db", which
+  `trading-live.db` doesn't contain.
+
+This finishes ADR-0008's phase 2b, which the user approved on 2026-12-03 as read-only. If the
+launcher ever lost the flag, the service would not start, and SYSTEM MAINTAINENCE would see
+that at the restart.
+
+### 4. When the live service can't arm
+
+- **A real mismatch** (keys, account, address, database stamp) makes it an observer at once, as
+  today.
+- **A passing failure** (no network, a timeout, a busy or failing Alpaca) is retried for up to
+  5 minutes before startup finishes. Only then does it become an observer.
+  - *Why:* today one failed request at startup stops trading for the whole day, for example when
+    the Mac boots before Wi-Fi is up. The dashboard is unavailable during the retries. Kill
+    couldn't reach Alpaca then either.
+- **It doesn't restart itself after that.** The launcher fetches the newest `main` at every
+  start, so a self-restart could put code live without the user's OK. SYSTEM MAINTAINENCE
+  restarts it.
+- **As an observer it still accepts** sign-in and a saved cap. Kill and On/Off return 503 with
+  the reason, so closing a position means using Alpaca's own app. A cap of 0 stops entries once
+  the service trades again.
+- **What is lost meanwhile:** that day's 09:30 balance snapshot, the P&L line and the calendar
+  check. The QQQ expiry booking and the fees catch up at the next good start.
+
+### 5. Kill, closes and stops gain no new way to be blocked
 
 - Arming is never taken away while the process trades. The 09:15 account re-check still
   blocks new entries only.
@@ -77,22 +111,25 @@ Reads aren't affected, except Alpaca's order-update stream, which uses the same 
      re-check runs the same account check, so it must not overwrite the recorded pass.
 2. **It is disarmed once, at shutdown,** and nothing else disarms it.
    - First, everything that can still send is cancelled: the strategy workers, the Kill
-     follow-up, the delivered-share close, the QQQ classification after a Kill, and the
-     background tasks.
+     follow-up, the delivered-share close, the QQQ classification after a Kill, and every
+     background task. That includes the two `main.py` starts without keeping a handle
+     (`refresher` and `alpaca_refresher`).
    - The disarm runs even if one of those steps fails. It comes before the Alpaca client is
      closed and the lock is released.
    - If the guard refuses a delivered-share close, that close stays pending. Today a refusal
      marks it failed, and it is never retried.
    - *Why:* releasing the lock resets the process to "trader". Without this it could still send
      orders while its replacement starts.
-3. **A service that can't trade says so.** `/health` shows `trader: false`, and
-   `/api/system/status` gives the reason. No worker starts, and turning a strategy on is
-   refused.
-   - The alert doesn't rely on the flag alone, because a missing flag is the likeliest cause.
-     Live mode, or either real database, without the flag alerts too.
-   - The alert names every unfinished trading day, because nothing is managing it.
+3. **A process that can't trade says so.** This covers the live service as an observer and a
+   hand-started backend on another database.
+   - `/health` shows `trader: false`, and `/api/system/status` gives the reason in its own
+     words, not the lock's or the account check's.
+   - No strategy worker or broker task starts, and turning a strategy on is refused.
+   - The live service also alerts and names every unfinished trading day, because nothing is
+     managing it. The alert is still sent if that list can't be read.
    - *Why:* the service would also be unable to Kill. After a crash, macOS restarts it and
-     nobody checks `/health`.
+     nobody checks `/health`. Alerts are recorded only inside the app today, so TRADING
+     MONITOR's check matters as well.
 4. **Kill never makes the app look flat when it isn't.**
    - A trade record is closed only when the broker shows the position is gone. If the closing
      orders were refused or failed, or the broker can't be read, the record stays open.
@@ -112,7 +149,8 @@ Reads aren't affected, except Alpaca's order-update stream, which uses the same 
 6. **The proof test can't carry a real key.** It arms a process, calls every order function with
    the real HTTP client, and passes only if the block recorded a refusal for each one.
    - The test package clears `ALPACA_ACCOUNT_MODE`, `APCA_LIVE_*`, `TS_REPO` and the proxy
-     settings, and points the live key file at a path that doesn't exist.
+     settings. A fixture that applies to every test makes `live_file_path()` return a missing
+     path. The run also refuses to start if the checkout holds a `.env.live`.
    - Before sending, the test checks that the request headers hold its made-up keys, in both
      paper and live mode.
    - *Why:* this test exists to find out whether the block works. In live mode the app reads
@@ -130,6 +168,9 @@ clear reason and an alert. Kill, closes and stops keep working.
   `kill_share_close._blocked()` are deleted, not converted. Those also gate closes, stops and
   the delivered-share close.
 - **It is its own block.** The 09:15 block lasts one day and is cleared when that check passes.
+- **Only an armed service applies it,** so tests and previews that still set it aren't affected.
+  PR C removes it from those.
+- **To clear it,** remove the line from the settings file and restart.
 - **It is visible:** `/api/system/status` shows it under `entries_blocked`, and
   `live_orders_enabled` reads false while it applies.
 - Ignoring it would start real trading for someone who had turned routing off. Making the
@@ -149,7 +190,7 @@ the account isn't flat, but the Positions screen stops showing the spread.
 
 | PR | Who | What |
 | --- | --- | --- |
-| First | BACKEND, QQQ LIVE | Fix Kill's records (condition 4). Its own PR, live before or with A |
+| First | BACKEND, QQQ LIVE | Fix Kill's records (condition 4). Its own PR and restart. It must be live before A |
 | A | BACKEND | The guard and the test network block. The switch stays |
 | | | Live for at least one full QQQ day: entry, hold and the next morning's booking |
 | B | FRONTEND | Remove the switch and the "Simulated" wording. Ships before or with C |
@@ -157,18 +198,25 @@ the account isn't flat, but the Positions screen stops showing the spread.
 | D | BACKEND | Drop the last compatibility pieces, once outside readers are updated |
 
 - **During C's release:** `/api/system/status` keeps `live_orders_enabled`, marked
-  deprecated and true unless the leftover block applies, and `PUT /api/system/live-orders` answers 410. An old open tab and the existing
-  checks keep working.
-- **The restart for A happens only when flat.** SYSTEM MAINTAINENCE checks `trader: true`
-  right after it, and rolls back at once if it isn't.
-- **Nothing goes live before Monday 12-28's 10:30 ET entry.** The earliest is A, after 17:05 ET
-  that day (ADR-0007).
+  deprecated and true unless the leftover block applies. `PUT /api/system/live-orders` answers
+  410. An old open tab and the existing checks keep working.
+- **The restart for A happens only when flat.** Flat means that Alpaca shows no option position,
+  no delivered QQQ shares and no working app order.
+  - A QQQ day that only waits for its morning booking counts as flat. A pin day doesn't, until
+    it is booked.
+  - SYSTEM MAINTAINENCE checks `trader: true` right after the restart and again before 09:15 ET
+    the next trading day. If it isn't true, it rolls back at once.
+- **Nothing goes live before Monday 12-28's 10:30 ET entry.** The earliest is the Kill fix, after
+  17:05 ET that day (ADR-0007). A needs its own restart after that.
 - **Rollback** is a plain revert. There is no database change.
 - CODE REVIEWER reviews every PR. QQQ LIVE and XSP review their own executors in A and C.
 
 ## Tests
 
 - **Every order function** refuses in an unarmed process, with nothing sent.
+- **Real databases:** each way of naming one (upper case, a link, a `file:` address, an unreadable
+  address) is refused without the flag, including with `TRADER_LOCK=off` and `--lifespan off`.
+- **Startup:** a passing failure is retried and then arms. A mismatch is never retried.
 - **Before and after:** Kill, share closes, protective stops and flatten send the same requests
   in an armed process, for both strategies.
 - **A code scan** fails if anything but startup and the one fixture arms the process, or if
@@ -186,8 +234,8 @@ the account isn't flat, but the Positions screen stops showing the spread.
   process.
 - **A full QQQ day doesn't prove everything.** It shows entry, hold and booking on live. Kill,
   protective stops and every XSP order (its live cap is 0) rest on the tests.
-- **It doesn't cover scripts that open a database file directly.** They can't send orders, but
-  they can still change records.
+- **It doesn't cover scripts that open a database file directly,** without the app's database
+  setup. They can't send orders, but they can still change records.
 - **It doesn't make the hosted (Postgres) setup safe.** That database has no trader lock, so
   every copy would arm. That plan is parked, and it needs its own single-trader rule first.
 
@@ -197,7 +245,7 @@ the account isn't flat, but the Positions screen stops showing the spread.
 | --- | --- |
 | 0002 | It names this switch as one of two global stops. Kill is now the only one |
 | 0005 | Holding the lock isn't enough to trade: the process must also be armed |
-| 0008 | Finishes phase 2b, for `trading-live.db` as well as `trading.db` |
+| 0008 | Finishes phase 2b, for both real databases. A process without the flag refuses to start on one, instead of opening it read-only |
 | 0014 | The order stream no longer depends on the switch. It needs its own setting, the keys and an armed process |
 | 0025 | Order routing is no longer a setting |
 
