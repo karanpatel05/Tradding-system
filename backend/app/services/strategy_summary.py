@@ -27,9 +27,13 @@ def today_et(now: datetime | None = None) -> date:
 
 
 def session_pnl(trades, today: date) -> float:
-    """Realized P&L of closed trades whose exit falls on `today` (New York date)."""
+    """Realized P&L of closed trades whose exit falls on `today` (New York date), without
+    the positions that have an unpriced leg (services/unpriced)."""
+    from app.services.unpriced import position_of, unknown_positions
+    unknown = unknown_positions(trades)
     return round(sum(t.pnl or 0.0 for t in trades
-                     if t.status == "closed" and t.pnl is not None and et_date(t.exit_time) == today), 2)
+                     if t.status == "closed" and t.pnl is not None and et_date(t.exit_time) == today
+                     and position_of(t) not in unknown), 2)
 
 
 def paper_record(trades) -> dict | None:
@@ -37,10 +41,13 @@ def paper_record(trades) -> dict | None:
     Both live strategies trade at most one position per day, so a session is the
     natural unit (an iron fly's legs are several trade rows but one session).
     Returns None when there is no closed trade yet."""
+    from app.services.unpriced import position_of, unknown_positions
+    unknown = unknown_positions(trades)
     daily: dict[date, float] = defaultdict(float)
     for t in trades:
         d = et_date(t.exit_time)
-        if t.status == "closed" and t.pnl is not None and d is not None:
+        if (t.status == "closed" and t.pnl is not None and d is not None
+                and position_of(t) not in unknown):
             daily[d] += t.pnl
     if not daily:
         return None
@@ -78,16 +85,19 @@ def _counts_as_session(s: dict) -> bool:
     return s.get("status") in FINISHED or (s.get("status") in NO_FLY and round(float(pnl), 2) != 0)
 
 
-def session_record(sessions: list[dict]) -> dict | None:
+def session_record(sessions: list[dict], unpriced: set[date] | None = None) -> dict | None:
     """Record from a strategy's own session rows (e.g. the iron fly store), keyed by
     session_date and using each row's realized_pnl, which includes unwind P&L and
     fees that never reach a TradeRecord. Settled/closed sessions count, as do
     skipped/failed days with a nonzero realized P&L (an unwind loss); other skipped,
     missed, failed, killed and errored days are reported as counts. None when there
-    are no rows."""
+    are no rows. ``unpriced``: days whose result isn't known (services/unpriced); they are
+    never a session, a win or a loss, only counted in ``unpriced_count``."""
     if not sessions:
         return None
-    done = sorted((s for s in sessions if _counts_as_session(s)), key=lambda s: str(s.get("session_date")))
+    lost = {d.isoformat() for d in unpriced or ()}
+    done = sorted((s for s in sessions if _counts_as_session(s)
+                   and str(s.get("session_date"))[:10] not in lost), key=lambda s: str(s.get("session_date")))
     pnls = [float(s["realized_pnl"]) for s in done]
     peak = equity = max_dd = 0.0
     for p in pnls:
@@ -106,6 +116,7 @@ def session_record(sessions: list[dict]) -> dict | None:
         "max_drawdown": round(max_dd, 2),
         "skipped": sum(1 for s in sessions if s.get("status") in ("skipped", "missed", "failed") and not _counts_as_session(s)),
         "killed": count("killed", "error"),
+        "unpriced_count": len(lost & {str(s.get("session_date"))[:10] for s in sessions}),
         "open": count("open", "entering", "expiry_pending", "shares_open"),
         "first_date": dates[0] if dates else None,
         "last_date": dates[-1] if dates else None,
@@ -142,10 +153,13 @@ def _provisional(s: dict) -> bool:
 
 def daily_from_trades(trades) -> dict[str, dict]:
     """One row per New York exit date from closed trade-ledger rows."""
+    from app.services.unpriced import position_of, unknown_positions
+    unknown = unknown_positions(trades)
     daily: dict[date, float] = defaultdict(float)
     for t in trades:
         d = et_date(t.exit_time)
-        if t.status == "closed" and t.pnl is not None and d is not None:
+        if (t.status == "closed" and t.pnl is not None and d is not None
+                and position_of(t) not in unknown):
             daily[d] += t.pnl
     return {d.isoformat(): {"date": d.isoformat(), "pnl": round(v, 2), "status": "closed"}
             for d, v in daily.items()}
@@ -156,6 +170,17 @@ def _top_fees(rows: list[dict], net: float, name: str) -> dict:
     from app.services.fee_display import gross, rollup
     fees = rollup(rows)["fees"]
     return {f"{name}_fees": fees, f"{name}_gross": gross(net, fees)}
+
+
+def mark_unpriced(days: dict[str, dict], unpriced: set[date]) -> dict[str, dict]:
+    """Day rows with ``unpriced_count`` (always sent): a day whose result isn't known has no
+    P&L, fees or gross, whatever its session row booked before the unknown close."""
+    out = {d: {**row, "unpriced_count": 0} for d, row in days.items()}
+    for day in unpriced:
+        d = day.isoformat()
+        out[d] = {**(out.get(d) or {"date": d, "status": "closed", "fees_status": "estimated"}),
+                  "pnl": None, "fees": None, "gross": None, "unpriced_count": 1}
+    return out
 
 
 def pnl_calendar(days: dict[str, dict], year: int, today: date,
@@ -188,6 +213,9 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
     priced = [r for r in in_year if r.get("pnl") is not None]
     from app.services.fee_display import gross as _gross, rollup
 
+    def left_out(prefix: str) -> int:
+        return sum(r.get("unpriced_count") or 0 for d, r in days.items() if d.startswith(prefix))
+
     def fee_block(rows: list[dict], net: float) -> dict:
         f = rollup(rows)
         return {**f, "gross": _gross(net, f["fees"])}
@@ -198,12 +226,20 @@ def pnl_calendar(days: dict[str, dict], year: int, today: date,
         net = round(sum(r["pnl"] for r in rows), 2)
         months.append({"month": m, "pnl": net,
                        "sessions": len(rows), "wins": sum(1 for r in rows if r["pnl"] > 0),
+                       "unpriced_count": left_out(f"{year:04d}-{m:02d}-"),
                        **fee_block(rows, net)})
     return {
         "year": year,
         "years": sorted({int(d[:4]) for d in days} | {today.year}),
         "total": round(sum(r["pnl"] for r in priced), 2),
         **_top_fees(priced, round(sum(r["pnl"] for r in priced), 2), "total"),
+        "total_unpriced_count": left_out(f"{year:04d}-"),
+        "today_unpriced_count": left_out(t),
+        "month_to_date_unpriced_count": left_out(f"{today.year:04d}-{today.month:02d}-"),
+        "year_to_date_unpriced_count": left_out(f"{today.year:04d}-"),
+        # Nothing with a known price in the period: its 0 is not a result.
+        "month_to_date_known": bool(period(f"{today.year:04d}-{today.month:02d}-")),
+        "year_to_date_known": bool(period(f"{today.year:04d}-")),
         "sessions": len(priced),
         "wins": sum(1 for r in priced if r["pnl"] > 0),
         "months": months,

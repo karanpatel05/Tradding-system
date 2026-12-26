@@ -365,7 +365,7 @@ async def test_close_open_trades_keeps_still_held_index_legs_open():
         for sym, tx in ((SC, True), (LC, True), (QQQ, True), ("AAPL", False)):
             db.add(TradeRecord(strategy_key="k", symbol=sym, side="sell", quantity=1.0,
                                status="open", transmitted=tx))
-    assert await close_open_trades(keep_index_symbols={SC}) == 3
+    assert await close_open_trades(keep_index_symbols={SC}, ledger_held={SC}) == 3
     async with session_scope() as db:
         rows = {r.symbol: r.status for r in (await db.execute(select(TradeRecord))).scalars()}
     assert rows == {SC: "open", LC: "closed", QQQ: "closed", "AAPL": "closed"}

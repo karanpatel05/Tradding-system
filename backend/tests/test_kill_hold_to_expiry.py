@@ -104,7 +104,8 @@ async def test_kill_leaves_the_legs_open_for_the_morning_expiry_booking(broker, 
 async def test_kill_before_the_close_still_closes_the_records(broker, monkeypatch):  # noqa: F811
     _at(monkeypatch, datetime(2026, 12, 2, 20, 58, tzinfo=timezone.utc))   # 15:58 ET
     await open_at_the_close(broker)
-    assert await close_open_trades() == 2
+    assert await close_open_trades() == 0                # the ledger is unknown: keep them
+    assert await close_open_trades(ledger_held=set()) == 2           # proven flat
     assert {t.status for t in await _trades()} == {"closed"}
 
 

@@ -195,7 +195,7 @@ def test_working_entry_and_skipped_session(client):
     asyncio.run(spread_store.create_session(QQQ, today, status="entering"))
     asyncio.run(fly_store.create_session(FLY, today, status="skipped"))
     snapshots = client.get(URL).json()["strategies"]
-    no_fees = {"fees": 0.0, "fees_status": "estimated", "gross_realized": 0.0}
+    no_fees = {"unpriced_count": 0, "fees": 0.0, "fees_status": "estimated", "gross_realized": 0.0}
     assert snapshots[QQQ] == {"positions": None, "closed_positions": [],
                               "unrealized_pnl": None, "realized_pnl": 0, "approximate": False,
                               **no_fees, "fees_to_close_est": None}

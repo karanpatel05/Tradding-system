@@ -354,8 +354,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     # --- Strategies screen ----------------------------------------------------
     async def research_record(self) -> dict | None:
         from app.services.strategy_summary import session_record
+        from app.services.unpriced import unpriced_days
         from app.strategies.qqq_credit_spread import store
-        return session_record(await store.recent_sessions(self.key, 1000))
+        return session_record(await store.recent_sessions(self.key, 1000),
+                              await unpriced_days(self.key))
 
     async def session_rows(self) -> list[dict] | None:
         from app.strategies.qqq_credit_spread import store
