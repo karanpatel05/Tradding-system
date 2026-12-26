@@ -80,7 +80,7 @@ export function overlayBands(overlay) {
   });
 }
 
-// Axis-tag text: strikes as "682 S" (whole strikes without decimals), breakeven as the
+// Axis-tag text: strikes as "512 S" (whole strikes without decimals), breakeven as the
 // price alone (it is the one filled tag).
 export function tagText(line, fmt = (p) => p.toFixed(2)) {
   if (line.kind === "breakeven") return fmt(line.price);
