@@ -1,0 +1,79 @@
+/* The login screen. It loads before the dashboard's styles and must look the same after
+   them (an expired session brings it back), so everything is scoped under .login and set
+   in full. Field outline 4.0:1 on the page, 3.6:1 on the field; button text 9:1. */
+.login {
+  --l-bg: #09090b; --l-text: #fafafa; --l-soft: #c0c0c8; --l-dim: #a8a8b1;
+  --l-line: #3a3a42; --l-outline: #6f6f7c; --l-blue: #8fc1d4; --l-ink: #0a1a21;
+  position: relative; box-sizing: border-box; min-height: 100vh; min-height: 100dvh;
+  display: flex; flex-direction: column; padding: 32px 64px 0;
+  background: var(--l-bg); color: var(--l-text);
+  font: 400 16px/1.55 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: normal; color-scheme: dark; -webkit-font-smoothing: antialiased;
+}
+html:has(.login), body:has(.login) { margin: 0; background: #09090b; }
+.login *, .login *::before { box-sizing: border-box; }
+.login p, .login h1 { margin: 0; }
+.login .brand-logo { display: block; height: 26px; width: auto; }
+.login .brand-logo-mark { fill: var(--l-blue); }
+.login main {
+  flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 32px 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) 360px; align-items: center; gap: 64px;
+}
+.login .login-time { font-size: clamp(88px, 13vw, 156px); font-weight: 500; line-height: 1; letter-spacing: -.06em; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--l-text); }
+.login .login-time span { font-size: .26em; font-weight: 400; letter-spacing: -.03em; color: var(--l-dim); }
+.login .login-city { margin-top: 10px; font-size: 18px; color: var(--l-dim); }
+
+.login .login-form { display: grid; }
+.login h1 { font: 600 30px/1.1 "Archivo Wide", "Geist", sans-serif; letter-spacing: -.03em; color: var(--l-text); }
+.login .login-lead { margin: 10px 0 28px; font-size: 15px; color: var(--l-soft); }
+.login label { margin-bottom: 8px; font-size: 14px; font-weight: 500; color: var(--l-text); }
+.login .login-field { display: flex; align-items: center; height: 50px; padding-right: 4px; border: 1px solid var(--l-outline); border-radius: 12px; background: #141417; }
+.login .login-field:focus-within { border-color: var(--l-blue); box-shadow: 0 0 0 3px #8fc1d440; }
+.login .login-field.bad { border-color: #f47a7a; }
+.login .login-field.bad:focus-within { box-shadow: 0 0 0 3px #f47a7a40; }
+.login .login-field input { flex: 1; min-width: 0; height: 100%; padding: 0 14px; border: 0; border-radius: 12px; outline: 0; box-shadow: none; background: transparent; color: inherit; font: inherit; }
+.login .login-field button { min-width: 56px; height: 40px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--l-soft); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.login .login-field button:hover { color: var(--l-text); }
+.login button:focus-visible { outline: 2px solid var(--l-blue); outline-offset: 2px; }
+.login .login-message { margin-top: 10px; font-size: 14.5px; line-height: 1.5; color: #ff9d9d; }
+.login h1 + .login-message { margin: 10px 0 28px; }
+.login .login-message.wait { color: #e5b85c; font-variant-numeric: tabular-nums; }
+.login .login-message.plain { color: var(--l-soft); }
+.login .login-button { width: 100%; height: 50px; margin-top: 20px; border: 0; border-radius: 99px; background: var(--l-blue); color: var(--l-ink); font-family: inherit; font-size: 16px; font-weight: 500; cursor: pointer; }
+.login .login-button:hover:not(:disabled) { background: #a5cfdf; }
+.login .login-button:disabled { background: #2c2f33; color: #b4b8bd; cursor: default; opacity: 1; }
+.login .login-form + .login-button { margin-top: 0; }
+.login .login-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The day as a line: how far New York's day has gone, and nothing about the market. */
+.login .login-line { position: relative; height: 88px; margin: 0 -64px; font-size: 13.5px; color: var(--l-dim); }
+.login .login-line::before { content: ""; position: absolute; inset: 24px 0 auto; height: 2px; background: linear-gradient(90deg, var(--l-blue) var(--here), var(--l-line) var(--here)); }
+.login .login-line span { position: absolute; top: 20px; padding-top: 22px; transform: translateX(-50%); }
+.login .login-line span::before { content: ""; position: absolute; left: 50%; top: 0; width: 1px; height: 10px; background: #6a6a76; }
+.login .login-line i { position: absolute; top: 18px; left: var(--here); width: 14px; height: 14px; margin-left: -7px; border: 2px solid var(--l-blue); border-radius: 50%; background: var(--l-blue); }
+.login .login-line.hollow i { background: var(--l-bg); }
+
+.login.login-waiting { align-items: center; justify-content: center; padding: 0; color: var(--l-dim); }
+
+/* The app's own banners wait for its styles. */
+body:has(.login-waiting) .banner:not(.stale-build) { display: none; }
+
+/* The "newer version" bar, before the dashboard's own styles are here. */
+body:has(.login) .stale-build { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 10px 20px; border: 0; background: #211b10; color: #e5b85c; font: 14px/1.4 "Geist", sans-serif; }
+body:has(.login) .stale-build button { height: 32px; padding: 0 14px; border: 1px solid currentColor; border-radius: 99px; background: none; color: inherit; font: inherit; cursor: pointer; }
+
+@media (max-width: 860px) {
+  .login { padding: 24px 20px 0; }
+  .login main { display: block; margin: 0; padding: 44px 0 32px; }
+  .login .login-time { font-size: 76px; }
+  .login .login-time span { font-size: 24px; }
+  .login .login-city { margin: 4px 0 40px; font-size: 15px; }
+  .login .login-panel { max-width: 420px; }
+  .login .login-line { margin: 0 -20px; }
+  .login .login-line .wide { display: none; }
+}
+@media (max-height: 700px) and (max-width: 860px) {
+  .login main { padding-top: 24px; }
+  .login .login-time { font-size: 48px; }
+  .login .login-city { margin-bottom: 24px; }
+}
