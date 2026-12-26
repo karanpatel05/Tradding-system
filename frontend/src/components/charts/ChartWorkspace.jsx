@@ -8,6 +8,7 @@ import { applyStudy, intervals } from "./chartData.js";
 import { restoreWorkspace } from "./workspaceLayout.js";
 import { sessionStats } from "./chartMath.js";
 import { useBars, usePositions, useQuotes } from "./marketData.js";
+import { positionsMessage } from "./positionsState.js";
 import { useStrategyOverlay } from "./useStrategyOverlay.js";
 import { conditionLabel, rearm, useAlertEngine, useAlerts } from "./alerts.js";
 import { useSessionCalendar } from "./sessionCalendar.js";
@@ -170,9 +171,8 @@ function BottomPanel({positions, positionsNote, quotes, account, accountError, a
     <div className="cx-tabs" role="tablist">{["Positions","Account","Alerts"].map(t=><button key={t} role="tab" aria-selected={tab===t} onClick={()=>setTab(t)}>{t}
       {t==="Positions" && positions?.length ? <span>{positions.length}</span> : null}{t==="Alerts" && activeAlerts ? <span>{activeAlerts}</span> : null}</button>)}
       <span className="cx-tabs-note">{tab==="Alerts" ? "Notify only · checked while this chart is open" : brokerLabel(mode)}</span></div>
-    {tab==="Positions" && (positions==null
-      ? <p className="cx-muted cx-pad">Positions unavailable{positionsNote?": "+positionsNote:""}.</p>
-      : !positions.length ? <p className="cx-muted cx-pad">{positionsNote || "No open positions."}</p>
+    {tab==="Positions" && (positionsMessage(positions, positionsNote)
+      ? <p className={(positions===null ? "cx-warn" : "cx-muted")+" cx-pad"}>{positionsMessage(positions, positionsNote)}</p>
       : <table className="cx-table"><thead><tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Avg price</th><th>Last</th><th>P&amp;L</th></tr></thead>
         <tbody>{positions.map(p=>{
           const qty=Number(p.quantity), avg=Number(p.average_open_price);
