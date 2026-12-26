@@ -1,0 +1,279 @@
+"""The strategy comparison on the Backtests tab: twelve research backtests side by side.
+
+Research only. It never reads live or paper trades, and nothing here can reach a broker or
+a trading database. ``scripts/publish_strategy_comparison.py`` writes one snapshot into the
+history cache; this module validates it, computes every statistic from its daily rows and
+serves the result. P&L is dollars per 1 unit (1 contract, spread, fly or condor).
+
+Definitions (the user's): a win is pnl > 0; a $0 day ends both streaks; drawdown is the
+cumulative P&L minus its running peak, and the peak starts at 0; Sharpe uses traded days
+only, the sample standard deviation and sqrt(252). Values are never rounded here."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import tempfile
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+logger = logging.getLogger("trading.strategy_comparison")
+
+SCHEMA = 1
+UNDERLYINGS = ("SPY", "QQQ", "XSP", "SPX")
+# Every strategy the comparison knows, with its underlying. A new one is added here first,
+# so a renamed or half-built source can't publish something else.
+STRATEGIES = {
+    "spy_straddle": "SPY", "spy_ironfly": "SPY", "xsp_ironfly": "XSP",
+    "qqq_1w": "QQQ", "qqq_2w": "QQQ", "qqq_re_1w": "QQQ", "qqq_re_2w": "QQQ",
+    "xsp_1w": "XSP", "xsp_2w": "XSP",
+    "spx_5w": "SPX", "spx_10w": "SPX", "spx_put_10am": "SPX",
+}
+# Results that flatter a strategy: shown beside its name wherever it is ranked.
+FLAGS = {"spy_ironfly": "Gross of half-spread"}
+TEXT_FIELDS = ("name", "config", "fills", "note")      # all that is ever served
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_LOCAL_PATH = re.compile(r"/Users/|/home/|/private/|~/|[A-Za-z]:\\|\.(?:csv|py|json)\b")
+
+
+class InvalidData(ValueError):
+    """The source files or a snapshot can't be published or shown; the text says why."""
+
+
+# --- validation -----------------------------------------------------------------------
+
+def _day(value, today: date) -> str:
+    if not isinstance(value, str) or not _DATE.fullmatch(value):
+        raise InvalidData(f"not a YYYY-MM-DD date: {value!r}")
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise InvalidData(f"not a real date: {value!r}") from None
+    if day.weekday() > 4:
+        raise InvalidData(f"{value} is a weekend")
+    if day > today:
+        raise InvalidData(f"{value} is in the future")
+    return value
+
+
+def _rows(payload, label: str) -> list:
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise InvalidData(f"{label}: no rows")
+    if not all(isinstance(r, dict) for r in rows):
+        raise InvalidData(f"{label}: a row is not an object")
+    return rows
+
+
+def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None) -> dict:
+    """One validated snapshot from the two source files, or InvalidData. Only the listed
+    fields are copied: the sources' ``meta`` and ``source_file`` hold local paths."""
+    now = now or datetime.now(timezone.utc)
+    today = now.date()
+    strategies = []
+    for r in _rows(strategies_payload, "strategies.json"):
+        key = r.get("strategy")
+        if key not in STRATEGIES:
+            raise InvalidData(f"strategies.json: unknown strategy {key!r}")
+        if any(s["strategy"] == key for s in strategies):
+            raise InvalidData(f"strategies.json: {key} is listed twice")
+        if r.get("underlying") != STRATEGIES[key]:
+            raise InvalidData(f"strategies.json: {key} should be on {STRATEGIES[key]}")
+        for field in TEXT_FIELDS:
+            text = r.get(field)
+            if not isinstance(text, str) or (not text.strip() and field != "note"):
+                raise InvalidData(f"strategies.json: {key} has no {field}")
+            if _LOCAL_PATH.search(text):
+                raise InvalidData(f"strategies.json: {key} {field} holds a file path")
+        strategies.append({"strategy": key, "underlying": STRATEGIES[key],
+                           **{f: r[f] for f in TEXT_FIELDS}})
+    if missing := sorted(set(STRATEGIES) - {s["strategy"] for s in strategies}):
+        raise InvalidData(f"strategies.json: missing {', '.join(missing)}")
+
+    daily: dict[str, dict[str, float]] = {key: {} for key in STRATEGIES}
+    for n, r in enumerate(_rows(daily_payload, "daily_pnl.json"), 1):
+        key, pnl = r.get("strategy"), r.get("pnl")
+        if key not in daily:
+            raise InvalidData(f"daily_pnl.json row {n}: unknown strategy {key!r}")
+        try:
+            day = _day(r.get("date"), today)
+        except InvalidData as exc:
+            raise InvalidData(f"daily_pnl.json row {n}: {exc}") from None
+        if isinstance(pnl, bool) or not isinstance(pnl, (int, float)) or not math.isfinite(pnl):
+            raise InvalidData(f"daily_pnl.json row {n}: P&L is not a finite number")
+        if day in daily[key]:
+            raise InvalidData(f"daily_pnl.json row {n}: {key} has {day} twice")
+        daily[key][day] = pnl
+    if empty := sorted(k for k, days in daily.items() if not days):
+        raise InvalidData(f"daily_pnl.json: no days for {', '.join(empty)}")
+    return {
+        "schema": SCHEMA,
+        "published_at": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "data_through": max(max(days) for days in daily.values()),
+        "strategies": strategies,
+        "daily": {k: sorted([d, p] for d, p in days.items()) for k, days in daily.items()},
+    }
+
+
+# --- the snapshot file ----------------------------------------------------------------
+
+def snapshot_path(cache_dir: str | Path) -> Path:
+    return Path(cache_dir) / "strategy_comparison" / "snapshot.json"
+
+
+def write_snapshot(snapshot: dict, cache_dir: str | Path) -> Path:
+    """Replace the snapshot in one step: a reader sees the old file or the new one."""
+    path = snapshot_path(cache_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".snapshot-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(snapshot, out, allow_nan=False, separators=(",", ":"), ensure_ascii=False)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, 0o644)             # mkstemp's 0600 would hide it from the container user
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
+
+
+# --- statistics -----------------------------------------------------------------------
+
+def _longest(flags) -> int:
+    best = run = 0
+    for flag in flags:
+        run = run + 1 if flag else 0
+        best = max(best, run)
+    return best
+
+
+def equity(pnls: list[float]) -> list[float]:
+    out, total = [], 0.0
+    for p in pnls:
+        total += p
+        out.append(total)
+    return out
+
+
+def max_drawdown(curve: list[float]) -> float:
+    peak = worst = 0.0
+    for value in curve:
+        peak = max(peak, value)
+        worst = min(worst, value - peak)
+    return worst
+
+
+def stats(pnls: list[float]) -> dict:
+    """The scorecard for one strategy's traded days, in date order. A figure that can't be
+    worked out (no drawdown, fewer than two days, no variation) is None."""
+    n = len(pnls)
+    total = math.fsum(pnls)
+    mean = total / n
+    drawdown = max_drawdown(equity(pnls))
+    sd = math.sqrt(math.fsum((p - mean) ** 2 for p in pnls) / (n - 1)) if n > 1 else 0.0
+    return {
+        "days": n,
+        "total": total,
+        "win_pct": 100 * sum(p > 0 for p in pnls) / n,
+        "win_streak": _longest(p > 0 for p in pnls),
+        "loss_streak": _longest(p < 0 for p in pnls),
+        "avg_day": mean,
+        "worst_day": min(pnls),
+        "max_drawdown": drawdown,
+        "return_drawdown": total / abs(drawdown) if drawdown else None,
+        "sharpe": mean / sd * math.sqrt(252) if sd else None,
+    }
+
+
+def _by_period(rows, width: int) -> dict[str, float]:
+    parts: dict[str, list[float]] = {}
+    for day, pnl in rows:
+        parts.setdefault(day[:width], []).append(pnl)
+    return {k: math.fsum(v) for k, v in sorted(parts.items())}
+
+
+def _group(rows) -> dict:
+    """Added-up totals for a set of strategies, 1 unit of each. Not a portfolio result."""
+    months = _by_period(rows, 7)
+    best, worst = max(months, key=months.get), min(months, key=months.get)
+    return {
+        "total": math.fsum(p for _, p in rows),
+        "months": months,
+        "years": _by_period(rows, 4),
+        "best_month": {"month": best, "total": months[best]},
+        "worst_month": {"month": worst, "total": months[worst]},
+    }
+
+
+def comparison(snapshot: dict) -> dict:
+    """What the tab shows, from a validated snapshot."""
+    daily = snapshot["daily"]
+    out = []
+    for s in snapshot["strategies"]:
+        rows = daily[s["strategy"]]
+        pnls = [p for _, p in rows]
+        out.append({
+            **s, "flag": FLAGS.get(s["strategy"]),
+            "stats": stats(pnls), "months": _by_period(rows, 7), "years": _by_period(rows, 4),
+            "equity": {"dates": [d for d, _ in rows], "values": equity(pnls)},
+        })
+    groups = {"All": _group([r for rows in daily.values() for r in rows])}
+    for u in UNDERLYINGS:
+        groups[u] = _group([r for k, rows in daily.items() if STRATEGIES[k] == u for r in rows])
+    return {
+        "status": "published",
+        "published_at": snapshot["published_at"],
+        "data_through": snapshot["data_through"],
+        "underlyings": list(UNDERLYINGS),
+        "strategies": out,
+        "groups": groups,
+    }
+
+
+# --- serving --------------------------------------------------------------------------
+
+_cache: dict = {"key": None, "value": None}
+
+
+def _read(path: Path) -> dict:
+    """The snapshot, checked again: a file copied by hand gets no more trust than a source."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
+        raise InvalidData("unknown snapshot version")
+    published = datetime.fromisoformat(raw["published_at"])
+    if published.tzinfo is None:
+        raise InvalidData("published_at has no time zone")
+    # Dates are checked against the publish time, so a server clock can't reject a good file.
+    return build_snapshot(
+        {"rows": [{"strategy": k, "date": d, "pnl": p}
+                  for k, rows in raw["daily"].items() for d, p in rows]},
+        {"rows": raw["strategies"]}, now=published)
+
+
+def current() -> dict:
+    """The tab's payload. A missing or unreadable snapshot is a state, never an error."""
+    from app.config import get_settings
+
+    path = snapshot_path(get_settings().history_cache_dir)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return {"status": "not_published",
+                "detail": "No strategy comparison has been published on this server yet."}
+    except OSError:
+        logger.warning("Strategy comparison snapshot can't be opened", exc_info=True)
+        return {"status": "unreadable", "detail": "The published comparison can't be read."}
+    key = (str(path), info.st_mtime_ns, info.st_size, info.st_ino)
+    if _cache["key"] == key:
+        return _cache["value"]
+    try:
+        value = comparison(_read(path))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):   # InvalidData too
+        logger.warning("Strategy comparison snapshot is not usable", exc_info=True)
+        return {"status": "unreadable", "detail": "The published comparison can't be read. Publish it again."}
+    _cache.update(key=key, value=value)
+    return value
