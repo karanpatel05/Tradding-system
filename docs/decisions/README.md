@@ -41,6 +41,8 @@ Status values:
 | [0025](0025-dashboard-editable-live-caps.md) | Live quantity caps editable from the dashboard (database cap, no ceiling, audit) | Proposed |
 | [0027](0027-trade-every-trading-day.md) | Trade every trading day, half days included, live and in backtests (one shared XNYS calendar) | Approved, not built |
 | [0028](0028-chart-strategy-pnl.md) | Strategy P&L on the Chart (QQQ and XSP windows; same P&L as Positions) | Approved, not built |
+| [0029](0029-remove-order-routing-switch.md) | Remove the order-routing switch; only the armed live service may send orders | Approved, not built |
+| [0030](0030-released-version.md) | The live service runs the released version; only an approved restart changes it | Approved, not built |
 
 Template:
 

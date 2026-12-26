@@ -1,6 +1,7 @@
 // Data logic shared by the Strategies screens. Reads the server's Strategies contract
 // (controls, sizing, session, holdings) and falls back to the older flat fields when a
 // response predates it, so the screens never need to check strategy names.
+import { sumUnpriced, unpricedCount } from "./unpriced.js";
 
 const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 const text = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
@@ -354,10 +355,16 @@ export function accountPeriods(strategies) {
   const trading = (strategies || []).filter((s) => s && s.ready);
   const month = trading.map((s) => s.month_pnl);
   const year = trading.map((s) => s.year_pnl);
+  const monthUnpriced = sumUnpriced(trading, "month_unpriced_count");
+  const yearUnpriced = sumUnpriced(trading, "year_unpriced_count");
   return {
     month: sumKnown(month),
     year: sumKnown(year),
-    missing: trading.filter((s) => !Number.isFinite(s.month_pnl) || !Number.isFinite(s.year_pnl)).length,
+    // A strategy with nothing but unpriced trades is covered by the counts below instead.
+    missing: trading.filter((s) => (!Number.isFinite(s.month_pnl) && !unpricedCount(s, "month_unpriced_count"))
+      || (!Number.isFinite(s.year_pnl) && !unpricedCount(s, "year_unpriced_count"))).length,
+    ...(monthUnpriced ? { monthUnpriced } : {}),
+    ...(yearUnpriced ? { yearUnpriced } : {}),
   };
 }
 

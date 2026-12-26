@@ -73,14 +73,6 @@ li { margin: 3px 0; }
   border-right: 1px solid var(--border-soft);
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 6px 10px 22px; }
-.brand-mark {
-  width: 34px; height: 34px; display: grid; place-items: center;
-  font-size: 18px; border-radius: 10px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-bright));
-  box-shadow: 0 6px 16px -6px var(--accent);
-}
-.brand-text { font-weight: 750; font-size: 16px; letter-spacing: -0.02em; }
-.brand-accent { color: var(--accent-bright); margin-left: 2px; }
 
 .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .nav-item {

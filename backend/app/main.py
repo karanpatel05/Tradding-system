@@ -22,6 +22,7 @@ from app.auth.session_routes import router as session_router
 from app.config import get_settings
 from app.db import init_db
 from app.routers.chart import router as chart_router
+from app.routers.research import router as research_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
@@ -64,10 +65,20 @@ async def lifespan(app: FastAPI):
         # The account mode (paper unless ALPACA_ACCOUNT_MODE=live): in live mode the keys,
         # the host, the account and the database stamp must all agree before anything
         # trades; read-only, before any migration touches the database.
-        from app.broker import account_mode
+        # A failure that can clear by itself is waited out here (ADR-0029 section 4).
+        from app.broker import account_mode, alpaca_client
         from app.db.base import engine as db_engine
+        from app.engine import startup_retry
         try:
-            why = await account_mode.startup_check(db_engine)
+            why = await startup_retry.wait_for_check(
+                lambda: account_mode.startup_check(db_engine))
+        except (startup_retry.StartupStopped, asyncio.CancelledError):
+            try:
+                await alpaca_client.aclose()
+            except Exception:  # noqa: BLE001 - the lock must still be released
+                logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
+            trader_lock.release()               # the next process can take over at once
+            raise
         except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
             logger.exception("Account mode startup check crashed")
             why = f"the account mode check crashed ({type(exc).__name__})"
@@ -181,6 +192,8 @@ async def _alert_observer_start(reason: str) -> None:
 
 @asynccontextmanager
 async def _trader_services():
+    from app import settings_file
+    settings_file.clean_leftovers()             # copies a crashed settings save left behind
     await init_db()
     from app.broker import account_mode
     from app.db.base import engine as db_engine
@@ -356,6 +369,7 @@ app.include_router(qqq_spread_router)
 app.include_router(allocation_router)
 app.include_router(strategy_caps_router)
 app.include_router(chart_router)
+app.include_router(research_router)
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])

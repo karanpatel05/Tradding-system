@@ -124,8 +124,8 @@ test("axis tags never overlap each other or the last-price tag", () => {
 });
 
 test("badge parts for the pill: name, coloured figure, quiet note", () => {
-  const b = badgeModel({ ...qqq, state: "settled", pnl: { ...qqq.pnl, open: 0, total: -59.16 } });
-  assert.deepEqual([b.name, b.figure, b.note, b.tone], ["QQQ Credit Spread", "−$59.16", "settled", "down"]);
+  const b = badgeModel({ ...qqq, state: "settled", pnl: { ...qqq.pnl, open: 0, total: -25.16 } });
+  assert.deepEqual([b.name, b.figure, b.note, b.tone], ["QQQ Credit Spread", "−$25.16", "settled", "down"]);
   const n = badgeModel(xspNone);
   assert.deepEqual([n.figure, n.note], [null, "no position today"]);
   assert.equal(badgeModel({ ...qqq, pnl: { ...qqq.pnl, total: null } }).figure, "—");

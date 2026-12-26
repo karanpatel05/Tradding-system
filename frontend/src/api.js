@@ -88,6 +88,8 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
+  // Research backtests side by side (the Backtests tab). Read-only.
+  strategyComparison: () => request("/api/research/strategy-comparison"),
   account: () => request("/api/account"),
   marketStatus: () => request("/api/market/status"),
   marketOverview: () => request("/api/market/overview"),

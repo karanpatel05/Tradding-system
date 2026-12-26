@@ -2,11 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { anyFees, feesText, periodFeesText } from "./feesData.js";
 import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
+import { PRICE_UNKNOWN, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./journal.css";
 
 // A trade price to the cent (up to 4 places for sub-cent fills), never a float artifact
 // like 1.5799999999999998.
 const price = (n) => (Number.isFinite(n) ? n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4, useGrouping: false }) : "—");
+
+// "excludes 1 trade, …" → "Excludes 1 trade, …."
+const sentence = (text) => text.replace(/^./, (c) => c.toUpperCase()) + ".";
 
 const iso = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -15,15 +19,16 @@ const iso = (d) =>
 // compact per-strategy line. History only.
 export function DayCell({ day, dateStr, row, filter = "all", selected = false, loading = false, onSelect }) {
   const fig = dayFigure(row, filter);
-  const pnl = fig?.pnl ?? 0;
+  const pnl = fig?.pnl ?? null;
+  const note = unpricedNote(fig?.unpriced, pnl !== null);
   const lines = filter === "all" ? breakdown(row) : [];
-  const cls = !fig ? "" : pnl > 0 ? "pos" : pnl < 0 ? "neg" : "flat";
+  const cls = !fig || pnl === null ? "" : pnl > 0 ? "pos" : pnl < 0 ? "neg" : "flat";
   return (
     <button
       className={`cal-cell ${cls} ${row ? "has-data" : ""} ${fig?.provisional ? "provisional" : ""}`}
       disabled={!row || loading}
-      aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${fig?.provisional ? ", provisional" : ""}`}
-      title={fig?.provisional ? "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it" : undefined}
+      aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${fig?.provisional ? ", provisional" : ""}${note ? `, ${note}` : ""}`}
+      title={[fig?.provisional && "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it", note].filter(Boolean).join("\n") || undefined}
       aria-pressed={selected}
       onClick={() => row && onSelect?.(dateStr)}
     >
@@ -35,8 +40,9 @@ export function DayCell({ day, dateStr, row, filter = "all", selected = false, l
           ) : (
             <div className="cal-pnl muted">—</div>
           )}
+          {note && <div className="cal-unpriced">{pnl === null ? PRICE_UNKNOWN : `excl. ${fig.unpriced}, ${PRICE_UNKNOWN}`}</div>}
           {lines.length > 0 && (
-            <div className="cal-split" title={lines.map((l) => `${l.name}: ${signedUsd(l.pnl)}${l.provisional ? " (provisional)" : ""}`).join("\n")}>
+            <div className="cal-split" title={lines.map((l) => `${l.name}: ${signedUsd(l.pnl)}${l.provisional ? " (provisional)" : ""}${l.unpriced ? ` (${unpricedNote(l.unpriced, l.pnl !== null)})` : ""}`).join("\n")}>
               {lines.map((l) => (
                 <span key={l.key} className="cal-split-row">
                   {l.label} <span className={l.pnl > 0 ? "pos" : l.pnl < 0 ? "neg" : ""}>{signedUsdWhole(l.pnl)}</span>
@@ -70,7 +76,10 @@ export function StrategyBreakdown({ detail }) {
           {rows.map((b) => (
             <tr key={b.key}>
               <td>{b.name}</td>
-              <td className={`num ${b.pnl > 0 ? "pos" : b.pnl < 0 ? "neg" : ""}`}>{signedUsd(b.pnl)}</td>
+              <td className={`num ${b.pnl > 0 ? "pos" : b.pnl < 0 ? "neg" : ""}`}>
+                {signedUsd(b.pnl)}
+                {b.unpriced && <small className="unpriced-note">{unpricedNote(b.unpriced, b.pnl !== null)}</small>}
+              </td>
               {anyFees(rows) && <td className="num">{Number.isFinite(b.fees) ? feesText(b.fees, b.fees_status) : "—"}</td>}
               <td>{b.provisional ? <span className="cal-prov">Provisional</span> : <span className="muted">Settled</span>}</td>
             </tr>
@@ -210,6 +219,7 @@ export default function CalendarTab() {
           <b className={total.pnl > 0 ? "pos" : total.pnl < 0 ? "neg" : ""}>{loading ? "…" : signedUsd(total.pnl)}</b>
           {total.provisional && <small className="cal-prov"> prov.</small>}
           <span className="muted small"> · realized, net of fees</span>
+          {!loading && total.unpriced && <span className="unpriced-inline"> · {unpricedNote(total.unpriced, total.pnl !== null)}</span>}
         </div>
         {split ? (
           <label className="journal-filter">
@@ -278,10 +288,16 @@ export default function CalendarTab() {
               </button>
             </div>
             <div
-              className={`big-pnl ${detail.realized_pnl >= 0 ? "pos" : "neg"}`}
+              className={`big-pnl ${detail.realized_pnl == null ? "" : detail.realized_pnl >= 0 ? "pos" : "neg"}`}
             >
               {signedUsd(detail.realized_pnl)}
             </div>
+            {unpricedCount(detail) > 0 && (
+              <p className="cal-prov-note">
+                {sentence(unpricedNote(unpricedCount(detail), detail.realized_pnl != null))} It fills in once the
+                broker's fill price is read.
+              </p>
+            )}
             {periodFeesText(detail.fees, detail.gross, detail.fees_status, signedUsd) && (
               <p className="muted small" aria-label="Fees for the day">
                 {periodFeesText(detail.fees, detail.gross, detail.fees_status, signedUsd)} (net of fees above)
@@ -323,13 +339,13 @@ export default function CalendarTab() {
                       <td>{t.side}</td>
                       <td>{t.quantity}</td>
                       <td>{price(t.entry_price)}</td>
-                      <td>{price(t.exit_price)}</td>
+                      <td>{t.price_unknown && t.exit_price == null ? PRICE_UNKNOWN : price(t.exit_price)}</td>
                       <td
                         className={
                           t.pnl == null ? "" : t.pnl >= 0 ? "pos" : "neg"
                         }
                       >
-                        {signedUsd(t.pnl)}
+                        {t.price_unknown && t.pnl == null ? PRICE_UNKNOWN : signedUsd(t.pnl)}
                       </td>
                       {anyFees(detail.trades) && <td>{Number.isFinite(t.fees) ? feesText(t.fees, t.fees_status) : "—"}</td>}
                       <td>
@@ -379,7 +395,7 @@ export default function CalendarTab() {
                           o.pnl == null ? "" : o.pnl >= 0 ? "pos" : "neg"
                         }
                       >
-                        {signedUsd(o.pnl)}
+                        {o.price_unknown && o.pnl == null ? PRICE_UNKNOWN : signedUsd(o.pnl)}
                       </td>
                       {anyFees(detail.option_trades) && <td>{Number.isFinite(o.fees) ? feesText(o.fees, o.fees_status) : "—"}</td>}
                       <td>

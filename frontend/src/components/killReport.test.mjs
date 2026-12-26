@@ -74,3 +74,23 @@ test("flatten text shows the error when the flatten failed", () => {
   assert.equal(flattenText({ attempted: false, detail: "n/a" }), null);
   assert.equal(flattenText(null), null);
 });
+
+test("a backend that can't send: says nothing was sent, never flat or partial", () => {
+  const why = "this process can't send orders: it was not started as the live service";
+  const headline = `⚠ Nothing was sent to Alpaca: ${why}. Positions may still be open. Check them at Alpaca directly.`;
+  // Whatever fully_flat and the follow-up say, including the "not attempted" true.
+  for (const fully_flat of [true, false, undefined]) {
+    for (const followup of [undefined, [], ["qqq_credit_spread: close order 123 still working"]]) {
+      const out = killSummary({ fully_flat, followup, nothing_sent: why, followup_recheck: true });
+      assert.equal(out.headline, headline);
+      assert.equal(out.tone, "error");
+      assert.equal(out.note, null);
+      assert.equal(out.lines.length, followup?.length ?? 0);
+      assert.doesNotMatch(out.headline, /flat|partial/i);
+    }
+  }
+  assert.equal(killSummary({ nothing_sent: why + "." }).headline, headline);
+  assert.equal(killSummary({ nothing_sent: true }).headline, "⚠ Nothing was sent to Alpaca. Positions may still be open. Check them at Alpaca directly.");
+  // Absent, null or empty: the normal report.
+  for (const nothing_sent of [undefined, null, "", false]) assert.equal(killSummary({ fully_flat: true, nothing_sent }).headline, FLAT);
+});

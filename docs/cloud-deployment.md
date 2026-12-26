@@ -29,13 +29,13 @@ docker compose version
 For a public repository, clone it over HTTPS.
 
 ```bash
-git clone --branch main https://github.com/karanpatel05/Tradding-system.git /opt/trading-system
+git clone --branch main https://github.com/karanpatel05/kesha-capitals.git /opt/trading-system
 ```
 
 For a private repository, generate a key **on the fresh Droplet** with `ssh-keygen -t ed25519` and accept the default path. Add the contents of `~/.ssh/id_ed25519.pub` to the GitHub repository under **Settings → Deploy keys → Add deploy key**. Leave write access unchecked. Then clone with the SSH command below. [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
 
 ```bash
-git clone --branch main git@github.com:karanpatel05/Tradding-system.git /opt/trading-system
+git clone --branch main git@github.com:karanpatel05/kesha-capitals.git /opt/trading-system
 ```
 
 ## 3. Create the two settings files
@@ -126,6 +126,32 @@ On your **Mac**, from the repository folder (replace the hostname):
 ```bash
 rsync -av backend/data_cache/ root@trade.example.com:/opt/trading-system/backend/data_cache/
 ```
+
+### The Backtests tab (strategy comparison)
+
+The tab shows one published file, `backend/data_cache/strategy_comparison/snapshot.json`.
+The full copy above includes it. Nothing refreshes it on a schedule, and the server never
+reads the research folder. To update it, on your **Mac**:
+
+1. Rebuild the data in the research folder: `python3 Dashboard/build_dashboard_data.py`.
+2. Publish the snapshot from an up-to-date checkout of this repository. `--check` validates
+   and writes nothing. If anything is wrong, the old snapshot stays. `--cache-dir` is the
+   `data_cache` folder the app on this Mac serves from.
+
+   ```bash
+   cd backend
+   python -m scripts.publish_strategy_comparison /path/to/Research/Dashboard --check
+   python -m scripts.publish_strategy_comparison /path/to/Research/Dashboard --cache-dir /path/to/data_cache
+   ```
+
+3. Copy that one folder to the server (replace the path and hostname):
+
+   ```bash
+   rsync -av /path/to/data_cache/strategy_comparison root@trade.example.com:/opt/trading-system/backend/data_cache/
+   ```
+
+No restart is needed: the next time the tab opens, it shows the new data. Before the first
+publish, it says "Not published yet".
 
 ## 5. Start the stack and verify access
 
