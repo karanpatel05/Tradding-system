@@ -23,16 +23,22 @@ and Alpaca's order ids, which take the number of the request that made the order
 (``<order-1>`` is ref 1's). So a request for the wrong order still shows. Anything else that changes from run to run
 makes the test fail; it is never hidden.
 
+Left out: the status page's own read (GET /v2/account through a client of its own), since
+when it runs depends on the time of day. Any other request to Alpaca that doesn't go
+through ``alpaca_client`` is recorded and marked ``"client": "direct"``.
+
 To save files after a change that is meant to alter the requests, run the tests with
 RECORD_ALPACA_REQUESTS=1, read the diff, and give the reason in the same PR. CI refuses it.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import json
 import os
 import re
+import types
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -45,6 +51,7 @@ FOLDER = Path(__file__).parent / "recordings" / "alpaca"
 SAVE_ENV = "RECORD_ALPACA_REQUESTS"
 _RANDOM_END = re.compile(r"-([0-9a-f]{8,32})$")
 _LONGEST_CYCLE = 6
+_STATUS_READ = ("GET", "/v2/account")          # services/alpaca_status.py, its own client
 _lane: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar("alpaca_lane", default=None)
 _REAL_CLIENT = httpx.AsyncClient
 
@@ -58,25 +65,29 @@ class Recorder:
 
     # --- in the app's way -------------------------------------------------------
     def install(self, monkeypatch) -> None:
-        """Route the app's Alpaca client here. Only ``alpaca_client``'s client passes a
-        transport: any other (the status page's own read) is refused and not recorded."""
+        """Route the app's HTTP clients here. ``alpaca_client``'s is the one that passes a
+        transport of its own; nothing reaches the network from any of them."""
         def factory(*args, **kw):
-            mine = "transport" in kw
-            kw["transport"] = httpx.MockTransport(self._send if mine else self._refuse)
+            kw["transport"] = httpx.MockTransport(self._send if "transport" in kw
+                                                  else self._send_direct)
             return _REAL_CLIENT(*args, **kw)
         monkeypatch.setattr(ac.httpx, "AsyncClient", factory)
 
-    @staticmethod
-    async def _refuse(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"message": "not part of the recording"})
+    async def _send_direct(self, req: httpx.Request) -> httpx.Response:
+        if not (req.url.host == "alpaca.markets" or req.url.host.endswith(".alpaca.markets")) \
+                or (req.method, req.url.path) == _STATUS_READ:
+            return httpx.Response(503, json={"message": "not part of the recording"})
+        return await self._send(req, direct=True)
 
-    async def _send(self, req: httpx.Request) -> httpx.Response:
+    async def _send(self, req: httpx.Request, direct: bool = False) -> httpx.Response:
         params: dict[str, str] = {}
         for k, v in req.url.params.multi_items():
             assert k not in params, f"parameter sent twice: {k} ({req.method} {req.url.path})"
             params[k] = v
         body = json.loads(req.content) if req.content else None
-        self.entries.append({"lane": _lane.get(), "request": {
+        # Saved before the stand-in answers: it may raise (a reply lost after the order
+        # landed), and that request was sent all the same.
+        self.entries.append({"lane": _lane.get(), "direct": direct, "request": {
             "method": req.method, "host": req.url.host,
             "path": unquote(req.url.raw_path.decode().split("?")[0]),
             "params": params or None, "body": body}})
@@ -163,7 +174,8 @@ class Recorder:
             r = e["request"]
             out.append({"method": r["method"], "host": r["host"],
                         "path": "/".join(text(x) for x in r["path"].split("/")),
-                        "params": walk(r["params"]), "body": walk(r["body"])})
+                        "params": walk(r["params"]), "body": walk(r["body"]),
+                        **({"client": "direct"} if e["direct"] else {})})
         return out
 
     def render(self, name: str) -> str:
@@ -182,6 +194,32 @@ class Recorder:
         saved = path.read_text()
         if now != saved:
             raise AssertionError(_difference(name, saved, now))
+
+
+def pin(monkeypatch, *pins) -> None:
+    """Pin whatever else a strategy reads on every run: (owner, "name", value) each, e.g.
+    ``(ledger, "_now", clock.now)``."""
+    for owner, name, value in pins:
+        monkeypatch.setattr(owner, name, value)
+
+
+def pin_order_layer(monkeypatch, now, advance) -> None:
+    """Run ``broker.orders`` on the made-up day: ``now()`` gives its time, ``advance(s)``
+    moves it on. On the real clock a past day's orders are refused ("session cutoff"), and
+    how often an order is polled depends on the machine."""
+    from app.broker import orders
+
+    async def sleep(seconds):
+        advance(seconds)
+        await asyncio.sleep(0)
+
+    class Asyncio:
+        def __getattr__(self, name):
+            return sleep if name == "sleep" else getattr(asyncio, name)
+    pin(monkeypatch,
+        (orders, "time", types.SimpleNamespace(time=lambda: now().timestamp(),
+                                               monotonic=lambda: now().timestamp())),
+        (orders, "asyncio", Asyncio()))
 
 
 def _folded(rows: list[dict]) -> list[dict]:

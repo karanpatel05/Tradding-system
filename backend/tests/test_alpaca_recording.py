@@ -145,9 +145,44 @@ async def test_check_needs_a_saved_file_saves_only_when_asked_and_never_in_ci(mo
 
 
 @pytest.mark.asyncio
-async def test_another_client_is_not_recorded(monkeypatch):
-    """The status page opens its own client: when it runs depends on the time of day."""
+async def test_only_the_status_pages_own_read_is_left_out(monkeypatch):
+    """It shares its path with the app's balance read, which must be recorded; so must
+    any new code that calls Alpaca with a client of its own."""
+    from app.services import alpaca_status
+    monkeypatch.setattr(alpaca_status, "_cache", {"value": None, "at": 0.0})
     rec = _recorder(monkeypatch)
-    async with httpx.AsyncClient(timeout=1) as client:
-        assert (await client.get("https://paper-api.alpaca.markets/v2/account")).status_code == 503
-    assert rec.entries == []
+    await alpaca_status.fetch_alpaca_status(force=True)
+    async with httpx.AsyncClient(timeout=1) as other:
+        assert (await other.get("https://example.com/v2/orders")).status_code == 503
+        assert rec.entries == []
+        await other.get("https://paper-api.alpaca.markets/v2/orders")
+    await ac.request("GET", "/v2/account")
+    direct, account = [json.loads(x) for x in rec.render("day").splitlines()[1:]]
+    assert (direct["path"], direct["client"]) == ("/v2/orders", "direct")
+    assert account["path"] == "/v2/account" and "client" not in account
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_reply_is_lost_is_saved(monkeypatch):
+    async def alpaca(req):
+        raise httpx.ReadTimeout("lost", request=req)
+    rec = Recorder(alpaca)
+    rec.install(monkeypatch)
+    with pytest.raises(httpx.ReadTimeout):
+        await _post("tsys-x-00000000", qty="1")
+    assert '"qty": "1"' in rec.render("day")
+
+
+@pytest.mark.asyncio
+async def test_a_changed_tag_or_strategy_key_shows(monkeypatch):
+    async def day(ref):
+        rec = _recorder(monkeypatch, "a")
+        await _post(ref)
+        await ac.request("GET", "/v2/orders:by_client_order_id",
+                         params={"client_order_id": ref})
+        return rec.render("day")
+    qqq = await day("tsys-qqq_credit_spread-QQQ-0a1b2c3d")
+    assert qqq.count('"tsys-qqq_credit_spread-QQQ-<ref-1>"') == 2
+    assert qqq == await day("tsys-qqq_credit_spread-QQQ-99999999")
+    assert qqq != await day("tsys-xsp_iron_fly-QQQ-0a1b2c3d")
+    assert qqq != await day("app-qqq_credit_spread-QQQ-0a1b2c3d")

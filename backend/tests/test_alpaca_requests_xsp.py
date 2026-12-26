@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import types
 from datetime import datetime, time, timedelta, timezone
 
 import httpx
@@ -24,7 +23,7 @@ from app.strategies.iron_fly import store
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, AlpacaPort
 from app.strategies.iron_fly.params import IronFlyParams
 from app.strategies.iron_fly.runner import IronFlyRunner
-from tests.alpaca_recording import Recorder
+from tests.alpaca_recording import Recorder, pin, pin_order_layer
 from tests.fly_fakes import FakeAlpaca, occ_for
 from tests.test_fly_recenter import _bodies_of, steps
 from tests.test_iron_fly_sim import FakeFeed, SimClock, _clean, at, flat, ramp
@@ -146,7 +145,11 @@ class Day:
             monkeypatch.setattr(s, k, v)
         monkeypatch.setattr(activities, "account_activities", _REAL_ACTIVITIES)
         ledger.reset_history_cache()
-        self._pin_clocks(monkeypatch)
+
+        def advance(seconds):
+            clock.t += timedelta(seconds=seconds)
+        pin_order_layer(monkeypatch, clock.now, advance)
+        pin(monkeypatch, (ledger, "_now", clock.now))      # else: the day's legs expired
 
         async def quote(occ):
             sym = next(m for m, (r, k, e) in feed.meta.items()
@@ -162,25 +165,6 @@ class Day:
         self.runner = IronFlyRunner(KEY, params, feed,
                                     AlpacaFlyExecutor(AlpacaPort(KEY), feed, clock), clock,
                                     equity_fn=equity)
-
-    def _pin_clocks(self, monkeypatch) -> None:
-        """The order layer and the ledger read the real clock: a past day would be refused
-        ("session cutoff"), its contracts dropped as expired, and the number of polls
-        would depend on the machine. Both follow the made-up day instead."""
-        clock = self.clock
-
-        async def sleep(s):
-            clock.t += timedelta(seconds=s)
-            await asyncio.sleep(0)
-
-        class Asyncio:
-            def __getattr__(self, name):
-                return sleep if name == "sleep" else getattr(asyncio, name)
-        now = types.SimpleNamespace(time=lambda: clock.now().timestamp(),
-                                    monotonic=lambda: clock.now().timestamp())
-        monkeypatch.setattr(ord_mod, "time", now)
-        monkeypatch.setattr(ord_mod, "asyncio", Asyncio())
-        monkeypatch.setattr(ledger, "_now", clock.now)
 
     async def to(self, t) -> dict:
         self.clock.hold_at(t)
