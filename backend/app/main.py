@@ -164,6 +164,8 @@ async def _trader_services():
     from app.services import strategy_caps
     await strategy_caps.refresh()               # the saved live caps, before any worker
     logger.info("Database initialized")
+    from app.release import alert_problem
+    await alert_problem()                       # ADR-0030: a wrong or unknown version, once
     logger.info(
         "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
         "POST /api/auth/connect). App boots without either connection.",
