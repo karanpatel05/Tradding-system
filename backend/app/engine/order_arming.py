@@ -75,7 +75,11 @@ def block_reason() -> str | None:
     """Why this process can't send or cancel an order, or None when it can."""
     if _armed:
         return None
-    return f"this process can't send orders: {_why}"
+    from app.engine import trader_lock
+    why = _why                          # an observer never got as far as arm()
+    if trader_lock.is_observer():
+        why = trader_lock.observer_reason() or "it is an observer"
+    return f"this process can't send orders: {why}"
 
 
 def health() -> dict:

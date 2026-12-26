@@ -7,8 +7,9 @@ attempt raises, and is recorded: conftest fails the test that made it.
 
 Two things it can't see, and what covers them:
 * uvloop opens connections outside Python's socket module: it is made unimportable here;
-* subprocesses: tests start them only through tests/_subprocess.py, which removes the live
-  flag, the live keys, the account mode and any proxy from their environment.
+* subprocesses: tests start them only through tests/_subprocess.py, which installs this
+  block in the child first and removes the live flag, the live keys, the account mode and any
+  proxy from its environment.
 """
 from __future__ import annotations
 
@@ -30,9 +31,11 @@ def _name(host) -> str:
 def _hook(event: str, args) -> None:
     if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
         address = args[1]
-        if not isinstance(address, tuple):       # a unix socket path, or none (connected)
+        if address is None:                      # an already connected socket
             return
-        host = address[0]
+        host = address[0] if isinstance(address, tuple) else address    # a unix socket path
+    elif event == "socket.getnameinfo":
+        host = args[0][0] if isinstance(args[0], tuple) else args[0]
     elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
         host = args[0]
     else:
