@@ -64,32 +64,44 @@ The two real databases are `trading.db` and `trading-live.db`. A process without
 
 - **Why it refuses rather than opening read-only.** An observer still writes sign-ins and saved
   caps. It also can't tell whether the live service is running, so its alerts would be false.
-- **Where the check is:** where the app sets up its database connection. It then also covers
+- **Where the check is:** where the app creates its database engine (`app.db.base`), on the
+  resolved address. It refuses as soon as that module is imported, on purpose, so it also covers
   `uvicorn --lifespan off`, which skips startup. `TRADER_LOCK=off` doesn't affect it.
+  - It must not go in the settings. `monitor_get` is run with a real database address but never
+    opens a database, and a check there would break the monitoring.
+  - The QQQ refresh scripts import that module only for constants. They set a throwaway address
+    first, as the XSP scripts already do.
 - **How a database is recognised:** by the file name after links are resolved, ignoring upper
-  and lower case. `file:` addresses are read the same way. A SQLite address that can't be read
-  counts as real.
+  and lower case. `file:` addresses are read the same way. A SQLite address that can't be parsed
+  counts as real. In-memory and empty addresses don't, and a relative path is resolved from the
+  current folder.
 - **The effect on previews:** a copy named `trading.db` is refused too, so copies need another
   name.
-- **Tests use the same check.** Today their guard looks for the text "trading.db", which
-  `trading-live.db` doesn't contain.
+- **Tests use the same check,** and still refuse to run with no address set. Today their guard looks
+  for the text "trading.db", which `trading-live.db` doesn't contain. The Kill fix closes that gap
+  first.
 
 This finishes ADR-0008's phase 2b, which the user approved on 2026-12-03 as read-only. If the
-launcher ever lost the flag, the service would not start, and SYSTEM MAINTAINENCE would see
-that at the restart.
+launcher ever lost the flag, the service would not start, and macOS would keep trying every
+15 seconds. SYSTEM MAINTAINENCE would see that at the restart.
 
 ### 4. When the live service can't arm
 
 - **A real mismatch** (keys, account, address, database stamp) makes it an observer at once, as
   today.
-- **A passing failure** (no network, a timeout, a busy or failing Alpaca) is retried for up to
-  5 minutes before startup finishes. Only then does it become an observer.
+- **A passing failure** (no network, a timeout, a busy or failing Alpaca, a reply that isn't
+  Alpaca's, a busy database) is retried in place **with no time limit**, at most a minute apart.
+  When it clears, the service starts normally the same day, with nobody touching it.
   - *Why:* today one failed request at startup stops trading for the whole day, for example when
-    the Mac boots before Wi-Fi is up. The dashboard is unavailable during the retries. Kill
-    couldn't reach Alpaca then either.
-- **It doesn't restart itself after that.** The launcher fetches the newest `main` at every
-  start, so a self-restart could put code live without the user's OK. SYSTEM MAINTAINENCE
-  restarts it.
+    the Mac boots before the network is up. An outage can last an hour or more.
+  - Late entries stay forbidden. An open position is managed and booked as usual.
+  - The account check returns which kind of failure it was. Today a lost connection and a wrong
+    key give the same text.
+  - **While it waits,** the service holds the trader lock and nothing answers, `/health` included.
+    So "no answer" can mean waiting, and `trader: false` means refused. It alerts once after 5
+    minutes. Kill couldn't reach Alpaca then either.
+- **It doesn't restart itself.** The launcher fetches the newest `main` at every start until
+  ADR-0030 is live, so a self-restart could put code live without the user's OK.
 - **As an observer it still accepts** sign-in and a saved cap. Kill and On/Off return 503 with
   the reason, so closing a position means using Alpaca's own app. A cap of 0 stops entries once
   the service trades again.
@@ -153,6 +165,8 @@ that at the restart.
      path. The run also refuses to start if the checkout holds a `.env.live`.
    - Before sending, the test checks that the request headers hold its made-up keys, in both
      paper and live mode.
+   - It turns the old switch on while that still exists. Otherwise the app would refuse each order
+     before it reached the block.
    - *Why:* this test exists to find out whether the block works. In live mode the app reads
      the real key file, so if the block failed, the request that got out could carry real keys.
 
@@ -181,7 +195,8 @@ service reports `live_orders_enabled: true`.
 
 ## Rollout
 
-The guard and the switch never change in the same restart.
+The guard and the switch never change in the same restart. Each row below is its own PR and its
+own restart, in this order, except B and C, which can share one.
 
 **First: a fault that exists today.** After a Kill, `dashboard.kill_switch` calls
 `close_open_trades` even when the closing orders failed. That keeps the records of XSP and SPY
@@ -190,9 +205,12 @@ the account isn't flat, but the Positions screen stops showing the spread.
 
 | PR | Who | What |
 | --- | --- | --- |
-| First | BACKEND, QQQ LIVE | Fix Kill's records (condition 4). Its own PR and restart. It must be live before A |
-| A | BACKEND | The guard and the test network block. The switch stays |
+| First | BACKEND, QQQ LIVE | Fix Kill's records (the first point of condition 4), and the tests' database guard |
+| Second | BACKEND | The startup retry (section 4) |
+| Third | BACKEND, SYSTEM MAINTAINENCE | The released version (ADR-0030) |
+| A1 | BACKEND | The guard with the six conditions, and the test network block. The switch stays |
 | | | Live for at least one full QQQ day: entry, hold and the next morning's booking |
+| A2 | BACKEND | Refuse to open a real database without the flag (section 3) |
 | B | FRONTEND | Remove the switch and the "Simulated" wording. Ships before or with C |
 | C | BACKEND | Remove the switch's code and the simulated branches |
 | D | BACKEND | Drop the last compatibility pieces, once outside readers are updated |
@@ -200,16 +218,19 @@ the account isn't flat, but the Positions screen stops showing the spread.
 - **During C's release:** `/api/system/status` keeps `live_orders_enabled`, marked
   deprecated and true unless the leftover block applies. `PUT /api/system/live-orders` answers
   410. An old open tab and the existing checks keep working.
-- **The restart for A happens only when flat.** Flat means that Alpaca shows no option position,
+- **Why A is split.** The two parts fail in different ways, and A2 could stop the service from
+  starting at all. Until A2 is live, a process without the flag can still open a real database and
+  take the trader lock, as today. It can't send orders, and it sends no alert about unfinished days.
+- **The restart for A1 happens only when flat.** Flat means that Alpaca shows no option position,
   no delivered QQQ shares and no working app order.
   - A QQQ day that only waits for its morning booking counts as flat. A pin day doesn't, until
     it is booked.
   - SYSTEM MAINTAINENCE checks `trader: true` right after the restart and again before 09:15 ET
     the next trading day. If it isn't true, it rolls back at once.
 - **Nothing goes live before Monday 12-28's 10:30 ET entry.** The earliest is the Kill fix, after
-  17:05 ET that day (ADR-0007). A needs its own restart after that.
+  17:05 ET that day (ADR-0007).
 - **Rollback** is a plain revert. There is no database change.
-- CODE REVIEWER reviews every PR. QQQ LIVE and XSP review their own executors in A and C.
+- CODE REVIEWER reviews every PR. QQQ LIVE and XSP review their own executors in A1 and C.
 
 ## Tests
 
@@ -252,3 +273,5 @@ the account isn't flat, but the Positions screen stops showing the spread.
 PR C also updates the documents that describe the switch as it works today:
 `docs/architecture/overview.md`, `docs/process/testing.md`,
 `docs/process/review-checklist.md` and `docs/cloud-deployment.md`.
+
+A2 updates the preview instructions, because from then on a copy named `trading.db` won't open.
