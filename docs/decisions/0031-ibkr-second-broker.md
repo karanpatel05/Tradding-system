@@ -1,7 +1,12 @@
 # ADR-0031: IBKR as a second broker, one broker a day
 
-Status: **Approved to build** by the user (2026-12-26, via the PM: "just build IBKR design"). Phases 1 to 4 may
-start; the rest waits for the gate below. Not built. · Code read at `main` 7249d1c.
+Status: **Approved to build** by the user (2026-12-26, via the PM: "just build IBKR design"). Phase 1
+may start; the rest waits as described below. Not built. · Code read at `main` 7249d1c.
+
+**The biggest risk comes first.** IBKR's documents don't say how it reports the way a spread ended at expiry, and
+the app needs that every day. So before any large work, a small script outside the app opens one spread on
+IBKR's paper login, lets it expire and records exactly what IBKR reports (phase 4). **If that can't be proved, the
+work stops there.** Until it is, IBKR trades nothing.
 
 ## Context
 
@@ -121,11 +126,14 @@ The port, the client number, the account id and the Flex report token. The user 
 
 ## Phases
 
-**Phases 1 to 4 don't touch the app's trading code.** They answer the cheap questions first.
+**Phases 1 to 4 don't touch the app's trading code.** They answer the cheap questions first. Only phase 1 starts
+now.
 
 | # | What | Who | Size | Done when |
 | --- | --- | --- | --- | --- |
-| 1 | IBKR's fees on the Backtests tab, for QQQ and XSP, lowest and highest case, labelled "backtest, estimated IBKR fees" | Strategy section, FRONTEND | Small | The user has seen the cost in the app |
+| 1a | Tests that record every request the app sends to Alpaca on a set of made-up days | QQQ LIVE, XSP | Small | The recordings repeat exactly |
+| 1b | IBKR's fees on the Backtests tab, for QQQ and XSP, lowest and highest case, labelled "backtest, estimated IBKR fees" | Strategy section, FRONTEND | Small | The user has seen the cost in the app |
+| 1c | A trial of the IBKR Python library in a throwaway environment | SYSTEM MAINTAINENCE | Small | It is known whether it runs on Python 3.14 |
 | 2 | An IBKR Pro account with spread permission, a second username, and Gateway on this Mac | User | – | The user can log in |
 | 3 | A read-only check of Gateway every trading morning, by a script outside the app | SYSTEM MAINTAINENCE | Small | **Gate A** |
 | 4 | One QQQ spread held to expiry on IBKR's paper login, by a script outside the app that refuses a live account | QQQ LIVE | Small | **Gate B** |
@@ -142,7 +150,7 @@ The port, the client number, the account id and the Flex report token. The user 
 
 | # | What | Who | Size | Go on only if |
 | --- | --- | --- | --- | --- |
-| 5 | The boundary, with only Alpaca behind it | BACKEND, QQQ LIVE, XSP | Large | Every recorded Alpaca request is identical, then one full live day passes |
+| 5 | The boundary, with only Alpaca behind it | BACKEND, QQQ LIVE, XSP | Large | Every request recorded in 1a is identical, then one full live day passes |
 | 6 | The switch, the broker of the day, the Journal label, real fees. IBKR can't be chosen yet | BACKEND, FRONTEND | Medium | With Alpaca chosen, nothing changes |
 | 7 | Orders, saved fills, Kill and the guard | BACKEND | Large | Credit sign, lost reply, partial fill, disconnect and Kill all pass |
 | 8 | QQQ's expiry booking and IBKR's own closing | QQQ LIVE | Large | Every recorded case books correctly |
