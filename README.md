@@ -12,27 +12,26 @@ before it sends another order.
 
 ```mermaid
 flowchart TD
-    prices["Tastytrade<br/>live market prices"]
-    subgraph service["Trading service (Python, FastAPI)"]
-        calendar["Market calendar"]
-        strategies["Strategies"]
+    prices["Tastytrade<br/>live prices"]
+    subgraph service["Trading service (FastAPI)"]
+        strategies["Calendar and strategies"]
         sizing["Sizing and limits"]
         orders["Order execution"]
         ledger["Trade records"]
-        calendar --> strategies --> sizing --> orders --> ledger
+        strategies --> sizing --> orders --> ledger
     end
-    broker["Alpaca<br/>broker account"]
-    db[("SQLite<br/>database")]
+    broker["Alpaca<br/>broker"]
+    db[("SQLite")]
+    dashboard["React dashboard"]
     backtests["Daily backtests"]
-    dashboard["React dashboard<br/>view and control"]
     monitor["Read-only monitoring"]
     prices --> strategies
-    orders -- orders --> broker
-    broker -- fills --> ledger
-    ledger <--> db
-    ledger --> dashboard
+    orders -->|orders| broker
+    broker -->|fills| ledger
+    ledger --> db
+    db --> dashboard
+    db --> monitor
     backtests --> dashboard
-    ledger --> monitor
 ```
 
 ### One trading day
@@ -41,32 +40,25 @@ This is the QQQ strategy. Dashed boxes are the safe exits, where nothing is trad
 
 ```mermaid
 flowchart TD
-    cal["Before the open<br/>Is the market open today?"]
-    snap["9:30 am<br/>Save the account balance"]
-    on["10:30 am<br/>Is the strategy on?"]
-    size["Set the trade size<br/>from balance and limit"]
-    signal["Read the first hour<br/>Up or down?"]
+    open["Is the market open today?"]
+    snap["9:30 am: save the balance"]
+    size["10:30 am: set the trade size"]
+    signal["Did the first hour<br/>go up or down?"]
     order["Place the order"]
-    fill["Order filled"]
-    hold["Hold until the options expire<br/>at the close"]
+    hold["Filled: hold to expiry<br/>at the close"]
     settle["Settle the result"]
-    book["Update the journal<br/>Actual fees the next day"]
+    book["Update the journal<br/>Actual fees next day"]
     x1["Closed: no trade"]
-    x2["Paused: no trade"]
-    x3["Limit is 0: no trade"]
-    x4["No signal: no trade"]
-    x5["Not filled in time:<br/>order cancelled"]
-    cal -- open --> snap --> on
-    on -- yes --> size
-    size --> signal
-    signal -- yes --> order --> fill --> hold --> settle --> book
-    cal -.-> x1
-    on -.-> x2
-    size -.-> x3
-    signal -.-> x4
-    order -.-> x5
+    x2["Paused or limit 0:<br/>no trade"]
+    x3["No signal: no trade"]
+    x4["Not filled in time:<br/>cancel"]
+    open --> snap --> size --> signal --> order --> hold --> settle --> book
+    open -.-> x1
+    size -.-> x2
+    signal -.-> x3
+    order -.-> x4
     classDef exit stroke-dasharray: 5 5
-    class x1,x2,x3,x4,x5 exit
+    class x1,x2,x3,x4 exit
 ```
 
 ### Engineering highlights
