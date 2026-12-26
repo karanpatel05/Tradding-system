@@ -117,8 +117,8 @@ async def _candidates(db) -> list[TradeRecord]:
             and parse_occ_expiry(r.symbol) and not is_guarded_option(r.symbol)]
 
 
-async def close_flat_records() -> int:
-    """One pass; returns how many records were closed."""
+async def close_flat_records() -> list[int]:
+    """One pass; returns the ids of the records it closed."""
     from app.broker import alpaca_client as ac
     from app.broker.ledger import (account_positions, app_net_positions, app_open_orders,
                                    option_past_close)
@@ -127,7 +127,7 @@ async def close_flat_records() -> int:
         waiting = {r.id for r in rows}
         expired = any(option_past_close(r.symbol) for r in rows)
     if not waiting or not ac.configured():
-        return 0
+        return []
     try:
         traded = await _traded_symbols()
         own = await app_net_positions(apply_broker_closes=False)
@@ -138,7 +138,7 @@ async def close_flat_records() -> int:
         account = await account_positions() if expired else None
     except Exception as exc:  # noqa: BLE001 - unreadable: keep them open, retried next pass
         logger.warning("Kill records re-check: Alpaca can't be read (%s)", type(exc).__name__)
-        return 0
+        return []
     closed = []
     async with session_scope() as db:      # re-checked: a Start may have come in between
         for _ in range(2):                 # closing one leg can release the day's other one
@@ -150,23 +150,33 @@ async def close_flat_records() -> int:
                 if r.id in waiting and sym in traded and (
                         sym not in still or (r.id in gone and sym not in working)):
                     r.status, r.exit_time = "closed", datetime.now(timezone.utc)
-                    closed.append(r.symbol)
+                    closed.append(r.id)
             await db.flush()
     if closed:
-        # (``recheck`` reads the real prices right after this.)
-        from app.engine.kill_followup import _alert_soon
-        message = (f"After the kill switch: {', '.join(closed)} no longer held at Alpaca. Exit "
-                   f"price unknown until the app can book it from Alpaca's fills: until then the "
-                   f"Journal says so and leaves the trade out of its totals. Check Alpaca for an "
-                   f"assignment or delivery.")
-        logger.warning(message)
-        _alert_soon(message, {"symbols": closed, "price": "unknown"})
-    return len(closed)
+        logger.warning("Closed %d trade record(s) the kill switch had left open, no longer "
+                       "held at Alpaca", len(closed))
+    return closed
 
 
 async def recheck() -> int:
-    """Close what is proven gone, then book the kill's real prices. Returns the closed count."""
-    n = await close_flat_records()
+    """Close what is proven gone, then book the kill's real prices. What closed here and has
+    no price even then is alerted once. Returns the closed count."""
+    closed = await close_flat_records()
     from app.engine.kill_prices import book_kill_prices
-    await book_kill_prices()
-    return n
+    try:
+        await book_kill_prices()
+    except Exception as exc:  # noqa: BLE001 - unreadable: retried with the next re-check
+        logger.warning("Kill prices not read (%s); retried", type(exc).__name__)
+    if closed:
+        async with session_scope() as db:
+            rows = [await db.get(TradeRecord, i) for i in closed]
+            unknown = [r.symbol for r in rows if r is not None and r.exit_price is None]
+        if unknown:
+            from app.engine.kill_followup import _alert_soon
+            message = (f"After the kill switch: {', '.join(unknown)} no longer held at Alpaca. "
+                       f"Exit price unknown until the app can book it from Alpaca's fills: until "
+                       f"then the Journal says so and leaves the trade out of its totals. Check "
+                       f"Alpaca for an assignment or delivery.")
+            logger.warning(message)
+            _alert_soon(message, {"symbols": unknown, "price": "unknown"})
+    return len(closed)

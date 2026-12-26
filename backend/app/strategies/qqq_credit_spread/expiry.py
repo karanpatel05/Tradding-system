@@ -281,8 +281,9 @@ def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dic
 
 
 def _no_price(leg: str) -> str:
-    return (f"the {leg} leg was closed with no exit price on record (the kill switch). Check "
-            f"its fill at Alpaca, and for an assignment or delivery, and book the day by hand")
+    return (f"the {leg} leg was closed with no exit price on record (the kill switch). The app "
+            f"books it from Alpaca's fills as soon as they can be read; check Alpaca for an "
+            f"assignment or delivery")
 
 
 async def _alert_once(sess: dict, issue: str, key: str | None = None) -> None:

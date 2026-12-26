@@ -105,6 +105,54 @@ async def test_booking_twice_changes_nothing(p):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [{C663}, {C663, C664}], ids=["one reply", "both replies"])
+async def test_an_order_whose_reply_was_lost_is_still_found(p, monkeypatch, lost):
+    """The request timed out but the order landed and filled: the app never got its order
+    id, only the client id it had chosen."""
+    import httpx
+
+    from app.broker import alpaca_client as ac
+    await _day_spread(p)
+    real = ac.request
+
+    async def request(method, path, *, json=None, **kw):
+        out = await real(method, path, json=json, **kw)
+        if method == "POST" and json["symbol"] in lost:
+            raise httpx.ReadTimeout("made-up")
+        return out
+    monkeypatch.setattr(ac, "request", request)
+    await _kill()
+    await kf.second_pass(0)
+    assert (await store.get_session(KEY, DEC2))["realized_pnl"] == 39.84
+
+
+@pytest.mark.asyncio
+async def test_no_alert_when_the_price_is_booked_in_the_same_pass(p):
+    await _day_spread(p)
+    p.fill = {C663: 0, C664: 0}
+    await _kill()
+    p.land("k1", 1)
+    p.land("k2", 1)
+    await asyncio.gather(*list(kf._bg))
+    p.state["alerts"].clear()
+    await kf.second_pass(0)
+    await asyncio.gather(*list(kf._bg))
+    assert not any("price unknown" in m for _, m in p.state["alerts"])
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_liquidation_holds_back_only_its_own_day(p, monkeypatch):
+    from app.broker import ledger
+    await _day_spread(p)
+
+    async def bad(symbols):
+        raise ValueError("no fill price")
+    monkeypatch.setattr(ledger, "broker_expiration_fills", bad)
+    await _kill()                                             # nothing raised, nothing booked
+    assert (await store.get_session(KEY, DEC2))["realized_pnl"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_price_that_cant_be_read_yet_is_retried(p):
     await _day_spread(p)
     real, p.land = p.land, None

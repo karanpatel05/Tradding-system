@@ -6,8 +6,9 @@ price, fee estimate and P&L, then the day's. Until then every view says "price u
 (``services/unpriced``).
 
 * Only the kill's orders count: an app order written by the kill (an ``order_intents`` row
-  with no strategy) whose id Alpaca confirms, closing that leg after its entry. A day that
-  was never killed has none, so it is never touched.
+  with no strategy) that Alpaca lists under the same order id, or under the client id the
+  kill gave it when its reply was lost, closing that leg after its entry. A day that was
+  never killed has none, so it is never touched.
 * A leg is booked only when those fills, plus what Alpaca liquidated itself and nobody
   booked yet, add up to exactly what the record still held. Both legs, or none: never half
   a spread. Anything else stays unknown and is alerted once from the next day on.
@@ -56,7 +57,8 @@ async def _waiting(db) -> list[tuple[QqqSpreadSession, dict[str, TradeRecord]]]:
     out = []
     for row in (await db.execute(select(QqqSpreadSession).where(
             QqqSpreadSession.strategy_key == KEY, QqqSpreadSession.status.in_(
-                ("open", "closing", "closed", "error", "settled", "shares_open"))))).scalars():
+                ("open", "closing", "closed", "error", "settled", "shares_open",
+                 "expiry_pending"))))).scalars():
         data = row.data or {}
         ids = data.get("trade_ids") or {}
         if (set(ids) != set(SIDES) or data.get("close_unsettled") or data.get("close_blocked")
@@ -69,13 +71,13 @@ async def _waiting(db) -> list[tuple[QqqSpreadSession, dict[str, TradeRecord]]]:
     return out
 
 
-def _kill_fills(orders: list[dict], ids: set[str], leg: TradeRecord) -> list[dict]:
+def _kill_fills(orders: list[dict], leg: TradeRecord) -> list[dict]:
     from app.broker.alpaca_client import occ_unpadded
     entered = _utc(leg.entry_time)
     out = []
     for o in orders:
         when = _at(o.get("submitted_at") or o.get("created_at"))
-        if (str(o.get("id")) in ids and o.get("order_class") != "mleg"
+        if (o.get("order_class") != "mleg"
                 and occ_unpadded(o.get("symbol") or "") == occ_unpadded(leg.symbol)
                 and o.get("side") == SIDES[leg.side][1] and float(o.get("filled_qty") or 0) > 0
                 and (entered is None or when is None or when >= entered)):
@@ -121,22 +123,33 @@ async def book_kill_prices() -> int:
     from app.broker.ledger import app_orders, broker_expiration_fills
     async with session_scope() as db:
         waiting = {row.id: {t.symbol for t in legs.values()} for row, legs in await _waiting(db)}
-        ids = {str(i) for i in (await db.execute(select(OrderIntent.perm_id).where(
-            OrderIntent.strategy_key == "", OrderIntent.perm_id.is_not(None)))).scalars()}
-    if not waiting or not ids or not ac.configured():
+        intents = (await db.execute(select(OrderIntent.perm_id, OrderIntent.client_order_ref).where(
+            OrderIntent.strategy_key == ""))).all() if waiting else []
+    if not waiting or not intents or not ac.configured():
         return 0
-    orders = [o for o in await app_orders("all", copy=False) if str(o.get("id")) in ids]
-    broker = await broker_expiration_fills(set().union(*waiting.values()))
+    ids = {str(i) for i, _ in intents if i}
+    coids = {ac.tag(ref) for _, ref in intents}
+    orders = [o for o in await app_orders("all", copy=False)
+              if str(o.get("id")) in ids or o.get("client_order_id") in coids]
+    broker: dict[int, dict | None] = {}
+    for sid, symbols in waiting.items():
+        try:
+            broker[sid] = await broker_expiration_fills(symbols)
+        except ValueError as exc:         # a liquidation without a price: this day only
+            logger.warning("Kill prices: %s", exc)
+            broker[sid] = None
     done, stuck = [], []
     async with session_scope() as db:
         for row, legs in await _waiting(db):             # re-read: booked or started meanwhile
             if row.id not in waiting:
                 continue
-            fills = {side: _kill_fills(orders, ids, t) for side, t in legs.items()}
+            fills = {side: _kill_fills(orders, t) for side, t in legs.items()}
             if not any(fills.values()):
                 continue                                 # this day was never killed
             swept = (row.data or {}).get("broker_liquidation") or {}
-            found = {side: _price(t, fills[side], broker.get(ac.occ_unpadded(t.symbol)), swept)
+            taken = broker.get(row.id)
+            found = {side: None if taken is None else
+                     _price(t, fills[side], taken.get(ac.occ_unpadded(t.symbol)), swept)
                      for side, t in legs.items() if t.exit_price is None}
             if any(f is None for f in found.values()):
                 stuck.append((row.id, row.session_date))
@@ -165,6 +178,9 @@ async def _book(db, row: QqqSpreadSession, legs: dict[str, TradeRecord],
     data["fees_status"] = "estimated"
     data["open_qty"] = 0
     data.pop("pnl_unknown", None)
+    if data.get("provisional_pnl"):              # replaced by the real result
+        data["provisional_pnl"] = {**data["provisional_pnl"], "status": "superseded",
+                                   "actual": None}
     data["kill_close"] = {SIDES[side][0]: {"qty": f["qty"], "price": f["price"],
                                            "at": f["at"].isoformat(), "order_ids": f["orders"]}
                           for side, f in found.items()}
@@ -180,7 +196,7 @@ async def _book(db, row: QqqSpreadSession, legs: dict[str, TradeRecord],
     if lot is not None:
         total += lot.pnl or 0.0
     row.realized_pnl = round(total, 2)
-    if row.status in ("open", "closing", "error"):
+    if row.status in ("open", "closing", "error", "expiry_pending"):
         row.status = "closed"
     row.reason = f"closed by the kill switch: {text}; P&L ${row.realized_pnl:+,.2f}"
     row.data = data
