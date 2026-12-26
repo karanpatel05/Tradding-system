@@ -180,8 +180,21 @@ def test_a_hard_link_or_another_owner_is_refused(mod, env, capsys, monkeypatch):
     assert env.read_bytes() == ENV and _backups(mod) == []
 
 
-def test_a_multi_line_value_is_refused(mod, env, capsys):
-    text = b"ENVIRONMENT=x\nNOTE='sentinel one\nMAX_STRATEGIES=5\ntwo'\n"
+def test_undo_never_uses_another_files_backup(mod, env, tmp_path, capsys):
+    other = tmp_path / "other" / ".env"
+    other.parent.mkdir()
+    other.write_bytes(b"A=1\n")
+    _run(mod, capsys, "apply", env)
+    assert "nothing to undo" in _run(mod, capsys, "undo", other, code=1)
+    assert other.read_bytes() == b"A=1\n"
+    _run(mod, capsys, "undo", env)
+    assert env.read_bytes() == ENV
+
+
+@pytest.mark.parametrize("text", [
+    b"ENVIRONMENT=x\nNOTE='sentinel one\nMAX_STRATEGIES=5\ntwo'\n",
+    b'NOTE="sentinel\\"\nMAX_STRATEGIES=5\n"\n'])
+def test_a_multi_line_value_is_refused(mod, env, capsys, text):
     env.write_bytes(text)
     assert "NOTE" in _run(mod, capsys, "apply", env, code=1)
     assert env.read_bytes() == text and _backups(mod) == []
@@ -199,9 +212,9 @@ def test_it_waits_for_the_apps_lock_then_stops(mod, env, capsys):
 def test_an_edit_during_apply_is_not_overwritten(mod, env, capsys, monkeypatch):
     real = mod._backup
 
-    def edited(data):
+    def edited(source, data):
         env.write_bytes(ENV + b"\nEDITED=1\n")
-        return real(data)
+        return real(source, data)
     monkeypatch.setattr(mod, "_backup", edited)
     assert "changed while" in _run(mod, capsys, "apply", env, code=1)
     assert env.read_bytes() == ENV + b"\nEDITED=1\n"

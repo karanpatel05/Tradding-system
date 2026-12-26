@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import difflib
 import fcntl
+import hashlib
 import os
 import re
 import stat
@@ -131,7 +132,7 @@ def _split(data: bytes) -> list[bytes]:
         m = _SETTING.match(line)
         if m is None:
             continue
-        value = m.group(2).strip()
+        value = re.sub(rb"\\.", b"", m.group(2).strip())       # an escaped quote doesn't close it
         if value[:1] in (b"'", b'"') and value.count(value[:1]) < 2:
             raise Refused(f"The value of {m.group(1).decode()} seems to run over several "
                           "lines, so lines can't be removed safely. Nothing was changed.")
@@ -195,9 +196,14 @@ def _cards_change(lines: list[bytes]) -> str | None:
 
 
 # --- backups -------------------------------------------------------------------------------
-def _backup(data: bytes) -> Path:
+def _backup_prefix(path: Path) -> str:
+    """Names the .env a backup came from, so undo never uses another file's lines."""
+    return f"{BACKUP_PREFIX}{hashlib.sha256(os.fsencode(path)).hexdigest()[:8]}-"
+
+
+def _backup(source: Path, data: bytes) -> Path:
     BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = BACKUPS / f"{BACKUP_PREFIX}{datetime.now():%Y%m%d-%H%M%S-%f}.bak"
+    path = BACKUPS / f"{_backup_prefix(source)}{datetime.now():%Y%m%d-%H%M%S-%f}.bak"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
@@ -209,10 +215,11 @@ def _backup(data: bytes) -> Path:
     return path
 
 
-def _latest_backup() -> Path:
-    found = sorted(BACKUPS.glob(f"{BACKUP_PREFIX}*.bak"))
+def _latest_backup(source: Path) -> Path:
+    found = sorted(BACKUPS.glob(f"{_backup_prefix(source)}*.bak"))
     if not found:
-        raise Refused("There is no backup from this script, so there is nothing to undo.")
+        raise Refused("There is no backup of this file from this script, so there is "
+                      "nothing to undo.")
     return found[-1]
 
 
@@ -248,7 +255,7 @@ def apply(path: Path) -> None:
             print("Already clean: none of these settings is in the file. Nothing was changed.")
             return
         kept = b"".join(ln for g, ln in zip(plan(lines), lines) if not g)
-        backup = _backup(data)
+        backup = _backup(path, data)
         _write(path, kept, st)
     print("Removed: " + ", ".join(found))
     print(f"Backup (private, holds your credentials): {backup}")
@@ -257,7 +264,7 @@ def apply(path: Path) -> None:
 
 def undo(path: Path) -> None:
     with _locked(path):
-        backup = _latest_backup()
+        backup = _latest_backup(path)
         old = _split(_read(backup, "The backup")[0])
         data, st = _read(path)
         now = _split(data)
