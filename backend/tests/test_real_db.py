@@ -149,6 +149,13 @@ def test_an_address_in_the_settings_file_is_refused_but_not_for_a_script(tmp_pat
     assert out.stdout.strip() == "OK", out.stderr
 
 
+def test_the_nightly_refresh_starts_with_no_address_and_no_flag():
+    """The refresh LaunchAgent's own environment today: neither is set anywhere."""
+    out = run_python("import os, scripts.refresh_qqq_backtest\nprint(os.environ['DATABASE_URL'])",
+                     drop=("DATABASE_URL",))
+    assert "trading-script-unused-" in out.stdout, out.stderr
+
+
 def test_the_real_folder_is_refused_by_name_without_looking_inside(monkeypatch):
     """The actual paths, with every way to open a file failing."""
     import builtins
