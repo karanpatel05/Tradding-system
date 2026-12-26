@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useSnapshot } from "./hooks/useWebSocket.js";
-import { accountState } from "./components/accountData.js";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
@@ -15,6 +14,7 @@ import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
+import { accountState } from "./components/accountData.js";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
 const Icon = ({ name }) => {
