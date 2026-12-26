@@ -1,6 +1,6 @@
 // The estimated-IBKR-fee cards. The server sends the figures (`ibkr_fees`); this only
 // picks the cards to show and words them. It is not a broker setting.
-import { ALL, formatDay, money, moneyCents } from "./comparisonData.js";
+import { ALL, money, moneyCents } from "./comparisonData.js";
 
 export const CASES = [
   { key: "alpaca", label: "Alpaca" },
@@ -12,12 +12,12 @@ export const CASES = [
 const NOTES = {
   qqq: {
     underlying: "QQQ",
-    scorecard: (s) => `The Alpaca total includes Alpaca's fees and starts on ${formatDay(s.from)}. The scorecard's first-hour spread $1 has no fees and starts earlier.`,
+    scorecard: "This is a separate backtest from the scorecard's first-hour spread $1, which has no fees, starts earlier and prices some entries differently.",
     limit: "Doesn't include days when IBKR closes the spread early.",
   },
   xsp: {
     underlying: "XSP",
-    scorecard: () => "The Alpaca total uses the fee measured on real fills, $0.61 a leg. The scorecard uses $0.55.",
+    scorecard: "The Alpaca total uses the fee measured on real fills, $0.61 a leg. The scorecard uses $0.55.",
   },
 };
 const notesFor = (s) => NOTES[String(s.key).slice(0, 3)];
@@ -31,7 +31,7 @@ export function feeCards(data, underlying) {
     .filter((s) => underlying === ALL || notesFor(s)?.underlying === underlying)
     .map((s) => ({
       key: s.key, name: s.name, days: s.days, from: s.from, to: s.to, rows: feeRows(s),
-      notes: [notesFor(s)?.scorecard(s), notesFor(s)?.limit].filter(Boolean),
+      notes: [notesFor(s)?.scorecard, notesFor(s)?.limit].filter(Boolean),
     }));
 }
 

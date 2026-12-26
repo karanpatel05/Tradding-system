@@ -34,9 +34,9 @@ test("the year row carries the year", () => {
   assert.equal(feeCards(data, "QQQ")[0].rows[2].label, "2026 P&L");
 });
 
-test("each card says why its Alpaca total differs; only QQQ warns about early closing", () => {
+test("each card says why it differs from the scorecard; only QQQ warns about early closing", () => {
   const [qqq, xsp] = feeCards(data, "All").map((c) => c.notes.join(" "));
-  assert.match(qqq, /starts on Feb 1, 2024\. The scorecard's first-hour spread \$1 has no fees and starts earlier\..*closes the spread early/);
+  assert.match(qqq, /separate backtest from the scorecard's first-hour spread \$1, which has no fees, starts earlier and prices some entries differently\..*closes the spread early/);
   assert.match(xsp, /\$0\.61 a leg\. The scorecard uses \$0\.55\./);
   assert.doesNotMatch(xsp, /early/);
 });
