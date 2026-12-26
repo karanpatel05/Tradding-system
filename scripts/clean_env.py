@@ -33,6 +33,7 @@ NAMES = ("APP_SECRET_KEY", "TT_ACCOUNT_NUMBER", "ENVIRONMENT", "SCAN_INTERVAL_SE
 BACKUPS = Path.home() / "Library" / "Application Support" / "TradingSystem" / "backups"
 BACKUP_PREFIX = "env-before-cleanup-"
 LOCK_NAME = ".env.lock"                     # the same name in backend/app/settings_file.py
+TMP_PREFIX = ".env.tswrite."               # settings_file.py removes a crashed run's copy
 LOCK_WAIT = 5.0
 DEFAULT_MAX_STRATEGIES = 5                  # config.py's default once the line is gone
 
@@ -66,7 +67,7 @@ def _read(path: Path, what: str = "The settings file") -> tuple[bytes, os.stat_r
 
 def _write(path: Path, content: bytes, before: os.stat_result) -> None:
     """Atomic, 0600, and only if nobody changed the file since it was read."""
-    fd, tmp = tempfile.mkstemp(prefix=".env.", suffix=".tmp", dir=path.parent)   # 0600
+    fd, tmp = tempfile.mkstemp(prefix=TMP_PREFIX, suffix=".tmp", dir=path.parent)   # 0600
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(content)

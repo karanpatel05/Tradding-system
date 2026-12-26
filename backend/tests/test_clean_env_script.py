@@ -189,6 +189,7 @@ def test_a_multi_line_value_is_refused(mod, env, capsys):
 
 def test_it_waits_for_the_apps_lock_then_stops(mod, env, capsys):
     assert mod.LOCK_NAME == settings_file.LOCK_NAME
+    assert mod.TMP_PREFIX == settings_file._TMP_PREFIX
     with open(env.parent / settings_file.LOCK_NAME, "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         assert "saving a setting" in _run(mod, capsys, "apply", env, code=1)
