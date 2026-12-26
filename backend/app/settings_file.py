@@ -15,19 +15,28 @@ and never in an observer.
 * ``writes_allowed()``: (True, "") or (False, reason).
 * ``write_env(updates)``: the only writer of the settings file. Atomic replace of the
   file the path resolves to (through a symlink, never onto it), keeping its mode
-  (0600 for a new file); an in-place write when the target is a bind-mounted single
-  file (the hosted stack), where ``os.replace`` fails with EBUSY/EXDEV. Saves are
-  serialized within the process.
+  (0600 for a new file) and every line it isn't changing, byte for byte. It refuses
+  (``SettingsFileProblem``, nothing written) when the file has gone missing, so a save
+  never replaces lost settings with a file of one line, and when the file changed
+  while it was saving. An in-place write only when the target is a bind-mounted single
+  file (the hosted stack), where ``os.replace`` fails with EBUSY/EXDEV; it puts the
+  old content back if that write fails. Saves are serialized within the process.
+* ``clean_leftovers()``: a crash mid-save can leave a ``.env.*.tmp`` copy (0600); the
+  live service removes it at startup and before each save.
 """
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import re
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
+
+logger = logging.getLogger("trading.settings_file")
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent      # backend/
 ENV_VAR = "APP_ENV_FILE"
@@ -52,6 +61,11 @@ _VALUE = re.compile(r"[A-Za-z0-9._~+/=:-]*")
 
 class SettingsReadOnly(Exception):
     """This process may not write the settings file."""
+
+
+class SettingsFileProblem(Exception):
+    """The settings file itself isn't safe to save to right now (missing, or changed by
+    something else mid-save). Nothing was written. The message names no value."""
 
 
 def env_path() -> Path | None:
@@ -103,22 +117,26 @@ def _check(updates: dict[str, str]) -> None:
                              f"digits and . _ ~ + / = : - are allowed")
 
 
-def _render(text: str, updates: dict[str, str]) -> str:
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    for key, val in updates.items():
-        row = f"{key}={val}"
-        for i, ln in enumerate(lines):
-            if ln.startswith(f"{key}="):
-                lines[i] = row
-                break
-        else:
-            lines.append(row)
-    return "\n".join(lines) + "\n"
-
-
 _LINE_KEY = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def _render(data: bytes, updates: dict[str, str]) -> bytes:
+    """``data`` with each key's value set; every other byte is kept. A key that is there
+    more than once is changed on its LAST line, the one the settings reader uses."""
+    lines = data.splitlines(keepends=True)          # \n, \r and \r\n, as dotenv splits
+    for key, val in updates.items():
+        found = re.compile(rb"\s*(?:export\s+)?" + key.encode() + rb"\s*=")
+        at = [(i, m) for i, ln in enumerate(lines) if (m := found.match(ln))]
+        if at:
+            i, m = at[-1]
+            ending = lines[i][len(lines[i].rstrip(b"\r\n")):]
+            lines[i] = m.group(0) + val.encode() + ending
+            continue
+        eol = b"\r\n" if any(ln.endswith(b"\r\n") for ln in lines) else b"\n"
+        if lines and not lines[-1].endswith((b"\n", b"\r")):
+            lines[-1] += eol
+        lines.append(f"{key}={val}".encode() + eol)
+    return b"".join(lines)
 
 
 def unparsable_keys(keys: set[str] | frozenset[str]) -> list[str]:
@@ -160,45 +178,121 @@ class _MuteDotenv:
         return False
 
 
+def _known_file() -> set[str]:
+    path = env_path()
+    return {os.path.realpath(path)} if path is not None and path.is_file() else set()
+
+
+# The settings files this process has seen: one that existed and is now gone was lost,
+# not "never created". (Config imports this module as it loads the settings.)
+_seen: set[str] = _known_file()
+
+
+def _read(target: str) -> tuple[bytes, os.stat_result]:
+    with open(target, "rb") as fh:
+        return fh.read(), os.fstat(fh.fileno())
+
+
+def _same(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_ino, a.st_size, a.st_mtime_ns) == (b.st_ino, b.st_size, b.st_mtime_ns)
+
+
 def write_env(updates: dict[str, str]) -> None:
     """Upsert ``KEY=value`` lines. Raises ``SettingsReadOnly`` unless writes are
-    allowed, ``ValueError`` for a key or value that isn't a plain one-line token;
-    nothing is written then."""
+    allowed, ``ValueError`` for a key or value that isn't a plain one-line token, and
+    ``SettingsFileProblem`` when the file is missing or changed mid-save; nothing is
+    written then."""
     _check(updates)
     path = env_path()                   # resolved once for the gate and the write
     ok, why = writes_allowed(path)
     if not ok:
         raise SettingsReadOnly(why)
     target = os.path.realpath(path)
+    directory = os.path.dirname(target) or "."
     with _lock:
+        _remove_leftovers(directory)
         try:
-            current = Path(target).read_text(encoding="utf-8")
-            mode = stat.S_IMODE(os.stat(target).st_mode)
+            current, before = _read(target)
+            mode = stat.S_IMODE(before.st_mode)
         except FileNotFoundError:
-            current, mode = "", 0o600
+            if path.is_symlink() or target in _seen:
+                raise SettingsFileProblem(
+                    f"The settings file is missing ({target}). Nothing was saved: a new "
+                    "file would hold only this change and lose every other setting. "
+                    "Restore the file first.") from None
+            current, before, mode = b"", None, 0o600      # a first-time setup
         content = _render(current, updates)
-        directory = os.path.dirname(target) or "."
-        fd, tmp = tempfile.mkstemp(prefix=".env.", suffix=".tmp", dir=directory)
+        fd, tmp = tempfile.mkstemp(prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX, dir=directory)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            with os.fdopen(fd, "wb") as fh:
                 fh.write(content)
                 fh.flush()
                 os.fsync(fh.fileno())
             os.chmod(tmp, mode)
-            if os.path.exists(target) and os.path.ismount(target):
-                _write_in_place(target, content)
+            _check_unchanged(target, before)
+            if before is not None and os.path.ismount(target):
+                _write_in_place(target, content, current)
             else:
                 try:
                     os.replace(tmp, target)
                     tmp = None
                     _fsync_dir(directory)
                 except OSError as exc:
-                    if exc.errno not in (errno.EBUSY, errno.EXDEV):
+                    if exc.errno not in (errno.EBUSY, errno.EXDEV) or before is None:
                         raise
-                    _write_in_place(target, content)
+                    _write_in_place(target, content, current)
+            _seen.add(target)
         finally:
             if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
+
+
+def _check_unchanged(target: str, before: os.stat_result | None) -> None:
+    """Someone else's edit since we read the file must not be overwritten."""
+    try:
+        now = os.stat(target)
+    except FileNotFoundError:
+        now = None
+    if (now is None) != (before is None) or (now is not None and not _same(now, before)):
+        raise SettingsFileProblem("The settings file changed while it was being saved. "
+                                  "Nothing was saved: try again.")
+
+
+# --- leftovers of a crashed save -----------------------------------------------------------
+_TMP_PREFIX, _TMP_SUFFIX = ".env.", ".tmp"
+_TMP_NAME = re.compile(r"\.env\.[a-z0-9_]{8}\.tmp")        # tempfile's 8 random characters
+_LEFTOVER_AGE = 60.0
+
+
+def _remove_leftovers(directory: str) -> int:
+    """Delete this writer's own old temp files (full copies of the settings). Never
+    raises: a file that can't be removed is only logged."""
+    removed = 0
+    try:
+        entries = [e for e in os.scandir(directory) if _TMP_NAME.fullmatch(e.name)]
+    except OSError:
+        return 0
+    for e in entries:
+        try:
+            if (e.is_file(follow_symlinks=False)
+                    and time.time() - e.stat(follow_symlinks=False).st_mtime > _LEFTOVER_AGE):
+                os.unlink(e.path)
+                removed += 1
+        except OSError as exc:
+            logger.warning("A leftover settings copy could not be removed: %s (%s)", e.path,
+                           type(exc).__name__)
+    if removed:
+        logger.warning("Removed %d leftover settings copies from an interrupted save", removed)
+    return removed
+
+
+def clean_leftovers() -> int:
+    """At startup: only the process that may write the file touches its folder."""
+    path = env_path()
+    if path is None or not writes_allowed(path)[0]:
+        return 0
+    with _lock:
+        return _remove_leftovers(os.path.dirname(os.path.realpath(path)) or ".")
 
 
 def _fsync_dir(directory: str) -> None:
@@ -215,11 +309,25 @@ def _fsync_dir(directory: str) -> None:
         os.close(fd)
 
 
-def _write_in_place(target: str, content: str) -> None:
-    """A single-file bind mount can't be replaced: rewrite it in place (keeps its mode,
-    owner and inode; not atomic, but fsynced)."""
-    with open(target, "r+", encoding="utf-8", newline="") as fh:
+def _overwrite(target: str, content: bytes) -> None:
+    with open(target, "r+b") as fh:
         fh.write(content)
-        fh.truncate(len(content.encode()))
+        fh.truncate(len(content))
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def _write_in_place(target: str, content: bytes, old: bytes) -> None:
+    """A single-file bind mount can't be replaced: rewrite it in place (keeps its mode,
+    owner and inode) and read it back. If that fails, put ``old`` back. Not atomic: a
+    process killed midway can still leave it cut short, unlike the replace above."""
+    try:
+        _overwrite(target, content)
+        if _read(target)[0] != content:
+            raise OSError(errno.EIO, "the settings file did not read back as written")
+    except BaseException:
+        try:
+            _overwrite(target, old)
+        except OSError:
+            logger.error("The settings file could not be restored after a failed save")
+        raise

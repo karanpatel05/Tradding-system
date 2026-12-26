@@ -10,3 +10,4 @@ node_modules/
 dist/
 *.log
 .env.live
+.env.*.tmp

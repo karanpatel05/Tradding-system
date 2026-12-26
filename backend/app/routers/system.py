@@ -67,6 +67,8 @@ async def set_live_orders(body: LiveOrdersBody) -> dict:
     except settings_file.SettingsReadOnly as exc:
         raise HTTPException(status_code=409,
                             detail=f"{settings_file.READ_ONLY_DETAIL} ({exc})") from exc
+    except settings_file.SettingsFileProblem as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     s.enable_live_orders = body.enabled
     if old != body.enabled:
         logger.warning(
