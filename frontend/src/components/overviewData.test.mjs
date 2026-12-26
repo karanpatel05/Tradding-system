@@ -24,6 +24,11 @@ test("schedule: without details it shows the state and dashes; idle phases are n
   assert.equal(row.exit, "—");
 });
 
+test("trading row: no reason from the server is said plainly", () => {
+  const rows = healthRows({ mode: "live", status: { trader: false }, alpaca: null, tastytrade: null, feedConnected: false, snapshot: null, notices: [] });
+  assert.equal(rows.find((r) => r.key === "trading").text, "Not trading: the server gave no reason");
+});
+
 test("health: each signal's tone and text; loading shows Checking…", () => {
   const ok = healthRows({
     mode: "live",
@@ -77,8 +82,6 @@ test("trading row: observer is bad, blocked entries a warning; data shows the pl
   assert.equal(obs.find((r) => r.key === "trading").tone, "bad");
   assert.match(obs.find((r) => r.key === "trading").text, /live DB already held/);
   assert.equal(overallTone(obs), "bad");
-  const bare = healthRows({ ...base, status: { trader: false }, tastytrade: null });
-  assert.equal(bare.find((r) => r.key === "trading").text, "Not trading: the server gave no reason");
   const blocked = healthRows({ ...base, status: { trader: true, entries_blocked: "morning recheck failed", live_orders_enabled: true }, tastytrade: null });
   assert.equal(blocked.find((r) => r.key === "trading").tone, "warn");
   const revoked = healthRows({ ...base, status: { trader: true, live_orders_enabled: true }, tastytrade: { serving: null, configured: true, reason: "grant revoked" } });
