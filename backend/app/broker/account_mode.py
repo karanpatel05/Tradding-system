@@ -22,7 +22,22 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 logger = logging.getLogger("trading.account_mode")
+
+
+class Passing(str):
+    """A reason from the startup check that can clear by itself (no network, a timeout, a
+    busy Alpaca or database): startup retries it (``engine.startup_retry``). A plain ``str``
+    is a real refusal. The kind travels with the value, never read back from its words."""
+
+
+class Brief(Passing):
+    """A passing reason that isn't the network (a locked database, a crash in the check, an
+    account Alpaca is updating): retried for a few minutes, then refused, so a fault that
+    never clears ends with a readable dashboard and its reason, not a dark service."""
+
 
 ENV = "ALPACA_ACCOUNT_MODE"
 PAPER, LIVE = "paper", "live"
@@ -352,12 +367,18 @@ async def startup_check(engine) -> str | None:
     else the reason it must not (the caller makes the process an observer and alerts).
     Paper: only the database stamp (identical behaviour otherwise). Live: the mode, the
     keys, the base URL cross-check, GET /v2/account on the live host, options trading
-    approval, and the stamp. The reason never contains a key."""
+    approval, and the stamp. The reason never contains a key; a ``Passing`` one may clear
+    by itself."""
     try:
         return await _checks(engine)
     except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
         logger.exception("Account mode check crashed")
-        return f"the account mode check failed ({type(exc).__name__})"
+        return Brief(f"the account mode check failed ({type(exc).__name__})")
+
+
+# sqlite results that can clear by themselves: busy, locked, a disk error, a full disk.
+# Anything else (no permission, corrupt, a wrong table, not a database) is refused.
+_DB_PASSING = {5, 6, 10, 13}
 
 
 async def _checks(engine) -> str | None:
@@ -376,7 +397,9 @@ async def _checks(engine) -> str | None:
     try:
         return await db_stamp_problem(engine)
     except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
-        return f"the database mode stamp could not be read ({type(exc).__name__})"
+        why = f"the database mode stamp could not be read ({type(exc).__name__})"
+        code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
+        return Brief(why) if code is not None and code & 0xFF in _DB_PASSING else why
 
 
 async def password_is_set() -> bool:
@@ -410,6 +433,8 @@ async def _live_checks() -> str | None:
     if not (key_id and secret):
         return (f"live mode needs {LIVE_KEY_ID} and {LIVE_SECRET} (backend/{LIVE_FILE}, "
                 f"created by the user, or the process environment)")
+    if not all(32 < ord(c) < 127 for c in key_id + secret):
+        return "live keys: they contain characters that can't be part of a key"
     s = get_settings()
     if "apca_api_base_url" in s.model_fields_set and not is_expected_url(
             s.apca_api_base_url.strip().rstrip("/").removesuffix("/v2")):
@@ -431,13 +456,28 @@ async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
     """GET /v2/account on the live host (with ``auth`` headers, or the cached keys) and the
     account rules: (reason, account). The reason never contains a key."""
     from app.broker import alpaca_client as ac
-    acct: dict = {}
     try:
-        acct = await ac.request("GET", "/v2/account", auth=auth) or {}
+        acct = await ac.request("GET", "/v2/account", auth=auth)
     except Exception as exc:  # noqa: BLE001
         status = getattr(exc, "status", None)
-        return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
-                f"{f' {status}' if status else ''}): wrong keys for the live account?"), acct
+        why = (f"GET /v2/account on the live host failed ({type(exc).__name__}"
+               f"{f' {status}' if status else ''})")
+        if isinstance(exc, ac.PaperLockError):
+            return why, {}                       # our own address check: a setup problem
+        if status and 400 <= status < 500 and status not in (408, 429) and exc.from_alpaca:
+            return (f"{why}: wrong keys for the live account?" if status in (401, 403)
+                    else f"{why}: Alpaca refused the request"), {}
+        # The network, a busy Alpaca, or a reply that isn't Alpaca's (a login page isn't
+        # JSON: ValueError). Anything else is a fault of ours.
+        if isinstance(exc, (ac.AlpacaError, httpx.HTTPError, OSError, ValueError)):
+            return Passing(why), {}
+        logger.exception("The live account check crashed")
+        return Brief(why), {}
+    if not isinstance(acct, dict) or not acct.get("account_number"):
+        return Passing("GET /v2/account on the live host returned something other than an "
+                       "Alpaca account"), {}
+    if str(acct.get("status") or "").upper() == "ACCOUNT_UPDATED":
+        return Brief("Alpaca is updating the live account (status ACCOUNT_UPDATED)"), acct
     if str(acct.get("status") or "").upper() != "ACTIVE":
         return f"the live account is not active (status {acct.get('status')})", acct
     if str(acct.get("account_number") or "").upper().startswith("PA"):
@@ -554,7 +594,9 @@ async def refuse_trading(reason: str) -> None:
         import asyncio
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
-            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}",
+            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
+            f"Nothing trades and Kill doesn't work until the service is restarted, which is "
+            f"needed once the cause is gone. Close anything still open in Alpaca's own app.",
             {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop this
         logger.exception("Account mode alert failed")
