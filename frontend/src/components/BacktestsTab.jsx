@@ -1,4 +1,4 @@
-// Backtests: twelve research strategies side by side. Read-only, and apart from live and
+// Backtests: research strategies side by side. Read-only, and apart from live and
 // paper P&L and from the per-strategy reports on Strategies. The server computes every
 // statistic from the published snapshot (GET /api/research/strategy-comparison). No
 // strategy is called the best: sizes, fills and costs differ too much for that.
@@ -6,9 +6,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { EquityCurves, RatioChart } from "./comparison/ComparisonCharts.jsx";
 import {
-  ALL, COLUMNS, count, filterComparison, formatDay, formatMonth, formatPublished, money, moneyCents,
+  ALL, columnsFor, count, filterComparison, formatDay, formatMonth, formatPublished, money, moneyCents,
   nextSort, percent, ratio, shade, sortStrategies, tone,
 } from "./comparison/comparisonData.js";
+import { freshnessNotes, hasDates, missingCount, staleText } from "./comparison/freshness.js";
 import "./strategies.css";
 import "./comparison/comparison.css";
 
@@ -24,6 +25,7 @@ function Name({ strategy }) {
 function Scorecard({ strategies }) {
   const [sort, setSort] = useState({ key: "return_drawdown", direction: "descending" });
   const rows = useMemo(() => sortStrategies(strategies, sort.key, sort.direction), [strategies, sort]);
+  const columns = columnsFor(strategies);
   return (
     <section className="card" aria-labelledby="cmp-score">
       <h2 id="cmp-score">Scorecard</h2>
@@ -35,7 +37,7 @@ function Scorecard({ strategies }) {
         <table className="table cmp-table cmp-score">
           <thead>
             <tr>
-              {COLUMNS.map((c) => (
+              {columns.map((c) => (
                 <th key={c.key} scope="col" className={(c.text ? "txt" : "") + (c.key === "name" ? " cmp-first" : "")}
                   aria-sort={sort.key === c.key ? sort.direction : undefined}>
                   <button type="button" onClick={() => setSort((s) => nextSort(s, c.key))}>
@@ -50,9 +52,12 @@ function Scorecard({ strategies }) {
             {rows.map((s) => (
               <tr key={s.strategy}>
                 <th scope="row" className="txt cmp-first"><Name strategy={s} /></th>
-                {COLUMNS.filter((c) => !c.text).map((c) => (
+                {columns.filter((c) => !c.text).map((c) => (
                   <td key={c.key} className={c.key === "total" ? tone(s.stats.total) : undefined}>{SHOW[c.key](s.stats[c.key])}</td>
                 ))}
+                {hasDates(strategies) && (
+                  <td className={"txt" + (s.behind ? " cmp-late" : "")}>{s.checked_through ? formatDay(s.checked_through) : "Unknown"}</td>
+                )}
                 <td className="txt muted">{s.fills}</td>
               </tr>
             ))}
@@ -136,14 +141,15 @@ function Months({ strategies, months, group }) {
 }
 
 function Rules({ strategies }) {
+  const gaps = strategies.some((s) => missingCount(s) !== null);
   return (
     <section className="card" aria-labelledby="cmp-rules">
       <h2 id="cmp-rules">Rules and caveats</h2>
-      <p className="cmp-sub">“Gross” means the result leaves out commissions, the half-spread, or both.</p>
+      <p className="cmp-sub">“Gross” means the result leaves out commissions, the half-spread, or both.{gaps && " Days left out are ones inside a strategy's range that couldn't be tested, because market data was missing."}</p>
       <div className="table-scroll">
         <table className="table cmp-table">
           <thead>
-            <tr>{["Strategy", "Rules", "Fills", "Caveat"].map((h) => <th key={h} scope="col" className="txt">{h}</th>)}</tr>
+            <tr>{["Strategy", "Rules", "Fills", "Caveat", ...(gaps ? ["Days left out"] : [])].map((h) => <th key={h} scope="col" className="txt">{h}</th>)}</tr>
           </thead>
           <tbody>
             {strategies.map((s) => (
@@ -152,6 +158,7 @@ function Rules({ strategies }) {
                 <td className="txt wrap">{s.config}</td>
                 <td className="txt wrap">{s.fills}</td>
                 <td className="txt wrap muted">{s.note || "—"}</td>
+                {gaps && <td className="txt">{missingCount(s) === null ? "Unknown" : count(missingCount(s))}</td>}
               </tr>
             ))}
           </tbody>
@@ -165,8 +172,11 @@ function Rules({ strategies }) {
 export function Comparison({ data }) {
   const [underlying, setUnderlying] = useState(ALL);
   const { strategies, group, months, years } = useMemo(() => filterComparison(data, underlying), [data, underlying]);
+  const notes = freshnessNotes(strategies);
+  const stale = staleText(data);
   return (
     <>
+      {stale && <div className="banner warn" role="status">{stale}</div>}
       <div className="sd-view-switch cmp-filter" role="group" aria-label="Underlying">
         {[ALL, ...data.underlyings].map((u) => (
           <button key={u} type="button" aria-pressed={u === underlying} onClick={() => setUnderlying(u)}>{u}</button>
@@ -177,11 +187,16 @@ export function Comparison({ data }) {
         costs while a few include them, so totals are not like for like. The per-strategy backtests under Strategies can show
         different numbers for QQQ and XSP, because their data and rules differ.
       </p>
+      {notes.length > 0 && (
+        <ul className="cmp-notes" aria-label="Missing or late data">
+          {notes.map((n) => <li key={n.text}><b>{n.names}:</b> {n.text}</li>)}
+        </ul>
+      )}
       <Scorecard strategies={strategies} />
       <div className="cmp-pair">
         <section className="card" aria-labelledby="cmp-ratio">
           <h2 id="cmp-ratio">Return/drawdown</h2>
-          <p className="cmp-sub">Total P&amp;L for each $1 of max drawdown, so position size drops out. A striped bar is flagged: its result looks better than it should.</p>
+          <p className="cmp-sub">Total P&amp;L for each $1 of max drawdown, so position size drops out.{strategies.some((s) => s.flag) && " A striped bar is flagged: its result looks better than it should."}</p>
           <RatioChart strategies={strategies} />
         </section>
         <Years strategies={strategies} years={years} through={data.data_through} />
