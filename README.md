@@ -28,7 +28,8 @@ flowchart TD
     orders -->|orders| broker
     broker -->|fills| ledger
     ledger --> db --> dashboard
-    backtests -----> dashboard
+    prices ~~~ backtests
+    backtests --> dashboard
 ```
 
 ### One trading day
