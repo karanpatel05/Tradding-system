@@ -1,0 +1,57 @@
+name: Public page
+
+# Checks site/ on pull requests. It publishes only when someone runs it by hand on main and
+# types "publish": merging never does. GitHub Pages must also be turned on in the repo's
+# settings, which needs the owner's OK.
+on:
+  pull_request:
+    paths: ["site/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type "publish" to make the page public. Leave empty to only test it.
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: public page (tests + private-data check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - name: Tests
+        run: node --test site/*.test.mjs
+      - name: Build, refusing anything private
+        run: node site/build.mjs
+
+  publish:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm == 'publish' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - run: node site/build.mjs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+      - uses: actions/deploy-pages@v5

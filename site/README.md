@@ -12,5 +12,5 @@ One page, used twice from the same files:
   email address, a money figure other than the sample trade's, or a link other than this
   repo and its owner's profile.
 - **Log in (public copy):** the page doesn't know the dashboard's address. Its owner can save it in their own browser.
-- **Publishing:** nothing publishes it yet, and GitHub Pages is off. The workflow comes in its own PR, and will
-  publish only when someone starts it by hand on `main` and types `publish`.
+- **Publishing:** merging never publishes. Someone runs the "Public page" workflow on `main` and types `publish`.
+  GitHub Pages is off until the owner turns it on, and publishing needs the owner's OK each time.
