@@ -11,3 +11,5 @@ desktop/build/
 desktop/dist/
 .DS_Store
 .env.live
+.env.*.tmp
+.env.lock

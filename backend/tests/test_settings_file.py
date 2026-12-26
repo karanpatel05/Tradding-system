@@ -169,6 +169,7 @@ def test_bind_mounted_file_is_rewritten_in_place(settings_writer, monkeypatch, h
     settings_writer.write_text("A=1\nLONG_LINE=" + "x" * 200 + "\n")
     os.chmod(settings_writer, 0o640)
     inode = os.stat(settings_writer).st_ino
+    monkeypatch.setattr(settings_file.sys, "platform", "linux")      # the hosted stack
     if how == "ismount":
         real_ismount = os.path.ismount
         monkeypatch.setattr(os.path, "ismount",
@@ -198,6 +199,184 @@ def test_another_replace_error_is_raised_and_leaves_no_temp(settings_writer, mon
         settings_file.write_env({"A": "2"})
     assert settings_writer.read_text() == "A=1\n"
     assert _leftovers(settings_writer.parent) == []
+
+
+# --- a save never loses the other settings ------------------------------------------
+def test_a_lost_file_behind_the_live_symlink_is_not_replaced(tmp_path, monkeypatch):
+    """The live tree's .env is a symlink to the repo's file. If that is gone, a save must
+    not create a new one holding a single setting."""
+    link = tmp_path / ".env"
+    link.symlink_to(tmp_path / "gone.env")
+    monkeypatch.setenv("APP_ENV_FILE", str(link))
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    with pytest.raises(settings_file.SettingsFileProblem, match="missing.*create an empty one"):
+        settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+    assert not (tmp_path / "gone.env").exists() and _leftovers(tmp_path) == []
+    (tmp_path / "gone.env").touch(0o600)                # the advice works
+    settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+    assert (tmp_path / "gone.env").read_text() == "ENABLE_LIVE_ORDERS=true\n"
+
+
+def test_a_file_that_vanished_since_the_last_save_is_not_recreated(settings_writer):
+    settings_file.write_env({"A": "1"})                 # a first-time setup may create it
+    settings_writer.unlink()
+    with pytest.raises(settings_file.SettingsFileProblem, match="missing"):
+        settings_file.write_env({"B": "2"})
+    assert not settings_writer.exists()
+
+
+def test_the_file_present_at_import_counts_as_seen(settings_writer):
+    assert settings_file._known_file() == set()
+    settings_writer.write_text("A=1\n")
+    assert settings_file._known_file() == {os.path.realpath(settings_writer)}
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/auth/tastytrade", {"refresh_token": "newtoken"}),
+    ("/api/system/live-orders", {"enabled": True})])
+def test_the_routes_say_the_file_is_missing_and_change_nothing(settings_writer, monkeypatch,
+                                                               url, body):
+    from app.auth import routes as auth_routes
+    from app.main import app
+    from app.routers import system
+    monkeypatch.setattr(auth_routes, "reset_tt_session", lambda: pytest.fail("no reset"))
+
+    async def none_open():
+        return 0
+    monkeypatch.setattr(system, "_open_trade_count", none_open)
+    monkeypatch.setattr(get_settings(), "tt_refresh_token", "old")
+    monkeypatch.setattr(settings_file, "_seen", {os.path.realpath(settings_writer)})
+    r = TestClient(app).put(url, json=body)
+    assert r.status_code == 409 and "missing" in r.json()["detail"]
+    assert "newtoken" not in r.text and not settings_writer.exists()
+    assert get_settings().tt_refresh_token == "old"
+    assert get_settings().enable_live_orders is False
+
+
+def test_every_other_byte_is_kept(settings_writer):
+    old = (b"\xef\xbb\xbf# caf\xc3\xa9 \xff\r\n\r\nA = 'q w' # note\r\n"
+           b"export TT_REFRESH_TOKEN=old\r\n  B=2  \n\nLAST=x")
+    settings_writer.write_bytes(old)
+    settings_file.write_env({"TT_REFRESH_TOKEN": "new"})
+    assert settings_writer.read_bytes() == old.replace(b"TOKEN=old", b"TOKEN=new")
+    settings_file.write_env({"ADDED": "1"})
+    assert settings_writer.read_bytes() == (
+        old.replace(b"TOKEN=old", b"TOKEN=new") + b"\r\nADDED=1\r\n")
+
+
+def test_a_repeated_key_is_saved_where_the_reader_looks(settings_writer):
+    """dotenv keeps the last line of a repeated key: changing the first saved nothing."""
+    from dotenv import dotenv_values
+    settings_writer.write_text("A=first\nB=1\nA=second\n")
+    settings_file.write_env({"A": "new"})
+    assert settings_writer.read_text() == "A=first\nB=1\nA=new\n"
+    assert dotenv_values(settings_writer)["A"] == "new"
+
+
+def test_a_similar_key_or_a_comment_is_not_the_key(settings_writer):
+    settings_writer.write_text("#A=0\nXA=1\nA_B=2\n")
+    settings_file.write_env({"A": "new"})
+    assert settings_writer.read_text() == "#A=0\nXA=1\nA_B=2\nA=new\n"
+
+
+def test_an_edit_made_during_the_save_is_not_overwritten(settings_writer, monkeypatch):
+    settings_writer.write_text("A=1\n")
+    real = os.chmod
+
+    def someone_edits(path, mode):
+        settings_writer.write_text("A=1\nEDITED=yes\n")
+        real(path, mode)
+    monkeypatch.setattr(os, "chmod", someone_edits)
+    with pytest.raises(settings_file.SettingsFileProblem, match="changed"):
+        settings_file.write_env({"A": "2"})
+    assert settings_writer.read_text() == "A=1\nEDITED=yes\n"
+    assert _leftovers(settings_writer.parent) == []
+
+
+def test_a_failed_in_place_write_puts_the_old_file_back(settings_writer, monkeypatch):
+    settings_writer.write_text("A=1\nTT_REFRESH_TOKEN=keep\n")
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    monkeypatch.setattr(settings_file.sys, "platform", "linux")      # the hosted stack
+    real, calls = os.fsync, []
+
+    def full_disk(fd):
+        calls.append(fd)
+        if len(calls) == 2:                         # 1: the temp file, 2: the in-place write
+            raise OSError(errno.ENOSPC, "no space")
+        real(fd)
+    monkeypatch.setattr(os, "fsync", full_disk)
+    with pytest.raises(OSError):
+        settings_file.write_env({"A": "a-much-longer-value"})
+    assert settings_writer.read_text() == "A=1\nTT_REFRESH_TOKEN=keep\n"
+    assert _leftovers(settings_writer.parent) == []
+
+
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EXDEV])
+def test_the_mac_never_writes_in_place(settings_writer, monkeypatch, code):
+    settings_writer.write_text("A=1\n")
+    monkeypatch.setattr(settings_file.sys, "platform", "darwin")
+    monkeypatch.setattr(settings_file, "_write_in_place",
+                        lambda *a: pytest.fail("a non-atomic write"))
+
+    def refuse(src, dst):
+        raise OSError(code, os.strerror(code))
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        settings_file.write_env({"A": "2"})
+    monkeypatch.setattr(os.path, "ismount", lambda p: True)
+    with pytest.raises(OSError):
+        settings_file.write_env({"A": "2"})
+    assert settings_writer.read_text() == "A=1\n" and _leftovers(settings_writer.parent) == []
+
+
+def test_a_save_waits_briefly_for_the_lock_then_refuses(settings_writer, monkeypatch):
+    import fcntl
+    settings_writer.write_text("A=1\n")
+    monkeypatch.setattr(settings_file, "_LOCK_WAIT", 0.05)
+    lock = settings_writer.parent / settings_file.LOCK_NAME
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        with pytest.raises(settings_file.SettingsFileProblem, match="another program"):
+            settings_file.write_env({"A": "2"})
+        assert settings_writer.read_text() == "A=1\n"
+    settings_file.write_env({"A": "2"})                 # released
+    assert settings_writer.read_text() == "A=2\n"
+    assert settings_file._LOCK_WAIT <= 0.5              # it runs on the event loop
+
+
+def test_old_leftover_copies_are_removed_and_nothing_else(settings_writer, monkeypatch):
+    folder = settings_writer.parent
+    names = {"old": ".env.tswrite.abcd1234.tmp", "fresh": ".env.tswrite.zzzz9999.tmp",
+             "backup": ".env.live", "other": ".env.original.tmp", "date": ".env.20261226.tmp"}
+    for n in names.values():
+        (folder / n).write_text("X=1\n")
+        if n != names["fresh"]:
+            os.utime(folder / n, (1, 1))
+    (folder / ".env.tswrite.linked01.tmp").symlink_to(folder / names["backup"])
+    assert settings_file.clean_leftovers() == 1
+    assert not (folder / names["old"]).exists()
+    assert all((folder / names[k]).exists() for k in ("fresh", "backup", "other", "date"))
+    assert (folder / ".env.tswrite.linked01.tmp").is_symlink()
+    monkeypatch.delenv("TS_LIVE_SERVICE")               # not the live service: hands off
+    os.utime(folder / names["fresh"], (1, 1))
+    assert settings_file.clean_leftovers() == 0 and (folder / names["fresh"]).exists()
+
+
+def test_the_writers_temp_name_is_one_the_cleanup_and_git_know(settings_writer, monkeypatch):
+    import subprocess
+    seen, real = [], os.replace
+
+    def note(src, dst):
+        seen.append(os.path.basename(src))
+        real(src, dst)
+    monkeypatch.setattr(os, "replace", note)
+    settings_file.write_env({"A": "1"})
+    assert settings_file._TMP_NAME.fullmatch(seen[0])
+    if (BACKEND.parent / ".git").exists():
+        for name in (seen[0], settings_file.LOCK_NAME):
+            r = subprocess.run(["git", "check-ignore", "-q", f"backend/{name}"],
+                               cwd=BACKEND.parent)
+            assert r.returncode == 0, name
 
 
 # --- one path, one writer ----------------------------------------------------------
