@@ -114,14 +114,16 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     };
   }, [ready, keyName, tab]);
 
+  // Runs an action and reloads. A text it returns is shown as a warning.
   const act = async (fn) => {
     setMsg(null);
     setBusy(true);
     try {
-      await fn();
+      const note = await fn();
+      if (typeof note === "string") setMsg({ tone: "warn", text: note });
       await load();
     } catch (err) {
-      setMsg(err.message);
+      setMsg({ tone: "error", text: err.message });
     } finally {
       setBusy(false);
     }
@@ -170,13 +172,13 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
               s={s}
               busy={busy}
               onTurnOn={() => act(() => api.activate(keyName))}
-              onTurnOff={() => act(() => api.stop(keyName))}
+              onTurnOff={() => act(() => api.stop(keyName).then((r) => r?.note))}
             />
           )}
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
-      {msg && <div className="banner error" role="alert">{msg}</div>}
+      {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
 
       {!ready ? (
