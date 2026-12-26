@@ -69,6 +69,19 @@ test("the Backtests tab renders", async (t) => {
       assert.match(page, /<td class="txt">1<\/td>.*<td class="txt">Unknown<\/td>/s);
     });
 
+    await t.test("IBKR fee cards: shown when sent, absent when null or missing", () => {
+      const fees = { label: "backtest, estimated IBKR fees", rates_as_of: "2026-12-26", strategies: [
+        { key: "qqq_credit_spread", name: "QQQ spread", days: 40, from: "2024-02-01", to: "2026-12-24", year: 2026, cases: [
+          { key: "alpaca", fee_per_day: 0.1, total: 300, this_year: 50, max_drawdown: -20 },
+          { key: "ibkr_low", fee_per_day: 2, total: 200, this_year: 10, max_drawdown: -30 },
+          { key: "ibkr_high", fee_per_day: 3, total: 100, this_year: -15, max_drawdown: -40 }] }] };
+      const page = html(tab.Comparison, { data: { ...DATA, ibkr_fees: fees } });
+      assert.match(page, /QQQ spread: Alpaca and IBKR fees/);
+      assert.match(page, /Backtest, estimated IBKR fees\. One contract a day, 40 days, Feb 1, 2024 to Dec 24, 2026\./);
+      assert.match(page, /2026 P&amp;L<\/th><td class="pos">\$50<\/td><td class="pos">\$10<\/td><td class="neg">−\$15<\/td>/);
+      for (const ibkr_fees of [null, undefined]) assert.doesNotMatch(html(tab.Comparison, { data: { ...DATA, ibkr_fees } }), /IBKR/);
+    });
+
     await t.test("no strategy is ever called the best", () => {
       const page = html(tab.Comparison, { data: DATA });
       for (const m of page.matchAll(/best[^<]{0,40}/gi)) assert.match(m[0], /^Best month: /);

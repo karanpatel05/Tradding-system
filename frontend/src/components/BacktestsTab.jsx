@@ -10,6 +10,7 @@ import {
   nextSort, percent, ratio, shade, sortStrategies, tone,
 } from "./comparison/comparisonData.js";
 import { freshnessNotes, hasDates, missingCount, staleText } from "./comparison/freshness.js";
+import IbkrFees from "./comparison/IbkrFees.jsx";
 import "./strategies.css";
 import "./comparison/comparison.css";
 
@@ -193,6 +194,7 @@ export function Comparison({ data }) {
         </ul>
       )}
       <Scorecard strategies={strategies} />
+      <IbkrFees data={data} underlying={underlying} />
       <div className="cmp-pair">
         <section className="card" aria-labelledby="cmp-ratio">
           <h2 id="cmp-ratio">Return/drawdown</h2>

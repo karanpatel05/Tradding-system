@@ -49,6 +49,7 @@
 .cmp-tip .cmp-flag { margin: 0; }
 .cmp-notes { margin: 0 0 20px; padding: 0; list-style: none; }
 .cmp-notes li { padding: 3px 0; color: var(--amber); font-size: 12px; line-height: 1.5; }
+.cmp-fee-notes { max-width: 78ch; margin: 12px 0 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .cmp-late { color: var(--amber); }
 .cmp-state { display: grid; justify-items: start; gap: 10px; }
 .cmp-state p { max-width: 70ch; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
@@ -64,4 +65,7 @@
   .cmp-table:not(.cmp-months) tbody .cmp-first { min-width: 126px; max-width: 126px; white-space: normal; }
   .cmp-table:not(.cmp-months) .cmp-flag { display: block; margin-left: 0; white-space: normal; }
   .cmp-months thead th { min-width: 72px; }
+  .cmp-fees thead th { white-space: normal; }
+  .cmp-fees th,
+  .cmp-fees td { padding-inline: 6px; }
 }
