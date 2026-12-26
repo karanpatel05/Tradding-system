@@ -229,6 +229,7 @@ async def test_a_pause_during_the_wait_ends_it_and_starts_no_manage_worker(monke
     assert row["status"] == "skipped" and "entry wait" in row["reason"]
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_pause_with_an_open_spread_runs_the_manage_worker_to_stopped(monkeypatch):
     """(b) The worker is not running (e.g. it died) and the spread is open: pause starts

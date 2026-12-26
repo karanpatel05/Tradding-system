@@ -7,6 +7,8 @@ import pytest
 
 from app.engine import kill_followup as kf
 
+pytestmark = pytest.mark.usefixtures("armed")        # these press Kill (ADR-0029)
+
 _real_schedule = kf.schedule_second_pass
 _real_hooks = kf._hooks
 _REAL_RESTARTED = kf._restarted

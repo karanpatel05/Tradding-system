@@ -807,8 +807,11 @@ def light_startup(monkeypatch):
 
 def test_the_lifespan_runs_the_check_stamps_and_arms_the_recheck(monkeypatch, light_startup):
     from fastapi.testclient import TestClient
+    from app.engine import trader_lock
     main = light_startup
     calls = []
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")            # only an armed process re-checks
+    monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
 
     async def check(engine):
         calls.append("check")

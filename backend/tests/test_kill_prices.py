@@ -19,6 +19,8 @@ from tests.test_kill_keeps_held_records import (AT_1400, AT_1550, _booked_sweep,
 from tests.test_qqq_expiry import AFTER_DEC2, C663, C664, DEC2, KEY, _fill, _nta, _stock, _trades
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures("armed")        # these press Kill (ADR-0029)
+
 REAL = kill_prices.book_kill_prices
 
 

@@ -74,7 +74,7 @@ def test_sessions_view_and_clear_halt(client):
     assert asyncio.run(store.halt_reason(key=FLY)) is None
 
 
-def test_kill_switch_keeps_strategy_stopped_after_restart(client, monkeypatch):
+def test_kill_switch_keeps_strategy_stopped_after_restart(client, armed, monkeypatch):
     from app import main
     from app.db.base import session_scope
     from app.db.models import StrategyState
