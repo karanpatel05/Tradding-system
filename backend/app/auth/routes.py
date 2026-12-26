@@ -127,6 +127,8 @@ async def tt_save(body: TTCredsBody) -> dict:
         except settings_file.SettingsReadOnly as exc:
             raise HTTPException(status_code=409,
                                 detail=f"{settings_file.READ_ONLY_DETAIL} ({exc})") from exc
+        except settings_file.SettingsFileProblem as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if "TT_PROVIDER_SECRET" in updates:

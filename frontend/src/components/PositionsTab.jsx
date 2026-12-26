@@ -81,7 +81,7 @@ function RiskToday({ risk }) {
   );
 }
 
-// "Realized: gross −$59.00 · fees $0.16 (est.) · net −$59.16" (gross − fees = net),
+// "Realized: gross −$25.00 · fees $0.16 (est.) · net −$25.16" (gross − fees = net),
 // and the estimated fees to close while legs are open. Hidden when the server sends no fees.
 export function FeesLine({ data }) {
   const f = rowFees(data);

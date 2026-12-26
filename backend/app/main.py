@@ -143,6 +143,8 @@ async def _alert_observer_start(reason: str) -> None:
 
 @asynccontextmanager
 async def _trader_services():
+    from app import settings_file
+    settings_file.clean_leftovers()             # copies a crashed settings save left behind
     await init_db()
     from app.broker import account_mode
     from app.db.base import engine as db_engine
