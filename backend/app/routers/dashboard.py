@@ -264,6 +264,12 @@ async def _index_legs_still_held(*, check_orders: bool = False,
         all_held["symbols"] = (await _ledger_still_held(check_orders=check_orders,
                                                         apply_broker_closes=False)
                                if held is not None else None)
+        if all_held["symbols"] is not None:
+            try:        # a leg the order history doesn't show at all is not proven closed
+                from app.engine.kill_records import unproven_legs
+                all_held["symbols"] |= await unproven_legs()
+            except Exception:  # noqa: BLE001 - unreadable: keep them open
+                all_held["symbols"] = None
     from app.broker.orders import is_guarded_option
     return None if held is None else {sym for sym in held if is_guarded_option(sym)}
 

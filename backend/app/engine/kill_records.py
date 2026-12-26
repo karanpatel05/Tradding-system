@@ -12,7 +12,10 @@ It never sends or cancels an order, and leaves alone:
 * a leg Alpaca liquidated itself, which the expiry reconciler books at Alpaca's price,
   unless the kill already closed the day's other leg at an unknown price: the reconciler
   can't book half a spread, so nothing would ever close that record;
-* everything, when Alpaca can't be read.
+* everything, when Alpaca can't be read, and any leg whose own entry fill is missing from
+  the order history it returned (an empty or partial reply is never proof of "flat").
+
+Each close is alerted and journaled once: the price is unknown, so the day's P&L is too.
 """
 from __future__ import annotations
 
@@ -40,6 +43,26 @@ async def _half_closed(db) -> set[int]:
     return out
 
 
+async def _traded_symbols() -> set[str]:
+    """Every symbol with a fill in the app's own orders, as Alpaca returned them."""
+    from app.broker.alpaca_client import occ_unpadded
+    from app.broker.ledger import app_orders
+    return {occ_unpadded(leg.get("symbol") or "") for o in await app_orders("all", copy=False)
+            for leg in [o, *(o.get("legs") or [])] if float(leg.get("filled_qty") or 0) > 0}
+
+
+async def unproven_legs() -> set[str]:
+    """Open transmitted option legs the order history doesn't show at all: a ledger without
+    their entry can't prove them closed. Raises when Alpaca can't be read."""
+    from app.broker.alpaca_client import occ_unpadded
+    from app.broker.ledger import parse_occ_expiry
+    async with session_scope() as db:
+        rows = (await db.execute(select(TradeRecord.symbol).where(
+            TradeRecord.status == "open", TradeRecord.transmitted.is_(True)))).scalars().all()
+    legs = {occ_unpadded(s) for s in rows if parse_occ_expiry(s or "")}
+    return legs - await _traded_symbols() if legs else set()
+
+
 async def _candidates(db) -> list[TradeRecord]:
     from app.broker.ledger import parse_occ_expiry
     from app.broker.orders import is_guarded_option
@@ -65,6 +88,7 @@ async def close_flat_records() -> int:
     if not waiting or not ac.configured():
         return 0
     try:
+        traded = await _traded_symbols()
         held = set(await app_net_positions(apply_broker_closes=False))
         held_now = set(await app_net_positions())        # minus what Alpaca itself closed
         working = {ac.occ_unpadded(leg.get("symbol") or "")
@@ -78,10 +102,14 @@ async def close_flat_records() -> int:
         half = await _half_closed(db)
         for r in await _candidates(db):
             still = (held_now if r.id in half else held) | working
-            if r.id in waiting and ac.occ_unpadded(r.symbol) not in still:
+            sym = ac.occ_unpadded(r.symbol)
+            if r.id in waiting and sym in traded and sym not in still:
                 r.status, r.exit_time = "closed", datetime.now(timezone.utc)
                 closed.append(r.symbol)
     if closed:
-        logger.warning("Closed %d trade record(s) the kill switch had left open, flat at "
-                       "Alpaca (exit price unknown): %s", len(closed), ", ".join(closed))
+        from app.engine.kill_followup import _alert_soon
+        message = (f"After the kill switch: {', '.join(closed)} now closed at Alpaca. Exit price "
+                   f"unknown, so the P&L is not recorded: check the fill at Alpaca.")
+        logger.warning(message)
+        _alert_soon(message, {"symbols": closed, "price": "unknown"})
     return len(closed)

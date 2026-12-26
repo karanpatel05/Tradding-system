@@ -289,6 +289,34 @@ async def test_the_recheck_keeps_everything_when_alpaca_cant_be_read(x):
     assert await _records() == {C663: OPEN, C664: OPEN}
 
 
+@pytest.mark.asyncio
+async def test_an_empty_order_history_is_never_proof_of_flat(x):
+    """Alpaca answers 200 with no orders at all: the entry itself is missing, so the
+    records stay open, at the kill and at the re-check."""
+    await _spread(x)
+    x.state["orders"].clear()
+    assert (await _kill())["trades_closed"] == 0
+    await kf.second_pass(0)
+    assert await _records() == {C663: OPEN, C664: OPEN}
+
+
+@pytest.mark.asyncio
+async def test_a_late_close_is_alerted_once_with_an_unknown_price(x):
+    from app.engine.kill_records import close_flat_records
+    await _spread(x)
+    x.fill = {C663: 0, C664: 0}
+    await _kill()
+    x.land("k1", 1)
+    x.land("k2", 1)
+    x.state["alerts"].clear()
+    assert await close_flat_records() == 2
+    assert await close_flat_records() == 0
+    await asyncio.gather(*list(kf._bg))
+    msgs = [m for _, m in x.state["alerts"]]
+    assert len(msgs) == 1 and "Exit price unknown" in msgs[0]
+    assert C663 in msgs[0] and C664 in msgs[0]
+
+
 # --- the expiry booking after a partial kill --------------------------------------------
 @pytest.mark.asyncio
 async def test_a_leg_the_kill_closed_unpriced_is_never_booked_as_half_a_spread(x, monkeypatch):
