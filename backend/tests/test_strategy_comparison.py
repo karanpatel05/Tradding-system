@@ -334,3 +334,105 @@ def test_no_script_token_is_allowed_on_the_route():
 def test_the_route_is_read_only(client):
     for method in ("post", "put", "delete", "patch"):
         assert getattr(client, method)(URL, headers={"Origin": "http://testserver"}).status_code == 405
+
+
+# --- freshness --------------------------------------------------------------------------
+
+def _fresh(strategies, key="qqq_1w", **fields):
+    next(r for r in strategies["rows"] if r["strategy"] == key).update(fields)
+    return strategies
+
+
+def test_a_source_without_freshness_reads_as_unknown_never_current(cache, client, sources):
+    sc.write_snapshot(sc.build_snapshot(*sources, now=NOW), cache)
+    body = client.get(URL).json()
+    assert body["expected_through"] is None and body["stale"] is None
+    for s in body["strategies"]:
+        assert (s["checked_through"], s["behind"], s["missing_days"], s["status_note"]) == (None,) * 4
+
+
+def test_a_snapshot_written_before_these_fields_is_still_served(cache, client, sources):
+    old = sc.build_snapshot(*sources, now=NOW)
+    del old["expected_through"]
+    for s in old["strategies"]:
+        for field in ("checked_through", "missing_days", "status_note"):
+            del s[field]
+    sc.write_snapshot(old, cache)
+    body = client.get(URL).json()
+    assert body["status"] == "published" and body["stale"] is None
+
+
+def test_freshness_survives_publishing_and_says_who_is_behind(cache, client, daily, strategies):
+    daily["expected_through"] = "2026-12-24"
+    _fresh(strategies, "qqq_1w", checked_through="2026-12-24", missing_days=["2026-12-22"],
+           status_note="Dec 22 is left out: no price at the close.")
+    _fresh(strategies, "xsp_1w", checked_through="2026-12-23", missing_days=[])
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+    rows = {s["strategy"]: s for s in client.get(URL).json()["strategies"]}
+    assert rows["qqq_1w"]["behind"] is False and rows["qqq_1w"]["missing_days"] == ["2026-12-22"]
+    assert rows["qqq_1w"]["status_note"].startswith("Dec 22")
+    assert rows["xsp_1w"]["behind"] is True and rows["xsp_2w"]["behind"] is None
+
+
+@pytest.mark.parametrize("fields, says", [
+    ({"checked_through": "2026-12-25"}, "not a trading day"),                  # Christmas
+    ({"checked_through": "2026-12-18"}, "before its last trade"),
+    ({"checked_through": "2027-01-04"}, "future"),
+    ({"missing_days": []}, "needs a list and a checked_through"),
+    ({"checked_through": "2026-12-24", "missing_days": "2026-12-22"}, "needs a list"),
+    ({"checked_through": "2026-12-24", "missing_days": ["2026-12-23", "2026-12-22"]}, "sorted"),
+    ({"checked_through": "2026-12-24", "missing_days": ["2026-12-22", "2026-12-22"]}, "unique"),
+    ({"checked_through": "2026-12-24", "missing_days": ["2026-12-24"]}, "before checked_through"),
+    ({"checked_through": "2026-12-24", "missing_days": ["2026-12-21"]}, "a result and a gap"),
+    ({"status_note": "see /Users/someone/x"}, "status_note"),
+    ({"status_note": "x" * 161}, "status_note"),
+    ({"status_note": " "}, "status_note"),
+])
+def test_bad_freshness_is_refused(daily, strategies, fields, says):
+    with pytest.raises(sc.InvalidData, match=says):
+        sc.build_snapshot(daily, _fresh(strategies, **fields), now=NOW)
+
+
+@pytest.mark.parametrize("now, stale", [
+    ((2026, 12, 26, 12, 0), False),        # the weekend after
+    ((2026, 12, 28, 16, 30), False),       # Monday's close, before the job has had its time
+    ((2026, 12, 28, 18, 59), False),
+    ((2026, 12, 28, 19, 0), True),         # three hours after the close
+])
+def test_the_tab_is_stale_once_a_later_session_should_be_there(now, stale):
+    from app.services.market import ET
+    assert sc.is_stale("2026-12-24", datetime(*now, tzinfo=ET)) is stale
+
+
+def test_stale_is_worked_out_on_every_read(cache, client, daily, strategies, monkeypatch):
+    daily["expected_through"] = "2026-12-24"
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+    for answer in (False, True):
+        monkeypatch.setattr(sc, "is_stale", lambda expected, answer=answer: answer)
+        assert client.get(URL).json()["stale"] is answer
+
+
+def test_a_calendar_fault_leaves_stale_unknown_and_the_tab_up(cache, client, daily, strategies, monkeypatch):
+    daily["expected_through"] = "2026-12-24"
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+
+    def broken(expected):
+        raise RuntimeError("no calendar")
+    monkeypatch.setattr(sc, "is_stale", broken)
+    reply = client.get(URL)
+    assert reply.status_code == 200 and reply.json()["status"] == "published" and reply.json()["stale"] is None
+
+
+def test_a_day_the_app_later_learns_was_closed_does_not_hide_the_tab(cache, client, daily, strategies):
+    from app.services import trading_calendar
+    daily["expected_through"] = "2026-12-24"
+    _fresh(strategies, checked_through="2026-12-24", missing_days=["2026-12-23"])
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+    closed = datetime(2026, 12, 23).date()
+    trading_calendar.set_alpaca_override(closed, None)
+    try:
+        assert client.get(URL).json()["status"] == "published"
+        with pytest.raises(sc.InvalidData, match="not a trading day"):
+            sc.build_snapshot(daily, strategies, now=NOW)
+    finally:
+        trading_calendar.clear_alpaca_override(closed)

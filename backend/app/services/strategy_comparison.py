@@ -7,7 +7,13 @@ serves the result. P&L is dollars per 1 unit (1 contract, spread, fly or condor)
 
 Definitions (the user's): a win is pnl > 0; a $0 day ends both streaks; drawdown is the
 cumulative P&L minus its running peak, and the peak starts at 0; Sharpe uses traded days
-only, the sample standard deviation and sqrt(252). Values are never rounded here."""
+only, the sample standard deviation and sqrt(252). Values are never rounded here.
+
+Freshness is optional, so a file without it still reads (and an older app ignores it):
+``checked_through`` is the last day a strategy was evaluated for, which can be later than
+its last trade; ``missing_days`` are earlier days left out for want of market data;
+``status_note`` is one sentence about something new; ``expected_through`` is the last
+trading day the publish covered. None means unknown, never current."""
 from __future__ import annotations
 
 import json
@@ -16,7 +22,7 @@ import math
 import os
 import re
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 logger = logging.getLogger("trading.strategy_comparison")
@@ -37,6 +43,10 @@ RETIRED = frozenset({"spy_ironfly"})
 # Results that flatter a strategy: shown beside its name wherever it is ranked. None now.
 FLAGS: dict[str, str] = {}
 TEXT_FIELDS = ("name", "config", "fills", "note")      # all that is ever served
+NOTE_LENGTH = 160
+# A session is expected in the file this long after its close: the nightly job publishes at
+# close + 90 minutes, and retries.
+PUBLISH_GRACE = timedelta(hours=3)
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LOCAL_PATH = re.compile(r"/Users/|/home/|/private/|~/|[A-Za-z]:\\|\.(?:csv|py|json)\b")
 
@@ -61,6 +71,38 @@ def _day(value, today: date) -> str:
     return value
 
 
+def _session(value, today: date, what: str, calendar: bool) -> str:
+    from app.services.market import regular_session_close
+    try:
+        day = _day(value, today)
+    except InvalidData as exc:
+        raise InvalidData(f"{what}: {exc}") from None
+    if calendar and regular_session_close(date.fromisoformat(day)) is None:
+        raise InvalidData(f"{what}: {day} is not a trading day")
+    return day
+
+
+def _freshness(row: dict, key: str, traded: dict, today: date, calendar: bool) -> dict:
+    """A strategy's optional freshness fields, checked against its own days."""
+    through, missing, note = (row.get(f) for f in ("checked_through", "missing_days", "status_note"))
+    if through is not None:
+        through = _session(through, today, f"{key} checked_through", calendar)
+        if through < max(traded):
+            raise InvalidData(f"{key} checked_through is before its last trade")
+    if missing is not None:
+        if not isinstance(missing, list) or through is None:
+            raise InvalidData(f"{key} missing_days needs a list and a checked_through")
+        missing = [_session(d, today, f"{key} missing_days", calendar) for d in missing]
+        if missing != sorted(set(missing)) or (missing and missing[-1] >= through):
+            raise InvalidData(f"{key} missing_days must be sorted, unique and before checked_through")
+        if both := traded.keys() & set(missing):
+            raise InvalidData(f"{key} has a result and a gap on {min(both)}")
+    if note is not None and (not isinstance(note, str) or not note.strip()
+                             or len(note) > NOTE_LENGTH or _LOCAL_PATH.search(note)):
+        raise InvalidData(f"{key} status_note is not usable")
+    return {"checked_through": through, "missing_days": missing, "status_note": note}
+
+
 def _rows(payload, label: str) -> list:
     rows = payload.get("rows") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
@@ -70,12 +112,15 @@ def _rows(payload, label: str) -> list:
     return [r for r in rows if r.get("strategy") not in RETIRED]
 
 
-def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None) -> dict:
+def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None, *,
+                   calendar: bool = True) -> dict:
     """One validated snapshot from the two source files, or InvalidData. Only the listed
-    fields are copied: the sources' ``meta`` and ``source_file`` hold local paths."""
+    fields are copied: the sources' ``meta`` and ``source_file`` hold local paths.
+    ``calendar`` checks the freshness dates against the trading calendar: when publishing,
+    not when reading, because the app can learn later that a day was closed."""
     now = now or datetime.now(timezone.utc)
     today = now.date()
-    strategies = []
+    strategies, fresh = [], {}
     for r in _rows(strategies_payload, "strategies.json"):
         key = r.get("strategy")
         if key not in STRATEGIES:
@@ -92,6 +137,7 @@ def build_snapshot(daily_payload, strategies_payload, now: datetime | None = Non
                 raise InvalidData(f"strategies.json: {key} {field} holds a file path")
         strategies.append({"strategy": key, "underlying": STRATEGIES[key],
                            **{f: r[f] for f in TEXT_FIELDS}})
+        fresh[key] = r
     if missing := sorted(set(STRATEGIES) - {s["strategy"] for s in strategies}):
         raise InvalidData(f"strategies.json: missing {', '.join(missing)}")
 
@@ -111,10 +157,16 @@ def build_snapshot(daily_payload, strategies_payload, now: datetime | None = Non
         daily[key][day] = pnl
     if empty := sorted(k for k, days in daily.items() if not days):
         raise InvalidData(f"daily_pnl.json: no days for {', '.join(empty)}")
+    for s in strategies:
+        s.update(_freshness(fresh[s["strategy"]], s["strategy"], daily[s["strategy"]], today, calendar))
+    expected = daily_payload.get("expected_through")
+    if expected is not None:
+        expected = _session(expected, today, "expected_through", calendar)
     return {
         "schema": SCHEMA,
         "published_at": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
         "data_through": max(max(days) for days in daily.values()),
+        "expected_through": expected,
         "strategies": strategies,
         "daily": {k: sorted([d, p] for d, p in days.items()) for k, days in daily.items()},
     }
@@ -219,8 +271,10 @@ def comparison(snapshot: dict) -> dict:
     for s in snapshot["strategies"]:
         rows = daily[s["strategy"]]
         pnls = [p for _, p in rows]
+        through, expected = s["checked_through"], snapshot["expected_through"]
         out.append({
-            **s, "flag": FLAGS.get(s["strategy"]),
+            **s, "behind": None if through is None or expected is None else through < expected,
+            "flag": FLAGS.get(s["strategy"]),
             "stats": stats(pnls), "months": _by_period(rows, 7), "years": _by_period(rows, 4),
             "equity": {"dates": [d for d, _ in rows], "values": equity(pnls)},
         })
@@ -231,6 +285,7 @@ def comparison(snapshot: dict) -> dict:
         "status": "published",
         "published_at": snapshot["published_at"],
         "data_through": snapshot["data_through"],
+        "expected_through": snapshot["expected_through"],
         "underlyings": list(UNDERLYINGS),
         "strategies": out,
         "groups": groups,
@@ -253,12 +308,40 @@ def _read(path: Path) -> dict:
     # Dates are checked against the publish time, so a server clock can't reject a good file.
     return build_snapshot(
         {"rows": [{"strategy": k, "date": d, "pnl": p}
-                  for k, rows in raw["daily"].items() for d, p in rows]},
-        {"rows": raw["strategies"]}, now=published)
+                  for k, rows in raw["daily"].items() for d, p in rows],
+         "expected_through": raw.get("expected_through")},
+        {"rows": raw["strategies"]}, now=published, calendar=False)
+
+
+def is_stale(expected_through: str | None, now: datetime | None = None) -> bool | None:
+    """True once a later session should have been published: the nightly job has stopped."""
+    from app.services.market import ET, regular_session_close
+    if expected_through is None:
+        return None
+    now = now or datetime.now(ET)
+    day = date.fromisoformat(expected_through) + timedelta(days=1)
+    while day <= now.astimezone(ET).date():
+        close = regular_session_close(day)
+        if close is not None and close + PUBLISH_GRACE <= now:
+            return True
+        day += timedelta(days=1)
+    return False
 
 
 def current() -> dict:
     """The tab's payload. A missing or unreadable snapshot is a state, never an error."""
+    value = _published()
+    if value["status"] != "published":
+        return value
+    try:
+        stale = is_stale(value["expected_through"])
+    except Exception:  # noqa: BLE001 - a calendar fault must not take the tab down
+        logger.warning("Can't tell whether the strategy comparison is stale", exc_info=True)
+        stale = None
+    return {**value, "stale": stale}
+
+
+def _published() -> dict:
     from app.config import get_settings
 
     path = snapshot_path(get_settings().history_cache_dir)

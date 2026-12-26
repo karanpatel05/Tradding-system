@@ -52,7 +52,7 @@ def test_backend_answers_the_refresher_by_its_compose_name():
 
 def test_loop_runs_each_refresh_scheduled_with_retries():
     text = LOOP.read_text()
-    assert 'JOBS="${REFRESH_JOBS:-qqq xsp}"' in text
+    assert 'JOBS="${REFRESH_JOBS:-qqq xsp comparison}"' in text
     assert '"scripts.refresh_${name}_backtest" --scheduled' in text
     assert "America/New_York" in text and "time(6, 15)" in text
     assert "TS_LIVE_SERVICE" not in text
