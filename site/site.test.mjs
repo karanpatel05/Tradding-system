@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { build, fill, OWNER_NAME, SAYS_REAL_MONEY } from "./build.mjs";
+import { build, fill } from "./build.mjs";
 import { problems, textProblems } from "./check.mjs";
 import { dashboardAddress } from "./src/panel.js";
 
@@ -33,7 +33,7 @@ test("the check catches what must never be published", () => {
     "a secret's name": ["ALPACA_SECRET_KEY"],
     "a private key": ["-----BEGIN PRIVATE KEY-----"],
     "a money figure": ["$1,234", "$9"],
-    "a link that isn't to this repo": ["https://fonts.googleapis.com/x", "https://github.com/someone/else", "wss://x.example/"],
+    "a link that isn't to this repo": ["https://fonts.googleapis.com/x", "https://github.com/someone/else", "https://github.com/karanpatel05/another", "wss://x.example/"],
   };
   for (const [what, samples] of Object.entries(bad)) {
     for (const text of samples) {
@@ -58,12 +58,13 @@ test("the page makes no claims it shouldn't", () => {
   assert.match(words, /Sample data/);
 });
 
-test("the owner's name and the real-money line are off, and each is one switch", () => {
-  assert.equal(OWNER_NAME, "");
-  assert.equal(SAYS_REAL_MONEY, false);
-  assert.doesNotMatch(fill(source), /Built by|own money|{{/);
-  assert.match(fill(source, { owner: "A <b>" }), /Built by A &#60;b&#62;\./);
-  assert.match(fill(source, { realMoney: true }), /It trades its owner's own money\./);
+test("the owner's name and the real-money line, and each can be switched off", () => {
+  const page = fill(source);
+  assert.equal(page.split('Built by <a href="https://github.com/karanpatel05">Karan Patel</a>.').length - 1, 2, "near the top and in the footer");
+  assert.match(page, /It trades real money, in its owner's own account\.<\/p>\s*<p class="small">A personal software project\. Not investment advice, and not open to the public\./);
+  const plain = fill(source, { owner: null, realMoney: false });
+  assert.doesNotMatch(plain, /Built by|real money|{{/);
+  assert.match(fill(source, { owner: { name: "A <b>", url: "https://github.com/karanpatel05" } }), />A &#60;b&#62;</);
 });
 
 test("Log in opens only a plain http(s) address", () => {

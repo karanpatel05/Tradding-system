@@ -5,17 +5,19 @@ import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { problems } from "./check.mjs";
 
-// The owner's two choices. Empty or false leaves the line out.
-export const OWNER_NAME = "";
-export const SAYS_REAL_MONEY = false;
+// The owner's two choices (Karan's, 2026-12-26). null or false leaves the line out.
+export const OWNER = { name: "Karan Patel", url: "https://github.com/karanpatel05" };
+export const SAYS_REAL_MONEY = true;
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const escape = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function fill(html, { owner = OWNER_NAME, realMoney = SAYS_REAL_MONEY } = {}) {
+export function fill(html, { owner = OWNER, realMoney = SAYS_REAL_MONEY } = {}) {
+  const by = owner ? `Built by <a href="${escape(owner.url)}">${escape(owner.name)}</a>.` : "";
   return html
-    .replace("{{owner}}", owner ? `<p class="small">Built by ${escape(owner)}.</p>` : "")
-    .replace("{{money}}", realMoney ? "<p>It trades its owner's own money.</p>" : "");
+    .replace("{{owner}}", by && `<p class="small">${by}</p>`)
+    .replace(" {{footer-owner}}", by && " " + by)
+    .replace("{{money}}", realMoney ? '<p class="small">It trades real money, in its owner\'s own account.</p>' : "");
 }
 
 export function build(out = here("dist")) {

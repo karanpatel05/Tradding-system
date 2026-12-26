@@ -3,7 +3,8 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const REPO = "https://github.com/karanpatel05/kesha-capitals";
+const OWNER = "https://github.com/karanpatel05"; // the profile, and the repo under it
+const REPO = OWNER + "/kesha-capitals";
 const TEXT = /\.(html|css|js|txt)$/;
 const BINARY = /\.(woff2|png)$/;
 // The only dollar figures: the made-up trade in the sample dashboard.
@@ -32,7 +33,7 @@ export function textProblems(name, text) {
     if (hit) say(what, hit[0]);
   }
   for (const [url] of text.matchAll(/\b(?:https?|wss?):\/\/[\w[][^\s"'<>)]*/g)) {
-    if (url !== REPO && !url.startsWith(REPO + "/blob/main/")) say("a link that isn't to this repo", url);
+    if (url !== OWNER && url !== REPO && !url.startsWith(REPO + "/blob/main/")) say("a link that isn't to this repo or its owner", url);
   }
   if (/["'(=]\s*\/\/[\w[]/.test(text)) say("a link without http(s)");
   for (const [amount] of text.matchAll(/[$€£]\s?\d[\d,.]*\d|[$€£]\d/g)) {
@@ -42,7 +43,7 @@ export function textProblems(name, text) {
   if (name.endsWith(".html")) {
     if (!text.includes("default-src 'none'")) say("no content policy");
     if (/<script(?![^>]*\bsrc=)|\son\w+=|javascript:/i.test(text)) say("a script inside the page");
-    if (/{{\w+}}/.test(text)) say("a line that wasn't filled in");
+    if (/{{[\w-]+}}/.test(text)) say("a line that wasn't filled in");
   }
   return found;
 }
