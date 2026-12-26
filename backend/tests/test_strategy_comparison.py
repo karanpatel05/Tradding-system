@@ -421,3 +421,18 @@ def test_a_calendar_fault_leaves_stale_unknown_and_the_tab_up(cache, client, dai
     monkeypatch.setattr(sc, "is_stale", broken)
     reply = client.get(URL)
     assert reply.status_code == 200 and reply.json()["status"] == "published" and reply.json()["stale"] is None
+
+
+def test_a_day_the_app_later_learns_was_closed_does_not_hide_the_tab(cache, client, daily, strategies):
+    from app.services import trading_calendar
+    daily["expected_through"] = "2026-12-24"
+    _fresh(strategies, checked_through="2026-12-24", missing_days=["2026-12-23"])
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+    closed = datetime(2026, 12, 23).date()
+    trading_calendar.set_alpaca_override(closed, None)
+    try:
+        assert client.get(URL).json()["status"] == "published"
+        with pytest.raises(sc.InvalidData, match="not a trading day"):
+            sc.build_snapshot(daily, strategies, now=NOW)
+    finally:
+        trading_calendar.clear_alpaca_override(closed)

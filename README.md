@@ -291,6 +291,7 @@ actions keep their confirmation dialogs.
   - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min, the
     Backtests tab at close + 90 min.
   - It catches up after sleep or login.
+  - It reads its list of jobs only when it starts: restart it after adding one.
   - Install it with `python3 scripts/install_backtest_refresh.py --install`, outside
     market hours.
 - **The data sources:**

@@ -71,28 +71,28 @@ def _day(value, today: date) -> str:
     return value
 
 
-def _session(value, today: date, what: str) -> str:
+def _session(value, today: date, what: str, calendar: bool) -> str:
     from app.services.market import regular_session_close
     try:
         day = _day(value, today)
     except InvalidData as exc:
         raise InvalidData(f"{what}: {exc}") from None
-    if regular_session_close(date.fromisoformat(day)) is None:
+    if calendar and regular_session_close(date.fromisoformat(day)) is None:
         raise InvalidData(f"{what}: {day} is not a trading day")
     return day
 
 
-def _freshness(row: dict, key: str, traded: dict, today: date) -> dict:
+def _freshness(row: dict, key: str, traded: dict, today: date, calendar: bool) -> dict:
     """A strategy's optional freshness fields, checked against its own days."""
     through, missing, note = (row.get(f) for f in ("checked_through", "missing_days", "status_note"))
     if through is not None:
-        through = _session(through, today, f"{key} checked_through")
+        through = _session(through, today, f"{key} checked_through", calendar)
         if through < max(traded):
             raise InvalidData(f"{key} checked_through is before its last trade")
     if missing is not None:
         if not isinstance(missing, list) or through is None:
             raise InvalidData(f"{key} missing_days needs a list and a checked_through")
-        missing = [_session(d, today, f"{key} missing_days") for d in missing]
+        missing = [_session(d, today, f"{key} missing_days", calendar) for d in missing]
         if missing != sorted(set(missing)) or (missing and missing[-1] >= through):
             raise InvalidData(f"{key} missing_days must be sorted, unique and before checked_through")
         if both := traded.keys() & set(missing):
@@ -112,9 +112,12 @@ def _rows(payload, label: str) -> list:
     return [r for r in rows if r.get("strategy") not in RETIRED]
 
 
-def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None) -> dict:
+def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None, *,
+                   calendar: bool = True) -> dict:
     """One validated snapshot from the two source files, or InvalidData. Only the listed
-    fields are copied: the sources' ``meta`` and ``source_file`` hold local paths."""
+    fields are copied: the sources' ``meta`` and ``source_file`` hold local paths.
+    ``calendar`` checks the freshness dates against the trading calendar: when publishing,
+    not when reading, because the app can learn later that a day was closed."""
     now = now or datetime.now(timezone.utc)
     today = now.date()
     strategies, fresh = [], {}
@@ -155,10 +158,10 @@ def build_snapshot(daily_payload, strategies_payload, now: datetime | None = Non
     if empty := sorted(k for k, days in daily.items() if not days):
         raise InvalidData(f"daily_pnl.json: no days for {', '.join(empty)}")
     for s in strategies:
-        s.update(_freshness(fresh[s["strategy"]], s["strategy"], daily[s["strategy"]], today))
+        s.update(_freshness(fresh[s["strategy"]], s["strategy"], daily[s["strategy"]], today, calendar))
     expected = daily_payload.get("expected_through")
     if expected is not None:
-        expected = _session(expected, today, "expected_through")
+        expected = _session(expected, today, "expected_through", calendar)
     return {
         "schema": SCHEMA,
         "published_at": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
@@ -307,7 +310,7 @@ def _read(path: Path) -> dict:
         {"rows": [{"strategy": k, "date": d, "pnl": p}
                   for k, rows in raw["daily"].items() for d, p in rows],
          "expected_through": raw.get("expected_through")},
-        {"rows": raw["strategies"]}, now=published)
+        {"rows": raw["strategies"]}, now=published, calendar=False)
 
 
 def is_stale(expected_through: str | None, now: datetime | None = None) -> bool | None:

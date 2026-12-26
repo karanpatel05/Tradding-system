@@ -135,14 +135,22 @@ min (`scripts/refresh_comparison_backtest.py`). The server never reads the resea
 and neither does the job: it uses the rules in `backend/scripts/comparison_rules.py`. A rule
 changed in the research folder reaches the tab only when someone ports it here.
 
-- **First time:** the job does nothing until its history is in place. Install the checked
-  seed once: `python -m scripts.refresh_comparison_backtest --install-seed FILE`.
+- **First time, in this order:** (1) the app must already show each strategy's notes and
+  dates on the tab, or a paused strategy would look like the others; (2) install the checked
+  seed once: `python -m scripts.refresh_comparison_backtest --install-seed FILE`. The job
+  does nothing until then; (3) restart the refresh service, which reads its list of jobs
+  only when it starts. On the Mac:
+  `launchctl kickstart -k gui/$(id -u)/com.tradingsystem.backtest-refresh`.
+  On the server: `docker compose restart refresher`.
 - **A day with missing market data** is left out and named on the tab. It is tried again for
   five sessions and never estimated. One missing XSP bar may come from SPX / 10 (how XSP is
   defined), only when the result doesn't depend on its exact value, and the tab says so.
 - **"Updates are paused" on a strategy** means a past day's result no longer matches. Its
-  numbers stay as they were. The log says which day. Find out why, then take the new result
-  with `--accept STRATEGY`.
+  numbers stay as they were, and it gets no new days until a person looks. The log says
+  which day, with both results. Find out why, then run `--accept STRATEGY` to take the new
+  result and carry on.
+- **"Couldn't be checked again"** means a past day's prices are no longer complete. The
+  result is kept. It clears by itself if a later check matches, or with `--accept STRATEGY`.
 - **"REFUSED" in the log** means the results the job started from were changed outside it.
   It writes nothing until `history.json` is put right.
 - **To look without writing:** `--check`.

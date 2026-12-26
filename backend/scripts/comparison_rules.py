@@ -43,6 +43,11 @@ class Session:
     def day(self):
         return self.close.date()
 
+    @property
+    def five_minute_bars(self) -> int:
+        """How many 5-minute bars a full session has: 78, or 42 on a half day."""
+        return int((self.close - self.at(9, 30)) / (5 * MINUTE))
+
     def at(self, hour: int, minute: int = 0) -> datetime:
         return datetime.combine(self.day, time(hour, minute), ET)
 
@@ -86,9 +91,9 @@ def _spread(session, market, root: str, side: str, reference: float, width: floa
     if sold is None or bought is None:
         raise Missing("no option price at 10:30")
     credit = round(sold["c"] - bought["c"], 2)
-    if credit < 0.01:
-        return Result(None, "credit below $0.01")
-    if credit >= width:
+    if 0 <= credit < 0.01:
+        return Result(None, "no credit to collect")
+    if credit < 0 or credit >= width:
         raise Missing("the 10:30 option prices don't fit together")
     return Result(round((credit - round(_payoff(side, settle, short, width), 2)) * 100, 2))
 
@@ -114,7 +119,9 @@ def qqq_spread(width: float, range_edge: bool):
         reference = closing[-1]["c"]
         if range_edge:
             reference = min(b["l"] for b in hour) if side == "P" else max(b["h"] for b in hour)
-        return _spread(session, market, "QQQ", side, reference, width, 1.0, last[-1]["c"])
+        result = _spread(session, market, "QQQ", side, reference, width, 1.0, last[-1]["c"])
+        early = last[-1]["t"] < session.close - MINUTE
+        return replace(result, note=f"settled on the {last[-1]['t']:%H:%M} price") if early else result
     return rule
 
 
@@ -122,6 +129,8 @@ def qqq_spread(width: float, range_edge: bool):
 
 def _index_day(session: Session, bars: list[dict]) -> tuple[float, float, float]:
     """(first-hour open, first-hour close, settlement) from 5-minute bars."""
+    if not bars:
+        raise Missing("no index prices for the day")
     by_time = {b["t"]: b for b in bars}
     first, last = by_time.get(session.at(9, 30)), by_time.get(session.at(10, 25))
     if first is None or last is None:
@@ -168,7 +177,7 @@ def one_bar_from_spx(rule):
         except Missing:
             xsp, spx = ({b["t"]: b for b in bars if session.at(9, 30) <= b["t"] < session.close}
                         for bars in (market.xsp(), market.spx()))
-            count = int((session.close - session.at(9, 30)) / (5 * MINUTE))
+            count = session.five_minute_bars
             gone = [t for t in (session.at(9, 30) + 5 * i * MINUTE for i in range(count)) if t not in xsp]
             if len(gone) != 1 or len(spx) != count:
                 raise

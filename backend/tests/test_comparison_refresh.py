@@ -164,22 +164,98 @@ def test_a_changed_past_day_pauses_only_that_strategy(world, capsys):
     assert world.run() is True
     h = world.history()
     assert h["spx_10w"]["days"]["2026-12-22"] == 2.0 and "2026-12-24" not in h["spx_10w"]["days"]
+    assert h["spx_10w"]["paused"] == {"2026-12-22": {"was": 2.0, "now": 99.0}}
     assert h["spx_5w"]["days"]["2026-12-24"] == 2.0
     row = world.row("spx_10w")
-    assert row["behind"] is True and row["status_note"].startswith("Updates are paused")
+    assert row["behind"] is True
+    assert row["status_note"] == "Updates are paused: the result for Dec 22 changed and needs a check."
     said = capsys.readouterr()
     assert "2026-12-22 was 2.0, now 99.0" in said.out and "--accept spx_10w" in said.err
-    world.run(accept="spx_10w")
-    days = world.history()["spx_10w"]["days"]
-    assert days["2026-12-22"] == 99.0 and days["2026-12-24"] == 2.0
-    assert world.row("spx_10w")["status_note"] is None
 
 
-def test_data_that_disappears_is_not_a_changed_result(world):
+@pytest.mark.parametrize("later", [Missing("gone"), 2.0, httpx.ConnectError("down")])
+def test_a_pause_stays_until_a_person_accepts_it(world, later):
+    """The next night the changed day can't be checked, or looks right again: still paused."""
+    world.run("2026-12-23")
+    world.answers["spx_10w"]["2026-12-22"] = 99.0
+    world.run("2026-12-23")
+    world.answers["spx_10w"]["2026-12-22"] = later
+    for _ in range(2):
+        assert world.run() is True
+        assert "2026-12-24" not in world.history()["spx_10w"]["days"]
+        assert world.row("spx_10w")["status_note"].startswith("Updates are paused")
+
+
+@pytest.mark.parametrize("found, kept", [(99.0, 99.0), (2.0, 2.0), (Missing("gone"), 99.0)])
+def test_accepting_takes_the_new_result_and_resumes(world, found, kept):
+    world.run("2026-12-23")
+    world.answers["spx_10w"]["2026-12-22"] = 99.0
+    world.run()
+    world.answers["spx_10w"]["2026-12-22"] = found        # what the check finds at that moment
+    assert world.run(accept="spx_10w") is True
+    h = world.history()["spx_10w"]
+    assert h["days"]["2026-12-22"] == kept and h["days"]["2026-12-24"] == 2.0 and "paused" not in h
+    world.run()
+    assert world.row("spx_10w")["status_note"] is None and world.row("spx_10w")["behind"] is False
+
+
+def test_accept_that_cannot_reach_the_data_changes_nothing(world):
+    world.run("2026-12-23")
+    world.answers["spx_10w"]["2026-12-22"] = 99.0
+    world.run()
+    world.answers["spx_10w"]["2026-12-22"] = httpx.ConnectError("down")
+    assert world.run(accept="spx_10w") is False
+    h = world.history()["spx_10w"]
+    assert h["paused"] and h["days"]["2026-12-22"] == 2.0
+
+
+def test_a_day_that_cannot_be_checked_again_is_kept_but_said(world):
+    world.run("2026-12-23")
+    world.answers["qqq_1w"]["2026-12-22"] = Missing("no option price at 10:30")
+    world.run()
+    row = world.row("qqq_1w")
+    assert world.history()["qqq_1w"]["days"]["2026-12-22"] == 2.0 and row["behind"] is False
+    assert row["status_note"] == "The result for Dec 22 couldn't be checked again."
+    # it stays said, and is still checked, long after it left the last five days
+    late = dict(through="2026-12-31", now=datetime(2027, 1, 1, 12, tzinfo=ET))
+    world.fly = fly_rows(**{f"2026-12-{d}": 1.0 for d in (28, 29, 30, 31)})
+    world.run(**late)
+    assert world.row("qqq_1w")["status_note"].startswith("The result for Dec 22")
+    del world.answers["qqq_1w"]["2026-12-22"]
+    world.run(**late)
+    assert world.row("qqq_1w")["status_note"] is None
+
+
+def test_an_accepted_unverified_day_is_settled_for_good(world):
     world.run("2026-12-23")
     world.answers["qqq_1w"]["2026-12-22"] = Missing("gone")
     world.run()
-    assert world.history()["qqq_1w"]["days"]["2026-12-22"] == 2.0 and world.row("qqq_1w")["behind"] is False
+    world.run(accept="qqq_1w")
+    world.run()
+    assert world.row("qqq_1w")["status_note"] is None
+    assert world.history()["qqq_1w"]["days"]["2026-12-22"] == 2.0
+
+
+def test_a_revised_price_that_moves_the_strike_is_not_silent(world, monkeypatch):
+    """The reviewer's case, with the real rule: a revised 10:29 bar flips the side, and the
+    new strike never traded."""
+    from scripts import comparison_rules as rules
+    from tests.test_comparison_rules import Day, qqq_minutes, quotes
+
+    def market(session, closed):
+        spot = qqq_minutes(session, 603)
+        for b in spot:
+            if b["t"] == session.at(10, 29):
+                b["c"] = closed
+        return Day(session, spot, quotes(session, "QQQ", "P", 602, 601, (0.9, 0.5)))
+    closed = {"2026-12-22": 602.6}
+    monkeypatch.setitem(job.RULES, "qqq_1w", lambda s, m: rules.RULES["qqq_1w"](
+        s, market(s, closed.get(s.day.isoformat(), 602.6))))
+    world.run("2026-12-23")
+    assert world.history()["qqq_1w"]["days"]["2026-12-22"] == 40.0
+    closed["2026-12-22"] = 599.0
+    world.run("2026-12-23")
+    assert world.row("qqq_1w")["status_note"] == "The result for Dec 22 couldn't be checked again."
 
 
 def test_the_seed_is_never_worked_out_again(world):
@@ -191,10 +267,62 @@ def test_the_seed_is_never_worked_out_again(world):
 def test_one_failure_never_blocks_the_rest_and_asks_for_a_retry(world, capsys):
     world.answers["spy_straddle"]["2026-12-24"] = httpx.ConnectError("https://secret.example/?key=abc")
     assert world.run() is False
-    assert "2026-12-24" not in world.history()["spy_straddle"]["days"]
+    h = world.history()["spy_straddle"]
+    assert "2026-12-24" not in {**h["days"], **h["missing"]} and h["days"]["2026-12-23"] == 2.0   # progress kept
+    assert world.row("spy_straddle")["status_note"].startswith("The latest update didn't finish")
     assert world.row("spy_straddle")["behind"] is True and world.row("qqq_1w")["behind"] is False
     said = capsys.readouterr()
     assert "secret" not in said.out + said.err and "ConnectError" in said.err
+
+
+def _status(code):
+    request = httpx.Request("GET", "https://secret.example/?key=abc")
+    return httpx.HTTPStatusError("https://secret.example", request=request, response=httpx.Response(code, request=request))
+
+
+@pytest.mark.parametrize("fault", [TypeError("'<=' not supported"), _status(400), _status(403)])
+def test_a_day_with_a_fault_of_its_own_never_blocks_the_days_after_it(world, fault, capsys):
+    world.answers["spy_straddle"]["2026-12-22"] = fault
+    assert world.run() is True                          # a quick retry wouldn't help
+    h = world.history()["spy_straddle"]
+    assert h["missing"] == {"2026-12-22": "its prices couldn't be read"} and h["days"]["2026-12-24"] == 2.0
+    assert "secret" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code", [429, 500, 503])
+def test_a_busy_server_is_tried_again(world, code):
+    world.answers["spy_straddle"]["2026-12-24"] = _status(code)
+    assert world.run() is False and world.history()["spy_straddle"]["missing"] == {}
+
+
+def test_a_bad_xsp_file_only_holds_back_xsp(world, monkeypatch):
+    def rule(session, market):
+        market.xsp()
+        return Result(1.0)
+    monkeypatch.setitem(job.RULES, "xsp_1w", rule)
+
+    def broken():
+        raise ValueError("half a line")
+    monkeypatch.setattr(job.xsp_data, "load_spot", broken)
+    assert world.run() is False
+    assert world.row("xsp_1w")["behind"] is True and world.history()["xsp_1w"]["missing"] == {}
+    assert world.row("qqq_1w")["behind"] is False
+
+
+def test_a_catch_up_stops_at_the_quiet_window_and_keeps_its_progress(world):
+    times = iter([datetime(2026, 12, 28, 8, 29, tzinfo=ET)] * 5)
+    stop = datetime(2026, 12, 28, 8, 30, tzinfo=ET)
+    assert world.run(stop_at=stop, now_fn=lambda: next(times, stop)) is False
+    days = {k: sorted(d for d in h["days"] if d > SEED) for k, h in world.history().items()}
+    assert days["spy_straddle"] == DAYS and days["spx_put_10am"] == []
+    assert len(world.calls) == 4                        # nothing was asked for after 08:30
+
+
+def test_a_busy_lock_is_not_a_success(world):
+    import fcntl
+    with job._paths()[2].open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert world.run(accept="qqq_1w") is False
 
 
 # --- the XSP iron fly, copied from its own job --------------------------------------------
@@ -205,6 +333,7 @@ def test_the_fly_is_copied_and_a_provisional_day_waits(world):
     world.run()
     row = world.row("xsp_ironfly")
     assert row["checked_through"] == "2026-12-23" and row["behind"] is True
+    assert row["status_note"] == "Waiting for the official settlement of Dec 24."
     world.fly = fly_rows()
     world.run()
     assert world.row("xsp_ironfly")["checked_through"] == "2026-12-24"
@@ -221,8 +350,13 @@ def test_any_change_to_the_flys_past_pauses_it(world, change):
         job._paths()[0].write_text(json.dumps(installed(history)))
         world.fly = fly_rows(**{"2026-12-17": 1.0})
     before = world.history()["xsp_ironfly"]
+    changed = world.fly
     world.run()
-    assert world.history()["xsp_ironfly"] == before
+    world.fly = fly_rows()                              # even if its file looks right again
+    world.run()
+    world.fly = changed
+    after = world.history()["xsp_ironfly"]
+    assert after.pop("paused") and after == before
     assert world.row("xsp_ironfly")["status_note"].startswith("Updates are paused")
     world.run(accept="xsp_ironfly")
     assert world.row("xsp_ironfly")["status_note"] is None
@@ -240,24 +374,26 @@ def app_bars(session, skip=()):
     return out
 
 
-def test_spx_bars_are_kept_once_and_an_incomplete_newest_day_waits(tmp_path):
+def test_spx_bars_with_gaps_are_replaced_and_an_incomplete_newest_day_waits(tmp_path):
     first, last = (Session(datetime(2026, 12, d, h, tzinfo=ET)) for d, h in ((23, 16), (24, 13)))
     store = job.SpxStore(tmp_path / "spx.json")
     assert store.add(app_bars(first, skip=("11:00",)) + app_bars(last, skip=("11:00",)), [first, last], last.day)
     assert set(store.days) == {"2026-12-23"} and len(store.bars(first)) == 77
+    assert not store.add(app_bars(first, skip=("11:00", "12:00")), [first], last.day)   # less is no better
     assert store.add(app_bars(first) + app_bars(last), [first, last], last.day)
-    assert len(store.bars(first)) == 77 and len(store.bars(last)) == 42          # 09:30 to 13:00
+    assert len(store.bars(first)) == 78 and len(store.bars(last)) == 42          # 09:30 to 13:00
+    assert not store.add(app_bars(first) + app_bars(last), [first, last], last.day)
     store.save()
     assert job.SpxStore(tmp_path / "spx.json").days == store.days
     assert store.bars(last)[-1]["t"] == last.at(12, 55)
 
 
-def test_the_app_being_down_only_holds_back_spx(world):
+def test_the_app_being_down_only_holds_back_spx(world, monkeypatch):
     def rule(session, market):
         if not market.spx():
             raise Missing("no SPX bars")
         return Result(1.0)
-    job.RULES["spx_10w"] = rule
+    monkeypatch.setitem(job.RULES, "spx_10w", rule)
     down = httpx.Client(base_url="http://app", transport=httpx.MockTransport(lambda r: httpx.Response(503)))
     assert world.run(app=down) is False
     assert world.row("spx_10w")["behind"] is True and world.row("qqq_1w")["behind"] is False
@@ -333,17 +469,17 @@ class Clock:
 def _schedule(clock, monkeypatch, scheduled=True, xsp="2027-12-31"):
     monkeypatch.setattr(job, "_xsp_published", lambda: xsp)
     ran = []
-    job.run_on_schedule(lambda d: ran.append((d.isoformat(), f"{clock.now:%H:%M}")) or True,
+    job.run_on_schedule(lambda d, stop: ran.append((d.isoformat(), f"{clock.now:%H:%M}", stop and f"{stop:%H:%M}")) or True,
                         scheduled=scheduled, now_fn=clock, sleep_fn=clock.sleep)
     return ran
 
 
 def test_a_morning_start_catches_up_then_publishes_after_the_close(monkeypatch):
-    assert _schedule(Clock(2026, 12, 23, 6, 15), monkeypatch) == [("2026-12-22", "06:15"), ("2026-12-23", "17:30")]
+    assert _schedule(Clock(2026, 12, 23, 6, 15), monkeypatch) == [("2026-12-22", "06:15", "08:30"), ("2026-12-23", "17:30", None)]
 
 
 def test_a_half_day_publishes_at_half_past_two(monkeypatch):
-    assert _schedule(Clock(2026, 12, 24, 9, 0), monkeypatch) == [("2026-12-24", "14:30")]
+    assert _schedule(Clock(2026, 12, 24, 9, 0), monkeypatch) == [("2026-12-24", "14:30", None)]
 
 
 def test_nothing_runs_by_hand_in_market_hours(monkeypatch):
@@ -351,8 +487,17 @@ def test_nothing_runs_by_hand_in_market_hours(monkeypatch):
 
 
 def test_a_weekend_start_catches_up_through_the_last_session(monkeypatch):
-    assert _schedule(Clock(2026, 12, 26, 6, 15), monkeypatch) == [("2026-12-24", "06:15")]
+    assert _schedule(Clock(2026, 12, 26, 6, 15), monkeypatch) == [("2026-12-24", "06:15", None)]
 
 
 def test_it_waits_for_the_xsp_job_but_not_for_ever(monkeypatch):
-    assert _schedule(Clock(2026, 12, 23, 17, 30), monkeypatch, xsp="2026-12-22") == [("2026-12-23", "18:00")]
+    assert _schedule(Clock(2026, 12, 23, 17, 30), monkeypatch, xsp="2026-12-22") == [("2026-12-23", "18:00", None)]
+
+
+def test_without_a_calendar_nothing_runs(monkeypatch):
+    monkeypatch.setattr(job.trading_calendar, "covered", lambda d: False)
+    clock = Clock(2026, 12, 23, 11, 0)
+    assert job.run_on_schedule(lambda d, stop: pytest.fail("ran"), scheduled=True, now_fn=clock, sleep_fn=clock.sleep) is False
+    monkeypatch.setattr(job, "regular_session_close", lambda d: None)
+    with pytest.raises(RuntimeError, match="calendar"):
+        job.last_session(date(2026, 12, 23))

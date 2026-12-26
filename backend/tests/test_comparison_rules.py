@@ -84,14 +84,21 @@ def test_a_missing_bar_the_rule_needs_is_never_filled_in(skip):
         RULES["xsp_1w"](FULL, day)
 
 
-@pytest.mark.parametrize("prices", [(0.2, 1.3), (1.4, 0.3)])
-def test_option_prices_that_cannot_be_a_credit(prices):
+@pytest.mark.parametrize("prices", [(0.2, 1.3), (1.4, 0.3)])        # negative, or over the width
+def test_option_prices_that_cannot_be_a_credit_are_not_prices(prices):
     day = Day(FULL, five_minute(FULL, 700, 702.4, 703), quotes(FULL, "XSP", "P", 702, 701, prices))
-    if prices[0] < prices[1]:
-        assert RULES["xsp_1w"](FULL, day).pnl is None        # no credit: the rule says no
-    else:
-        with pytest.raises(Missing, match="don't fit together"):
-            RULES["xsp_1w"](FULL, day)                       # more than the width: not a price
+    with pytest.raises(Missing, match="don't fit together"):
+        RULES["xsp_1w"](FULL, day)
+
+
+def test_no_credit_is_no_trade():
+    day = Day(FULL, five_minute(FULL, 700, 702.4, 703), quotes(FULL, "XSP", "P", 702, 701, (0.3, 0.3)))
+    assert RULES["xsp_1w"](FULL, day).pnl is None
+
+
+def test_a_day_without_index_bars_says_so():
+    with pytest.raises(Missing, match="no index prices"):
+        RULES["xsp_1w"](FULL, TwoIndexes(FULL, [], [], {}))
 
 
 def test_no_option_trade_near_the_entry_is_missing():
@@ -125,6 +132,13 @@ def test_a_half_day_settles_at_one_not_after_hours():
     spot = qqq_minutes(HALF, 603, after=590)
     day = Day(HALF, spot, quotes(HALF, "QQQ", "P", 602, 601, (0.9, 0.5)))
     assert RULES["qqq_1w"](HALF, day).pnl == 40.0
+
+
+def test_qqq_says_when_it_settled_a_little_early():
+    q = quotes(FULL, "QQQ", "P", 602, 601, (0.9, 0.5))
+    until = lambda h, m: [b for b in qqq_minutes(FULL, 603) if b["t"] <= FULL.at(h, m)]  # noqa: E731
+    assert RULES["qqq_1w"](FULL, Day(FULL, until(15, 57), q)).note == "settled on the 15:57 price"
+    assert RULES["qqq_1w"](FULL, Day(FULL, until(15, 59), q)).note == ""
 
 
 def test_qqq_needs_a_price_at_the_close():
