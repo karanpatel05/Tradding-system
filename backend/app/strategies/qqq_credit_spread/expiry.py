@@ -155,6 +155,16 @@ async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
     return legs, records
 
 
+def _unpriced(records: dict) -> str | None:
+    """"short" / "long": a leg closed with no exit price on record (the kill switch's own
+    close). The day's P&L is then unknown: the open leg alone would show half a spread as
+    the result. (Not ``pnl``: a leg partly closed and booked earlier already has one.)"""
+    for side, tr in records.items():
+        if tr["status"] != "open" and tr["exit_price"] is None:
+            return "short" if side == "sell" else "long"
+    return None
+
+
 async def _liquidated_legs(sess: dict, legs: list[dict]) -> tuple[dict[str, dict], dict]:
     """Open legs that Alpaca's own expiration risk close (origin "broker",
     broker_reason "options_expiration") took out entirely, by role:
@@ -270,6 +280,12 @@ def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dic
     return prices, None
 
 
+def _no_price(leg: str) -> str:
+    return (f"the {leg} leg was closed with no exit price on record (the kill switch). The app "
+            f"books it from Alpaca's fills as soon as they can be read; check Alpaca for an "
+            f"assignment or delivery")
+
+
 async def _alert_once(sess: dict, issue: str, key: str | None = None) -> None:
     """One alert per session and issue, ever: remembered in memory and on the session
     row (``data.expiry_alerts``), so a restart doesn't repeat it. ``key`` names the
@@ -309,6 +325,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         return sess or session
     close = _close(sess["session_date"])
     liquidated: dict[str, dict] = {}
+    records: dict[str, dict] = {}
     try:
         all_legs, records = await _open_legs(sess)
         liquidated, broker_fills = await _liquidated_legs(sess, all_legs)
@@ -336,7 +353,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
             raise Ambiguous("Broker quantities differ from the open leg records")
         prices, stock = _settlement(legs, evidence) if legs else ({}, None)
     except Ambiguous as exc:
-        await _alert_once(sess, str(exc))
+        leg = _unpriced(records)
+        await _alert_once(sess, f"{exc}; {_no_price(leg)}" if leg else str(exc), key=str(exc))
         return sess
 
     closes, gross, premium, fees, fill_fees = [], 0.0, 0.0, 0.0, 0.0
@@ -378,6 +396,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         proof_legs[role] = {**by_role[role], "symbol": leg["symbol"], "action": leg["action"],
                             "settlement_price": prices[role], "trade_id": tr["id"]}
     shares = int(evidence["shares"])
+    unpriced = _unpriced(records)
     result = deepcopy(sess)
     fees = round(fees, 2)
     if fill_fees:
@@ -407,6 +426,16 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         if provisional:
             result["data"]["provisional_pnl"] = {**provisional, "status": "superseded",
                                                  "actual": None, "booked_at": now.isoformat()}
+    elif unpriced:
+        # The contracts are gone (retired from the ledger, record closed), the P&L is not
+        # known. What is known stays on the row for booking by hand.
+        result["data"]["pnl_unknown"] = {"leg": unpriced,
+                                         "known": round((prior or 0.0) + gross - fees, 2)}
+        if provisional:
+            result["data"]["provisional_pnl"] = {**provisional, "status": "superseded",
+                                                 "actual": None, "booked_at": now.isoformat()}
+        result.update(status="settled", realized_pnl=None,
+                      reason=f"{note}Broker confirmed expiration; P&L unknown: {_no_price(unpriced)}")
     else:
         realized = round((prior or 0.0) + gross - fees, 2)
         delivered = any(e["type"] != "OPEXP" for leg in proof_legs.values() for e in leg["events"])
@@ -433,6 +462,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         return sess
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
+        if unpriced:
+            await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
             msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
                    f"{XSP_BUYING_POWER_NOTE}")
@@ -966,6 +997,11 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
         await run_pass(now)
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill share close pass failed")
+    try:        # legs a kill left open whose close filled since (BACKEND; after the bookings above)
+        from app.engine.kill_records import recheck
+        await recheck()
+    except Exception:  # noqa: BLE001
+        logger.exception("Kill records re-check failed")
     try:
         await alert_open_shares(now)
     except Exception:  # noqa: BLE001

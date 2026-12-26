@@ -39,7 +39,7 @@ Other workflow behaviour:
 
 Run tests from a **git worktree**, never from the main checkout
 (the repository folder the live service runs from). That checkout holds the real `backend/.env`
-(Alpaca keys, order routing) and the real `backend/trading.db`. The guards in
+(Alpaca keys, order routing) and the real databases (`backend/trading.db`, `trading-live.db`). The guards in
 `backend/tests/__init__.py` and `backend/tests/_env_guard.py` refuse to run if any of
 these hold:
 - `DATABASE_URL` is unset or names `trading.db`;
