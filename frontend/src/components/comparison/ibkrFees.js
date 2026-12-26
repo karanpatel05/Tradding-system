@@ -1,6 +1,6 @@
 // The estimated-IBKR-fee cards. The server sends the figures (`ibkr_fees`); this only
 // picks the cards to show and words them. It is not a broker setting.
-import { ALL, money, moneyCents } from "./comparisonData.js";
+import { ALL, formatDay, money, moneyCents } from "./comparisonData.js";
 
 export const CASES = [
   { key: "alpaca", label: "Alpaca" },
@@ -8,41 +8,60 @@ export const CASES = [
   { key: "ibkr_high", label: "IBKR highest" },
 ];
 
-// What each card has to explain, by the start of the strategy's key.
-const NOTES = {
-  qqq: {
+// What each card has to explain, by strategy key. Only these two get a card: any other key
+// would show figures without their caveat.
+const CARDS = {
+  qqq_credit_spread: {
+    name: "QQQ credit spread",
     underlying: "QQQ",
-    scorecard: "This is a separate backtest from the scorecard's first-hour spread $1, which has no fees, starts earlier and prices some entries differently.",
-    limit: "Doesn't include days when IBKR closes the spread early.",
+    notes: [
+      "This is a separate backtest from the scorecard's first-hour spread $1, which has no fees, starts earlier and prices some entries differently.",
+      "Doesn't include days when IBKR closes the spread early.",
+    ],
   },
-  xsp: {
+  xsp_iron_fly: {
+    name: "XSP iron fly",
     underlying: "XSP",
-    scorecard: "The Alpaca total uses the fee measured on real fills, $0.61 a leg. The scorecard uses $0.55.",
+    notes: ["The Alpaca total uses the fee per leg that Alpaca actually posted. The scorecard uses a lower estimate."],
   },
 };
-const notesFor = (s) => NOTES[String(s.key).slice(0, 3)];
 
-// The cards for the chosen underlying; none when the server sent no fee figures.
+const text = (v) => (typeof v === "string" && v.trim() ? v : null);
+
+// The cards for the chosen underlying; none when the server sent no fee figures. A
+// malformed entry is skipped: an error here would blank the whole app, Kill included.
 export function feeCards(data, underlying) {
-  const strategies = data?.ibkr_fees?.strategies;
+  const { strategies, rates_as_of: ratesAsOf } = data?.ibkr_fees || {};
   if (!Array.isArray(strategies)) return [];
-  return strategies
-    .filter((s) => Array.isArray(s.cases) && s.cases.length > 0)
-    .filter((s) => underlying === ALL || notesFor(s)?.underlying === underlying)
-    .map((s) => ({
-      key: s.key, name: s.name, days: s.days, from: s.from, to: s.to, rows: feeRows(s),
-      notes: [notesFor(s)?.scorecard, notesFor(s)?.limit].filter(Boolean),
-    }));
+  const range = "The IBKR range depends on which exchange fills the order.";
+  const first = text(ratesAsOf) ? `${range} IBKR rates as of ${formatDay(ratesAsOf)}.` : range;
+  return Object.entries(CARDS)
+    .filter(([, card]) => underlying === ALL || card.underlying === underlying)
+    .flatMap(([key, card]) => {
+      const s = strategies.find((x) => x?.key === key);
+      const cases = Array.isArray(s?.cases) ? s.cases.filter((c) => CASES.some((k) => k.key === c?.key)) : [];
+      if (!cases.length) return [];
+      return [{
+        key, name: text(s.name) || card.name, days: s.days, from: s.from, to: s.to,
+        rows: feeRows(cases, s.year), notes: [first, ...card.notes],
+      }];
+    });
 }
 
-function feeRows(s) {
-  const row = (label, field, show, toned) => ({
-    label, show, toned, values: CASES.map((c) => s.cases.find((x) => x.key === c.key)?.[field]),
+// A figure with the wrong sign is shown as unknown, not as a rebate or a gain: a fee is
+// zero or more, a drawdown zero or less, both in dollars for one contract.
+const fee = (v) => (v >= 0 ? v : null);
+const drawdown = (v) => (v <= 0 ? v : null);
+const asSent = (v) => v;
+
+function feeRows(cases, year) {
+  const row = (label, field, show, check, toned) => ({
+    label, show, toned, values: CASES.map((c) => check(cases.find((x) => x.key === c.key)?.[field])),
   });
   return [
-    row("Fee a day", "fee_per_day", moneyCents, false),
-    row("Total P&L", "total", money, true),
-    row(`${s.year ?? "Latest year"} P&L`, "this_year", money, true),
-    row("Max drawdown", "max_drawdown", money, false),
+    row("Fee a day", "fee_per_day", moneyCents, fee, false),
+    row("Total P&L", "total", money, asSent, true),
+    row(`${Number.isInteger(year) ? year : "Latest year"} P&L`, "this_year", money, asSent, true),
+    row("Max drawdown", "max_drawdown", money, drawdown, false),
   ];
 }

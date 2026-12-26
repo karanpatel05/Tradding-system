@@ -26,7 +26,6 @@ function FeeCard({ card }) {
         </table>
       </div>
       <ul className="cmp-fee-notes">
-        <li>The IBKR range depends on which exchange fills the order.</li>
         {card.notes.map((n) => <li key={n}>{n}</li>)}
       </ul>
     </section>

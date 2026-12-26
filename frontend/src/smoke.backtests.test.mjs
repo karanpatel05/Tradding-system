@@ -79,7 +79,12 @@ test("the Backtests tab renders", async (t) => {
       assert.match(page, /QQQ spread: Alpaca and IBKR fees/);
       assert.match(page, /Backtest, estimated IBKR fees\. One contract a day, 40 days, Feb 1, 2024 to Dec 24, 2026\./);
       assert.match(page, /2026 P&amp;L<\/th><td class="pos">\$50<\/td><td class="pos">\$10<\/td><td class="neg">−\$15<\/td>/);
-      for (const ibkr_fees of [null, undefined]) assert.doesNotMatch(html(tab.Comparison, { data: { ...DATA, ibkr_fees } }), /IBKR/);
+      assert.match(page, /IBKR rates as of Dec 26, 2026\./);
+      const partial = { ...fees, strategies: [null, { key: "xsp_iron_fly", cases: [null, { key: "ibkr_low", fee_per_day: 4, total: 90, this_year: 9, max_drawdown: -60 }] }] };
+      const xsp = html(tab.Comparison, { data: { ...DATA, ibkr_fees: partial } });
+      assert.match(xsp, /id="cmp-fees-xsp_iron_fly">XSP iron fly: Alpaca and IBKR fees/);
+      assert.match(xsp, /Max drawdown<\/th><td>—<\/td><td>−\$60<\/td><td>—<\/td>/);
+      for (const ibkr_fees of [null, undefined, { strategies: [null] }]) assert.doesNotMatch(html(tab.Comparison, { data: { ...DATA, ibkr_fees } }), /IBKR/);
     });
 
     await t.test("no strategy is ever called the best", () => {
