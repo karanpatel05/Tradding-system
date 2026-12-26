@@ -50,6 +50,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `services/strategy_controls.py`, `strategy_summary.py`, `strategy_positions.py`, `strategy_directory.py`, `strategy_performance.py`, `strategy_session.py` | Strategy section | PR #29 "one contract per responsibility". |
 | `services/backtest_*.py`, `bundled_backtests.py` | Strategy section | Generic report plumbing. |
 | `services/xsp_full_backtest.py` | XSP strategy | |
+| `services/strategy_comparison.py`, `routers/research.py` | FRONTEND | The Backtests tab: research results only, from a published snapshot. |
 | `services/qqq_backtest_report.py` | QQQ LIVE STRATEGY | |
 | `marketdata/**`, `tastytrade/**`, `providers/**` | BACKEND | Shared data layer; strategies consume it. |
 | `options/**` | BACKEND | Mostly leftovers of the removed Options builder. Kept for now; removal to be designed. |
@@ -67,6 +68,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | --- | --- | --- |
 | `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `refresh_xsp_backtest.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
 | `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
+| `backend/scripts/publish_strategy_comparison.py` | FRONTEND | Publishes the Backtests tab's snapshot. Run by hand. |
 | `backend/scripts/daily_backtest.py` | BACKEND | Shared exchange-calendar and CSV publishing helpers for the backtest refreshes. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
 | `backend/tests/fly_fakes.py` | XSP strategy | Hotspot for anyone touching fly tests. |
@@ -79,7 +81,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `src/components/charts/**`, `src/hooks/marketTicks.js` | CHART | |
 | `src/components/StrategiesTab.jsx`, `StrategyDetail.jsx`, `StrategyCard.jsx`, `StrategyPnl.jsx`, `LiveStrategyPositions.jsx`, `strategyData.js`, `strategyUi.jsx`, `strategies.css`, `backtests/**` | FRONTEND | Builds what the Strategy section's back-end contract exposes. |
 | `src/App.jsx`, `api.js`, `main.jsx`, `operator.css`, `styles.css`, `hooks/useWebSocket.js` | FRONTEND | `App.jsx` and `api.js` are hotspots. |
-| Every other `src/components/*` (Dashboard, Allocation, Calendar, Api, KillSwitch, banners, chips) | FRONTEND | |
+| Every other `src/components/*` (Dashboard, Backtests, Allocation, Calendar, Api, KillSwitch, banners, chips) | FRONTEND | |
 | `src/redesign/`, `redesign.html`, `redesign-preview/` | FRONTEND | Sample data only. |
 | `package.json`, `package-lock.json`, `vite.config.*` | FRONTEND | A lockfile change triggers `npm ci` on the live service at restart. |
 

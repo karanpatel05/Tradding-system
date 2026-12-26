@@ -1,0 +1,100 @@
+{
+ "rows": [
+  {
+   "strategy": "spy_straddle",
+   "name": "SPY short straddle",
+   "underlying": "SPY",
+   "config": "0DTE ATM straddle, 9:45 entry, 1.5x per-leg stop, else expiry",
+   "fills": "VWAP ± $0.02 half-spread + $0.035/ct fee",
+   "note": "Short vol on margin; single ~2.8-yr regime."
+  },
+  {
+   "strategy": "spy_ironfly",
+   "name": "SPY iron fly $10",
+   "underlying": "SPY",
+   "config": "0DTE ATM fly, $10 wings, 1.5x body stop, wings to expiry",
+   "fills": "VWAP mid (no half-spread), $0.035/ct fee",
+   "note": "Gross of half-spread: at $0.02 it falls to about $9.8k. 1.5x stop is a sharp, tail-driven peak."
+  },
+  {
+   "strategy": "xsp_ironfly",
+   "name": "XSP iron fly 10-pt",
+   "underlying": "XSP",
+   "config": "0DTE ATM fly, 9:45 entry, 10-pt wings, 1.5x per-short stop (1-min bars), else cash settlement",
+   "fills": "Trade prints ± 0.05/leg modeled spread, $0.55/ct fee (net)",
+   "note": "From the XSP iron fly session (run carry15_1m). ~20% of sessions skipped for missing option data; old rules (half days skipped, no live entry walk/re-centering)."
+  },
+  {
+   "strategy": "qqq_1w",
+   "name": "QQQ first-hour spread $1",
+   "underlying": "QQQ",
+   "config": "0DTE $1 credit spread on first-hour direction, 10:30 entry, held to expiry",
+   "fills": "Entry bar price, gross (no commissions)",
+   "note": "Settled at intrinsic vs the 4:00 close. QQQ is physically settled: pin/assignment risk not modeled."
+  },
+  {
+   "strategy": "qqq_2w",
+   "name": "QQQ first-hour spread $2",
+   "underlying": "QQQ",
+   "config": "0DTE $2 credit spread on first-hour direction, 10:30 entry, held to expiry",
+   "fills": "Entry bar price, gross (no commissions)",
+   "note": "Settled at intrinsic vs the 4:00 close. QQQ is physically settled: pin/assignment risk not modeled."
+  },
+  {
+   "strategy": "qqq_re_1w",
+   "name": "QQQ range-edge spread $1",
+   "underlying": "QQQ",
+   "config": "0DTE $1 credit spread on first-hour direction, short at first-hour low (put) / high (call), 10:30 entry, held to expiry",
+   "fills": "Entry bar price, gross (no commissions)",
+   "note": "Strike-placement variant from the QQQ 1HRCreditSpreads session (--strike-mode range_edge)."
+  },
+  {
+   "strategy": "qqq_re_2w",
+   "name": "QQQ range-edge spread $2",
+   "underlying": "QQQ",
+   "config": "0DTE $2 credit spread on first-hour direction, short at first-hour low (put) / high (call), 10:30 entry, held to expiry",
+   "fills": "Entry bar price, gross (no commissions)",
+   "note": "Strike-placement variant from the QQQ 1HRCreditSpreads session (--strike-mode range_edge)."
+  },
+  {
+   "strategy": "xsp_1w",
+   "name": "XSP first-hour spread $1",
+   "underlying": "XSP",
+   "config": "0DTE $1 credit spread on first-hour direction, held to cash settlement",
+   "fills": "Entry bar price, gross",
+   "note": "~$1.50/spread commissions would eat about half the edge."
+  },
+  {
+   "strategy": "xsp_2w",
+   "name": "XSP first-hour spread $2",
+   "underlying": "XSP",
+   "config": "0DTE $2 credit spread on first-hour direction, held to cash settlement",
+   "fills": "Entry bar price, gross",
+   "note": ""
+  },
+  {
+   "strategy": "spx_5w",
+   "name": "SPX first-hour spread 5-wide",
+   "underlying": "SPX",
+   "config": "0DTE 5-pt credit spread on first-hour direction, held to settlement",
+   "fills": "Entry bar price, gross",
+   "note": "Spot = IBKR XSP × 10."
+  },
+  {
+   "strategy": "spx_10w",
+   "name": "SPX first-hour spread 10-wide",
+   "underlying": "SPX",
+   "config": "0DTE 10-pt credit spread on first-hour direction, held to settlement",
+   "fills": "Bar open price, gross",
+   "note": "Earlier SPX1HRCreditSpread project."
+  },
+  {
+   "strategy": "spx_put_10am",
+   "name": "SPX 10am put spread",
+   "underlying": "SPX",
+   "config": "0DTE 10-wide ATM put credit spread at 10:00, 25% TP else expiry",
+   "fills": "Matched bar prices, gross",
+   "note": "Expiry settlements are estimated."
+  }
+ ]
+}

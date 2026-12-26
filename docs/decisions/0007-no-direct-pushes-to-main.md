@@ -1,5 +1,8 @@
 # ADR-0007: Changes reach `main` only by pull request
 
+> **Changed by [ADR-0030](0030-released-version.md)** (approved 2026-12-26, not built): once it is
+> live, a restart runs the released commit, not the newest `main`.
+
 Status: Accepted as a **team convention**. GitHub does not enforce it: `main` has no branch protection.
 Date: 2026-11-25 (team rule) · Source: PM rules of 2026-11-25; PR #5 (the service serves `origin/main`)
 · Changed by ADR-0030 (2026-12-26): the service runs the **released** commit, not the newest `main`.
