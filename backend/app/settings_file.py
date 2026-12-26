@@ -17,13 +17,15 @@ and never in an observer.
   file the path resolves to (through a symlink, never onto it), keeping its mode
   (0600 for a new file) and every line it isn't changing, byte for byte. It refuses
   (``SettingsFileProblem``, nothing written) when the file has gone missing, so a save
-  never replaces lost settings with a file of one line, and when the file changed
-  while it was saving. An in-place write only when the target is a bind-mounted single
+  doesn't replace lost settings with a file of one line, and when the file changed
+  while it was saving. "Gone missing" is a symlink to nothing (the live tree's layout)
+  or a file this process has seen; a plain file lost while the app was down can't be
+  told from a first-time setup, and is created. An in-place write only when the target is a bind-mounted single
   file (the hosted Linux stack), where ``os.replace`` fails with EBUSY/EXDEV; it puts
   the old content back if that write fails. On macOS (the live service) there is no
   such fallback: a save is atomic or it fails. Saves are serialized within the process
   and, through the ``.env.lock`` file beside it, with ``scripts/clean_env.py``.
-* ``clean_leftovers()``: a crash mid-save can leave a ``.env.*.tmp`` copy (0600); the
+* ``clean_leftovers()``: a crash mid-save can leave a ``.env.tswrite.*.tmp`` copy (0600); the
   live service removes it at startup and before each save.
 """
 from __future__ import annotations
@@ -127,7 +129,9 @@ _LINE_KEY = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 
 def _render(data: bytes, updates: dict[str, str]) -> bytes:
     """``data`` with each key's value set; every other byte is kept. A key that is there
-    more than once is changed on its LAST line, the one the settings reader uses."""
+    more than once is changed on its LAST line, the one the settings reader uses.
+    Works line by line: a ``KEY=`` line inside another key's multi-line quoted value
+    would be taken for the setting. The app writes only single-line values."""
     lines = data.splitlines(keepends=True)          # \n, \r and \r\n, as dotenv splits
     for key, val in updates.items():
         found = re.compile(rb"\s*(?:export\s+)?" + key.encode() + rb"\s*=")
@@ -224,7 +228,8 @@ def write_env(updates: dict[str, str]) -> None:
                 raise SettingsFileProblem(
                     f"The settings file is missing ({target}). Nothing was saved: a new "
                     "file would hold only this change and lose every other setting. "
-                    "Restore the file first.") from None
+                    "Restore the file, or for a first-time setup create an empty one "
+                    "(chmod 600), then save again.") from None
             current, before, mode = b"", None, 0o600      # a first-time setup
         content = _render(current, updates)
         fd, tmp = tempfile.mkstemp(prefix=_TMP_PREFIX, suffix=_TMP_SUFFIX, dir=directory)
@@ -297,8 +302,10 @@ def _check_unchanged(target: str, before: os.stat_result | None) -> None:
 
 
 # --- leftovers of a crashed save -----------------------------------------------------------
-_TMP_PREFIX, _TMP_SUFFIX = ".env.", ".tmp"
-_TMP_NAME = re.compile(r"\.env\.[a-z0-9_]{8}\.tmp")        # tempfile's 8 random characters
+# A prefix only this writer (and scripts/clean_env.py) uses, so the cleanup can never
+# take a copy someone made by hand, like .env.original.tmp.
+_TMP_PREFIX, _TMP_SUFFIX = ".env.tswrite.", ".tmp"
+_TMP_NAME = re.compile(r"\.env\.tswrite\.[a-z0-9_]{8}\.tmp")     # tempfile's 8 characters
 _LEFTOVER_AGE = 60.0
 
 

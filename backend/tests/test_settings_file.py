@@ -209,9 +209,12 @@ def test_a_lost_file_behind_the_live_symlink_is_not_replaced(tmp_path, monkeypat
     link.symlink_to(tmp_path / "gone.env")
     monkeypatch.setenv("APP_ENV_FILE", str(link))
     monkeypatch.setenv("TS_LIVE_SERVICE", "1")
-    with pytest.raises(settings_file.SettingsFileProblem, match="missing"):
+    with pytest.raises(settings_file.SettingsFileProblem, match="missing.*create an empty one"):
         settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
     assert not (tmp_path / "gone.env").exists() and _leftovers(tmp_path) == []
+    (tmp_path / "gone.env").touch(0o600)                # the advice works
+    settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+    assert (tmp_path / "gone.env").read_text() == "ENABLE_LIVE_ORDERS=true\n"
 
 
 def test_a_file_that_vanished_since_the_last_save_is_not_recreated(settings_writer):
@@ -343,17 +346,17 @@ def test_a_save_waits_briefly_for_the_lock_then_refuses(settings_writer, monkeyp
 
 def test_old_leftover_copies_are_removed_and_nothing_else(settings_writer, monkeypatch):
     folder = settings_writer.parent
-    names = {"old": ".env.abcd1234.tmp", "fresh": ".env.zzzz9999.tmp",
-             "backup": ".env.live", "other": ".env.my-notes.tmp"}
+    names = {"old": ".env.tswrite.abcd1234.tmp", "fresh": ".env.tswrite.zzzz9999.tmp",
+             "backup": ".env.live", "other": ".env.original.tmp", "date": ".env.20261226.tmp"}
     for n in names.values():
         (folder / n).write_text("X=1\n")
         if n != names["fresh"]:
             os.utime(folder / n, (1, 1))
-    (folder / ".env.linked01.tmp").symlink_to(folder / names["backup"])
+    (folder / ".env.tswrite.linked01.tmp").symlink_to(folder / names["backup"])
     assert settings_file.clean_leftovers() == 1
     assert not (folder / names["old"]).exists()
-    assert all((folder / names[k]).exists() for k in ("fresh", "backup", "other"))
-    assert (folder / ".env.linked01.tmp").is_symlink()
+    assert all((folder / names[k]).exists() for k in ("fresh", "backup", "other", "date"))
+    assert (folder / ".env.tswrite.linked01.tmp").is_symlink()
     monkeypatch.delenv("TS_LIVE_SERVICE")               # not the live service: hands off
     os.utime(folder / names["fresh"], (1, 1))
     assert settings_file.clean_leftovers() == 0 and (folder / names["fresh"]).exists()
