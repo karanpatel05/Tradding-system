@@ -8,6 +8,8 @@
 //   real-money confirmations stay on) and shows an amber "Mode unknown" badge.
 // Pure helpers, shared by the badge, the broker labels and the confirmations.
 
+import { BRAND_NAME } from "./brand.js";
+
 export function accountModeOf(status) {
   const m = status?.mode;
   return m === "paper" || m === "live" || m === "invalid" ? m : "unknown";
@@ -42,7 +44,7 @@ export function modeBadge(status) {
 }
 
 // The browser tab title: "LIVE · " in live mode, "MODE? · " when the mode isn't known.
-export function pageTitle(mode, base = "Trading System") {
+export function pageTitle(mode, base = BRAND_NAME) {
   if (isLive(mode)) return `LIVE · ${base}`;
   if (!isPaper(mode)) return `MODE? · ${base}`;
   return base;

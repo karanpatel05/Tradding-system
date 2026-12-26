@@ -5,6 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api.js";
 import { loginErrorText, logoutWithRetry, NO_PASSWORD_TEXT, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import BrandLogo from "./BrandLogo.jsx";
 
 const SessionContext = createContext({ required: false, logout: null });
 export const useAppSession = () => useContext(SessionContext);
@@ -108,7 +109,7 @@ function LoginScreen({ originRefused, noPassword }) {
   return (
     <div className="login-wrap">
       <form className="card login-card" onSubmit={submit} aria-label="Log in">
-        <h1>Trading System</h1>
+        <h1><BrandLogo /></h1>
         {noPassword ? (
           // Live mode with no password set: login is required but impossible (409).
           <p className="banner warn" role="alert">{NO_PASSWORD_TEXT}</p>
@@ -145,7 +146,7 @@ function LogoutUnfinished({ onRetry }) {
   return (
     <div className="login-wrap">
       <div className="card login-card" role="alert" aria-label="Logout didn't finish">
-        <h1>Trading System</h1>
+        <h1><BrandLogo /></h1>
         <p>Logout didn't finish — try again.</p>
         <p className="muted small">
           The app is hidden on this screen, but your session may still be active on the server until a

@@ -34,9 +34,9 @@ test("labels and title follow the mode, and flag an unknown one", () => {
   assert.equal(brokerLabel("live"), "Alpaca live");
   assert.equal(brokerLabel("paper"), "Alpaca paper");
   assert.equal(brokerLabel("unknown"), "Alpaca");
-  assert.equal(pageTitle("live"), "LIVE · Trading System");
-  assert.equal(pageTitle("paper"), "Trading System");
-  assert.equal(pageTitle("unknown"), "MODE? · Trading System");
+  assert.equal(pageTitle("live"), "LIVE · KESHA Capitals");
+  assert.equal(pageTitle("paper"), "KESHA Capitals");
+  assert.equal(pageTitle("unknown"), "MODE? · KESHA Capitals");
 });
 
 test("the toolbar badge: LIVE, trading off, keys missing, invalid, unknown, PAPER", () => {
