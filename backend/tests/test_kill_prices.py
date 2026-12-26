@@ -334,6 +334,23 @@ async def test_a_start_reading_the_day_meanwhile_never_wipes_the_booked_price(p,
 
 
 @pytest.mark.asyncio
+async def test_a_stale_copy_never_books_a_close_over_the_kills_prices(p, monkeypatch):
+    """The same race through the runner's other writer, close_legs_and_save."""
+    await _hide_prices(monkeypatch)
+    await _day_spread(p)
+    await _kill()
+    stale = await store.get_session(KEY, DEC2)
+    _clock(monkeypatch, AFTER_DEC2)
+    assert await REAL() == 1
+    before = await _legs(), await store.get_session(KEY, DEC2)
+    booked = await store.close_legs_and_save(
+        stale, stale["data"]["trade_ids"], {"sell": 0.1, "buy": 0.1}, AFTER_DEC2,
+        lambda amount: stale.update(status="closed", realized_pnl=amount))
+    assert booked is None
+    assert (await _legs(), await store.get_session(KEY, DEC2)) == before
+
+
+@pytest.mark.asyncio
 async def test_fills_that_dont_add_up_stay_unknown_and_alert_once(p, monkeypatch):
     """The kill closed 2 of 3, the last one expired: no exact price for the record."""
     await _day_spread(p, qty=3)
