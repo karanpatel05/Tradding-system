@@ -56,6 +56,21 @@ export function todayTotals(rows) {
   return { realized, open, total };
 }
 
+// How many of these strategies have no complete figure: the totals leave them out, so the
+// page says "partial" instead of showing a smaller number as the whole.
+export function missingFigures(rows, keys) {
+  return (keys || []).filter((k) => !Number.isFinite(rows?.[k]?.realized_pnl) || !Number.isFinite(rows?.[k]?.unrealized_pnl)).length;
+}
+
+// The Positions page shows the app's own records, so it stays filled (or empty) when
+// Alpaca can't be read. This is the warning for that, or null. Two reads are watched: the
+// positions one and today's orders, because either can fail alone.
+export function brokerWarning(positions, note, orders) {
+  if (positions !== null && orders !== "error") return null;
+  const why = positions === null && note ? ` (${String(note).replace(/\.+$/, "")})` : "";
+  return `Alpaca can't be read right now${why}. Positions here come from the app's own records and may not match the account, so check Alpaca.`;
+}
+
 // Today's orders (GET /api/orders/today → {date, orders: [...]}), newest first, with an
 // ET time; a bare list is accepted too.
 export function orderRows(payload) {
