@@ -324,7 +324,9 @@ def test_alpacas_keys_and_address_are_used_only_where_listed():
     assert set(found) == set(_READ_ONLY)
     writes = [f"{rel}:{c.lineno} {ast.unparse(c.func)}" for rel in _READ_ONLY
               for c in _calls(ast.parse((BACKEND / rel).read_text()), _WRITES)
-              if not ast.unparse(c.func).startswith(("ac.", "alpaca_client."))]   # guarded
+              # ac.request is guarded, a literal GET only reads, the cache is a dict of ours.
+              if not (ast.unparse(c.func).startswith(("ac.", "alpaca_client.", "cache."))
+                      or c.args and ast.unparse(c.args[0]) == "'GET'")]
     assert writes == []
 
 
