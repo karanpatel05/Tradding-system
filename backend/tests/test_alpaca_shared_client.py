@@ -9,6 +9,11 @@ import pytest
 from app.broker import alpaca_client as ac
 from app.config import get_settings
 
+REAL_TRANSPORT = httpx.AsyncHTTPTransport          # before conftest's offline stand-in
+
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 @pytest.fixture(autouse=True)
 def _cfg(monkeypatch):
@@ -117,6 +122,7 @@ def test_transport_errors_still_raise(monkeypatch):
 def test_the_real_transport_retries_connects_only_once(monkeypatch):
     """One connection-establishment retry (safe for POSTs); the pool limits apply."""
     monkeypatch.setattr(ac.httpx, "AsyncClient", _REAL)
+    monkeypatch.setattr(ac.httpx, "AsyncHTTPTransport", REAL_TRANSPORT)     # nothing is sent
 
     async def go():
         client = ac._client()

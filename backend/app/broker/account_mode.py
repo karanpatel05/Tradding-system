@@ -347,14 +347,27 @@ async def stamp_db(engine) -> None:
 
 
 # --- the startup check ----------------------------------------------------------------------
+_startup_passed = False
+
+
+def startup_check_passed() -> bool:
+    """The last run of ``startup_check`` passed. Read by order_arming.arm() at startup;
+    a later failed morning re-check never disarms a running process."""
+    return _startup_passed
+
+
 async def startup_check(engine) -> str | None:
     """Before the trader starts (and each morning in live mode): None if it may trade,
     else the reason it must not (the caller makes the process an observer and alerts).
     Paper: only the database stamp (identical behaviour otherwise). Live: the mode, the
     keys, the base URL cross-check, GET /v2/account on the live host, options trading
     approval, and the stamp. The reason never contains a key."""
+    global _startup_passed
+    _startup_passed = False
     try:
-        return await _checks(engine)
+        why = await _checks(engine)
+        _startup_passed = why is None
+        return why
     except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
         logger.exception("Account mode check crashed")
         return f"the account mode check failed ({type(exc).__name__})"

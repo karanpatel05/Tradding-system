@@ -79,7 +79,7 @@ def test_health_reports_whether_settings_are_writable(monkeypatch, settings_writ
     client = TestClient(app)
     assert client.get("/health").json()["settings_writable"] is True
     monkeypatch.delenv("TS_LIVE_SERVICE")
-    assert client.get("/health").json() == {"status": "ok", "trader": True,
+    assert client.get("/health").json() == {"status": "ok", "trader": False,
                                             "settings_writable": False}
     body = client.get("/api/system/status").json()     # the reason: authenticated route
     assert body["settings_writable"] is False and "not the live service" in body["settings_reason"]

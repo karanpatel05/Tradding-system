@@ -13,6 +13,9 @@ from app.config import get_settings
 from app.db.base import init_db
 from tests.test_orders_alpaca import LEG_A, LEG_B, OCC_A, OCC_B, Broker, _mock
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 APP = Path(__file__).resolve().parents[1] / "app"
 
 

@@ -258,8 +258,10 @@ class TradeStream:
 
     def _ready(self) -> bool:
         from app.config import get_settings
+        from app.engine import order_arming
         s = get_settings()
-        return bool(s.enable_live_orders and s.trade_stream_shadow and ac.configured())
+        return bool(s.enable_live_orders and s.trade_stream_shadow and ac.configured()
+                    and order_arming.is_armed())
 
     async def run(self) -> None:
         """Connect, listen and log until cancelled. Never raises except on cancel."""

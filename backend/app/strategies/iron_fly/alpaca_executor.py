@@ -72,6 +72,8 @@ class AlpacaPort:
             return f"{account_label()} keys are not configured"
         try:
             ac.trading_base()
+        except ac.NotArmedError as exc:          # not the live service (ADR-0029)
+            return str(exc)
         except ac.PaperLockError as exc:
             return f"paper lock: {exc}"
         return None
@@ -171,6 +173,9 @@ class AlpacaPort:
                 return
             except httpx.HTTPError as exc:
                 logger.warning("cancel %s transport error: %r", order_id, exc)
+                return
+            except ac.PaperLockError as exc:     # this process may not write: nothing was sent
+                logger.error("cancel %s refused: %s", order_id, exc)
                 return
 
     async def positions(self, *, include_expired: bool = False) -> dict[str, int]:

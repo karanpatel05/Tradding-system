@@ -9,6 +9,10 @@ import os
 from pathlib import Path
 
 from tests._env_guard import env_problem
+from tests._net_guard import install as _install_net_guard
+
+# Before anything else is imported: no test reaches another machine (ADR-0029).
+_install_net_guard()
 
 _url = os.environ.get("DATABASE_URL", "")
 if not _url or "trading.db" in _url:

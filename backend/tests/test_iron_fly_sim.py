@@ -800,6 +800,7 @@ async def test_multi_session_paper_week_over_thanksgiving(monkeypatch):
 
 
 # --- wiring ------------------------------------------------------------------------
+@pytest.mark.usefixtures("armed")
 def test_registered_alpaca_only_and_refused_live(monkeypatch):
     from app.config import get_settings
     from app.strategies import registry

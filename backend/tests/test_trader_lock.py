@@ -26,7 +26,9 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def lock_on(monkeypatch):
-    """Lock enabled, no startup wait, state reset before and after."""
+    """The live service's process with the lock enabled, no startup wait, state reset
+    before and after."""
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")        # only it is armed to trade (ADR-0029)
     monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
     monkeypatch.setattr(trader_lock, "ACQUIRE_WAIT_SECONDS", 0.0)
     trader_lock.release()
@@ -197,14 +199,16 @@ def test_opt_out_env_skips_the_lock(monkeypatch, startup_spies):
     try:
         with TestClient(main.app) as client:
             health = client.get("/health").json()
-            assert health["trader"] is True and "trader_note" not in health
+            assert not trader_lock.is_observer()            # it ignores the other holder...
+            assert health["trader"] is False and "trader_note" not in health
+            # ...but switching the lock off never arms a process (ADR-0029)
             assert "disabled" in client.get("/api/system/status").json()["trader_note"]
     finally:
         os.close(holder)
         trader_lock.release()
 
 
-def test_other_process_sees_observer_while_first_instance_trades(lock_on, routing_on):
+def test_other_process_sees_observer_while_first_instance_trades(lock_on, routing_on, armed):
     """A real second process on the same DB file comes up as an observer; the first
     (this process) keeps the lock and its order gate stays open."""
     import asyncio

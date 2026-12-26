@@ -57,7 +57,7 @@ def warn_if_open() -> bool:
 async def lifespan(app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.environment)
     _slow_callback_logging(settings.asyncio_slow_callback_ms)
-    from app.engine import trader_lock
+    from app.engine import order_arming, trader_lock
     # First: only one backend per database may trade. A second one is an observer.
     await trader_lock.acquire(settings.database_url)
     if not trader_lock.is_observer():
@@ -73,6 +73,7 @@ async def lifespan(app: FastAPI):
             why = f"the account mode check crashed ({type(exc).__name__})"
         if why is not None:
             await account_mode.refuse_trading(why)
+    await _arm_orders()
     warn_if_open()
     try:
         if trader_lock.is_observer():
@@ -98,6 +99,8 @@ async def lifespan(app: FastAPI):
             from app.engine.manager import engine_manager
             for worker_id in engine_manager.running_workers():
                 await engine_manager.stop_worker(worker_id)
+        # Before the lock goes: a successor may trade the moment it is released.
+        order_arming.disarm()
         # The shared Alpaca HTTP client (keep-alive pool): closed once nothing uses it.
         from app.broker import alpaca_client
         try:
@@ -105,6 +108,41 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 - shutdown must still release the lock
             logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
         trader_lock.release()
+
+
+async def _arm_orders() -> None:
+    """ADR-0029: only the live service may write to Alpaca, once the lock and the account
+    check allow it. If the live service itself can't be armed, it is handled exactly like
+    a failed account check: an observer (no workers, no orders) and one alert. Any other
+    process simply stays unarmed."""
+    from app import settings_file
+    from app.broker import account_mode
+    from app.engine import order_arming, trader_lock
+    if trader_lock.is_observer():
+        return                                  # already refused, with its own alert
+    try:
+        why = order_arming.arm()
+    except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
+        logger.exception("Arming orders crashed")
+        why = f"arming crashed ({type(exc).__name__})"
+    if why is not None and settings_file.is_live_service():
+        await account_mode.refuse_trading(f"orders could not be armed: {why}")
+
+
+async def _alert_lock_failure() -> None:
+    """The lock file couldn't be taken: this process trades on (fail open, so Kill always
+    works), but a second backend on the same database would not be kept out."""
+    from app.engine import trader_lock
+    from app.services.alerts import send_alert
+    if (why := trader_lock.failure()) is None:
+        return
+    try:
+        await asyncio.wait_for(send_alert(
+            "trader_lock_failed", f"Trading WITHOUT the single-trader lock: {why}. A second "
+            f"backend on this database would not be stopped from trading too.", {}),
+            timeout=OBSERVER_ALERT_TIMEOUT)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Trader lock failure alert failed")
 
 
 def _slow_callback_logging(ms: float) -> None:
@@ -150,6 +188,7 @@ async def _trader_services():
     await seed_strategy_state()
     from app.services import strategy_caps
     await strategy_caps.refresh()               # the saved live caps, before any worker
+    await _alert_lock_failure()
     logger.info("Database initialized")
     logger.info(
         "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
@@ -322,13 +361,13 @@ app.include_router(chart_router)
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])
 async def health() -> dict:
     """The open liveness probe (no login, ADR-0023): only ``status`` and the booleans
-    ``trader`` (false when this backend is an observer) and ``settings_writable``
+    ``trader`` (false when this backend is an observer or can't send orders) and ``settings_writable``
     (ADR-0008). The mode, the reasons and the rest are on /api/system/status."""
     from app import settings_file
-    from app.engine import trader_lock
+    from app.engine import order_arming
     return {
         "status": "ok",
-        "trader": bool(trader_lock.health()["trader"]),
+        "trader": bool(order_arming.health()["trader"]),
         "settings_writable": bool(settings_file.health()["settings_writable"]),
     }
 

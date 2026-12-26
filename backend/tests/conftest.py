@@ -4,12 +4,59 @@ import pytest
 from app.services import market
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "expects_blocked_network: this test makes the network "
+                                       "guard refuse a connection on purpose")
+
+
 @pytest.fixture(autouse=True)
 def _never_write_real_env(monkeypatch, tmp_path):
     """The settings file (app.settings_file.env_path) is a temp file in every test,
     never backend/.env; and no test is the live service unless it opts in."""
     monkeypatch.setenv("APP_ENV_FILE", str(tmp_path / "settings.env"))
     monkeypatch.delenv("TS_LIVE_SERVICE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_network_attempts(request):
+    """A test that tried to reach another machine fails, even if the code under test
+    swallowed the error (tests/_net_guard.py blocks the attempt itself)."""
+    from tests import _net_guard
+    _net_guard.attempts.clear()
+    yield
+    if _net_guard.attempts and not request.node.get_closest_marker("expects_blocked_network"):
+        pytest.fail(f"{request.node.nodeid} tried to reach another machine: "
+                    f"{sorted(set(_net_guard.attempts))}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_armed(monkeypatch):
+    """Every test starts in a process that can't write to Alpaca (ADR-0029)."""
+    from app.engine import order_arming
+    monkeypatch.setattr(order_arming, "_armed", False)
+    monkeypatch.setattr(order_arming, "_why", order_arming.NOT_LIVE)
+
+
+@pytest.fixture(autouse=True)
+def _offline_alpaca(monkeypatch):
+    """The Alpaca client's real transport is replaced in every test: a request that wasn't
+    scripted fails as it would with no connection, and never leaves this process."""
+    import httpx
+
+    class NoTransport(httpx.AsyncBaseTransport):
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def handle_async_request(self, req):
+            raise httpx.ConnectError(f"unscripted request in a test: {req.method} {req.url}")
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", NoTransport)
+
+
+@pytest.fixture
+def armed(_never_armed, _offline_alpaca, monkeypatch):
+    """The one way a test gets a process that may write to (a fake) Alpaca."""
+    from app.engine import order_arming
+    monkeypatch.setattr(order_arming, "_armed", True)
 
 
 @pytest.fixture
@@ -120,6 +167,19 @@ def _no_trade_stream(monkeypatch):
     tests (test_trade_stream.py) turn it back on with a fake websocket."""
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "trade_stream_shadow", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_startup_fee_reads(monkeypatch):
+    """Starting the app in a test never reads Alpaca's fee activities (its own tests,
+    test_fee_reconciler.py, call the reconciler's steps directly)."""
+    import asyncio
+
+    from app.services import fee_reconciler
+
+    async def idle(*args, **kwargs):
+        await asyncio.Event().wait()
+    monkeypatch.setattr(fee_reconciler, "monitor_fees", idle)
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,476 @@
+"""ADR-0029: only an armed live service may write to Alpaca. The guard, who may arm a
+process, how an unarmed one behaves, and the proof that no test can reach Alpaca.
+
+Every key here is made up, in case a guard ever fails."""
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app.broker import account_mode as am
+from app.broker import alpaca_client as ac
+from app.broker import orders
+from app.config import get_settings
+from app.engine import order_arming, trader_lock
+from app.engine.manager import engine_manager
+from tests import _net_guard
+
+BACKEND = Path(__file__).resolve().parents[1]
+HOST = "paper-api.alpaca.markets"
+REAL_TRANSPORT = httpx.AsyncHTTPTransport          # before conftest's offline stand-in
+
+
+@pytest.fixture
+def keys(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PKMADEUPMADEUPMADEUP")
+    monkeypatch.setattr(s, "apca_api_secret_key", "madeupmadeupmadeup")
+    monkeypatch.setattr(s, "apca_api_base_url", f"https://{HOST}")
+    monkeypatch.setattr(s, "enable_live_orders", True)
+
+
+@pytest.fixture
+def live_service(monkeypatch):
+    """The facts of a healthy live service: launched as one, the lock on, not an observer."""
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
+    monkeypatch.setattr(trader_lock, "ACQUIRE_WAIT_SECONDS", 0.0)
+    trader_lock.release()
+    yield
+    trader_lock.release()
+
+
+@pytest.fixture
+def quiet_startup(monkeypatch):
+    """The lifespan without its background readers; records what would run a strategy."""
+    calls = []
+
+    async def recovery():
+        calls.append("recovery")
+    monkeypatch.setattr(main, "_startup_recovery", recovery)
+    from app.services import alpaca_status, calendar_check, fee_reconciler
+    from app.broker import status
+
+    async def idle(*a, **k):
+        await asyncio.sleep(3600)
+    monkeypatch.setattr(calendar_check, "run_daily", idle)
+    monkeypatch.setattr(alpaca_status, "alpaca_refresher", idle)
+    monkeypatch.setattr(status, "refresher", idle)
+    monkeypatch.setattr(fee_reconciler, "monitor_fees", idle)
+    return calls
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    sent = []
+
+    async def send_alert(kind, message, data=None):
+        sent.append((kind, message))
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    return sent
+
+
+def _reads_only(monkeypatch):
+    """An empty Alpaca account that fails the test on any write."""
+    real = httpx.AsyncClient
+
+    def broker(req):
+        if req.method != "GET":
+            pytest.fail(f"a write went out: {req.method} {req.url}")
+        return httpx.Response(200, json=[])
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kw: real(**{**kw, "transport": httpx.MockTransport(broker)}))
+
+
+async def _every_order_call():
+    """(name, result) of each way the app can place or cancel an order."""
+    from datetime import date
+
+    from app.broker import account
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+    leg = {"expiry": date(2026, 12, 28), "right": "P"}
+    legs = [{**leg, "strike": 600.0, "action": "SELL"}, {**leg, "strike": 599.0, "action": "BUY"}]
+    s, l = "QQQ261228P00600000", "QQQ261228P00599000"
+    fly = {"order_class": "simple", "symbol": "XSP261228P00600000", "side": "buy",
+           "type": "limit", "limit_price": "1.00", "qty": "1", "position_intent": "buy_to_close"}
+    port, spread = AlpacaPort("xsp_iron_fly"), AlpacaSpreadBroker("qqq_credit_spread")
+    calls = {
+        "equity": orders.submit_equity_order("QQQ", "enter_long", 1),
+        "bracket": orders.submit_bracket_order("QQQ", "long", 1, 600, 590, 610),
+        "combo": orders.submit_combo_order("QQQ", legs, net_price=0.30, action="SELL",
+                                           position_intent="open"),
+        "option": orders.submit_option_order(s, "buy", 1, limit_price=1.0,
+                                             position_intent="buy_to_close"),
+        "stop": orders.submit_option_order(s, "buy", 1, limit_price=1.1, stop_price=1.0,
+                                           order_type="stop_limit",
+                                           position_intent="buy_to_close"),
+        "cancel symbol": orders.cancel_symbol_orders("QQQ"),
+        "cancel one": account.cancel_order("made-up"),
+        "flatten": orders.flatten_all(),
+        "fly submit": port.submit(fly, "fly_close", 1),
+        "fly cancel": port.cancel("made-up"),
+        "spread submit": spread.submit_spread(s, l, 1, 0.30, True),
+        "spread cancel": spread.cancel_confirmed("made-up", wait=0.01, step=0.01),
+        "raw post": ac.request("POST", "/v2/orders", json={}),
+        "raw delete": ac.request("DELETE", "/v2/orders/made-up"),
+    }
+    out = []                    # a call built with wrong arguments would prove nothing
+    for name, call in calls.items():
+        try:
+            out.append((name, await call))
+        except Exception as exc:  # noqa: BLE001 - the outcome is what's checked
+            assert not isinstance(exc, (TypeError, KeyError, AttributeError)), (name, exc)
+            out.append((name, exc))
+    return out
+
+
+# --- unarmed: nothing is written ---------------------------------------------------------------
+@pytest.mark.parametrize("method", ["POST", "DELETE", "PATCH", "PUT", "delete"])
+@pytest.mark.asyncio
+async def test_an_unarmed_process_writes_nothing_whatever_the_flag(keys, monkeypatch, method):
+    monkeypatch.setattr(ac, "_client", lambda: pytest.fail("a request was made"))
+    for write in (True, False):
+        with pytest.raises(ac.NotArmedError, match="can't send orders: it was not started as"):
+            await ac.request(method, "/v2/orders", write=write)
+
+
+@pytest.mark.asyncio
+async def test_no_order_call_sends_anything_from_an_unarmed_process(keys, monkeypatch):
+    """With keys set, the switch on and the host right: exactly what today could trade."""
+    _reads_only(monkeypatch)
+    from app.engine import order_store
+    monkeypatch.setattr(order_store, "record_intent",
+                        lambda *a, **k: pytest.fail("an intent was recorded"))
+    results = dict(await _every_order_call())
+    for name in ("equity", "bracket", "combo", "option", "stop", "fly submit", "spread submit"):
+        assert results[name]["transmitted"] is False, name
+        assert "can't send orders" in results[name]["detail"], (name, results[name])
+    assert "nothing was sent" in str(results["flatten"])
+    assert results["cancel one"] is False
+    assert isinstance(results["raw post"], ac.NotArmedError)
+    assert not isinstance(results["fly cancel"], Exception)          # refused, not a crash
+    assert not isinstance(results["spread cancel"], Exception)
+
+
+# --- who may arm --------------------------------------------------------------------------------
+def test_arming_checks_the_facts_itself(live_service, monkeypatch):
+    monkeypatch.setattr(am, "_startup_passed", True)
+    assert order_arming.arm() is None and order_arming.is_armed()
+    order_arming.disarm()
+    assert not order_arming.is_armed() and "shutting down" in order_arming.block_reason()
+
+
+@pytest.mark.parametrize("flag", [None, "", "0", "true", "yes"])
+def test_only_the_launchers_flag_arms(live_service, monkeypatch, flag):
+    monkeypatch.setattr(am, "_startup_passed", True)
+    if flag is None:
+        monkeypatch.delenv("TS_LIVE_SERVICE")
+    else:
+        monkeypatch.setenv("TS_LIVE_SERVICE", flag)
+    assert order_arming.arm() == order_arming.NOT_LIVE and not order_arming.is_armed()
+
+
+@pytest.mark.parametrize("break_it, words", [
+    (lambda m: m.setattr(trader_lock._state, "observer", True), "observer"),
+    (lambda m: m.setenv(trader_lock.OPT_OUT_ENV, "off"), "switched off"),
+    (lambda m: m.setattr(am, "_startup_passed", False), "startup check has not passed")])
+def test_each_missing_fact_keeps_it_unarmed(live_service, monkeypatch, break_it, words):
+    monkeypatch.setattr(am, "_startup_passed", True)
+    break_it(monkeypatch)
+    assert words in order_arming.arm()
+    assert not order_arming.is_armed() and words in order_arming.block_reason()
+
+
+def test_a_lock_file_that_cannot_be_taken_still_arms(live_service, monkeypatch):
+    """The lock fails open: a folder permission problem must not block Kill."""
+    def broken(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(trader_lock, "_try_lock", broken)
+    asyncio.run(trader_lock.acquire(get_settings().database_url))
+    monkeypatch.setattr(am, "_startup_passed", True)
+    assert not trader_lock.is_observer() and trader_lock.failure()
+    assert order_arming.arm() is None
+
+
+@pytest.mark.asyncio
+async def test_the_startup_checks_own_result_is_what_arms(monkeypatch):
+    async def result():
+        return why
+
+    async def checks(engine):
+        return await result()
+    monkeypatch.setattr(am, "_checks", checks)
+    why = None
+    await am.startup_check(None)
+    assert am.startup_check_passed() is True
+    why = "no"
+    await am.startup_check(None)
+    assert am.startup_check_passed() is False
+
+    async def crash(engine):
+        raise RuntimeError("x")
+    monkeypatch.setattr(am, "_startup_passed", True)
+    monkeypatch.setattr(am, "_checks", crash)
+    await am.startup_check(None)
+    assert am.startup_check_passed() is False
+
+
+@pytest.mark.asyncio
+async def test_a_failed_morning_recheck_never_disarms(armed, monkeypatch, alerts):
+    """09:15 blocks new entries only: Kill, closes and stops keep writing."""
+    async def bad(*a):
+        return "the account read failed"
+
+    async def fine():
+        return None
+
+    async def no_wait(_):
+        return None
+    monkeypatch.setattr(am, "_checks", bad)
+    monkeypatch.setattr(am, "revalidate_live_keys", fine)
+    monkeypatch.setattr(am, "_entries_block", None)
+    assert await am.morning_recheck(engine=object(), sleep=no_wait)
+    assert am.entries_block_reason() and not am.startup_check_passed()
+    assert order_arming.is_armed() and ac.trading_base().startswith("https://")
+
+
+def _calls(tree, names):
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in names:
+                yield n
+
+
+def test_only_the_lifespan_arms_and_disarms():
+    """Anything else could arm a script, or take Kill away from a running service."""
+    found = {}
+    for path in [*(BACKEND / "app").rglob("*.py"), *(BACKEND / "scripts").rglob("*.py"),
+                 *(BACKEND.parent / "scripts").rglob("*.py")]:
+        text = path.read_text()
+        rel = path.relative_to(BACKEND.parent).as_posix()
+        n = [c.func.attr if isinstance(c.func, ast.Attribute) else c.func.id
+             for c in _calls(ast.parse(text), {"arm", "disarm"})]
+        if n:
+            found[rel] = sorted(n)
+        if rel != "backend/app/engine/order_arming.py":
+            assert "_armed" not in text.replace("is_armed", "").replace("_unarmed", ""), rel
+    assert found == {"backend/app/main.py": ["arm", "disarm"]}
+
+
+# Every module that can make an HTTP or websocket request, and whether it may write.
+_HTTP = {"httpx", "requests", "aiohttp", "urllib", "http", "websockets", "websocket", "alpaca"}
+_CLIENTS = {
+    "backend/app/broker/alpaca_client.py": "the one writer, behind trading_base()",
+    "backend/app/broker/trade_stream.py": "the trade stream: listens only",
+    "backend/app/services/alpaca_status.py": "GET /v2/account",
+}
+
+
+def test_every_alpaca_write_passes_the_guard():
+    """No module may talk to Alpaca's write endpoints on its own: outside alpaca_client,
+    code that names Alpaca's API may only GET with an HTTP library."""
+    offenders = []
+    for path in [*(BACKEND / "app").rglob("*.py"), *(BACKEND / "scripts").rglob("*.py")]:
+        rel = path.relative_to(BACKEND.parent).as_posix()
+        if rel == "backend/app/broker/alpaca_client.py":
+            continue
+        text = path.read_text()
+        tree = ast.parse(text)
+        libs = {(a.name if isinstance(n, ast.Import) else n.module or "").split(".")[0]
+                for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                for a in n.names} & _HTTP
+        if not libs or "alpaca" not in text.lower():
+            continue
+        for c in _calls(tree, {"post", "put", "patch", "delete", "request", "stream", "send",
+                               "urlopen", "Request"}):
+            f = c.func
+            owner = getattr(getattr(f, "value", None), "id", "")
+            if owner in ("ac", "alpaca_client", "router") or rel in _CLIENTS and f.attr == "send":
+                continue                      # ac.request is guarded; the stream's handshake
+            offenders.append(f"{rel}:{c.lineno} {ast.unparse(f)}")
+    assert offenders == []
+
+
+# --- the app's startup and shutdown ----------------------------------------------------------------
+def test_the_live_service_is_armed_while_it_runs_and_disarmed_before_the_lock_goes(
+        live_service, quiet_startup, monkeypatch):
+    seen = []
+    real = {"disarm": order_arming.disarm, "release": trader_lock.release,
+            "stop": engine_manager.stop_worker}
+    monkeypatch.setattr(order_arming, "disarm", lambda: (seen.append("disarm"), real["disarm"]()))
+    monkeypatch.setattr(trader_lock, "release",
+                        lambda: (seen.append(("release", order_arming.is_armed())), real["release"]()))
+
+    async def stop(worker_id):
+        seen.append(("stop", order_arming.is_armed()))
+        return await real["stop"](worker_id)
+    monkeypatch.setattr(engine_manager, "stop_worker", stop)
+
+    async def resume():
+        async def work():
+            await asyncio.sleep(3600)
+        await engine_manager.start_worker("w", work())
+    monkeypatch.setattr(main, "_resume_active_workers", resume)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is True
+        assert order_arming.is_armed() and engine_manager.is_running("w")
+        seen.clear()                                    # acquire() releases first
+    assert seen == [("stop", True), "disarm", ("release", False)]
+
+
+def test_a_backend_started_by_hand_says_it_cannot_trade_and_runs_no_strategy(
+        quiet_startup, monkeypatch, alerts):
+    """Otherwise it would look healthy, resume its strategies and silently not trade."""
+    started = []
+
+    async def resume():
+        async def work():
+            started.append(1)
+        await engine_manager.start_worker("w", work())
+    monkeypatch.setattr(main, "_resume_active_workers", resume)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is False
+        status = client.get("/api/system/status").json()
+        assert status["trader"] is False and "not started as the live service" in status["trader_reason"]
+        assert not engine_manager.is_running("w") and started == []
+        r = client.post("/api/strategies/qqq_credit_spread/activate")
+        assert r.status_code == 409 and "can't send orders" in r.json()["detail"]
+    assert alerts == []                                 # expected there, so no alarm
+
+
+def _refused_start(monkeypatch, alerts):
+    """How a live service that must not trade presents itself."""
+    resumed = []
+
+    async def resume():
+        resumed.append(1)
+    monkeypatch.setattr(main, "_resume_active_workers", resume)
+    with TestClient(main.app) as client:
+        health = client.get("/health").json()
+        status = client.get("/api/system/status").json()
+        kill = client.post("/api/kill")
+        state = (trader_lock.is_observer(), trader_lock.forced(), order_arming.is_armed())
+    kinds = [k for k, _ in alerts]
+    return (health, status["trader"], kill.status_code, state, resumed, kinds), status, alerts[:]
+
+
+def test_a_live_service_that_cannot_arm_is_treated_like_a_failed_account_check(
+        live_service, quiet_startup, monkeypatch, alerts):
+    """The user's fail-safe point: a loud alert, and the same handling as today when the
+    startup check fails (an observer: no workers, no orders, writes refused)."""
+    async def fails(engine):
+        return "the live account read failed"
+    with monkeypatch.context() as m:
+        m.setattr(am, "startup_check", fails)
+        today, _, _ = _refused_start(m, alerts)
+    alerts.clear()
+    with monkeypatch.context() as m:
+        m.setattr(order_arming, "_problem", lambda: "a fact is missing")
+        now, status, sent = _refused_start(m, alerts)
+    assert now == today
+    assert now[0]["trader"] is False and now[2] == 503 and now[4] == []
+    assert [k for k, _ in sent] == ["account_mode_check"]
+    assert "orders could not be armed: a fact is missing" in sent[0][1]
+    assert "orders could not be armed" in status["trader_reason"]
+
+
+def test_a_crash_while_arming_is_a_refusal(live_service, quiet_startup, monkeypatch, alerts):
+    def crash():
+        raise RuntimeError("x")
+    monkeypatch.setattr(order_arming, "_problem", crash)
+    out, _, sent = _refused_start(monkeypatch, alerts)
+    assert out[0]["trader"] is False and "arming crashed (RuntimeError)" in sent[0][1]
+
+
+def test_trading_without_the_lock_file_is_alerted(live_service, quiet_startup, monkeypatch, alerts):
+    def broken(path):
+        raise PermissionError("no")
+    monkeypatch.setattr(trader_lock, "_try_lock", broken)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is True
+    assert [k for k, _ in alerts] == ["trader_lock_failed"]
+    from app.services import alerts as alerts_mod
+    assert "trader_lock_failed" in alerts_mod._ERROR_KINDS
+
+
+# --- Kill -----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("with_keys", [True, False])
+def test_kill_in_an_unarmed_process_never_reports_flat(quiet_startup, monkeypatch, with_keys,
+                                                       request):
+    if with_keys:
+        request.getfixturevalue("keys")
+        _reads_only(monkeypatch)
+    with TestClient(main.app) as client:
+        body = client.post("/api/kill").json()
+    assert body["fully_flat"] is False
+    assert "nothing was sent" in json.dumps(body) and "can't send orders" in json.dumps(body)
+
+
+# --- the proof: no test can reach Alpaca -------------------------------------------------------------
+@pytest.mark.expects_blocked_network
+@pytest.mark.asyncio
+async def test_even_an_armed_test_with_keys_cannot_reach_alpaca(keys, monkeypatch):
+    """Armed by force, made-up keys, the switch on, the REAL HTTP client: every way to
+    place or cancel an order is stopped at the first name lookup."""
+    assert type(asyncio.get_running_loop()).__module__.split(".")[0] == "asyncio"
+    monkeypatch.setattr(order_arming, "_armed", True)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", REAL_TRANSPORT)
+    assert ac.trading_base() == f"https://{HOST}"       # nothing else is in the way
+    await ac.aclose()
+    for name, result in await _every_order_call():
+        if isinstance(result, dict):
+            assert not result.get("transmitted"), (name, result)
+    assert set(_net_guard.attempts) == {f"socket.getaddrinfo {HOST}"}, "only Alpaca was tried"
+    for method, path in (("POST", "/v2/orders"), ("DELETE", "/v2/orders/x")):
+        _net_guard.attempts.clear()
+        with pytest.raises(Exception, match="tests may not reach another machine"):
+            await ac.request(method, path)
+        assert _net_guard.attempts, method
+    await ac.aclose()
+
+
+@pytest.mark.expects_blocked_network
+def test_the_network_guard_blocks_names_and_addresses_but_not_this_machine():
+    import socket
+    for host in ("example.com", b"example.com"):
+        with pytest.raises(_net_guard.NetworkBlocked):
+            socket.getaddrinfo(host, 443)
+    with socket.socket() as s, pytest.raises(_net_guard.NetworkBlocked):
+        s.connect(("192.0.2.1", 443))
+    with socket.socket() as server, socket.socket() as client:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        client.connect(server.getsockname())
+    with pytest.raises(ImportError):
+        import uvloop  # noqa: F401 - it would connect behind the guard's back
+
+
+@pytest.mark.parametrize("extra", [{}, {"TS_LIVE_SERVICE": "1"}])
+def test_a_subprocess_starts_unarmed(extra):
+    """The guard doesn't reach subprocesses, but they can't write: even one that calls
+    itself the live service isn't armed until the app's startup has run."""
+    code = ("import asyncio\n"
+            "from app.broker import alpaca_client as ac\n"
+            "async def go():\n"
+            "    try:\n"
+            "        await ac.request('POST', '/v2/orders', json={})\n"
+            "    except ac.NotArmedError as exc:\n"
+            "        print('REFUSED', exc)\n"
+            "asyncio.run(go())\n")
+    env = {**os.environ, **extra, "ENABLE_LIVE_ORDERS": "true", "APP_ENV_FILE": "",
+           "APCA_API_KEY_ID": "PKMADEUPMADEUPMADEUP", "APCA_API_SECRET_KEY": "madeup"}
+    out = subprocess.run([sys.executable, "-c", code], cwd=BACKEND, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.startswith("REFUSED"), out.stdout + out.stderr

@@ -262,6 +262,7 @@ async def test_pause_with_an_open_spread_runs_the_manage_worker_to_stopped(monke
     assert await _status(KEY) == "stopped"
 
 
+@pytest.mark.usefixtures("armed")
 def test_start_is_refused_while_exiting(monkeypatch):
     """(c) start_refusal: a managed-exit QQQ that is finishing its session refuses Start."""
     from types import SimpleNamespace

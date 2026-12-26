@@ -90,11 +90,22 @@ def _observer_blocked() -> dict | None:
     return None
 
 
+def _unarmed_blocked() -> dict | None:
+    """The blocked dict when this process isn't the armed live service (ADR-0029)."""
+    from app.engine import order_arming
+    if (why := order_arming.block_reason()) is not None:
+        logger.error("Order refused: %s", why)
+        return {"transmitted": False, "detail": f"blocked: {why}"}
+    return None
+
+
 def _paper_lock_blocked() -> dict | None:
     """The blocked dict when routing can't go to Alpaca paper: another backend holds the
-    trader lock, no paper keys configured (refused before any request), or the
-    configured host is not the paper host."""
+    trader lock, this process isn't armed (ADR-0029), no paper keys configured (refused
+    before any request), or the configured host is not the paper host."""
     if (blocked := _observer_blocked()) is not None:
+        return blocked
+    if (blocked := _unarmed_blocked()) is not None:
         return blocked
     if not ac.configured():
         logger.error("Order refused: %s", _no_keys_detail())
@@ -176,7 +187,7 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     the same `ref` so the client_order_id is identical; a duplicate-id rejection is then
     resolved to the existing order."""
     from app.engine.order_store import mark_perm_id
-    if (blocked := _observer_blocked()) is not None:
+    if (blocked := _observer_blocked() or _unarmed_blocked()) is not None:
         return {**blocked, "ref": ref}
     body = {**body, "client_order_id": ac.tag(ref)}
     try:
@@ -990,6 +1001,9 @@ async def flatten_all() -> str:
     if (blocked := _observer_blocked()) is not None:
         # Not flat as far as this process can tell: the trading backend owns the orders.
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
+    if (blocked := _unarmed_blocked()) is not None:
+        # It can't close anything, so it never reports flat, with or without keys.
+        raise RuntimeError(f"Flatten incomplete: nothing was sent, {blocked['detail']}")
     if not ac.configured():
         sent = await transmitted_open_trades()
         if sent:

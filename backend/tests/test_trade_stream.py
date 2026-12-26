@@ -11,6 +11,9 @@ from app.broker import alpaca_client as ac
 from app.broker import latency, trade_stream as ts
 from app.config import get_settings
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 @pytest.fixture(autouse=True)
 def _cfg(monkeypatch):

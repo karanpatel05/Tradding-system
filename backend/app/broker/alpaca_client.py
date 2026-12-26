@@ -49,6 +49,11 @@ class TraderLockError(PaperLockError):
     paper lock refuses on this too."""
 
 
+class NotArmedError(PaperLockError):
+    """Raised for any write from a process that isn't armed (ADR-0029): a test, a preview,
+    a script, a backend started by hand. A PaperLockError subclass, as above."""
+
+
 class AlpacaError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(f"Alpaca HTTP {status}: {message}")
@@ -88,9 +93,12 @@ def is_paper_url(url: str) -> bool:
 
 
 def trading_base() -> str:
-    from app.engine import trader_lock
+    """The base URL for a write. The one gate in front of every POST and DELETE."""
+    from app.engine import order_arming, trader_lock
     if trader_lock.is_observer():
         raise TraderLockError(trader_lock.detail())
+    if (why := order_arming.block_reason()) is not None:
+        raise NotArmedError(why)
     base = base_url()
     if not is_expected_url(base):
         from app.broker import account_mode
