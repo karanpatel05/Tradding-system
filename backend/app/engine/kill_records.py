@@ -13,6 +13,9 @@ It never sends or cancels an order, and leaves alone:
 * a day Alpaca liquidated itself, which the expiry reconciler books at Alpaca's price -
   unless the kill closed any part of it (``_kill_closed_part``): the reconciler can't book
   a day with an unknown price in it, so nothing would ever close those records;
+* a leg the kill closed only in part, until its contracts have expired, the expiry booking
+  has alerted that it can't book the day, and the account no longer lists the leg: the
+  record then closes with its own alert, instead of staying open for good;
 * everything, when Alpaca can't be read, and any leg whose own entry fill is missing from
   the order history it returned (an empty or partial reply is never proof of "flat").
 
@@ -29,6 +32,29 @@ from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, StrategyState, TradeRecord
 
 logger = logging.getLogger("trading.kill_records")
+
+
+async def _expired_unbookable(db, account: dict | None) -> set[int]:
+    """Leg records past the morning after their expiry, on a day the expiry booking gave up
+    on (alerted), that the account (``account``: its positions) no longer lists."""
+    from app.broker.alpaca_client import occ_unpadded
+    from app.broker.ledger import _now, parse_occ_expiry
+    from app.strategies.qqq_credit_spread.expiry import _awaiting_deadline
+    out: set[int] = set()
+    if account is None:
+        return out
+    for data in (await db.execute(select(QqqSpreadSession.data).where(
+            QqqSpreadSession.status.in_(("open", "closing", "expiry_pending", "error"))
+            ))).scalars():
+        if not (data or {}).get("expiry_alerts"):
+            continue
+        for tid in (data.get("trade_ids") or {}).values():
+            r = await db.get(TradeRecord, tid) if tid else None
+            exp = parse_occ_expiry(r.symbol) if r is not None else None
+            until = _awaiting_deadline(exp) if exp else None
+            if until and _now() >= until and occ_unpadded(r.symbol) not in account:
+                out.add(r.id)
+    return out
 
 
 async def _kill_closed_part(db, own: dict[str, int]) -> set[int]:
@@ -94,9 +120,12 @@ async def _candidates(db) -> list[TradeRecord]:
 async def close_flat_records() -> int:
     """One pass; returns how many records were closed."""
     from app.broker import alpaca_client as ac
-    from app.broker.ledger import app_net_positions, app_open_orders
+    from app.broker.ledger import (account_positions, app_net_positions, app_open_orders,
+                                   option_past_close)
     async with session_scope() as db:
-        waiting = {r.id for r in await _candidates(db)}
+        rows = await _candidates(db)
+        waiting = {r.id for r in rows}
+        expired = any(option_past_close(r.symbol) for r in rows)
     if not waiting or not ac.configured():
         return 0
     try:
@@ -106,6 +135,7 @@ async def close_flat_records() -> int:
         working = {ac.occ_unpadded(leg.get("symbol") or "")
                    for order in (await app_open_orders())[0]
                    for leg in [order, *(order.get("legs") or [])]}
+        account = await account_positions() if expired else None
     except Exception as exc:  # noqa: BLE001 - unreadable: keep them open, retried next pass
         logger.warning("Kill records re-check: Alpaca can't be read (%s)", type(exc).__name__)
         return 0
@@ -113,17 +143,20 @@ async def close_flat_records() -> int:
     async with session_scope() as db:      # re-checked: a Start may have come in between
         for _ in range(2):                 # closing one leg can release the day's other one
             killed = await _kill_closed_part(db, own)
+            gone = killed & await _expired_unbookable(db, account)
             for r in await _candidates(db):
                 still = (held_now if r.id in killed else set(own)) | working
                 sym = ac.occ_unpadded(r.symbol)
-                if r.id in waiting and sym in traded and sym not in still:
+                if r.id in waiting and sym in traded and (
+                        sym not in still or (r.id in gone and sym not in working)):
                     r.status, r.exit_time = "closed", datetime.now(timezone.utc)
                     closed.append(r.symbol)
             await db.flush()
     if closed:
         from app.engine.kill_followup import _alert_soon
-        message = (f"After the kill switch: {', '.join(closed)} now closed at Alpaca. Exit price "
-                   f"unknown, so the P&L is not recorded: check the fill at Alpaca.")
+        message = (f"After the kill switch: {', '.join(closed)} no longer held at Alpaca. Exit "
+                   f"price unknown, so the P&L is not recorded: check the fills at Alpaca, and "
+                   f"for an assignment or delivery.")
         logger.warning(message)
         _alert_soon(message, {"symbols": closed, "price": "unknown"})
     return len(closed)

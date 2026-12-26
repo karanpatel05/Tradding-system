@@ -44,8 +44,9 @@ class Exchange:
         oid, qty = f"k{len(self.sent)}", int(json["qty"])
         self.state["orders"][oid] = {
             "id": oid, "client_order_id": json["client_order_id"], "symbol": json["symbol"],
-            "side": json["side"], "order_class": "simple", "asset_class": "us_option",
-            "qty": str(qty), "legs": None, "submitted_at": "2026-12-02T19:00:00Z"}
+            "side": json["side"], "order_class": "simple",
+            "asset_class": "us_equity" if json["symbol"] == "QQQ" else "us_option",
+            "qty": str(qty), "legs": None, "submitted_at": ledger._now().isoformat()}
         self.land(oid, min(qty, self.fill.get(json["symbol"], qty)))
         return {"id": oid, "status": "accepted"}
 
@@ -346,7 +347,7 @@ async def test_a_late_close_is_alerted_once_with_an_unknown_price(x):
     assert await close_flat_records() == 0
     await asyncio.gather(*list(kf._bg))
     msgs = [m for _, m in x.state["alerts"]]
-    assert len(msgs) == 1 and "Exit price unknown" in msgs[0]
+    assert len(msgs) == 1 and "price unknown" in msgs[0]
     assert C663 in msgs[0] and C664 in msgs[0]
 
 
@@ -354,7 +355,9 @@ async def test_a_late_close_is_alerted_once_with_an_unknown_price(x):
 @pytest.mark.asyncio
 async def test_a_leg_the_kill_closed_unpriced_is_never_booked_as_half_a_spread(x, monkeypatch):
     """The short was bought back by the kill (no known price on its record), the long
-    expired: booking the long alone would show a wrong day, so it alerts instead."""
+    expired: the long's record closes and leaves the ledger, but the day's P&L is unknown,
+    never the long's alone. Nothing stays open to block the app."""
+    from app.routers.system import _open_trade_count
     await _spread(x)
     x.fill = {C664: 0}
     await _kill()
@@ -365,8 +368,11 @@ async def test_a_leg_the_kill_closed_unpriced_is_never_booked_as_half_a_spread(x
                               _nta("OPEXP", C664, -1, "exp", DEC2)]
     await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     row = await store.get_session(KEY, DEC2)
-    assert row["status"] == "open" and row["realized_pnl"] is None
-    assert any("no exit price" in m for _, m in x.state["alerts"])
+    assert row["status"] == "settled" and row["realized_pnl"] is None
+    assert "P&L unknown" in row["reason"]
+    assert row["data"]["pnl_unknown"] == {"leg": "short", "known": -40.0}
+    assert await _open_trade_count() == 0 and await ledger.app_net_positions() == {}
+    assert len([m for _, m in x.state["alerts"] if "no exit price" in m]) == 1
 
 
 @pytest.mark.asyncio
@@ -401,7 +407,22 @@ async def test_a_partly_closed_leg_is_alerted_not_booked_at_expiry(x, monkeypatc
     await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     row = await store.get_session(KEY, DEC2)
     assert row["status"] == "open" and row["realized_pnl"] is None
-    assert x.state["alerts"]
+    assert {t.status for t in await _trades()} == {"closed"}      # expired, and alerted
+    await asyncio.gather(*list(kf._bg))
+    text = " | ".join(m for _, m in x.state["alerts"])
+    assert "needs reconciliation" in text and "no longer held at Alpaca" in text
+
+
+@pytest.mark.asyncio
+async def test_a_partly_closed_leg_stays_open_while_the_account_still_lists_it(x, monkeypatch):
+    await _spread(x, qty=3)
+    x.fill = {C663: 2, C664: 2}
+    await _kill()
+    for oid in ("k1", "k2"):
+        x.state["orders"][oid]["status"] = "canceled"
+    _clock(monkeypatch, AFTER_DEC2)
+    await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
+    assert {t.status for t in await _trades()} == {"open"}
 
 
 # --- Alpaca's own 15:45 liquidation, then a kill before the bell ----------------------
@@ -533,7 +554,10 @@ async def test_half_a_spread_is_never_booked_whatever_was_booked_before(x, monke
     await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     row = await store.get_session(KEY, DEC2)
-    assert row["status"] == "open" and row["realized_pnl"] == booked
+    assert row["status"] == "settled" and row["realized_pnl"] is None
+    # Booked before, plus the long's 2 expired contracts (bought at 0.40).
+    assert row["data"]["pnl_unknown"]["known"] == (booked or 0.0) - 80.0
+    assert await _statuses() == BOTH_CLOSED and await ledger.app_net_positions() == {}
     assert len([m for _, m in x.state["alerts"] if "no exit price" in m]) == 1
 
 
@@ -551,7 +575,7 @@ async def test_alpaca_takes_one_spread_and_the_kill_the_other_two(x, monkeypatch
     assert x.sent == [(C663, "buy", 2), (C664, "sell", 2)] and out["fully_flat"] is True
     assert out["trades_closed"] == 2 and await _statuses() == BOTH_CLOSED
     await asyncio.gather(*list(kf._bg))
-    assert any("Exit price unknown" in m for _, m in x.state["alerts"])       # never silent
+    assert any("price unknown" in m for _, m in x.state["alerts"])       # never silent
     x.state["positions"] = []
     assert await _restart(monkeypatch) is True
 
@@ -606,3 +630,52 @@ async def test_a_killed_day_is_still_rechecked_after_the_strategy_starts_again(x
     assert await close_flat_records() == 0
     _clock(monkeypatch, AFTER_DEC2)
     assert await close_flat_records() == 2 and await _statuses() == BOTH_CLOSED
+
+
+# --- assigned shares after a kill (CODE REVIEWER: tracked, alerted, covered by a later kill)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bell_rings_during_the_kill", [True, False])
+async def test_assigned_shares_after_a_kill_are_tracked_and_covered(
+        x, monkeypatch, bell_rings_during_the_kill):
+    """The kill sold the long but its buy-back of the short never filled; the short is
+    assigned: -100 QQQ. The shares are booked as delivered whatever the P&L, and the next
+    kill buys them back; then the day settles with its P&L unknown."""
+    from app.engine import kill_share_close
+    from app.routers import dashboard
+    from tests.test_qqq_expiry import _stock
+    await _spread(x)
+    x.fill = {C663: 0}
+    if bell_rings_during_the_kill:
+        _clock(monkeypatch, datetime(2026, 12, 2, 20, 59, 30, tzinfo=timezone.utc))
+        real = dashboard.close_open_trades
+
+        async def late(*a, **kw):
+            _clock(monkeypatch, datetime(2026, 12, 2, 21, 0, 30, tzinfo=timezone.utc))
+            return await real(*a, **kw)
+        monkeypatch.setattr(dashboard, "close_open_trades", late)
+    await _kill()
+    assert await _statuses() == {C663: "open", C664: "closed"}
+    x.state["orders"]["k1"]["status"] = "canceled"          # the DAY order ends at the bell
+    _clock(monkeypatch, AFTER_DEC2)
+    x.state["positions"] = [{"symbol": "QQQ", "qty": "-100", "side": "short",
+                             "avg_entry_price": "663", "asset_class": "us_equity"}]
+    x.state["activities"] += [_fill("f-k2", C664, "k2", "sell", DEC2),
+                              _nta("OPASN", C663, 1, "asn", DEC2),
+                              _stock(-100, 663, "asn", DEC2)]
+    await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "shares_open" and row["data"]["expiry"]["shares"] == -100
+    assert await ledger.app_net_positions() == {"QQQ": -100}
+    assert [b["quantity"] for b in await expiry.delivered_shares()] == [-100]
+    assert any("Delivered -100 QQQ" in m for _, m in x.state["alerts"])
+
+    sent = len(x.sent)
+    later = AFTER_DEC2 + timedelta(minutes=10)
+    _clock(monkeypatch, later)
+    monkeypatch.setattr(kill_share_close, "_now", lambda: later)
+    await _kill()
+    assert x.sent[sent:] == [("QQQ", "buy", 100)]
+    await expiry.reconcile_pending_qqq_expiries(now=later + timedelta(minutes=5))
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["realized_pnl"] is None
+    assert "P&L is unknown" in row["reason"] and await ledger.app_net_positions() == {}

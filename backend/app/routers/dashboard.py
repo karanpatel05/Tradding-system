@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 
@@ -18,6 +19,8 @@ from app.services.market import get_market_overview, get_market_status
 logger = logging.getLogger("trading.dashboard")
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+
+RECHECK_WAIT = 5.0          # s the kill's reply waits for the records' re-check (retried later)
 
 
 @router.get("/market/status")
@@ -199,7 +202,7 @@ async def kill_switch() -> dict:
                                                       ledger_held=ledger_held)
     try:        # a leg Alpaca liquidated itself whose other leg this kill just closed
         from app.engine.kill_records import close_flat_records
-        result["trades_closed"] += await close_flat_records()
+        result["trades_closed"] += await asyncio.wait_for(close_flat_records(), RECHECK_WAIT)
     except Exception:  # noqa: BLE001 - the +60 s and five-minute passes retry
         logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped

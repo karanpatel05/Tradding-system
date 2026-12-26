@@ -582,9 +582,12 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
         when = max(_aware(datetime.fromisoformat(f["time"].replace("Z", "+00:00"))) for f in fills)
         lot.status, lot.exit_price, lot.exit_time, lot.pnl = "closed", price, when, share_pnl
         legs = [await db.get(TradeRecord, tid) for tid in (data.get("trade_ids") or {}).values()]
-        if any(t is None or t.status != "closed" or t.pnl is None for t in legs):
+        if any(t is None or t.status != "closed" for t in legs):
             raise ValueError("QQQ leg records are not booked; the share close cannot settle the day")
-        realized = round(sum(t.pnl for t in legs) + share_pnl, 2)
+        # A leg the kill switch closed has no exit price: the shares are sold either way, so
+        # the day settles, with its P&L unknown instead of a sum that leaves that leg out.
+        unknown = any(t.exit_price is None for t in legs)
+        realized = None if unknown else round(sum(t.pnl for t in legs) + share_pnl, 2)
         label = SHARE_CLOSE_SOURCES[source]
         proof["stock_fills"] = [{**f, "source": f.get("source", source)} for f in fills]
         proof["share_close"] = {"source": source, "quantity": qty, "price": price,
@@ -593,6 +596,7 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
         row.data = data
         row.realized_pnl = realized
         row.reason = (f"{label}: {qty} @ {price:.2f} (P&L ${share_pnl:+,.2f}); "
-                      f"P&L ${realized:+,.2f}")
+                      + ("the day's P&L is unknown (a leg closed by the kill switch has no "
+                         "price): book it by hand" if unknown else f"P&L ${realized:+,.2f}"))
         await db.flush()
         return _to_dict(row), True
