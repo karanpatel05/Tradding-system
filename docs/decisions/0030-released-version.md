@@ -41,12 +41,15 @@ and the log says why.
   1. checks that the commit is on `origin/main`, and lists the pull requests it puts live;
   2. checks that the restart window (ADR-0007) is open and that no backtest refresh is running;
   3. as its **last step**, writes the record and restarts the service.
-- **`rollback`** does steps 2 and 3 with the previous commit. It asks neither GitHub nor the app.
-- **`status`** shows the released, previous and newest commits.
+- **`rollback`** does steps 2 and 3 with the previous commit. It asks neither GitHub nor the app. **A running
+  backtest refresh doesn't stop a rollback;** it only warns.
+- **`status`** shows the released, previous and newest commits. If the record differs from what is
+  running, it says so plainly: "next start runs <commit>".
 
 The window comes from the app's calendar module and the clock, never from the running app, because a
-broken version doesn't answer. Rolling back inside market hours takes an explicit option and the
-user's OK for that rollback.
+broken version doesn't answer. Rolling back while the window is closed (09:30 ET to the close + 65
+minutes, not only market hours) takes an explicit option and the user's OK for that rollback. Even
+then, never at 09:45–09:50 ET.
 
 Releasing the commit that is already released doesn't change the record, so the way back isn't lost.
 
@@ -66,7 +69,8 @@ crash in market hours.
 
 **This is acceptable.** The gap is about a second. The user has already approved that version. If the
 restart fails, the command puts the old record back and says so. If the command itself was killed,
-`running` and `recorded` differ, and TRADING MONITOR reports it. Closing the gap completely takes more
+`running` and `recorded` differ, and TRADING MONITOR reports it. SYSTEM MAINTAINENCE then finishes the
+release or rolls it back the same evening, never leaving it overnight. Closing the gap completely takes more
 machinery than it is worth.
 
 ## Limits
