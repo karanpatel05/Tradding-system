@@ -5,19 +5,20 @@
 #   * VPS: the docker compose "refresher" service (same image as the backend, scripts
 #     mounted read-only at /app/scripts).
 #
-# Each strategy (REFRESH_JOBS, default "qqq xsp"; SPY is retired) runs in its own loop, so one job's
+# Each strategy (REFRESH_JOBS, default "qqq xsp comparison"; SPY is retired) runs in its own loop, so one job's
 # failure or long wait never blocks the others:
 #   * at start (login, container start) and then every day at 06:15 America/New_York,
 #     `$PYTHON -m scripts.refresh_<name>_backtest --scheduled` runs. Each script keeps its
 #     own timing rules and its own lock: QQQ catches up and publishes at close + 60 min;
-#     XSP publishes at close + 75 min and does no work inside its quiet window;
+#     XSP publishes at close + 75 min and does no work inside its quiet window; comparison
+#     (the Backtests tab) publishes at close + 90 min, after both;
 #   * a failed run is retried every 30 minutes (REFRESH_RETRY_SECONDS);
 #   * the wait for 06:15 is checked against the wall clock every 5 minutes, so a Mac that
 #     slept through 06:15 catches up within 5 minutes of waking.
 # Output lines are prefixed with the job name. Read-only market data: no orders, no app DB.
 set -u
 
-JOBS="${REFRESH_JOBS:-qqq xsp}"
+JOBS="${REFRESH_JOBS:-qqq xsp comparison}"
 RETRY_SECONDS="${REFRESH_RETRY_SECONDS:-1800}"
 PYTHON="${PYTHON:-python}"
 CHECK_SECONDS=300

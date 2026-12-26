@@ -68,7 +68,8 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | --- | --- | --- |
 | `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `refresh_xsp_backtest.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
 | `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
-| `backend/scripts/publish_strategy_comparison.py` | FRONTEND | Publishes the Backtests tab's snapshot. Run by hand. |
+| `backend/scripts/publish_strategy_comparison.py` | FRONTEND | Publishes the Backtests tab's snapshot by hand, from a folder. |
+| `backend/scripts/refresh_comparison_backtest.py`, `comparison_rules.py` | Strategy section | The nightly update of the Backtests tab: its rules and its history. |
 | `backend/scripts/daily_backtest.py` | BACKEND | Shared exchange-calendar and CSV publishing helpers for the backtest refreshes. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
 | `backend/tests/fly_fakes.py` | XSP strategy | Hotspot for anyone touching fly tests. |

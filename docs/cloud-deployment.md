@@ -130,8 +130,22 @@ rsync -av backend/data_cache/ root@trade.example.com:/opt/trading-system/backend
 ### The Backtests tab (strategy comparison)
 
 The tab shows one published file, `backend/data_cache/strategy_comparison/snapshot.json`.
-The full copy above includes it. Nothing refreshes it on a schedule, and the server never
-reads the research folder. To update it, on your **Mac**:
+The full copy above includes it. The nightly job adds each session to it at the close + 90
+min (`scripts/refresh_comparison_backtest.py`). The server never reads the research folder,
+and neither does the job: it uses the rules in `backend/scripts/comparison_rules.py`. A rule
+changed in the research folder reaches the tab only when someone ports it here.
+
+- **First time:** the job does nothing until its history is in place. Install the checked
+  seed once: `python -m scripts.refresh_comparison_backtest --install-seed FILE`.
+- **A day with missing market data** is left out and named on the tab. It is tried again for
+  five sessions and never estimated.
+- **"Updates are paused" on a strategy** means a past day's result no longer matches. Its
+  numbers stay as they were. The log says which day. Find out why, then take the new result
+  with `--accept STRATEGY`.
+- **To look without writing:** `--check`.
+
+To publish by hand instead, on your **Mac** (the next nightly run replaces this with its own
+history, so use it only before the seed is installed):
 
 1. Rebuild the data in the research folder: `python3 Dashboard/build_dashboard_data.py`.
 2. Publish the snapshot from an up-to-date checkout of this repository. `--check` validates
@@ -193,16 +207,16 @@ The `refresher` service runs the three report refreshes on the server, replacing
 Mac's single `com.tradingsystem.backtest-refresh` LaunchAgent, which runs the same loop. It uses the backend's image, with the scripts mounted from
 `./backend/scripts`. It starts with `docker compose up -d` and restarts after a reboot.
 
-- **Schedule.** `deploy/backtest-refresher.sh` runs one loop per job (QQQ, XSP; SPY is retired, ADR-0013):
+- **Schedule.** `deploy/backtest-refresher.sh` runs one loop per job (QQQ, XSP, the Backtests tab; SPY is retired, ADR-0013):
   1. once at container start, then daily at **06:15 ET** (it works in New York time
      itself), it runs `python -m scripts.refresh_<job>_backtest --scheduled`;
   2. each run catches up through the previous session, then waits and publishes the
      current one: QQQ at the close + 60 min, XSP at the close + 75 min (after
-     the XSP fly's settlement read). XSP also does no work from 08:30 ET (60 minutes before the
+     the XSP fly's settlement read), the Backtests tab at the close + 90 min. XSP also does no work from 08:30 ET (60 minutes before the
      open) until the close + 75 min;
   3. a failed run retries every 30 minutes (`REFRESH_RETRY_SECONDS`).
 
-  `REFRESH_JOBS` picks the jobs (default `qqq xsp`).
+  `REFRESH_JOBS` picks the jobs (default `qqq xsp comparison`).
 - **Data only.** The refresher reads Alpaca's historical data and the running app's
   market bars. It places no orders, uses a throwaway database, never writes `.env`
   (mounted read-only), and has no `TS_LIVE_SERVICE`. It writes only the report files
