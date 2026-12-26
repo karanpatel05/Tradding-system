@@ -99,7 +99,8 @@ ADR-0029:
 
 - **To connect at all:** only the live service, holding the trader lock.
   Two scripts outside the app are the only exceptions: phase 3's check, which has no order code, and phase
-  4's test, which stops unless the account is a paper one.
+  4's test. The test stops unless **IBKR itself reports a paper account;** a setting isn't enough. It never opens
+  the app's databases.
 - **To send an order:** also a passed IBKR account check, on a day whose broker is IBKR.
 - The broker that isn't in use refuses every order.
 - Tests may never open a connection, this Mac included.
@@ -142,9 +143,12 @@ now.
 
 - **Gate A:** Gateway is ready by 09:15 ET on **10 trading days in a row**, two weekly logins included.
 - **Gate B:** IBKR **accepts the trade** at the planned balance, and **its own record of the expiry is read
-  correctly.** If the paper login can't give such a record, that is a no.
+  correctly** for all three endings: worthless, full loss, and between the strikes. If the paper login's record
+  can't stand in for a live one, that is a no.
 - The safety queue is live: startup retry, Kill fixes, released version, guard, routing removal.
 - The user has seen the results of phases 1 to 4 and says go.
+
+Phase 4 can run as soon as the user has a paper login. It doesn't wait for phase 3 or the safety queue.
 
 **If gate A or gate B fails, the work stops** and the user is told.
 
