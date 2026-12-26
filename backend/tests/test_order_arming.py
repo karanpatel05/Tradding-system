@@ -375,20 +375,53 @@ def test_nobody_borrows_the_clients_connection_or_credentials():
 
 
 _COMMANDS = ("['sh', '-n'", "['git', 'check-ignore'")       # these never use the network
+_STARTS = re.compile(r"(subprocess\.(?!CompletedProcess|CalledProcessError|TimeoutExpired)\w+"
+                     r"|os\.(system|popen|fork|forkpty|exec\w+|spawn\w+|posix_spawn\w*)"
+                     r"|asyncio\.create_subprocess_\w+|\w+\.subprocess_(exec|shell)"
+                     r"|multiprocessing\.\w+|pty\.\w+|ProcessPoolExecutor|pytester\.\w+)")
+
+
+def _process_starts(source: str) -> list[str]:
+    """Every call that starts a process, and every import that would hide one."""
+    found, tree = [], ast.parse(source)
+    real = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
+            for a in n.names if a.asname}                 # import os as _os
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            head, dot, rest = ast.unparse(n.func).partition(".")
+            func = real.get(head, head) + dot + rest
+            if _STARTS.fullmatch(func) and not (
+                    n.args and ast.unparse(n.args[0]).startswith(_COMMANDS)):
+                found.append(f"{n.lineno} {func}")
+        if isinstance(n, ast.ImportFrom) and n.module in ("subprocess", "os", "multiprocessing",
+                                                          "pty", "asyncio.subprocess"):
+            found += [f"{n.lineno} from {n.module} import {a.name}" for a in n.names
+                      if n.module != "os" or _STARTS.fullmatch(f"os.{a.name}")]
+    return found
 
 
 def test_tests_start_processes_only_through_the_helper():
-    offenders = []
-    for path in (BACKEND / "tests").glob("*.py"):
-        if path.name == "_subprocess.py":
-            continue
-        for c in _calls(ast.parse(path.read_text()), {"run", "Popen", "check_output", "check_call",
-                                                      "create_subprocess_exec", "system"}):
-            text = ast.unparse(c)
-            if text.startswith(("subprocess.", "os.system", "asyncio.create_subprocess")) \
-                    and not (c.args and ast.unparse(c.args[0]).startswith(_COMMANDS)):
-                offenders.append(f"{path.name}:{c.lineno}")
+    offenders = [f"{path.name}:{hit}" for path in sorted((BACKEND / "tests").rglob("*.py"))
+                 if path.name != "_subprocess.py" for hit in _process_starts(path.read_text())]
     assert offenders == []
+
+
+@pytest.mark.parametrize("line", [
+    "subprocess.run([sys.executable, '-c', 'x'])", "subprocess.call(['python3', 'x.py'])",
+    "subprocess.Popen('python -m pytest', shell=True)", "subprocess.getoutput('curl x')",
+    "os.system('python3 x.py')", "os.execv('python', [])", "from subprocess import run",
+    "import subprocess as sp; sp.run(['python3'])", "asyncio.create_subprocess_shell('x')",
+    "loop.subprocess_exec(p, 'python')", "multiprocessing.Process(target=f)",
+    "ProcessPoolExecutor()"])
+def test_the_process_check_sees_every_way_to_start_one(line):
+    assert _process_starts(line)
+
+
+def test_the_process_check_allows_only_the_two_listed_commands():
+    for ok in ("subprocess.run(['sh', '-n', x])", "subprocess.run(['git', 'check-ignore', x])",
+               "subprocess.CompletedProcess(a, 0)", "import subprocess", "asyncio.run(go())"):
+        assert _process_starts(ok) == [], ok
+    assert _process_starts("subprocess.run(['git', 'fetch'])")
 
 
 def test_a_child_gets_nothing_that_could_make_it_live(monkeypatch):
@@ -886,7 +919,7 @@ def test_a_child_process_has_the_same_network_block(tmp_path):
     """If the gate ever broke, a child must not be able to reach Alpaca either."""
     from tests._subprocess import start_python
     code = ("import socket\n"
-            "for what in (lambda: socket.getaddrinfo('paper-api.alpaca.markets', 443),\n"
+            "for what in (lambda: socket.getaddrinfo('example.com', 443),\n"
             "             lambda: socket.create_connection(('192.0.2.1', 443), 1),\n"
             "             lambda: socket.create_connection(('127.0.0.1', 8765), 1)):\n"
             "    try:\n"
