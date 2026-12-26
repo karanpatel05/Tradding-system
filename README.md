@@ -156,6 +156,10 @@ deploy/    backtest-refresher.sh
   - it cancels every strategy worker and flattens only the app's own tagged orders and
     positions;
   - it reports `fully_flat`;
+  - **known risk, accepted 2026-12-26:** it closes a QQQ spread with two market orders, the
+    short's buy-back first, then the long's sale, without waiting for the first to fill. If
+    only the long fills, the short is left without its protection and its loss is not
+    limited. The kill's reply and an alert say so at once: check Alpaca and close it there;
   - afterwards, a read-and-alert check reconciles QQQ's unsettled orders. It never sends
     a new order.
   - One case leads to a later order: a kill with delivered QQQ shares out of hours sells

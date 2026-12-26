@@ -146,18 +146,18 @@ async def _journal(message: str, level: str, data: dict) -> None:
         logger.exception("Kill follow-up journal write failed")
 
 
-async def _send_alert(message: str, data: dict) -> None:
+async def _send_alert(message: str, data: dict, kind: str = "kill_followup") -> None:
     try:
         from app.services.alerts import send_alert
-        await asyncio.wait_for(send_alert("kill_followup", message, data),
+        await asyncio.wait_for(send_alert(kind, message, data),
                                timeout=ALERT_TIMEOUT)
     except Exception:  # noqa: BLE001
         logger.exception("Kill follow-up alert failed")
 
 
-def _alert_soon(message: str, data: dict) -> None:
+def _alert_soon(message: str, data: dict, kind: str = "kill_followup") -> None:
     """Send without holding up the kill reply."""
-    task = asyncio.get_running_loop().create_task(_send_alert(message, data))
+    task = asyncio.get_running_loop().create_task(_send_alert(message, data, kind))
     _bg.add(task)
     task.add_done_callback(_bg.discard)
 
@@ -224,6 +224,8 @@ async def second_pass(delay: float | None = None) -> list[str]:
         await close_flat_records()
     except Exception:  # noqa: BLE001 - the five-minute expiry pass retries
         logger.exception("Kill follow-up: the trade-record re-check failed")
+    from app.engine.kill_exposure import check_and_alert
+    await check_and_alert()             # a short left without its long: said again, loudly
     lines = _lines(problems, failures)
     if lines:
         message = ("After the kill switch, still unresolved a minute later: "
