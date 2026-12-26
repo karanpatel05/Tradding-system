@@ -59,9 +59,21 @@ async def create_session(key: str, d: date, status: str = "pending", reason: str
         return None
 
 
+def _misses_kill_booking(row: QqqSpreadSession, sess: dict) -> bool:
+    """The stored day has the kill's real prices booked (``data.kill_close``, written by
+    ``engine.kill_prices``) and this copy was read before that: writing it back would lose
+    the day's P&L and fees for good, as nothing books a priced leg twice."""
+    return bool((row.data or {}).get("kill_close")
+                and not (sess.get("data") or {}).get("kill_close"))
+
+
 async def save(sess: dict) -> None:
     async with session_scope() as s:
         row = await s.get(QqqSpreadSession, sess["id"])
+        if _misses_kill_booking(row, sess):
+            logger.warning("QQQ session %s: not overwriting the kill's booked prices from a "
+                           "stale copy", row.session_date)
+            return
         if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
             # A runner copy read before the expiry booking would wipe the evidence the
             # ledger relies on and leave the closed leg records orphaned.
@@ -294,6 +306,10 @@ async def close_legs_and_save(sess: dict, trade_ids: dict, exit_prices: dict[str
         if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
             logger.warning("QQQ session %s: not booking a close over %s from a stale copy",
                            row.session_date, row.status)
+            return None
+        if _misses_kill_booking(row, sess):
+            logger.warning("QQQ session %s: not booking a close over the kill's booked prices "
+                           "from a stale copy", row.session_date)
             return None
         stored_open = int(((row.data or {}).get("open_qty")) or 0)
         if expected_open is not None and stored_open != int(expected_open):

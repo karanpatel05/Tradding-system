@@ -57,6 +57,13 @@ async def naked_shorts() -> list[str]:
             left = -qty - covered
             if not left:
                 continue
+            if longs and buying.get(sym):
+                # Neither close has filled yet: usually both do within moments.
+                lines.append(f"WARNING: both closes are still working for the {root} "
+                             f"{_RIGHTS[right]} spread. If the long is sold and the buy-back of "
+                             f"the short {sym} x{left} doesn't fill, the short's loss is not "
+                             f"limited: watch both at Alpaca now.")
+                continue
             state = ("still open without its protection" if not longs else
                      "still open and its protection is being sold")
             todo = (f"Its buy-back is still working: watch it at Alpaca now. If it doesn't fill, "

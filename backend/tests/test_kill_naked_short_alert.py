@@ -52,7 +52,11 @@ async def test_a_long_that_is_being_sold_is_no_protection(x):  # noqa: F811
     await _spread(x)
     x.fill = {C663: 0, C664: 0}
     out = await _kill()
-    assert "its protection is being sold" in out["followup"][0]
+    assert out["followup"][0].startswith("WARNING: both closes are still working")
+    assert C663 in out["followup"][0] and len(await _alerts(x)) == 1
+    x.state["orders"]["k1"]["status"] = "canceled"         # the buy-back is gone, the sale isn't
+    (line,) = await kill_exposure.naked_shorts()
+    assert line.startswith("DANGER") and "its protection is being sold" in line
 
 
 @pytest.mark.asyncio
