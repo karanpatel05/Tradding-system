@@ -410,3 +410,14 @@ def test_stale_is_worked_out_on_every_read(cache, client, daily, strategies, mon
     for answer in (False, True):
         monkeypatch.setattr(sc, "is_stale", lambda expected, answer=answer: answer)
         assert client.get(URL).json()["stale"] is answer
+
+
+def test_a_calendar_fault_leaves_stale_unknown_and_the_tab_up(cache, client, daily, strategies, monkeypatch):
+    daily["expected_through"] = "2026-12-24"
+    sc.write_snapshot(sc.build_snapshot(daily, strategies, now=NOW), cache)
+
+    def broken(expected):
+        raise RuntimeError("no calendar")
+    monkeypatch.setattr(sc, "is_stale", broken)
+    reply = client.get(URL)
+    assert reply.status_code == 200 and reply.json()["status"] == "published" and reply.json()["stale"] is None

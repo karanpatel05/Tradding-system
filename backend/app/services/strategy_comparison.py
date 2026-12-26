@@ -330,7 +330,12 @@ def current() -> dict:
     value = _published()
     if value["status"] != "published":
         return value
-    return {**value, "stale": is_stale(value["expected_through"])}
+    try:
+        stale = is_stale(value["expected_through"])
+    except Exception:  # noqa: BLE001 - a calendar fault must not take the tab down
+        logger.warning("Can't tell whether the strategy comparison is stale", exc_info=True)
+        stale = None
+    return {**value, "stale": stale}
 
 
 def _published() -> dict:
