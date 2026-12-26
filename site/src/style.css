@@ -133,6 +133,8 @@ dialog .btn { margin-top: 20px; }
   .wrap { width: calc(100% - 40px); }
   nav { height: 64px; }
   nav .hide, .giant { display: none; }
+  nav { gap: 12px; }
+  nav .btn { padding: 0 14px; }
   .top-f { padding-bottom: 300px; }
   .hero { padding-top: 36px; }
   .hero h1 { font-size: clamp(42px, 12.6vw, 76px); }
@@ -162,6 +164,10 @@ dialog .btn { margin-top: 20px; }
   .stack dl { grid-template-columns: 1fr; gap: 18px; }
   footer { margin-top: 90px; }
   footer .wrap { display: grid; justify-items: start; gap: 18px; }
+}
+@media (max-width: 360px) {
+  nav .logo { height: 20px; width: auto; }
+  nav .btn { padding: 0 10px; font-size: 14px; }
 }
 @media (max-width: 600px) {
   .win .d { display: none; }

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { build, fill } from "./build.mjs";
+import { build } from "./build.mjs";
 import { problems, textProblems } from "./check.mjs";
+import { fill } from "./content.mjs";
 import { dashboardAddress } from "./src/panel.js";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));

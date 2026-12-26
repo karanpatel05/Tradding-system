@@ -1,3 +1,4 @@
+// The dashboard's page: the session check, then the login screen or the dashboard.
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./fonts/fonts.css";

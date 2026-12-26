@@ -4,6 +4,7 @@
 // expired session). Paper with no password set runs open, with a dismissible banner.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api.js";
+import { HOME } from "../route.js";
 import { logoutWithRetry, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
 import LoginScreen, { LoginNotice, LogoutUnfinished, Waiting } from "./LoginScreen.jsx";
 
@@ -51,7 +52,7 @@ export default function SessionGate({ children }) {
     // No reset here: a retry from the logged-out screen must not flash the app back.
     if (await logoutWithRetry(() => api.logout())) {
       // A fresh page drops every socket and cached figure from the old session.
-      window.location.reload();
+      window.location.assign(HOME);
     } else {
       // Hide the app here, but don't imply the session ended on the server: it may not have.
       setLogoutFailed(true);
