@@ -43,6 +43,7 @@ Status values:
 | [0028](0028-chart-strategy-pnl.md) | Strategy P&L on the Chart (QQQ and XSP windows; same P&L as Positions) | Approved, not built |
 | [0029](0029-remove-order-routing-switch.md) | Remove the order-routing switch; only the armed live service may send orders | Approved, not built |
 | [0030](0030-released-version.md) | The live service runs the released version; only an approved restart changes it | Approved, not built |
+| [0031](0031-ibkr-second-broker.md) | IBKR as a second broker: one broker a day, chosen in Connections, Alpaca by default | Approved to build in phases, not built |
 
 Template:
 
