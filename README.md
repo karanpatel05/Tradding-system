@@ -22,7 +22,7 @@ flowchart TD
     end
     broker["Alpaca<br/>broker"]
     db[("SQLite")]
-    dashboard["React dashboard<br/>and read-only<br/>monitoring"]
+    dashboard["React dashboard<br/>Monitoring"]
     backtests["Daily backtests"]
     prices --> service
     orders -->|orders| broker
@@ -38,17 +38,17 @@ This is the QQQ strategy. Dashed boxes are the safe exits, where nothing is trad
 ```mermaid
 flowchart TD
     open["Is the market<br/>open today?"]
-    snap["9:30 am<br/>Save the balance"]
-    size["10:30 am<br/>Set the trade size"]
+    snap["9:30 am<br/>Save balance"]
+    size["10:30 am<br/>Set trade size"]
     signal["Up or down in<br/>the first hour?"]
     order["Place the order"]
     hold["Order filled<br/>Hold to expiry"]
     settle["Settle the result"]
-    book["Update the journal<br/>Real fees next day"]
+    book["Update journal<br/>Fees next day"]
     x1["Market closed<br/>No trade"]
-    x2["Paused or limit 0<br/>No trade"]
+    x2["Paused, or limit<br/>is 0: no trade"]
     x3["No signal<br/>No trade"]
-    x4["Not filled in time<br/>Cancel the order"]
+    x4["Not filled<br/>Order cancelled"]
     open -.-> x1
     open --> snap --> size
     size --> signal
