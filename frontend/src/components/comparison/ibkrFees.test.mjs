@@ -37,7 +37,7 @@ test("the year row carries the year", () => {
 test("each card says why it differs from the scorecard; only QQQ warns about early closing", () => {
   const [qqq, xsp] = feeCards(data, "All").map((c) => c.notes.join(" "));
   assert.match(qqq, /separate backtest from the scorecard's first-hour spread \$1, which has no fees, starts earlier and prices some entries differently\..*closes the spread early/);
-  assert.match(xsp, /fee per leg that Alpaca actually posted\. The scorecard uses a lower estimate\./);
+  assert.match(xsp, /one fee per leg, measured on the app's own paper trades\. The scorecard uses a lower estimate\./);
   assert.doesNotMatch(xsp, /early/);
 });
 

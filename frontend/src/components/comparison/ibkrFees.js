@@ -22,7 +22,7 @@ const CARDS = {
   xsp_iron_fly: {
     name: "XSP iron fly",
     underlying: "XSP",
-    notes: ["The Alpaca total uses the fee per leg that Alpaca actually posted. The scorecard uses a lower estimate."],
+    notes: ["The Alpaca total uses one fee per leg, measured on the app's own paper trades. The scorecard uses a lower estimate."],
   },
 };
 
