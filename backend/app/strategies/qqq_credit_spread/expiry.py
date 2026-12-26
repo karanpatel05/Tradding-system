@@ -153,7 +153,8 @@ async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
     if not legs:
         raise Ambiguous("No open leg trade records to reconcile")
     for side, tr in records.items():
-        if tr["status"] != "open" and tr["pnl"] is None:
+        if tr["status"] != "open" and tr["exit_price"] is None:
+            # (Not ``pnl``: a leg partly closed and booked earlier already has one.)
             # The kill switch closed this leg at an unknown price and left the other one:
             # booking only the open leg would show half a spread as the day's result.
             raise Ambiguous(f"The {'short' if side == 'sell' else 'long'} leg was closed with "

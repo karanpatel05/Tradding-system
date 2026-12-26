@@ -52,6 +52,7 @@ class Exchange:
     def land(self, oid, filled):
         o = self.state["orders"][oid]
         o.update(filled_qty=str(filled), filled_avg_price="0.5" if filled else None,
+                 filled_at=ledger._now().isoformat() if filled else None,
                  status="filled" if filled == int(o["qty"]) else
                  "partially_filled" if filled else "new")
 
@@ -98,7 +99,8 @@ async def _spread(x, qty=1, status="scanning"):
     await store.save(sess)
     async with base.session_scope() as db:
         for tid in sess["data"]["trade_ids"].values():
-            (await db.get(TradeRecord, tid)).quantity = float(qty)
+            tr = await db.get(TradeRecord, tid)
+            tr.quantity, tr.entry_time = float(qty), AT_1400 - timedelta(hours=3, minutes=30)
         await db.merge(StrategyState(key=KEY, name="QQQ", status=status))
     x.state["positions"] = [
         {"symbol": C663, "qty": str(-qty), "side": "short", "asset_class": "us_option"},
@@ -447,3 +449,160 @@ async def test_a_kill_after_alpaca_took_both_legs_keeps_them_for_the_real_price(
     await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     row = await store.get_session(KEY, DEC2)
     assert row["status"] == "settled" and row["realized_pnl"] == 20.0     # +50 - 30
+
+
+# --- several contracts: parts closed by Alpaca, by the app and by the kill (QQQ LIVE) ----
+def _positions(x, short, long):
+    rows = [(C663, -short, "short"), (C664, long, "long")]
+    x.state["positions"] = [{"symbol": sym, "qty": str(q), "side": side,
+                             "asset_class": "us_option"} for sym, q, side in rows if q]
+
+
+def _sweep(x, oid, legs, at):
+    """Alpaca's own close: [(symbol, side, qty, price)]."""
+    from tests.test_qqq_short_only_liquidation import _broker_close
+    liq = _broker_close(oid, legs)
+    for o in [liq, *liq["legs"]]:
+        o["filled_at"] = at
+    x.state["orders"][oid] = liq
+
+
+async def _booked_sweep(x):
+    """3 spreads; at 15:45 Alpaca liquidated one and the runner booked it."""
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+    await _spread(x, qty=3)
+    _liquidate(x, (C663, "buy", 0.30), (C664, "sell", 0.10))
+    _positions(x, 2, 2)
+    sess = await store.get_session(KEY, DEC2)
+    r = QqqCreditSpreadStrategy().build_runner()
+    assert await r._book_broker_liquidation(sess, *r._syms(sess), ledger_open=2)
+    assert {t.quantity for t in await _trades()} == {2.0}
+
+
+async def _booked_own_close(x):
+    """3 spreads; the app's own close filled one, booked at its price."""
+    sess = await _spread(x, qty=3)
+    own = {**x.state["orders"]["open-1202"], "id": "own", "client_order_id": ac.tag(f"{KEY}-own"),
+           "filled_qty": "1", "legs": [
+               {"id": "own-s", "symbol": C663, "side": "buy", "filled_qty": "1",
+                "filled_avg_price": "0.3", "status": "filled"},
+               {"id": "own-l", "symbol": C664, "side": "sell", "filled_qty": "1",
+                "filled_avg_price": "0.1", "status": "filled"}]}
+    x.state["orders"]["own"] = own
+    x.state["activities"] += [_fill("o1", C663, "own-s", "buy", DEC2),
+                              _fill("o2", C664, "own-l", "sell", DEC2)]
+    _positions(x, 2, 2)
+    d = sess["data"]
+    sess["realized_pnl"] = await store.close_leg_trades(
+        d["trade_ids"], {"sell": 0.3, "buy": 0.1}, AT_1400, remaining={"sell": 2, "buy": 2},
+        originals=d.setdefault("leg_quantity", {}))
+    d.update(open_qty=2, closes=[{"stage": "final", "order_ids": ["own"], "filled": 1}])
+    await store.save(sess)
+
+
+async def _statuses():
+    return {t.symbol: t.status for t in await _trades()}
+
+
+BOTH_CLOSED, BOTH_OPEN = ({C663: "closed", C664: "closed"}, {C663: "open", C664: "open"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["nothing", "alpaca", "own"])
+async def test_half_a_spread_is_never_booked_whatever_was_booked_before(x, monkeypatch, before):
+    """The kill buys back the short's rest at an unknown price, the long expires. A leg
+    partly booked earlier already has a P&L, so the missing exit price is what tells."""
+    if before == "alpaca":
+        _clock(monkeypatch, AT_1550)
+        await _booked_sweep(x)
+        x.state["activities"] += [_fill("l1", C663, "liq-0", "buy", DEC2),
+                                  _fill("l2", C664, "liq-1", "sell", DEC2)]
+    elif before == "own":
+        await _booked_own_close(x)
+    else:
+        await _spread(x, qty=2)
+    booked = (await store.get_session(KEY, DEC2))["realized_pnl"]
+    x.fill = {C664: 0}
+    await _kill()
+    assert await _statuses() == {C663: "closed", C664: "open"}
+    x.state["orders"]["k2"]["status"] = "canceled"
+    _clock(monkeypatch, AFTER_DEC2)
+    x.state["positions"], x.state["alerts"][:] = [], []
+    x.state["activities"] += [{**_fill("f1", C663, "k1", "buy", DEC2), "qty": "2"},
+                              _nta("OPEXP", C664, -2, "exp", DEC2)]
+    await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
+    await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "open" and row["realized_pnl"] == booked
+    assert len([m for _, m in x.state["alerts"] if "no exit price" in m]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("booked", [True, False], ids=["sweep-booked", "sweep-unbooked"])
+async def test_alpaca_takes_one_spread_and_the_kill_the_other_two(x, monkeypatch, booked):
+    _clock(monkeypatch, AT_1550)
+    if booked:
+        await _booked_sweep(x)
+    else:
+        await _spread(x, qty=3)
+        _liquidate(x, (C663, "buy", 0.30), (C664, "sell", 0.10))
+        _positions(x, 2, 2)
+    out = await _kill()
+    assert x.sent == [(C663, "buy", 2), (C664, "sell", 2)] and out["fully_flat"] is True
+    assert out["trades_closed"] == 2 and await _statuses() == BOTH_CLOSED
+    await asyncio.gather(*list(kf._bg))
+    assert any("Exit price unknown" in m for _, m in x.state["alerts"])       # never silent
+    x.state["positions"] = []
+    assert await _restart(monkeypatch) is True
+
+
+@pytest.mark.asyncio
+async def test_alpaca_takes_the_shorts_rest_and_the_kill_the_longs(x, monkeypatch):
+    _clock(monkeypatch, AT_1550)
+    await _booked_sweep(x)
+    _sweep(x, "liq2", [(C663, "buy", 2, 0.35)], "2026-12-02T20:47:06Z")
+    _positions(x, 0, 2)
+    out = await _kill()
+    assert x.sent == [(C664, "sell", 2)] and out["fully_flat"] is True
+    assert out["trades_closed"] == 2 and await _statuses() == BOTH_CLOSED
+
+
+@pytest.mark.asyncio
+async def test_a_day_alpaca_closed_entirely_keeps_its_records_for_the_real_price(x, monkeypatch):
+    _clock(monkeypatch, AT_1550)
+    await _booked_sweep(x)
+    _sweep(x, "liq2", [(C663, "buy", 2, 0.35), (C664, "sell", 2, 0.12)], "2026-12-02T20:47:06Z")
+    _positions(x, 0, 0)
+    out = await _kill()
+    await kf.second_pass(0)
+    assert x.sent == [] and out["trades_closed"] == 0 and await _statuses() == BOTH_OPEN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filled", [0, 1, 2])
+async def test_what_the_kill_did_not_close_stays_open_after_a_sweep(x, monkeypatch, filled):
+    _clock(monkeypatch, AT_1550)
+    await _booked_sweep(x)
+    x.fill = {C663: filled, C664: 0}
+    await _kill()
+    await kf.second_pass(0)
+    assert await _statuses() == {C663: "closed" if filled == 2 else "open", C664: "open"}
+
+
+@pytest.mark.asyncio
+async def test_a_killed_day_is_still_rechecked_after_the_strategy_starts_again(x, monkeypatch):
+    """Started the next morning: the worker owns today; the killed day is still closed
+    when its fill shows up. The same day it stays the worker's."""
+    from app.db import base
+    from app.db.models import StrategyState
+    from app.engine.kill_records import close_flat_records
+    await _spread(x)
+    x.fill = {C663: 0, C664: 0}
+    await _kill()
+    async with base.session_scope() as db:
+        (await db.get(StrategyState, KEY)).status = "scanning"
+    x.land("k1", 1)
+    x.land("k2", 1)
+    assert await close_flat_records() == 0
+    _clock(monkeypatch, AFTER_DEC2)
+    assert await close_flat_records() == 2 and await _statuses() == BOTH_CLOSED

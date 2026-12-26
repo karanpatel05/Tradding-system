@@ -7,11 +7,12 @@ record from the +60 s follow-up, the five-minute expiry pass and startup recover
 survives a restart. As at the kill itself the exit price and P&L stay unknown.
 
 It never sends or cancels an order, and leaves alone:
-* a strategy that is not "stopped", or whose worker runs: it books its own closes;
+* today's records of a strategy that is not "stopped", or whose worker runs: it books its
+  own closes (an earlier day's are re-checked whatever the strategy does now);
 * a day with a close of the strategy's own still to be booked at its fill price;
-* a leg Alpaca liquidated itself, which the expiry reconciler books at Alpaca's price,
-  unless the kill already closed the day's other leg at an unknown price: the reconciler
-  can't book half a spread, so nothing would ever close that record;
+* a day Alpaca liquidated itself, which the expiry reconciler books at Alpaca's price -
+  unless the kill closed any part of it (``_kill_closed_part``): the reconciler can't book
+  a day with an unknown price in it, so nothing would ever close those records;
 * everything, when Alpaca can't be read, and any leg whose own entry fill is missing from
   the order history it returned (an empty or partial reply is never proof of "flat").
 
@@ -30,16 +31,23 @@ from app.db.models import QqqSpreadSession, StrategyState, TradeRecord
 logger = logging.getLogger("trading.kill_records")
 
 
-async def _half_closed(db) -> set[int]:
-    """Leg records whose day has the other leg closed with no price (the kill's own close)."""
+async def _kill_closed_part(db, own: dict[str, int]) -> set[int]:
+    """Leg records of a day the kill closed any part of, at an unknown price: the other
+    leg's record is closed without an exit price, or the app's own fills (``own``: the
+    ledger without Alpaca's closes) leave less than the record shows. The record already
+    leaves out what the runner booked from Alpaca's liquidation; ``own`` doesn't."""
+    from app.broker.alpaca_client import occ_unpadded
     out: set[int] = set()
     for data in (await db.execute(select(QqqSpreadSession.data).where(
             QqqSpreadSession.status.in_(("entering", "open", "closing", "expiry_pending",
                                          "error"))))).scalars():
         ids = {tid for tid in ((data or {}).get("trade_ids") or {}).values() if tid}
-        rows = [await db.get(TradeRecord, tid) for tid in ids]
-        if any(r is not None and r.status == "closed" and r.pnl is None for r in rows):
+        rows = [r for tid in ids if (r := await db.get(TradeRecord, tid)) is not None]
+        booked = int(((data or {}).get("broker_liquidation") or {}).get("qty") or 0)
+        if any(r.status == "closed" and r.exit_price is None for r in rows):
             out |= ids
+        out |= {r.id for r in rows if r.status == "open"
+                and abs(own.get(occ_unpadded(r.symbol), 0)) < int(r.quantity or 0) + booked}
     return out
 
 
@@ -66,7 +74,9 @@ async def unproven_legs() -> set[str]:
 async def _candidates(db) -> list[TradeRecord]:
     from app.broker.ledger import parse_occ_expiry
     from app.broker.orders import is_guarded_option
+    from app.broker.ledger import _now
     from app.engine.manager import engine_manager
+    from app.services.strategy_summary import et_date, today_et
     stopped = {key for key in (await db.execute(select(StrategyState.key).where(
         StrategyState.status == "stopped"))).scalars() if not engine_manager.is_running(key)}
     unbooked = {tid for data in (await db.execute(select(QqqSpreadSession.data).where(
@@ -75,7 +85,9 @@ async def _candidates(db) -> list[TradeRecord]:
         for tid in (data.get("trade_ids") or {}).values()}
     rows = (await db.execute(select(TradeRecord).where(
         TradeRecord.status == "open", TradeRecord.transmitted.is_(True)))).scalars().all()
-    return [r for r in rows if r.strategy_key in stopped and r.id not in unbooked
+    today = today_et(_now())
+    return [r for r in rows if r.id not in unbooked
+            and (r.strategy_key in stopped or (r.entry_time and et_date(r.entry_time) < today))
             and parse_occ_expiry(r.symbol) and not is_guarded_option(r.symbol)]
 
 
@@ -89,7 +101,7 @@ async def close_flat_records() -> int:
         return 0
     try:
         traded = await _traded_symbols()
-        held = set(await app_net_positions(apply_broker_closes=False))
+        own = await app_net_positions(apply_broker_closes=False)
         held_now = set(await app_net_positions())        # minus what Alpaca itself closed
         working = {ac.occ_unpadded(leg.get("symbol") or "")
                    for order in (await app_open_orders())[0]
@@ -99,13 +111,15 @@ async def close_flat_records() -> int:
         return 0
     closed = []
     async with session_scope() as db:      # re-checked: a Start may have come in between
-        half = await _half_closed(db)
-        for r in await _candidates(db):
-            still = (held_now if r.id in half else held) | working
-            sym = ac.occ_unpadded(r.symbol)
-            if r.id in waiting and sym in traded and sym not in still:
-                r.status, r.exit_time = "closed", datetime.now(timezone.utc)
-                closed.append(r.symbol)
+        for _ in range(2):                 # closing one leg can release the day's other one
+            killed = await _kill_closed_part(db, own)
+            for r in await _candidates(db):
+                still = (held_now if r.id in killed else set(own)) | working
+                sym = ac.occ_unpadded(r.symbol)
+                if r.id in waiting and sym in traded and sym not in still:
+                    r.status, r.exit_time = "closed", datetime.now(timezone.utc)
+                    closed.append(r.symbol)
+            await db.flush()
     if closed:
         from app.engine.kill_followup import _alert_soon
         message = (f"After the kill switch: {', '.join(closed)} now closed at Alpaca. Exit price "

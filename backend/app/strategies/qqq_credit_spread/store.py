@@ -397,7 +397,7 @@ async def leg_records(trade_ids: dict) -> dict[str, dict]:
                 out[side] = {"id": tr.id, "symbol": tr.symbol, "side": tr.side,
                              "quantity": tr.quantity, "entry_price": tr.entry_price,
                              "status": tr.status, "strategy_key": tr.strategy_key,
-                             "pnl": tr.pnl}
+                             "pnl": tr.pnl, "exit_price": tr.exit_price}
     return out
 
 
