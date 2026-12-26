@@ -341,6 +341,7 @@ def test_killed_before_the_write_changes_nothing(rig):
     proc.wait(timeout=10)
     assert rig.read_record() == (rig.c1, "") and rig.kickstarts() == 0
     assert not list(rig.record.parent.glob("released.tmp.*"))
+    assert not (rig.record.parent / "release_live.lock").exists()    # the lock went with it
 
 
 def test_a_failed_restart_puts_the_old_record_back(rig):
@@ -409,6 +410,32 @@ def test_rollback_never_starts_from_0940_to_0950_even_with_the_option(rig):
     assert rig.read_record() == (c2, rig.c1) and rig.kickstarts() == 1
 
 
+def test_two_release_runs_never_overlap(rig):
+    _released_on(rig, rig.c1)
+    c2 = rig.commit("two"); rig.push()
+    rig.set("window_sleep", "8")
+    first = subprocess.Popen(["bash", str(rig.repo / "scripts/release_live.sh"), "release", c2],
+                             env=rig.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+    time.sleep(2)
+    second = rig.release("rollback")
+    assert second.returncode == 2 and "another release_live.sh" in _last(second)
+    rig.clear("window_sleep")
+    out, _ = first.communicate(timeout=120)
+    assert out.strip().splitlines()[-1] == f"RELEASED {c2[:7]}: trader true"
+    assert not (rig.record.parent / "release_live.lock").exists()
+
+
+def test_a_stale_lock_is_taken_over(rig):
+    _released_on(rig, rig.c1)
+    lock = rig.record.parent / "release_live.lock"
+    lock.mkdir()
+    (lock / "pid").write_text("999999\n")                 # a process that's gone
+    c2 = rig.commit("two"); rig.push()
+    out = rig.release("release", c2)
+    assert "removing a stale lock" in out.stdout and _last(out).startswith("RELEASED")
+
+
 def test_rollback_without_a_previous_commit_refuses(rig):
     _released_on(rig, rig.c1)
     out = rig.release("rollback")
@@ -424,6 +451,14 @@ def test_status_says_when_the_next_start_differs_from_what_runs(rig):
     out = rig.release("status")
     assert f"next start runs {c2[:7]} (the record differs" in out.stdout
     assert f"running:  {rig.c1}" in out.stdout and f"released: {c2}" in out.stdout
+
+
+def test_status_reads_the_record_like_the_launcher(rig):
+    _released_on(rig, rig.c1)
+    rig.record.write_text(f"released={rig.c1}\nreleased={rig.c1}\nprevious=\n")
+    out = rig.release("status")
+    assert "record:   DAMAGED" in out.stdout and "released: none" in out.stdout
+    assert f"next start runs the live checkout's commit {rig.c1[:7]}" in out.stdout
 
 
 def test_status_with_the_record_matching_what_runs(rig):
@@ -443,9 +478,44 @@ def test_init_records_what_runs_once_and_never_restarts(rig):
 
 # ---------------------------------------------------------------- the first install
 
-def _install(rig):
-    return subprocess.run(["bash", str(rig.repo / "scripts/install_autostart.sh")],
-                          env=rig.env(), capture_output=True, text=True, timeout=60)
+def _install(rig, *args, env=None):
+    return subprocess.run(["bash", str(rig.repo / "scripts/install_autostart.sh"), *args],
+                          env={**rig.env(), **(env or {})}, capture_output=True, text=True,
+                          timeout=120)
+
+
+def _plist(rig):
+    return (rig.home / "Library/LaunchAgents/com.tradingsystem.web.plist").read_text()
+
+
+def test_an_install_ignores_a_mode_in_the_shell_and_keeps_backups(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    assert _install(rig, "--account-mode", "live").returncode == 0
+    assert "<key>ALPACA_ACCOUNT_MODE</key><string>live</string>" in _plist(rig)
+    out = _install(rig, env={"ALPACA_ACCOUNT_MODE": "paper"})
+    assert out.returncode == 0 and "is ignored; keeping live" in out.stderr
+    assert "<key>ALPACA_ACCOUNT_MODE</key><string>live</string>" in _plist(rig)
+    backups = rig.home / "Library/Application Support/TradingSystem/backups"
+    assert list(backups.glob("com.tradingsystem.web.plist.before-install-*"))
+    assert list(backups.glob("run_live.sh.before-install-*"))
+
+
+def test_a_reinstall_refuses_while_the_window_is_closed(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    assert _install(rig).returncode == 0
+    before = _plist(rig)
+    rig.set("window", "closed")
+    out = _install(rig)
+    assert out.returncode == 1 and "window isn't open" in out.stderr
+    assert _plist(rig) == before and (rig.ctl / "launchctl.calls").read_text().count("bootstrap") == 1
+
+
+def test_an_install_refuses_a_checkout_not_on_origin_main(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    rig.commit("devonly")                                  # never pushed
+    out = _install(rig)
+    assert out.returncode == 1 and "isn't on origin/main" in out.stderr
+    assert not (rig.home / "Library/LaunchAgents/com.tradingsystem.web.plist").exists()
 
 
 def test_a_first_install_keeps_the_paper_default(rig):
@@ -496,7 +566,8 @@ def _at(h, m, s=0, day=(2026, 12, 28)):
 
 
 @pytest.mark.parametrize("now, state", [
-    (_at(9, 29, 59), "open"), (_at(9, 30), "closed"), (_at(9, 39, 59), "closed"),
+    (_at(9, 19, 59), "open"), (_at(9, 20), "closed"), (_at(9, 29, 59), "closed"),
+    (_at(9, 30), "closed"), (_at(9, 39, 59), "closed"),
     (_at(9, 40), "no_touch"), (_at(9, 44, 59), "no_touch"), (_at(9, 45), "no_touch"),
     (_at(9, 49, 59), "no_touch"), (_at(9, 50), "closed"),
     (_at(16, 0), "closed"), (_at(17, 4, 59), "closed"), (_at(17, 5), "open"), (_at(22, 0), "open"),

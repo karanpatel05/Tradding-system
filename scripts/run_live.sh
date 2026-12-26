@@ -63,7 +63,8 @@ fi
 
 if [[ ! -e "$LIVE/.git" ]]; then
   log "creating live worktree $LIVE (detached at ${TARGET:0:7})"
-  git -C "$REPO" worktree add --detach "$LIVE" "$TARGET"
+  # -f -f: also when a locked checkout was deleted by hand (git still lists it).
+  git -C "$REPO" worktree add -f -f --detach "$LIVE" "$TARGET"
 fi
 # Locked so `git worktree prune` and clean-ups never remove the service's checkout
 # (a no-op when it already is).

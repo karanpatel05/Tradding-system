@@ -12,7 +12,8 @@
 # this launcher), it records the commit the live checkout is on now, so the service comes
 # back on the same commit; an existing record is never touched.
 #
-#   ./scripts/install_autostart.sh                   # keep the installed host (default 127.0.0.1)
+#   ./scripts/install_autostart.sh                   # keep the installed host and account mode
+#   ./scripts/install_autostart.sh --account-mode live  # change the mode (user's OK only)
 #   RUN_WEB_HOST=0.0.0.0 ./scripts/install_autostart.sh   # also reachable on the LAN
 #   ./scripts/uninstall_autostart.sh                 # stop + remove it
 #
@@ -38,19 +39,51 @@ GUI="gui/$(id -u)"
 # (PlistBuddy prints its "Does Not Exist" errors to stdout: keep its output only on success.)
 CURRENT_HOST="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:RUN_WEB_HOST' "$PLIST" 2>/dev/null)" || CURRENT_HOST=""
 HOST="${RUN_WEB_HOST:-${CURRENT_HOST:-127.0.0.1}}"
-# Keep the installed account mode (paper unless SYSTEM MAINTAINENCE set live on the
-# user's OK). A reinstall never switches it; set ALPACA_ACCOUNT_MODE to change it.
+# Keep the installed account mode. Only an explicit `--account-mode paper|live` (SYSTEM
+# MAINTAINENCE, on the user's OK) changes it; an ALPACA_ACCOUNT_MODE exported in the
+# shell is ignored, so it can never switch a live service by accident.
 CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null)" || CURRENT_MODE=""
-MODE="${ALPACA_ACCOUNT_MODE:-${CURRENT_MODE:-paper}}"
-case "$MODE" in paper|live) ;; *) echo "ALPACA_ACCOUNT_MODE must be paper or live" >&2; exit 1 ;; esac
+MODE="${CURRENT_MODE:-paper}"
+case "${1:-}" in
+  "") ;;
+  --account-mode) MODE="${2:-}" ;;
+  *) echo "usage: install_autostart.sh [--account-mode paper|live]" >&2; exit 1 ;;
+esac
+case "$MODE" in paper|live) ;; *) echo "--account-mode must be paper or live" >&2; exit 1 ;; esac
+if [[ -n "${ALPACA_ACCOUNT_MODE:-}" && "$ALPACA_ACCOUNT_MODE" != "$MODE" ]]; then
+  echo "==> NOTE: ALPACA_ACCOUNT_MODE=$ALPACA_ACCOUNT_MODE in this shell is ignored; keeping $MODE" >&2
+  echo "    (use --account-mode to change it)." >&2
+fi
 # The service serves the released commit from its own worktree (see scripts/run_live.sh).
 # The launcher is copied outside the repo so it works whatever branch ROOT is on.
 LIVE="$ROOT-live"
 SUPPORT="$HOME/Library/Application Support/TradingSystem"
 LAUNCHER="$SUPPORT/run_live.sh"
 
-mkdir -p "$HOME/Library/LaunchAgents" "$LOGDIR" "$SUPPORT"
+# The launcher comes from this checkout: only code that is on origin/main, never a dev
+# branch's. (Run it from a worktree at origin/main.)
+SRC="$(git -C "$HERE" rev-parse HEAD)"
+git -C "$HERE" merge-base --is-ancestor "$SRC" origin/main 2>/dev/null || {
+  echo "Refusing: this checkout ($(git -C "$HERE" rev-parse --short HEAD)) isn't on origin/main;" >&2
+  echo "install from a worktree at origin/main." >&2
+  exit 1; }
+# Installing restarts the service: only while the restart window is open (ADR-0007).
+if [[ -e "$PLIST" ]]; then
+  RC=0
+  WINDOW="$(DATABASE_URL="sqlite+aiosqlite:///:memory:" "$ROOT/.venv/bin/python" "$HERE/release_window.py" "$LIVE/backend" 2>&1)" || RC=$?
+  if [[ $RC -ne 0 ]]; then
+    echo "Refusing: the restart window isn't open (${WINDOW:-the window check failed}); nothing changed." >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$HOME/Library/LaunchAgents" "$LOGDIR" "$SUPPORT/backups"
+# Keep the launcher and plist being replaced, to undo this install.
+STAMP="$(date +%Y%m%d-%H%M%S)"
+[[ -e "$LAUNCHER" ]] && cp -p "$LAUNCHER" "$SUPPORT/backups/run_live.sh.before-install-$STAMP"
+[[ -e "$PLIST" ]] && cp -p "$PLIST" "$SUPPORT/backups/$LABEL.plist.before-install-$STAMP"
 install -m 0755 "$HERE/run_live.sh" "$LAUNCHER"
+echo "==> Installed the launcher from ${SRC:0:7} (backups: $SUPPORT/backups/*.before-install-$STAMP)"
 
 # ADR-0030: the release record. Written here only when there is none, with the commit
 # that runs now; afterwards only scripts/release_live.sh moves it.

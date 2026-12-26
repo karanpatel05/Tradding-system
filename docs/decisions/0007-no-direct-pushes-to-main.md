@@ -52,7 +52,8 @@ independent review before deploy.
   - To check it by hand, read `GET /api/market/status`, which is on the monitor list:
     `is_trading_day`, and `regular_close_et`, the day's close ("13:00" on a half day).
   - A rollback inside the window needs `rollback --closed-window` and the user's OK for
-    that rollback. A rollback isn't started from 09:40 ET, so it can't run into 09:45–09:50.
+    that rollback. A rollback isn't started from 09:40 ET, so it can't run into 09:45–09:50,
+    and the release command starts nothing from 09:20, so no restart runs into the open.
   - The window was widened from 16:00 on 2026-12-04 for the XSP settlement read and the
     backtest publish. The half-day form was added on 2026-12-24.
   - The reason: XSP reads its settlement value from the live stream until about close +

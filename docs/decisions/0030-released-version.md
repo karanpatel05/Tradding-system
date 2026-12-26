@@ -50,7 +50,8 @@ The window comes from the app's calendar module and the clock, never from the ru
 broken version doesn't answer. Rolling back while the window is closed (09:30 ET to the close + 65
 minutes, not only market hours) takes an explicit option and the user's OK for that rollback. Even
 then, a rollback isn't started from 09:40 ET, so it can't run into 09:45–09:50 (a restart can take
-minutes, with a UI build); nothing is started until 09:50.
+minutes, with a UI build); nothing is started until 09:50. For the same reason neither a release
+nor a rollback is started from 09:20 ET, so a restart can't still be running at the open.
 
 Releasing the commit that is already released doesn't change the record, so the way back isn't lost.
 
@@ -97,7 +98,8 @@ It changes only the launcher. The app keeps running the same commit.
 5. Check the usual things, and that the same commit came back.
 6. Restart once more while `origin/main` is ahead, and confirm the same commit again.
 
-To undo it, put the two backups back and restart. "Newest `main`" is then back too, so the merge hold
+To undo it, put the two backups back, rename the record (`released` → `released.undone`) so a later
+reinstall can't bring back a stale commit, and restart. "Newest `main`" is then back too, so the merge hold
 must still be on. Once this is live, the hold ends.
 
 ## Order

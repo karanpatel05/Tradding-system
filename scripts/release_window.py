@@ -1,7 +1,9 @@
 """Is the live service's restart window open? For scripts/release_live.sh (ADR-0030, ADR-0007).
 
 The window is CLOSED from 09:30 ET until the session close + 65 minutes on a trading day
-(17:05 normally, 14:05 on a 13:00 half day), and open otherwise: before 09:30, after that,
+(17:05 normally, 14:05 on a 13:00 half day). This command starts nothing from 09:20 either,
+since a restart can take minutes and must not still be running at the open. It is open
+otherwise: before 09:20, after the close + 65 minutes,
 and all day on weekends and exchange holidays. Nothing is started from 09:40 to 09:50 ET,
 not even an explicit rollback, so a restart (which can take minutes, with a UI build) can't
 run into the 09:45-09:50 XSP entry.
@@ -26,6 +28,8 @@ from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 OPEN = time(9, 30)
+START_MARGIN = timedelta(minutes=10)   # a restart (up to minutes, with a UI build) begun at
+                                       # 09:29 would still run at the open: closed from 09:20
 STRICT_CLOSE = time(16, 0)        # the strict rule's close: 16:00 + 65 min = 17:05
 AFTER_CLOSE = timedelta(minutes=65)
 NO_TOUCH = (time(9, 40), time(9, 50))   # 09:45-09:50 is the XSP entry; 5 min of margin
@@ -41,14 +45,14 @@ def decide(now: datetime, close: datetime | None) -> tuple[str, str]:
     if close is None:
         return OPEN_, "not a trading day: the window is open"
     close = close.astimezone(ET)
-    start = datetime.combine(now.date(), OPEN, ET)
+    start = datetime.combine(now.date(), OPEN, ET) - START_MARGIN
     end = close + AFTER_CLOSE
     if datetime.combine(now.date(), NO_TOUCH[0], ET) <= now < datetime.combine(
             now.date(), NO_TOUCH[1], ET):
         return NO_TOUCH_, "09:40-09:50 ET: nothing is started (the 09:45-09:50 XSP entry)"
     if start <= now < end:
         return CLOSED, f"closed until {end:%H:%M} ET (close {close:%H:%M} + 65 min)"
-    return OPEN_, f"open (today's window was 09:30-{end:%H:%M} ET)"
+    return OPEN_, f"open (today's window was {start:%H:%M}-{end:%H:%M} ET)"
 
 
 def strict_close(d: date) -> datetime | None:

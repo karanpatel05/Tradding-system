@@ -423,8 +423,11 @@ See ADR-0001.
 ## 9. Deployment: the live LaunchAgent
 
 `com.tradingsystem.web` is installed by `scripts/install_autostart.sh`, which copies
-`scripts/run_live.sh` to the user's Application Support folder. On every start
-`run_live.sh`:
+`scripts/run_live.sh` to the user's Application Support folder. Installing restarts the
+service, so it refuses while the restart window is closed. It installs only from a checkout
+that is on `origin/main`, keeps the old launcher and plist in `backups/`, and keeps the
+plist's account mode unless `--account-mode paper|live` is given; an `ALPACA_ACCOUNT_MODE`
+in the shell is ignored. On every start `run_live.sh`:
 
 1. Reads the release record, `~/Library/Application Support/TradingSystem/released`
    (ADR-0030): `released=<commit>` and `previous=<commit>`. It never contacts GitHub. If
@@ -466,7 +469,13 @@ Run it from the live worktree. While that worktree is on a commit from before th
 `origin/main`: it always acts on the main repo, `<repo>-live` and the record.
 
 Its last line says how it ended: `RELEASED <commit>: trader true`, `REFUSED: …`,
-`RELEASED <commit>: TRADER FALSE …`, `NO ANSWER YET: …` or `FAILED: …`.
+`RELEASED <commit>: TRADER FALSE …`, `NO ANSWER YET: …` or `FAILED: …`. Only one runs at a
+time (a lock in the support folder). A release or rollback isn't started from 09:20 ET
+either: a restart can take minutes and must not still be running at the open.
+
+To undo the switch-over to this launcher: put back the launcher and plist from `backups/`,
+rename `released` (for example to `released.undone`) so a later reinstall can't bring back
+a stale commit, and restart.
 
 Operational rules, which are team rules rather than code:
 

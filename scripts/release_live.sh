@@ -62,9 +62,33 @@ finish() { echo "$2"; exit "$1"; }
 refuse() { finish 2 "REFUSED: $*; nothing changed"; }
 short() { echo "${1:0:7}"; }
 
-record_get() {   # record_get released|previous -> sha or empty
-  [[ -f "$RECORD" ]] || return 0
+record_ok() {   # the launcher's own rule: one released=<sha>, one previous=[<sha>], nothing else
+  [[ "$(grep -cE '^released=[0-9a-f]{40}$' "$1")" == 1 ]] \
+    && [[ "$(grep -cE '^previous=([0-9a-f]{40})?$' "$1")" == 1 ]] \
+    && [[ "$(grep -cvE '^(released|previous)=([0-9a-f]{40})?$' "$1")" == 0 ]]
+}
+
+record_get() {   # record_get released|previous -> sha, or empty when the record is unusable
+  [[ -f "$RECORD" ]] && record_ok "$RECORD" 2>/dev/null || return 0
   sed -n "s/^$1=\([0-9a-f]\{40\}\)\$/\1/p" "$RECORD" | head -n 1
+}
+
+LOCKDIR="$SUPPORT/release_live.lock"
+take_lock() {   # one release_live.sh at a time (mkdir is atomic; no flock(1) on macOS)
+  local other
+  mkdir -p "$SUPPORT"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    other="$(cat "$LOCKDIR/pid" 2>/dev/null)"
+    if [[ -n "$other" ]] && kill -0 "$other" 2>/dev/null; then
+      refuse "another release_live.sh (pid $other) is running"
+    fi
+    say "removing a stale lock (pid ${other:-unknown} is gone)"
+    rm -rf "$LOCKDIR"
+    mkdir "$LOCKDIR" 2>/dev/null || refuse "couldn't take the lock $LOCKDIR"
+  fi
+  echo $$ > "$LOCKDIR/pid"
+  trap 'rm -rf "$LOCKDIR"' EXIT
+  trap 'exit 130' INT TERM HUP
 }
 
 record_write() {   # record_write <released> <previous>: one step, never half written
@@ -89,8 +113,8 @@ window() {   # prints the window line; returns 0 open, 1 closed, 2 no-touch
   echo "$out"; return $rc
 }
 
-refresh_running() {   # a backtest refresh run (QQQ or XSP) is in progress
-  pgrep -f 'scripts\.refresh_(qqq|xsp)_backtest' >/dev/null 2>&1
+refresh_running() {   # a backtest refresh run (QQQ, XSP or the comparison, #258) is alive
+  pgrep -f 'scripts\.refresh_(qqq|xsp|comparison)_backtest' >/dev/null 2>&1
 }
 
 service_pid() {   # the web service's current pid from launchd, or empty
@@ -219,8 +243,8 @@ cmd_init() {
 
 case "${1:-}" in
   status) cmd_status ;;
-  release) shift; ACTION=release; cmd_release "$@" ;;
-  rollback) shift; ACTION=rollback; cmd_rollback "$@" ;;
-  init) cmd_init ;;
+  release) shift; ACTION=release; take_lock; cmd_release "$@" ;;
+  rollback) shift; ACTION=rollback; take_lock; cmd_rollback "$@" ;;
+  init) take_lock; cmd_init ;;
   *) echo "usage: release_live.sh status | release <commit> | rollback [--closed-window] | init" >&2; exit 1 ;;
 esac
