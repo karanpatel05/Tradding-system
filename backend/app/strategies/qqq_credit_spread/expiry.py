@@ -997,8 +997,8 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill share close pass failed")
     try:        # legs a kill left open whose close filled since (BACKEND; after the bookings above)
-        from app.engine.kill_records import close_flat_records
-        await close_flat_records()
+        from app.engine.kill_records import recheck
+        await recheck()
     except Exception:  # noqa: BLE001
         logger.exception("Kill records re-check failed")
     try:

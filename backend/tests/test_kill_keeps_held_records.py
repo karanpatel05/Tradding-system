@@ -65,6 +65,11 @@ async def x(broker, monkeypatch):  # noqa: F811
     monkeypatch.setattr(ledger, "request", ex.request)
     monkeypatch.setattr("app.broker.orders._CANCEL_WAIT", 0)
     _clock(monkeypatch, AT_1400)
+
+    async def not_yet():
+        return 0
+    # These tests are about the records; the prices are in test_kill_prices.py.
+    monkeypatch.setattr("app.engine.kill_prices.book_kill_prices", not_yet)
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
     strat = QqqCreditSpreadStrategy()
     monkeypatch.setattr(kf, "_hooks", lambda: [strat])       # the real K1 hook (conftest: none)

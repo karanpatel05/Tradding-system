@@ -153,10 +153,20 @@ async def close_flat_records() -> int:
                     closed.append(r.symbol)
             await db.flush()
     if closed:
+        # (``recheck`` reads the real prices right after this.)
         from app.engine.kill_followup import _alert_soon
         message = (f"After the kill switch: {', '.join(closed)} no longer held at Alpaca. Exit "
-                   f"price unknown, so the P&L is not recorded: check the fills at Alpaca, and "
-                   f"for an assignment or delivery.")
+                   f"price unknown until the app can book it from Alpaca's fills: until then the "
+                   f"Journal says so and leaves the trade out of its totals. Check Alpaca for an "
+                   f"assignment or delivery.")
         logger.warning(message)
         _alert_soon(message, {"symbols": closed, "price": "unknown"})
     return len(closed)
+
+
+async def recheck() -> int:
+    """Close what is proven gone, then book the kill's real prices. Returns the closed count."""
+    n = await close_flat_records()
+    from app.engine.kill_prices import book_kill_prices
+    await book_kill_prices()
+    return n
