@@ -8,8 +8,9 @@
 # (~/Library/Application Support/TradingSystem/released) at every start, without contacting
 # GitHub. So neither switching branches in the dev checkout nor merging to main changes what
 # the server runs; only scripts/release_live.sh does. Data (.env, trading.db, data_cache)
-# stays in the repo's backend/. Before the first install with this launcher, record what
-# runs now: <repo>-live/scripts/release_live.sh init.
+# stays in the repo's backend/. If there is no release record yet (the first install of
+# this launcher), it records the commit the live checkout is on now, so the service comes
+# back on the same commit; an existing record is never touched.
 #
 #   ./scripts/install_autostart.sh                   # keep the installed host (default 127.0.0.1)
 #   RUN_WEB_HOST=0.0.0.0 ./scripts/install_autostart.sh   # also reachable on the LAN
@@ -34,11 +35,12 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOGDIR="$HOME/Library/Logs"
 GUI="gui/$(id -u)"
 # Keep the currently installed host (e.g. LAN 0.0.0.0) unless RUN_WEB_HOST is given.
-CURRENT_HOST="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:RUN_WEB_HOST' "$PLIST" 2>/dev/null || true)"
+# (PlistBuddy prints its "Does Not Exist" errors to stdout: keep its output only on success.)
+CURRENT_HOST="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:RUN_WEB_HOST' "$PLIST" 2>/dev/null)" || CURRENT_HOST=""
 HOST="${RUN_WEB_HOST:-${CURRENT_HOST:-127.0.0.1}}"
 # Keep the installed account mode (paper unless SYSTEM MAINTAINENCE set live on the
 # user's OK). A reinstall never switches it; set ALPACA_ACCOUNT_MODE to change it.
-CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null || true)"
+CURRENT_MODE="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ALPACA_ACCOUNT_MODE' "$PLIST" 2>/dev/null)" || CURRENT_MODE=""
 MODE="${ALPACA_ACCOUNT_MODE:-${CURRENT_MODE:-paper}}"
 case "$MODE" in paper|live) ;; *) echo "ALPACA_ACCOUNT_MODE must be paper or live" >&2; exit 1 ;; esac
 # The service serves the released commit from its own worktree (see scripts/run_live.sh).
@@ -49,6 +51,21 @@ LAUNCHER="$SUPPORT/run_live.sh"
 
 mkdir -p "$HOME/Library/LaunchAgents" "$LOGDIR" "$SUPPORT"
 install -m 0755 "$HERE/run_live.sh" "$LAUNCHER"
+
+# ADR-0030: the release record. Written here only when there is none, with the commit
+# that runs now; afterwards only scripts/release_live.sh moves it.
+RECORD="$SUPPORT/released"
+if [[ ! -e "$RECORD" ]]; then
+  if RUNNING="$(git -C "$LIVE" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)"; then
+    printf 'released=%s\nprevious=\n' "$RUNNING" > "$RECORD.tmp.$$" && mv -f "$RECORD.tmp.$$" "$RECORD"
+    echo "==> Recorded the commit that runs now as released: ${RUNNING:0:7}"
+  else
+    echo "==> WARNING: no release record and no live checkout at $LIVE: the service won't" >&2
+    echo "    start until one exists (scripts/release_live.sh release <commit>)." >&2
+  fi
+else
+  echo "==> Release record kept: $(sed -n 's/^released=//p' "$RECORD" | cut -c1-7)"
+fi
 
 cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

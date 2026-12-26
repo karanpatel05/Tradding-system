@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Move the live service's released commit (ADR-0030). Run only by SYSTEM MAINTAINENCE, on
 # the user's OK for a named commit, from the LIVE checkout (<repo>-live/scripts/), so the
-# released version's own script runs, never a dev branch's.
+# released version's own script runs, never a dev branch's. While the live checkout is on
+# a commit from before this script (the first switch-over, or after rolling back past
+# it), run it from a throwaway worktree at origin/main: it always acts on the main repo,
+# its live checkout and the record, wherever it runs from.
 #
 #   release_live.sh status                    # released, previous, running, newest main
 #   release_live.sh release <commit>          # check, then record it and restart
 #   release_live.sh rollback [--closed-window] # record the previous commit and restart
-#   release_live.sh init                      # first switch-over only: record what runs now
+#   release_live.sh init                      # record what runs now, if there's no record
+#                                             # (install_autostart.sh does this too)
 #
 # The record is ~/Library/Application Support/TradingSystem/released: two lines,
 # "released=<sha>" and "previous=<sha>". scripts/run_live.sh starts the released commit at
@@ -73,7 +77,9 @@ running_sha() { git -C "$LIVE" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev
 
 window() {   # prints the window line; returns 0 open, 1 closed, 2 no-touch
   local out rc
-  out="$("$PY" "$HERE/release_window.py" "$LIVE/backend" 2>&1)"; rc=$?
+  # A throwaway database URL: the calendar module needs none, and nothing it imports may
+  # ever open the real one from here.
+  out="$(DATABASE_URL="sqlite+aiosqlite:///:memory:" "$PY" "$HERE/release_window.py" "$LIVE/backend" 2>&1)"; rc=$?
   if [[ $rc -gt 2 || -z "$out" ]]; then
     echo "closed: the window check itself failed ($out)"; return 1
   fi

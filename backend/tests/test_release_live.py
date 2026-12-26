@@ -95,7 +95,7 @@ class Rig:
         _git(self.repo, "config", "user.email", "t@example.invalid")
         _git(self.repo, "config", "user.name", "t")
         _git(self.repo, "remote", "add", "origin", str(self.origin))
-        for name in ("run_live.sh", "release_live.sh", "release_window.py"):
+        for name in ("run_live.sh", "release_live.sh", "release_window.py", "install_autostart.sh"):
             _write_exec(self.repo / "scripts" / name, (REAL / "scripts" / name).read_text())
         _write_exec(self.repo / "scripts/run_web.sh", RUN_WEB_STUB)
         (self.repo / "frontend").mkdir()
@@ -416,6 +416,48 @@ def test_init_records_what_runs_once_and_never_restarts(rig):
     assert rig.release("init").returncode == 2             # never over an existing record
 
 
+# ---------------------------------------------------------------- the first install
+
+def _install(rig):
+    return subprocess.run(["bash", str(rig.repo / "scripts/install_autostart.sh")],
+                          env=rig.env(), capture_output=True, text=True, timeout=60)
+
+
+def test_a_first_install_keeps_the_paper_default(rig):
+    # No plist yet: PlistBuddy's error text must not be read as the account mode.
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    out = _install(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    plist = (rig.home / "Library/LaunchAgents/com.tradingsystem.web.plist").read_text()
+    assert "<key>ALPACA_ACCOUNT_MODE</key><string>paper</string>" in plist
+    assert "<key>RUN_WEB_HOST</key><string>127.0.0.1</string>" in plist
+
+
+def test_the_first_install_records_the_commit_that_runs_now(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    rig.commit("two"); rig.push()                           # main is ahead
+    out = _install(rig)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert rig.read_record() == (rig.c1, "")
+    plist = (rig.home / "Library/LaunchAgents/com.tradingsystem.web.plist").read_text()
+    assert "TS_BRANCH" not in plist and str(rig.repo) in plist
+    assert "bootstrap" in (rig.ctl / "launchctl.calls").read_text()
+
+
+def test_an_install_never_touches_an_existing_record(rig):
+    _git(rig.repo, "worktree", "add", "-q", "--detach", str(rig.live), rig.c1)
+    c2 = rig.commit("two"); rig.push()
+    rig.write_record(c2, rig.c1)
+    assert _install(rig).returncode == 0
+    assert rig.read_record() == (c2, rig.c1)
+
+
+def test_an_install_with_no_checkout_and_no_record_warns(rig):
+    out = _install(rig)
+    assert "no release record and no live checkout" in out.stderr
+    assert not rig.record.exists()
+
+
 # ---------------------------------------------------------------- the window rule
 
 def _w():
@@ -466,13 +508,18 @@ def test_an_unreadable_or_uncovered_calendar_uses_the_strict_rule(tmp_path):
     svc.mkdir(parents=True)
     (tmp_path / "backend/app/__init__.py").write_text("")
     (svc / "__init__.py").write_text("")
+    marker = tmp_path / "alerted"
     (svc / "trading_calendar.py").write_text(
-        "def covered(d):\n    return False\n\ndef session_close(d):\n    return None\n")
+        "from pathlib import Path\n"
+        f"def _alert(kind, message):\n    Path({str(marker)!r}).write_text(kind)\n"
+        "def covered(d):\n    _alert('calendar_build_failed', 'x')\n    return False\n"
+        "def session_close(d):\n    return None\n")
     script = REAL / "scripts/release_window.py"
     for backend in (tmp_path / "backend", tmp_path / "missing"):
         out = subprocess.run([sys.executable, str(script), str(backend)], capture_output=True,
                              text=True, timeout=30)
         assert "strict 17:05 rule" in out.stdout, out.stdout + out.stderr
+    assert not marker.exists()                  # the check never raises the app's alert
 
 
 def test_the_window_has_no_outside_override():

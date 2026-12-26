@@ -58,6 +58,9 @@ def strict_close(d: date) -> datetime | None:
 def calendar_close(backend: str, d: date) -> datetime | None:
     sys.path.insert(0, backend)
     from app.services import trading_calendar as tc   # the released code's own calendar
+    # A failed build would raise the app's calendar_build_failed alert from here: never
+    # from this check (it isn't the app, and the app alerts on its own).
+    tc._alert = lambda kind, message: None
     # The calendar "fails closed" for trading (no build, or a day out of range = not a
     # trading day). For restarts that would OPEN the window, so treat it as unreadable.
     if not tc.covered(d):
