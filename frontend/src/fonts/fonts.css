@@ -1,0 +1,6 @@
+/* The app's typefaces, served by the app itself (no request to Google). Latin subsets from
+   Google Fonts, under the SIL Open Font License (OFL-*.txt here). */
+@font-face { font-family: "Geist"; font-weight: 400 600; font-display: swap; src: url("./geist-latin.woff2") format("woff2"); }
+@font-face { font-family: "Archivo Wide"; font-weight: 600; font-display: swap; src: url("./archivo-wide-600-latin.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 400; font-display: swap; src: url("./dm-mono-400-latin.woff2") format("woff2"); }
+@font-face { font-family: "DM Mono"; font-weight: 500; font-display: swap; src: url("./dm-mono-500-latin.woff2") format("woff2"); }
