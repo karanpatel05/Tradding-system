@@ -52,6 +52,17 @@ test("the toolbar badge: LIVE, trading off, keys missing, invalid, unknown, PAPE
   assert.deepEqual(modeBadge({ mode: "paper", trader: true }), { tone: "paper", text: "PAPER", title: "Orders go to the Alpaca paper account" });
 });
 
+test("trading off: the badge gives the server's reason, in live and in paper", () => {
+  const trader_reason = "this process can't send orders: it was not started as the live service";
+  for (const [mode, text] of [["live", "LIVE — trading off"], ["paper", "PAPER — trading off"]]) {
+    const b = modeBadge({ mode, trader: false, trader_reason });
+    assert.equal(b.text, text);
+    assert.equal(b.title, `Not trading: ${trader_reason}`);
+    // No reason from the server: no invented cause, and never "orders go to…".
+    assert.equal(modeBadge({ mode, trader: false }).title, "Not trading");
+  }
+});
+
 test("the broker chip reads the status mode and host_ok, locking writes on a mismatch", () => {
   assert.deepEqual(brokerStatus(null, "paper"), { tone: "idle", text: "…" });
   assert.deepEqual(brokerStatus({ status: "ok", paper: true }, "paper"), { tone: "live", text: "Alpaca paper · ok" });
