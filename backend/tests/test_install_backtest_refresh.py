@@ -52,7 +52,7 @@ def test_the_old_installers_are_gone():
 
 def test_loop_runs_every_strategy_in_its_own_loop_and_survives_sleep():
     text = LOOP.read_text()
-    assert 'JOBS="${REFRESH_JOBS:-qqq xsp}"' in text      # SPY retired
+    assert 'JOBS="${REFRESH_JOBS:-qqq xsp comparison}"' in text      # SPY retired
     assert '"$PYTHON" -u -m "scripts.refresh_${name}_backtest" --scheduled' in text
     assert 'run_job "$job" 2>&1 |' in text and text.rstrip().endswith("wait")
     assert "CHECK_SECONDS=300" in text and 'date +%s' in text     # wall-clock wait

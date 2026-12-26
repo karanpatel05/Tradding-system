@@ -286,10 +286,12 @@ actions keep their confirmation dialogs.
 
 ## Backtests
 
-- **One job, two strategies.** The LaunchAgent `com.tradingsystem.backtest-refresh`
-  (`deploy/backtest-refresher.sh`) keeps both backtests current.
-  - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min.
+- **One job, three updates.** The LaunchAgent `com.tradingsystem.backtest-refresh`
+  (`deploy/backtest-refresher.sh`) keeps the QQQ and XSP backtests and the Backtests tab current.
+  - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min, the
+    Backtests tab at close + 90 min.
   - It catches up after sleep or login.
+  - It reads its list of jobs only when it starts: restart it after adding one.
   - Install it with `python3 scripts/install_backtest_refresh.py --install`, outside
     market hours.
 - **The data sources:**
