@@ -62,6 +62,7 @@ class Recorder:
         self.entries: list[dict] = []          # {"mark"} | {"lane", "request"}
         self._order_ids: dict[str, str] = {}   # Alpaca's id -> the client id it was sent with
         self._groups = self._running = 0
+        self.errors: list[str] = []            # what the stand-in could not answer
 
     # --- in the app's way -------------------------------------------------------
     def install(self, monkeypatch) -> None:
@@ -80,6 +81,17 @@ class Recorder:
         return await self._send(req, direct=True)
 
     async def _send(self, req: httpx.Request, direct: bool = False) -> httpx.Response:
+        try:
+            return await self._record(req, direct)
+        except httpx.TransportError:
+            raise                               # the stand-in's lost reply or dead line
+        except Exception as exc:
+            # The app catches broad errors around its broker calls, so a request the
+            # stand-in doesn't know could pass unseen: check() fails on it instead.
+            self.errors.append(f"{req.method} {req.url.path}: {exc!r}")
+            raise
+
+    async def _record(self, req: httpx.Request, direct: bool) -> httpx.Response:
         params: dict[str, str] = {}
         for k, v in req.url.params.multi_items():
             assert k not in params, f"parameter sent twice: {k} ({req.method} {req.url.path})"
@@ -184,6 +196,7 @@ class Recorder:
 
     def check(self, name: str) -> None:
         """Compare with the saved file (or save it, when asked to)."""
+        assert not self.errors, f"{name}: the stand-in Alpaca failed: {'; '.join(self.errors)}"
         now, path = self.render(name), FOLDER / f"{name}.jsonl"
         if os.environ.get(SAVE_ENV) == "1":
             assert not os.environ.get("CI"), f"{SAVE_ENV} is set in CI: nothing may be saved there"

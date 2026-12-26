@@ -186,3 +186,23 @@ async def test_a_changed_tag_or_strategy_key_shows(monkeypatch):
     assert qqq == await day("tsys-qqq_credit_spread-QQQ-99999999")
     assert qqq != await day("tsys-xsp_iron_fly-QQQ-0a1b2c3d")
     assert qqq != await day("app-qqq_credit_spread-QQQ-0a1b2c3d")
+
+
+@pytest.mark.asyncio
+async def test_an_error_in_the_stand_in_fails_the_check_even_if_the_app_swallows_it(monkeypatch):
+    async def alpaca(req):
+        if req.method == "GET":
+            raise AssertionError("unknown request")
+        raise httpx.ReadTimeout("lost", request=req)
+    rec = Recorder(alpaca)
+    rec.install(monkeypatch)
+    monkeypatch.setenv(SAVE_ENV, "1")
+    with pytest.raises(httpx.ReadTimeout):
+        await _post("tsys-x-00000000")
+    rec.check("day")                                    # a lost reply is part of a day
+    try:
+        await ac.request("GET", "/v2/clock")
+    except Exception:  # noqa: BLE001 - as the app does
+        pass
+    with pytest.raises(AssertionError, match="GET /v2/clock.*unknown request"):
+        rec.check("day")                                # not saved either
