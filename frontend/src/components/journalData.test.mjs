@@ -65,3 +65,23 @@ test("by-strategy rows carry fees when the server sends them, and nothing otherw
   assert.equal(rows[0].fees_status, "estimated");
   assert.equal("fees" in rows[1], false);
 });
+
+// A Kill closed one spread before its fill price was read.
+const lost = { date: "2026-12-28", realized_pnl: null, unpriced_count: 1, by_strategy: [
+  { key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", pnl: null, status: "settled", unpriced_count: 1 },
+] };
+const mixed = { date: "2026-12-29", realized_pnl: 30, unpriced_count: 1, by_strategy: [
+  { key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", pnl: null, status: "settled", unpriced_count: 1 },
+  { key: "xsp_iron_fly", name: "XSP 0DTE Iron Fly", pnl: 30, status: "settled", unpriced_count: 0 },
+] };
+
+test("price unknown: never $0 for a day, a strategy or a month", () => {
+  assert.deepEqual(dayFigure(lost), { pnl: null, provisional: false, unpriced: 1 });
+  assert.deepEqual(dayFigure(mixed), { pnl: 30, provisional: false, unpriced: 1 });
+  assert.deepEqual(dayFigure(mixed, "xsp_iron_fly"), { pnl: 30, provisional: false });
+  assert.deepEqual(breakdown(mixed).map((b) => [b.label, b.pnl, b.unpriced]), [["QQQ", null, 1], ["XSP", 30, undefined]]);
+  assert.deepEqual(monthTotal([lost]), { pnl: null, provisional: false, days: 1, unpriced: 1 });
+  assert.deepEqual(monthTotal([lost, mixed, d1]), { pnl: 110, provisional: false, days: 3, unpriced: 2 });
+  assert.deepEqual(monthTotal([lost, mixed], "qqq_credit_spread"), { pnl: null, provisional: false, days: 2, unpriced: 2 });
+  assert.deepEqual(monthTotal([lost, mixed], "xsp_iron_fly"), { pnl: 30, provisional: false, days: 1 });
+});

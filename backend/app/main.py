@@ -22,6 +22,7 @@ from app.auth.session_routes import router as session_router
 from app.config import get_settings
 from app.db import init_db
 from app.routers.chart import router as chart_router
+from app.routers.research import router as research_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.journal import logs_router, router as journal_router
 from app.routers.strategies import router as strategies_router
@@ -329,6 +330,7 @@ app.include_router(qqq_spread_router)
 app.include_router(allocation_router)
 app.include_router(strategy_caps_router)
 app.include_router(chart_router)
+app.include_router(research_router)
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])

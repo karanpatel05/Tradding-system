@@ -34,9 +34,9 @@ test("labels and title follow the mode, and flag an unknown one", () => {
   assert.equal(brokerLabel("live"), "Alpaca live");
   assert.equal(brokerLabel("paper"), "Alpaca paper");
   assert.equal(brokerLabel("unknown"), "Alpaca");
-  assert.equal(pageTitle("live"), "LIVE · Trading System");
-  assert.equal(pageTitle("paper"), "Trading System");
-  assert.equal(pageTitle("unknown"), "MODE? · Trading System");
+  assert.equal(pageTitle("live"), "LIVE · KESHA Capitals");
+  assert.equal(pageTitle("paper"), "KESHA Capitals");
+  assert.equal(pageTitle("unknown"), "MODE? · KESHA Capitals");
 });
 
 test("the toolbar badge: LIVE, trading off, keys missing, invalid, unknown, PAPER", () => {
@@ -50,6 +50,17 @@ test("the toolbar badge: LIVE, trading off, keys missing, invalid, unknown, PAPE
   assert.equal(modeBadge(null).text, "Mode unknown");
   assert.equal(modeBadge(null).tone, "unknown");
   assert.deepEqual(modeBadge({ mode: "paper", trader: true }), { tone: "paper", text: "PAPER", title: "Orders go to the Alpaca paper account" });
+});
+
+test("trading off: the badge gives the server's reason, in live and in paper", () => {
+  const trader_reason = "this process can't send orders: it was not started as the live service";
+  for (const [mode, text] of [["live", "LIVE — trading off"], ["paper", "PAPER — trading off"]]) {
+    const b = modeBadge({ mode, trader: false, trader_reason });
+    assert.equal(b.text, text);
+    assert.equal(b.title, `Not trading: ${trader_reason}`);
+    // No reason from the server: no invented cause, and never "orders go to…".
+    assert.equal(modeBadge({ mode, trader: false }).title, "Not trading");
+  }
 });
 
 test("the broker chip reads the status mode and host_ok, locking writes on a mismatch", () => {
