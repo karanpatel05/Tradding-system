@@ -5,6 +5,7 @@ import { basisText } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import "./strategies-redesign.css";
+import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
@@ -37,8 +38,10 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
         ) : (
           <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>
         )}
-        <div title="Realized this month (New York dates), net of fees"><dt>MTD</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd></div>
-        <div title="Realized this year (New York dates), net of fees"><dt>YTD</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd></div>
+        <div title="Realized this month (New York dates), net of fees"><dt>MTD</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd>
+          {unpricedCount(s, "month_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(s, "month_unpriced_count"), s.month_pnl != null)}</p>}</div>
+        <div title="Realized this year (New York dates), net of fees"><dt>YTD</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd>
+          {unpricedCount(s, "year_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(s, "year_unpriced_count"), s.year_pnl != null)}</p>}</div>
         <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
           <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
           {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}

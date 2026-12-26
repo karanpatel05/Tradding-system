@@ -12,6 +12,7 @@ import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { usePositions } from "./charts/marketData.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
+import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./positions.css";
 
 function Stat({ label, value, sub }) {
@@ -100,6 +101,13 @@ export function FeesLine({ data }) {
   );
 }
 
+// "Realized today excludes 1 trade, price unknown", for one strategy.
+export function UnpricedLine({ data }) {
+  const n = unpricedCount(data);
+  if (!n) return null;
+  return <p className="unpriced-note">Realized today: {unpricedNote(n, data.realized_pnl != null)}</p>;
+}
+
 function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUnread }) {
   const credit = netCreditParts(s.session?.entry_credit);
   const held = heldToExpiry(s.session);
@@ -123,6 +131,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
         </p>}
+        <UnpricedLine data={data} />
         <FeesLine data={data} />
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
@@ -144,6 +153,8 @@ export default function PositionsTab({ onOpenStrategy }) {
   const warning = brokerWarning(broker.positions, broker.note, orders);
   const missing = live.snapshot ? missingFigures(live.snapshot.strategies, keys) : 0;
   const partial = missing ? ` · partial: ${missing} without data` : "";
+  const unpriced = sumUnpriced(keys.map((k) => live.snapshot?.strategies?.[k]));
+  const left = (value) => (unpriced ? ` · ${unpricedNote(unpriced, value != null)}` : "");
   return (
     <div className="dashboard positions-page">
       <header className="page-head">
@@ -155,9 +166,9 @@ export default function PositionsTab({ onOpenStrategy }) {
       </header>
       {warning && <div className="banner warn" role="status">{warning}</div>}
       <div className="positions-periods" aria-label="Today">
-        <Stat label="Today" value={totals.total} sub={"Realized + open" + partial} />
+        <Stat label="Today" value={totals.total} sub={"Realized + open" + partial + left(totals.total)} />
         <Stat label="Open P&L" value={totals.open} sub={"At current marks" + partial} />
-        <Stat label="Realized today" value={totals.realized} sub={"Net of fees" + partial} />
+        <Stat label="Realized today" value={totals.realized} sub={"Net of fees" + partial + left(totals.realized)} />
         {fees && !(fees.fees === 0 && fees.net === 0) && (
           <div className="stat" aria-label="Fees today">
             <div className="stat-label">Fees today</div>
