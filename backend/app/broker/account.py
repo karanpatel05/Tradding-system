@@ -1,6 +1,7 @@
 """Alpaca-backed account views (app-owned positions/orders only), normalized to the shapes
-the dashboard/kill-switch already consume. Reads never raise — they degrade to
-None/{}/[] and the caller/UI handles absence."""
+the dashboard/kill-switch already consume. Reads never raise: they degrade to None or {}
+and the caller/UI handles absence. ``positions`` says when it couldn't read, so an empty
+list always means "read, and nothing is held"."""
 from __future__ import annotations
 
 import logging
@@ -23,6 +24,17 @@ class NormalizedPosition:
     instrument_type: str      # "Equity" | "Equity Option"
     avg_price: float
     account: str
+
+
+@dataclass
+class PositionsRead:
+    """``positions`` is None when Alpaca couldn't be read: unknown, not flat. ``note``: why,
+    or what was left out of the list; None when there is nothing to say."""
+    positions: list[NormalizedPosition] | None
+    note: str | None = None
+
+
+UNREAD = "Alpaca could not be read, so what is held there is not known."
 
 
 def _f(v) -> float | None:
@@ -62,15 +74,17 @@ async def balances() -> dict:
     }
 
 
-async def positions() -> list[NormalizedPosition]:
+async def positions() -> PositionsRead:
+    """What the app's own fills hold, capped at what the account holds. When the app's
+    ledger is empty the account isn't asked: "nothing" then means nothing of the app's."""
     try:
         ledger = await app_net_positions()
         if not ledger:
-            return []
+            return PositionsRead([])
         acct_pos = await account_positions()
     except _ERRORS:
         logger.warning("Alpaca positions fetch failed", exc_info=True)
-        return []
+        return PositionsRead(None, UNREAD)
     try:
         a = await ac.request("GET", "/v2/account")
     except _ERRORS:
@@ -78,6 +92,7 @@ async def positions() -> list[NormalizedPosition]:
         a = None
     account = _mask((a or {}).get("account_number")) if isinstance(a, dict) else ""
     out: list[NormalizedPosition] = []
+    omitted: list[str] = []
     awaiting: dict[str, int] | None = None
     for sym, qty in sorted(ledger.items()):
         ap = acct_pos.get(sym) or {}
@@ -93,6 +108,7 @@ async def positions() -> list[NormalizedPosition]:
                     continue
             logger.warning("Ledger/account drift for %s: ledger %s vs account %s; omitted",
                            sym, qty, acct_qty)
+            omitted.append(f"{sym} (app {qty:+d}, account {acct_qty:+d})")
             continue
         qty = (1 if qty > 0 else -1) * min(abs(qty), abs(acct_qty))
         opt = ap.get("asset_class") == "us_option"
@@ -100,7 +116,9 @@ async def positions() -> list[NormalizedPosition]:
             symbol=sym, quantity=qty, quantity_direction="Long" if qty > 0 else "Short",
             instrument_type="Equity Option" if opt else "Equity",
             avg_price=float(ap.get("avg_entry_price") or 0.0), account=account))
-    return out
+    note = (f"Not shown, because the app's records and the Alpaca account differ: "
+            f"{', '.join(omitted)}. Check Alpaca.") if omitted else None
+    return PositionsRead(out, note)
 
 
 async def live_orders() -> list[dict]:

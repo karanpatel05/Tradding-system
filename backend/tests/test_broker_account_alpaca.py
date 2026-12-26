@@ -54,7 +54,7 @@ async def test_positions_only_app_owned_with_avg_price(monkeypatch):
                  "filled_qty": "10", "legs": None}])
         return httpx.Response(200, json=ACCOUNT)
     _mock(monkeypatch, handler)
-    ps = await acct.positions()
+    ps = (await acct.positions()).positions
     assert ps == [acct.NormalizedPosition(symbol="AAPL", quantity=10, quantity_direction="Long",
                                           instrument_type="Equity", avg_price=190.0,
                                           account="••••5678")]
@@ -74,7 +74,7 @@ async def test_option_position_type(monkeypatch):
                  "side": "sell", "filled_qty": "2", "legs": None}])
         return httpx.Response(200, json=ACCOUNT)
     _mock(monkeypatch, handler)
-    (p,) = await acct.positions()
+    (p,) = (await acct.positions()).positions
     assert (p.quantity, p.quantity_direction, p.instrument_type, p.avg_price) == \
         (-2, "Short", "Equity Option", 1.5)
 
@@ -122,7 +122,7 @@ async def test_cancel_order_blocked_off_paper(monkeypatch):
 async def test_reads_degrade_on_error(monkeypatch):
     _mock(monkeypatch, lambda req: httpx.Response(500, json={"message": "boom"}))
     assert await acct.balances() == {}
-    assert await acct.positions() == []
+    assert await acct.positions() == acct.PositionsRead(None, acct.UNREAD)     # not "flat"
     assert await acct.live_orders() == []
 
 
@@ -148,7 +148,7 @@ async def test_positions_survive_account_failure(monkeypatch):
                                           "symbol": "AAPL", "side": "buy",
                                           "filled_qty": "10", "legs": None}])
     _mock(monkeypatch, handler)
-    (p,) = await acct.positions()
+    (p,) = (await acct.positions()).positions
     assert (p.symbol, p.quantity, p.account) == ("AAPL", 10, "")
 
 
@@ -185,7 +185,7 @@ async def test_positions_clamped_to_account(monkeypatch):
                "filled_qty": "10", "legs": None}]
     _mock(monkeypatch, _drift_handler(orders, [
         {"symbol": "AAPL", "qty": "4", "avg_entry_price": "1", "asset_class": "us_equity"}]))
-    (p,) = await acct.positions()
+    (p,) = (await acct.positions()).positions
     assert p.quantity == 4
 
 
@@ -195,5 +195,25 @@ async def test_position_missing_from_account_omitted_with_warning(monkeypatch, c
                "side": "buy", "filled_qty": "1", "legs": None}]
     _mock(monkeypatch, _drift_handler(orders, []))
     with caplog.at_level("WARNING", logger="trading.broker.account"):
-        assert await acct.positions() == []
+        read = await acct.positions()
+    assert read.positions == [] and "QQQ301115C00660000 (app +1, account +0)" in read.note
     assert any("QQQ301115C00660000" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_nothing_held_is_an_empty_list_without_a_note(monkeypatch):
+    _mock(monkeypatch, lambda req: httpx.Response(200, json=[]))
+    assert await acct.positions() == acct.PositionsRead([], None)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_halfway_is_unread_too(monkeypatch):
+    """The order history was read, the account's positions weren't."""
+    def handler(req):
+        if req.url.path == "/v2/orders":
+            return httpx.Response(200, json=[{"id": "1", "client_order_id": "tsys-a",
+                                              "symbol": "AAPL", "side": "buy",
+                                              "filled_qty": "10", "legs": None}])
+        raise httpx.ConnectError("made-up")
+    _mock(monkeypatch, handler)
+    assert (await acct.positions()).positions is None
