@@ -334,6 +334,23 @@ async def test_a_start_reading_the_day_meanwhile_never_wipes_the_booked_price(p,
 
 
 @pytest.mark.asyncio
+async def test_a_stale_copy_never_books_a_close_over_the_kills_prices(p, monkeypatch):
+    """The same race through the runner's other writer, close_legs_and_save."""
+    await _hide_prices(monkeypatch)
+    await _day_spread(p)
+    await _kill()
+    stale = await store.get_session(KEY, DEC2)
+    _clock(monkeypatch, AFTER_DEC2)
+    assert await REAL() == 1
+    before = await _legs(), await store.get_session(KEY, DEC2)
+    booked = await store.close_legs_and_save(
+        stale, stale["data"]["trade_ids"], {"sell": 0.1, "buy": 0.1}, AFTER_DEC2,
+        lambda amount: stale.update(status="closed", realized_pnl=amount))
+    assert booked is None
+    assert (await _legs(), await store.get_session(KEY, DEC2)) == before
+
+
+@pytest.mark.asyncio
 async def test_fills_that_dont_add_up_stay_unknown_and_alert_once(p, monkeypatch):
     """The kill closed 2 of 3, the last one expired: no exact price for the record."""
     await _day_spread(p, qty=3)
@@ -452,6 +469,16 @@ async def test_month_and_year_figures(p, monkeypatch, known):
     assert cal["total_unpriced_count"] == cal["month_to_date_unpriced_count"] == 1
     assert cal["today_unpriced_count"] == 0 and cal["wins"] == int(known)
     assert cal["months"][10]["unpriced_count"] == 0
+    # Every period figure: the known day's, or null when nothing in it is known - never 0.
+    periods = [(december["pnl"], december["fees"], december["gross"]),
+               *((cal[n], cal[f"{n}_fees"], cal[f"{n}_gross"])
+                 for n in ("total", "month_to_date", "year_to_date"))]
+    assert periods == [(25.0, 0.0, 25.0) if known else (None, None, None)] * 4
+    # A period with no trade at all keeps its plain 0.
+    november = cal["months"][10]
+    assert (november["pnl"], november["fees"], november["gross"]) == (0, 0, 0)
+    past = await r._calendar(strat, 2025, today, [])
+    assert (past["total"], past["total_fees"], past["total_unpriced_count"]) == (0, 0, 0)
     monkeypatch.setattr(r, "list_strategies", lambda: [strat])
     monkeypatch.setattr("app.services.strategy_summary.today_et", lambda *a: today)
     monkeypatch.setattr(strategy_positions, "positions_as_of", lambda: AFTER_DEC2)

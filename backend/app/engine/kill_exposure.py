@@ -48,6 +48,7 @@ async def naked_shorts() -> list[str]:
     lines = []
     for (root, _, right), legs in shorts.items():
         longs = sum(q for q in legs.values() if q > 0)
+        covered_now = longs >= -sum(q for q in legs.values() if q < 0)
         kept = sum(max(0, q - selling.get(s, 0)) for s, q in legs.items() if q > 0)
         for sym, qty in sorted(legs.items()):
             if qty >= 0:
@@ -57,15 +58,16 @@ async def naked_shorts() -> list[str]:
             left = -qty - covered
             if not left:
                 continue
-            if longs and buying.get(sym):
-                # Neither close has filled yet: usually both do within moments.
+            if covered_now and buying.get(sym):
+                # Every short still has its long: usually both closes fill within moments.
                 lines.append(f"WARNING: both closes are still working for the {root} "
                              f"{_RIGHTS[right]} spread. If the long is sold and the buy-back of "
                              f"the short {sym} x{left} doesn't fill, the short's loss is not "
                              f"limited: watch both at Alpaca now.")
                 continue
             state = ("still open without its protection" if not longs else
-                     "still open and its protection is being sold")
+                     "still open and its protection is being sold" if covered_now else
+                     "still open with only part of its protection left")
             todo = (f"Its buy-back is still working: watch it at Alpaca now. If it doesn't fill, "
                     f"cancel it there first, then close the short" if buying.get(sym) else
                     f"No buy-back is working: close it at Alpaca now")

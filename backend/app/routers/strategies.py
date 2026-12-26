@@ -216,10 +216,6 @@ async def _summary(strat, st, today, as_of, recent) -> dict:
             month_pnl, year_pnl = cal["month_to_date"], cal["year_to_date"]
             month_unpriced = cal["month_to_date_unpriced_count"]
             year_unpriced = cal["year_to_date_unpriced_count"]
-            if month_unpriced and not cal["month_to_date_known"]:
-                month_pnl = None          # only unpriced trades: unknown, not $0
-            if year_unpriced and not cal["year_to_date_known"]:
-                year_pnl = None
         except Exception as exc:  # noqa: BLE001
             logger.warning("Month/year P&L unavailable for %s: %s", strat.key, exc)
     return {
