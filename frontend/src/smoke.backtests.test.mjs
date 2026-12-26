@@ -15,7 +15,7 @@ const row = (strategy, name, underlying, months, extra = {}) => ({
 const DATA = {
   status: "published", published_at: "2026-12-26T20:00:00+00:00", data_through: "2026-12-21", underlyings: ["SPY", "QQQ", "XSP", "SPX"],
   strategies: [
-    row("spy_ironfly", "SPY iron fly $10", "SPY", { "2026-01": 40, "2026-02": 60 }, { flag: "Gross of half-spread" }),
+    row("spy_straddle", "SPY short straddle", "SPY", { "2026-01": 40, "2026-02": 60 }),
     row("qqq_1w", "QQQ first-hour spread $1", "QQQ", { "2026-02": 100 }),
   ],
   groups: { All: { total: 200, months: { "2026-01": 40, "2026-02": 160 }, years: { 2026: 200 },
@@ -34,17 +34,39 @@ test("the Backtests tab renders", async (t) => {
     const tab = await vite.ssrLoadModule("/src/components/BacktestsTab.jsx");
     const html = (component, props) => renderToString(React.createElement(component, props)).replaceAll("<!-- -->", "");
 
-    await t.test("every section, the filter, the flag and the warnings", () => {
+    await t.test("every section, the filter and the warnings", () => {
       const page = html(tab.Comparison, { data: DATA });
       for (const text of ["Scorecard", "Return/drawdown", "P&amp;L by year", "P&amp;L by month", "Equity curves", "Rules and caveats"]) assert.ok(page.includes(text), text);
       for (const u of ["All", "SPY", "QQQ", "XSP", "SPX"]) assert.ok(page.includes(`>${u}</button>`), u);
       assert.match(page, /It is not a portfolio result/);
       assert.match(page, /The per-strategy backtests under Strategies can show\s+different numbers/);
-      assert.match(page, /Gross of half-spread/);
+      assert.match(page, /1 unit: 1 contract, spread, fly or condor/);
+      assert.doesNotMatch(page, /striped bar|Data through|Days left out|cmp-notes/, "nothing flagged, and no freshness fields in this file");
       assert.match(page, /Month total<\/th>/);
       assert.match(page, /<td class="none">—<\/td>/, "a month without trades is a dash");
       assert.match(page, /<td class="cmp-total pos">\$200<\/td><\/tr><\/tfoot>/);
       assert.match(page, /aria-sort="descending"/);
+    });
+
+    await t.test("a flagged strategy is marked and explained", () => {
+      const [first, ...rest] = DATA.strategies;
+      const page = html(tab.Comparison, { data: { ...DATA, strategies: [{ ...first, flag: "Leaves out costs" }, ...rest] } });
+      assert.match(page, /Leaves out costs/);
+      assert.match(page, /A striped bar is flagged/);
+    });
+
+    await t.test("freshness: each date, one shared note, the count of gaps and the stale banner", () => {
+      const NOTE = "12-22 is missing: no opening price.";
+      const [first, second] = DATA.strategies;
+      const page = html(tab.Comparison, { data: { ...DATA, stale: true, expected_through: "2026-12-24", strategies: [
+        { ...first, checked_through: "2026-12-24", behind: false, missing_days: ["2026-12-22"], status_note: NOTE },
+        { ...second, checked_through: "2026-12-21", behind: true, missing_days: null, status_note: NOTE },
+      ] } });
+      assert.match(page, /<li><b>SPY short straddle and QQQ first-hour spread \$1:<\/b> 12-22 is missing: no opening price\.<\/li>/);
+      assert.match(page, /<td class="txt">Dec 24, 2026<\/td>/);
+      assert.match(page, /<td class="txt cmp-late">Dec 21, 2026<\/td>/);
+      assert.match(page, /These results are out of date\. The last update covered Dec 24, 2026/);
+      assert.match(page, /<td class="txt">1<\/td>.*<td class="txt">Unknown<\/td>/s);
     });
 
     await t.test("no strategy is ever called the best", () => {

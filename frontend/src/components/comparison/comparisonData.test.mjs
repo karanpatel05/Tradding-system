@@ -65,7 +65,7 @@ test("bars: highest first, none without a ratio, and the flag travels with the b
 
 test("a long name goes on two lines and keeps its ending", () => {
   assert.deepEqual(twoLines("QQQ first-hour spread $2", 18), ["QQQ first-hour", "spread $2"]);
-  assert.deepEqual(twoLines("SPY iron fly $10", 18), ["SPY iron fly $10"]);
+  assert.deepEqual(twoLines("XSP iron fly 10-pt", 18), ["XSP iron fly 10-pt"]);
   for (const name of ["SPX first-hour spread 10-wide", "Nospacesinthisname12"]) assert.equal(twoLines(name, 18).join(" "), name);
 });
 

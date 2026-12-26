@@ -1,4 +1,4 @@
-// Pure helpers for the Backtests tab (the twelve-strategy comparison). Every statistic
+// Pure helpers for the Backtests tab (the strategy comparison). Every statistic
 // comes from the server; here they are only filtered, sorted and formatted. Values are
 // rounded for display and nowhere else.
 export const ALL = "All";
@@ -17,6 +17,12 @@ export const COLUMNS = [
   { key: "sharpe", label: "Sharpe" },
   { key: "fills", label: "Fills", text: true },
 ];
+const DATE_COLUMN = { key: "checked_through", label: "Data through", text: true };
+
+// The scorecard's columns. Each strategy's own date is shown once the published file has
+// them (freshness.js).
+export const columnsFor = (strategies) =>
+  (strategies.some((s) => s.checked_through) ? [...COLUMNS.slice(0, -1), DATE_COLUMN, COLUMNS.at(-1)] : COLUMNS);
 
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const grouped = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -60,7 +66,8 @@ export function filterComparison(data, underlying) {
   };
 }
 
-const cell = (s, key) => (key === "name" || key === "fills" ? s[key] : s.stats[key]);
+const OWN = new Set(["name", "fills", "checked_through"]);
+const cell = (s, key) => (OWN.has(key) ? s[key] : s.stats[key]);
 
 // Sorted copy for the scorecard. A missing figure goes last in either direction, and
 // equal ones keep the published order.
@@ -78,7 +85,7 @@ export function sortStrategies(strategies, key, direction) {
 // with the largest number, or A to Z.
 export function nextSort(current, key) {
   if (current.key === key) return { key, direction: current.direction === "ascending" ? "descending" : "ascending" };
-  return { key, direction: COLUMNS.find((c) => c.key === key)?.text ? "ascending" : "descending" };
+  return { key, direction: [...COLUMNS, DATE_COLUMN].find((c) => c.key === key)?.text ? "ascending" : "descending" };
 }
 
 // A name as one or two lines for a narrow chart. Never cut short: "$1" and "$2" at the end
