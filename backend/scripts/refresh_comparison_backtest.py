@@ -43,6 +43,7 @@ import httpx
 
 from scripts import refresh_xsp_backtest as xsp_job
 from scripts import xsp_full_bt_data as xsp_data
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from scripts.comparison_rules import ET, RULES, Missing, Result, Session
 from scripts.daily_backtest import historical_bars
 from app.services import strategy_comparison as sc

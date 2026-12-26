@@ -8,7 +8,7 @@ Every test entrypoint imports this package, so the guard covers pytest and
 import os
 from pathlib import Path
 
-from scripts.real_db import real_database
+from app.real_db import real_database
 from tests._env_guard import env_problem
 from tests._net_guard import install as _install_net_guard
 

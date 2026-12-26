@@ -139,6 +139,8 @@ deploy/    backtest-refresher.sh
     host that don't match.
   - The live keys are entered by the user only, in a git-ignored file. The paper database,
     `backend/trading.db`, is kept as an archive.
+  - Only the live service opens these two files (ADR-0029). Any other process stops with a
+    message; give it a copy under another name.
 - **The password login** is required in live mode (ADR-0023).
   - It covers every route and the WebSocket. Only `GET /health`, the login routes
     (`/api/session`, login and logout) and the dashboard's own page and assets stay open.

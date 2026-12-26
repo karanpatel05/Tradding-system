@@ -26,7 +26,9 @@ Check what the PR claims yourself. Don't take the description's word for it.
    - Don't report frontend tests that don't exist.
 5. Don't start the app against real data:
    - no `preview_start "backend"`, no restarts, no live API writes;
-   - if you need to see it run, use `--lifespan off` and a copy of the DB.
+   - if you need to see it run, use `--lifespan off` and a copy of the DB **under another
+     name**: a process that isn't the live service refuses any file called `trading.db` or
+     `trading-live.db` (ADR-0029).
 6. Remove the worktree when you're done.
 
 ## 1. Quotes: stub, stale and one-sided (#17)
