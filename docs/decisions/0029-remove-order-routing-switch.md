@@ -55,7 +55,8 @@ arming came later, they would be refused, and the stream would stop for good.
 | A backend started by hand on another database | Unarmed. It can change its own database | No, paper orders included. The user approved this |
 | Tests, CI, previews, worktrees, scripts | Unarmed | No, even with real keys |
 
-An observer already refuses every change, Kill included, with a clear reason. The third row
+An observer already refuses Kill and every other change except sign-in and a saved cap, with
+a clear reason. The third row
 finishes ADR-0008's phase 2b, which the user approved on 2026-12-03. It also stops a
 hand-started backend from taking the lock and turning the real service into the observer.
 
