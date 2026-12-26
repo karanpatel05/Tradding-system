@@ -26,7 +26,6 @@ NOW = datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)
 # strategy: days, total, win %, max drawdown, return/drawdown, Sharpe
 ACCEPTANCE = {
     "spy_straddle": ("729", "15561", "73.9", "-1171", "13.29", "2.84"),
-    "spy_ironfly": ("728", "17413", "70.2", "-858", "20.29", "2.07"),
     "xsp_ironfly": ("607", "2178", "63.6", "-5409", "0.40", "0.25"),
     "qqq_1w": ("720", "3799", "65.3", "-448", "8.48", "1.89"),
     "qqq_2w": ("720", "7711", "68.9", "-831", "9.28", "2.10"),
@@ -84,11 +83,11 @@ def test_the_scorecard_matches_the_reference(result, key):
 
 def test_all_strategies_together_match_the_reference(result):
     everything = result["groups"]["All"]
-    assert round(everything["total"]) == 113156 and len(everything["months"]) == 36
+    assert round(everything["total"]) == 95743 and len(everything["months"]) == 36
     assert everything["best_month"]["month"] == "2025-04"
-    assert round(everything["best_month"]["total"]) == 18786
+    assert round(everything["best_month"]["total"]) == 12945
     assert everything["worst_month"]["month"] == "2024-06"
-    assert round(everything["worst_month"]["total"]) == -5669
+    assert round(everything["worst_month"]["total"]) == -5701
 
 
 def test_every_total_adds_up_from_the_same_days(result):
@@ -106,9 +105,28 @@ def test_every_total_adds_up_from_the_same_days(result):
         assert math.isclose(s["equity"]["values"][-1], s["stats"]["total"], abs_tol=1e-6)
 
 
-def test_only_the_spy_iron_fly_is_flagged(result):
-    assert {s["strategy"]: s["flag"] for s in result["strategies"] if s["flag"]} == {
-        "spy_ironfly": "Gross of half-spread"}
+def test_no_strategy_is_flagged_now(result):
+    assert [s["flag"] for s in result["strategies"]] == [None] * 11
+
+
+def test_the_retired_spy_iron_fly_is_dropped_from_the_source(sources, result):
+    assert any(r["strategy"] == "spy_ironfly" for r in sources[0]["rows"])     # still in the files
+    assert any(r["strategy"] == "spy_ironfly" for r in sources[1]["rows"])
+    assert "spy_ironfly" not in json.dumps(result)
+    assert {s["strategy"] for s in result["strategies"]} == set(ACCEPTANCE) == set(sc.STRATEGIES)
+
+
+def test_an_earlier_snapshot_with_the_retired_strategy_is_still_served(cache, client, sources, monkeypatch):
+    """The published file may still hold all twelve: the tab shows the other eleven."""
+    with monkeypatch.context() as m:
+        m.setattr(sc, "RETIRED", frozenset())
+        m.setitem(sc.STRATEGIES, "spy_ironfly", "SPY")
+        old = sc.build_snapshot(*sources, now=NOW)
+    assert len(old["strategies"]) == 12 and "spy_ironfly" in old["daily"]
+    sc.write_snapshot(old, cache)
+    body = client.get(URL).json()
+    assert body["status"] == "published" and len(body["strategies"]) == 11
+    assert "spy_ironfly" not in json.dumps(body)
 
 
 # --- the definitions, by hand -----------------------------------------------------------
@@ -178,7 +196,7 @@ def test_a_strategy_with_no_days_or_no_description_is_refused(daily, strategies)
 
 @pytest.mark.parametrize("change, says", [
     ({"strategy": "other"}, "unknown strategy"),
-    ({"strategy": "spy_ironfly"}, "listed twice"),
+    ({"strategy": "xsp_1w"}, "listed twice"),
     ({"underlying": "QQQ"}, "should be on SPY"),
     ({"name": " "}, "has no name"),
     ({"fills": None}, "has no fills"),
@@ -187,7 +205,7 @@ def test_a_strategy_with_no_days_or_no_description_is_refused(daily, strategies)
 ])
 def test_a_bad_description_is_refused(daily, strategies, change, says):
     rows = strategies["rows"]
-    rows.sort(key=lambda r: r["strategy"] != "spy_ironfly")
+    rows.sort(key=lambda r: r["strategy"] != "xsp_1w")
     next(r for r in rows if r["strategy"] == "spy_straddle").update(change)
     with pytest.raises(sc.InvalidData, match=says):
         sc.build_snapshot(daily, strategies, now=NOW)
@@ -231,7 +249,7 @@ def test_publish_then_serve(tmp_path, cache, client, daily, strategies):
     body = client.get(URL).json()
     assert body["status"] == "published" and body["data_through"] == "2026-12-21"
     assert datetime.fromisoformat(body["published_at"]).tzinfo is not None
-    assert len(body["strategies"]) == 12 and round(body["groups"]["All"]["total"]) == 113156
+    assert len(body["strategies"]) == 11 and round(body["groups"]["All"]["total"]) == 95743
 
 
 def test_a_failed_publish_keeps_the_old_snapshot(tmp_path, cache, client, daily, strategies, capsys):

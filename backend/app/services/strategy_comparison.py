@@ -1,4 +1,4 @@
-"""The strategy comparison on the Backtests tab: twelve research backtests side by side.
+"""The strategy comparison on the Backtests tab: research backtests side by side.
 
 Research only. It never reads live or paper trades, and nothing here can reach a broker or
 a trading database. ``scripts/publish_strategy_comparison.py`` writes one snapshot into the
@@ -26,13 +26,16 @@ UNDERLYINGS = ("SPY", "QQQ", "XSP", "SPX")
 # Every strategy the comparison knows, with its underlying. A new one is added here first,
 # so a renamed or half-built source can't publish something else.
 STRATEGIES = {
-    "spy_straddle": "SPY", "spy_ironfly": "SPY", "xsp_ironfly": "XSP",
+    "spy_straddle": "SPY", "xsp_ironfly": "XSP",
     "qqq_1w": "QQQ", "qqq_2w": "QQQ", "qqq_re_1w": "QQQ", "qqq_re_2w": "QQQ",
     "xsp_1w": "XSP", "xsp_2w": "XSP",
     "spx_5w": "SPX", "spx_10w": "SPX", "spx_put_10am": "SPX",
 }
-# Results that flatter a strategy: shown beside its name wherever it is ranked.
-FLAGS = {"spy_ironfly": "Gross of half-spread"}
+# Taken off the tab (the user, 2026-12-26: the SPY iron fly). The research files still list
+# it and an earlier snapshot still holds it, so its rows are dropped, never refused.
+RETIRED = frozenset({"spy_ironfly"})
+# Results that flatter a strategy: shown beside its name wherever it is ranked. None now.
+FLAGS: dict[str, str] = {}
 TEXT_FIELDS = ("name", "config", "fills", "note")      # all that is ever served
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LOCAL_PATH = re.compile(r"/Users/|/home/|/private/|~/|[A-Za-z]:\\|\.(?:csv|py|json)\b")
@@ -64,7 +67,7 @@ def _rows(payload, label: str) -> list:
         raise InvalidData(f"{label}: no rows")
     if not all(isinstance(r, dict) for r in rows):
         raise InvalidData(f"{label}: a row is not an object")
-    return rows
+    return [r for r in rows if r.get("strategy") not in RETIRED]
 
 
 def build_snapshot(daily_payload, strategies_payload, now: datetime | None = None) -> dict:

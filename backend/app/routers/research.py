@@ -11,5 +11,5 @@ router = APIRouter(prefix="/api/research", tags=["research"])
 
 @router.get("/strategy-comparison")
 def get_strategy_comparison() -> dict:
-    """Twelve backtests side by side, or ``status: not_published``."""
+    """The research backtests side by side, or ``status: not_published``."""
     return strategy_comparison.current()
