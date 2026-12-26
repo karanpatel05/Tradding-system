@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useSnapshot } from "./hooks/useWebSocket.js";
+import BrandLogo from "./components/BrandLogo.jsx";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
@@ -195,16 +196,7 @@ export default function App() {
       <div className={chartOpen ? "layout layout-chart" : "layout"}>
         {!chartOpen && <aside className="sidebar">
           <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 20 20">
-                <rect x="3" y="9" width="3" height="8" rx="1" fill="#a5b4fc" />
-                <rect x="8.5" y="4" width="3" height="13" rx="1" fill="#fafafa" />
-                <rect x="14" y="7" width="3" height="10" rx="1" fill="#71717a" />
-              </svg>
-            </span>
-            <span className="brand-text">
-              Trading<span className="brand-accent">System</span>
-            </span>
+            <BrandLogo />
           </div>
 
           <div className="workspace-label">Trading workspace</div>
