@@ -17,13 +17,13 @@ keeps approved work waiting.
 
 ## Decision
 
-**The released version is one commit, recorded on the Mac. Every start runs that commit.** Only
-SYSTEM MAINTAINENCE's release command changes the record, on the user's OK.
+**The released version is one commit, recorded on the Mac. Every start runs that commit.** It
+changes only when SYSTEM MAINTAINENCE runs the release command, on the user's OK.
 
 ### 1. What is kept on the Mac
 
 All of it is in `~/Library/Application Support/TradingSystem/`, next to the installed launcher and
-outside the repo. Every file is 0600 and is replaced in one step: written to a temporary file,
+outside the repo. Every file is 0600. All but the log, which only grows, are replaced in one step: written to a temporary file,
 flushed to disk, then renamed. A crash or power cut leaves the old file or the new one, never half
 of one.
 
@@ -165,8 +165,8 @@ file. Either would start the wrong version, on the paper database. Nothing uses 
 full QQQ day, A2, then the switch's removal. The Kill fix and the startup retry still use today's way
 of going back. From A1 on, only the release command is used.
 
-- It is small, and it changes no trading code: the launcher, one new script, and a read-only
-  status field.
+- It changes no trading code: only the launcher, one new script and a read-only status field. The
+  review made it larger than first planned, but each piece can be rehearsed without the live service.
 - The guard's restart is the riskiest one planned. With this in place, a crash during it can't
   bring in other merged work, and going back is one command.
 
