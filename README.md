@@ -14,7 +14,7 @@ before it sends another order.
 flowchart TD
     prices["Tastytrade<br/>live prices"]
     subgraph service["Trading service (FastAPI)"]
-        strategies["Calendar and strategies"]
+        strategies["Calendar and<br/>strategies"]
         sizing["Sizing and limits"]
         orders["Order execution"]
         ledger["Trade records"]
@@ -22,16 +22,13 @@ flowchart TD
     end
     broker["Alpaca<br/>broker"]
     db[("SQLite")]
-    dashboard["React dashboard"]
+    dashboard["React dashboard<br/>and read-only<br/>monitoring"]
     backtests["Daily backtests"]
-    monitor["Read-only monitoring"]
-    prices --> strategies
+    prices --> service
     orders -->|orders| broker
     broker -->|fills| ledger
-    ledger --> db
-    db --> dashboard
-    db --> monitor
-    backtests --> dashboard
+    ledger --> db --> dashboard
+    backtests -----> dashboard
 ```
 
 ### One trading day
@@ -40,22 +37,25 @@ This is the QQQ strategy. Dashed boxes are the safe exits, where nothing is trad
 
 ```mermaid
 flowchart TD
-    open["Is the market open today?"]
-    snap["9:30 am: save the balance"]
-    size["10:30 am: set the trade size"]
-    signal["Did the first hour<br/>go up or down?"]
+    open["Is the market<br/>open today?"]
+    snap["9:30 am<br/>Save the balance"]
+    size["10:30 am<br/>Set the trade size"]
+    signal["Up or down in<br/>the first hour?"]
     order["Place the order"]
-    hold["Filled: hold to expiry<br/>at the close"]
+    hold["Order filled<br/>Hold to expiry"]
     settle["Settle the result"]
-    book["Update the journal<br/>Actual fees next day"]
-    x1["Closed: no trade"]
-    x2["Paused or limit 0:<br/>no trade"]
-    x3["No signal: no trade"]
-    x4["Not filled in time:<br/>cancel"]
-    open --> snap --> size --> signal --> order --> hold --> settle --> book
+    book["Update the journal<br/>Real fees next day"]
+    x1["Market closed<br/>No trade"]
+    x2["Paused or limit 0<br/>No trade"]
+    x3["No signal<br/>No trade"]
+    x4["Not filled in time<br/>Cancel the order"]
     open -.-> x1
+    open --> snap --> size
+    size --> signal
     size -.-> x2
     signal -.-> x3
+    signal --> order
+    order --> hold --> settle --> book
     order -.-> x4
     classDef exit stroke-dasharray: 5 5
     class x1,x2,x3,x4 exit
