@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build, fill, OWNER_NAME, SAYS_REAL_MONEY } from "./build.mjs";
+import { problems, textProblems } from "./check.mjs";
+import { dashboardAddress } from "./src/panel.js";
+
+const repo = fileURLToPath(new URL("..", import.meta.url));
+const source = readFileSync(join(repo, "site/src/index.html"), "utf8");
+
+test("the page builds and nothing private is in it", () => {
+  const out = join(mkdtempSync(join(tmpdir(), "site-")), "dist");
+  try {
+    build(out);
+    assert.deepEqual(problems(out), []);
+    assert.ok(readdirSync(out).includes("index.html"));
+  } finally {
+    rmSync(join(out, ".."), { recursive: true, force: true });
+  }
+});
+
+test("the check catches what must never be published", () => {
+  const bad = {
+    "an IP address": ["192.168.1.20", "http://10.0.0.5/", "100.101.102.103"],
+    "a local host name": ["localhost", "my-mac.local", "box.tail1234.ts.net"],
+    "a host with a port": ["mymac:8765"],
+    "a path on someone's computer": ["/Users/someone/app"],
+    "an email address": ["someone@example.com"],
+    "a key or token": ["PK" + "A1B2C3D4E5F6G7H8I9", "ghp_" + "a".repeat(36), "0123456789abcdef".repeat(2)],
+    "a secret's name": ["ALPACA_SECRET_KEY"],
+    "a private key": ["-----BEGIN PRIVATE KEY-----"],
+    "a money figure": ["$1,234", "$9"],
+    "a link that isn't to this repo": ["https://fonts.googleapis.com/x", "https://github.com/someone/else", "wss://x.example/"],
+  };
+  for (const [what, samples] of Object.entries(bad)) {
+    for (const text of samples) {
+      assert.ok(textProblems("a.css", ` ${text} `).some((p) => p.includes(what)), `${what}: ${text}`);
+    }
+  }
+  assert.ok(textProblems("a.js", "fetch('/x')").length, "a network call");
+  assert.ok(textProblems("index.html", "<p onclick=x>").length, "an inline script and no content policy");
+  assert.deepEqual(textProblems("a.css", "a { color: #0a1a21; } /* 9:30 am, $0.31 */"), []);
+});
+
+test("every link to the code points at a file that exists", () => {
+  const links = [...source.matchAll(/kesha-capitals\/blob\/main\/([^"#]+)"/g)].map((m) => m[1]);
+  assert.ok(links.length >= 8);
+  for (const path of links) assert.ok(existsSync(join(repo, path)), path);
+});
+
+test("the page makes no claims it shouldn't", () => {
+  const words = source.replace(/<[^>]+>/g, " ");
+  assert.doesNotMatch(words, /profit|\breturns?\b|guarantee|\bclients?\b|testimonial|invest with|our fund|win rate/i);
+  assert.equal(words.match(/A personal software project\. Not investment advice, and not open to the public\./g).length, 2);
+  assert.match(words, /Sample data/);
+});
+
+test("the owner's name and the real-money line are off, and each is one switch", () => {
+  assert.equal(OWNER_NAME, "");
+  assert.equal(SAYS_REAL_MONEY, false);
+  assert.doesNotMatch(fill(source), /Built by|own money|{{/);
+  assert.match(fill(source, { owner: "A <b>" }), /Built by A &#60;b&#62;\./);
+  assert.match(fill(source, { realMoney: true }), /It trades its owner's own money\./);
+});
+
+test("Log in opens only a plain http(s) address", () => {
+  assert.equal(dashboardAddress(" https://app.example/path?x=1#y "), "https://app.example/");
+  assert.equal(dashboardAddress("http://app.example:8080"), "http://app.example:8080/");
+  for (const bad of ["", null, "app.example", "app.example:8080", "javascript:alert(1)", "data:text/html,x", "https://name:pass@app.example", "http://", "//app.example", "ftp://app.example"]) {
+    assert.equal(dashboardAddress(bad), null, String(bad));
+  }
+});
+
+const flows = join(repo, ".github/workflows");
+
+test("no workflow can publish the page on a merge", () => {
+  for (const file of readdirSync(flows)) {
+    if (file !== "site.yml") assert.doesNotMatch(readFileSync(join(flows, file), "utf8"), /deploy-pages|pages: write/, file);
+  }
+});
+
+test("the page's own workflow publishes only by hand, with the word typed in", { skip: !existsSync(join(flows, "site.yml")) && "no site.yml yet" }, () => {
+  const flow = readFileSync(join(flows, "site.yml"), "utf8");
+  const on = flow.slice(flow.indexOf("\non:"), flow.indexOf("\npermissions:"));
+  assert.doesNotMatch(on, /push:|schedule:|workflow_run:|release:|pull_request_target:/);
+  assert.match(flow, /if: github\.event_name == 'workflow_dispatch' && inputs\.confirm == 'publish' && github\.ref == 'refs\/heads\/main'/);
+});
