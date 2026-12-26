@@ -62,6 +62,24 @@ async def test_a_long_that_is_being_sold_is_no_protection(x):  # noqa: F811
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bought, sold, left", [(0, 2, 3), (1, 2, 2), (0, 1, 3)])
+async def test_part_of_the_protection_gone_is_danger_at_once(x, bought, sold, left):  # noqa: F811
+    """QQQ LIVE: both closes still work, but some shorts have already lost their long."""
+    await _spread(x, qty=3)
+    x.fill = {C663: bought, C664: sold}
+    line = (await _kill())["followup"][0]
+    assert line.startswith("DANGER") and f"{C663} x{left}" in line
+    assert "only part of its protection left" in line
+
+
+@pytest.mark.asyncio
+async def test_several_contracts_still_fully_covered_is_the_calm_warning(x):  # noqa: F811
+    await _spread(x, qty=3)
+    x.fill = {C663: 1, C664: 1}
+    assert (await _kill())["followup"][0].startswith("WARNING: both closes are still working")
+
+
+@pytest.mark.asyncio
 async def test_only_the_uncovered_contracts_count(x):  # noqa: F811
     await _spread(x, qty=3)
     x.fill = {C663: 1, C664: 3}
