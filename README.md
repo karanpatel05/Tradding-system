@@ -309,7 +309,7 @@ actions keep their confirmation dialogs.
     start.
   - The release record is `~/Library/Application Support/TradingSystem/released`. Only
     SYSTEM MAINTAINENCE moves it, on the user's OK, with
-    `<repo>-live/scripts/release_live.sh status | release <commit> | rollback`.
+    `<repo>-live/scripts/release_live.sh status | release <commit> | rollback --to <commit>`.
   - It rebuilds the UI when the commit changes, and serves on port 8765.
   - Install it with `scripts/install_autostart.sh`.
 - **Releases and restarts** are done only by the SYSTEM MAINTAINENCE session, on the

@@ -51,7 +51,7 @@ broken version doesn't answer. Rolling back while the window is closed (09:30 ET
 minutes, not only market hours) takes an explicit option and the user's OK for that rollback. Even
 then, a rollback isn't started from 09:40 ET, so it can't run into 09:45–09:50 (a restart can take
 minutes, with a UI build); nothing is started until 09:50. For the same reason neither a release
-nor a rollback is started from 09:20 ET, so a restart can't still be running at the open.
+nor a rollback is started from 09:15 ET, so a restart can't still be running at the open.
 
 Releasing the commit that is already released doesn't change the record, so the way back isn't lost.
 
@@ -61,7 +61,8 @@ the checks fail".
 ### 4. What the app shows
 
 `/api/system/status` gains `release: {running, recorded, problem}`, from environment variables the
-launcher sets. TRADING MONITOR checks that the two commits match.
+launcher sets. They show what the last start did, so `problem` tells when it couldn't use the record.
+They don't show a record changed since then; `release_live.sh status` does.
 
 ## The remaining case, accepted
 
@@ -71,7 +72,8 @@ crash in market hours.
 
 **This is acceptable.** The gap is about a second. The user has already approved that version. If the
 restart fails, the command puts the old record back and says so. If the command itself was killed,
-`running` and `recorded` differ, and TRADING MONITOR reports it. SYSTEM MAINTAINENCE then finishes the
+the app can't show it. `release_live.sh status` does: SYSTEM MAINTAINENCE runs it after every release,
+and TRADING MONITOR runs it each evening. SYSTEM MAINTAINENCE then finishes the
 release or rolls it back the same evening, never leaving it overnight. Closing the gap completely takes more
 machinery than it is worth.
 

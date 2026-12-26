@@ -8,7 +8,7 @@
 #
 #   release_live.sh status                    # released, previous, running, newest main
 #   release_live.sh release <commit>          # check, then record it and restart
-#   release_live.sh rollback [--closed-window] # record the previous commit and restart
+#   release_live.sh rollback --to <commit> [--closed-window]  # back to the previous commit
 #   release_live.sh init                      # record what runs now, if there's no record
 #                                             # (install_autostart.sh does this too)
 #
@@ -31,8 +31,9 @@
 #   running backtest refresh only warns. Inside the closed window (09:30 ET to the close
 #   + 65 min) it needs --closed-window, and the user's OK for that rollback. It is never
 #   started from 09:40 to 09:50 ET, so a restart can't run into 09:45-09:50.
-#   A rollback swaps the two commits: running it twice goes FORWARD again. After
-#   "NO ANSWER YET" don't run rollback again; check status first.
+#   A rollback swaps the two commits, so a second one would go FORWARD again: every
+#   rollback must name its target (--to <previous commit>, as status shows it). After
+#   "NO ANSWER YET" from a rollback, check status first.
 #
 # The last line says how it ended (exit code in brackets):
 #   RELEASED <sha>: trader true                  (0)
@@ -210,15 +211,23 @@ cmd_release() {
 }
 
 cmd_rollback() {
-  local closed_ok="" rel prev line rc
-  case "${1:-}" in
-    "") ;;
-    --closed-window) closed_ok=1 ;;
-    *) refuse "unknown option ${1}" ;;
-  esac
+  local closed_ok="" to="" rel prev line rc
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --closed-window) closed_ok=1; shift ;;
+      --to) to="${2:-}"; shift 2 || shift ;;
+      *) refuse "unknown option $1" ;;
+    esac
+  done
   rel="$(record_get released)"; prev="$(record_get previous)"
   [[ -n "$prev" ]] || refuse "the record has no previous commit to go back to"
   git -C "$ROOT" cat-file -e "$prev^{commit}" 2>/dev/null || refuse "the previous commit $(short "$prev") isn't in the repo"
+  # Every rollback names where it goes. A rollback swaps the two commits, so a second one
+  # would go FORWARD again to the version just rolled back from: never without saying so.
+  if [[ -z "$to" ]]; then
+    refuse "say where to go: this would go from $(short "$rel") back to $(short "$prev"). Check that's the version you want (status), then run: release_live.sh rollback --to $(short "$prev")"
+  fi
+  [[ "$prev" == "$to"* && ${#to} -ge 7 ]] || refuse "--to $to isn't the previous commit $(short "$prev"); check status"
   line="$(window)"; rc=$?
   say "window: $line"
   if [[ $rc -eq 2 ]]; then
@@ -246,5 +255,5 @@ case "${1:-}" in
   release) shift; ACTION=release; take_lock; cmd_release "$@" ;;
   rollback) shift; ACTION=rollback; take_lock; cmd_rollback "$@" ;;
   init) take_lock; cmd_init ;;
-  *) echo "usage: release_live.sh status | release <commit> | rollback [--closed-window] | init" >&2; exit 1 ;;
+  *) echo "usage: release_live.sh status | release <commit> | rollback --to <commit> [--closed-window] | init" >&2; exit 1 ;;
 esac

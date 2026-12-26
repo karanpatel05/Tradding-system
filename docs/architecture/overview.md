@@ -437,7 +437,8 @@ in the shell is ignored. On every start `run_live.sh`:
 2. Pins a service-owned worktree, `<repo>-live`, detached at that commit, and locks it
    against `git worktree prune`. Local edits there are discarded. It exports
    `TS_RELEASE_RUNNING`, `TS_RELEASE_RECORDED` and `TS_RELEASE_PROBLEM` for the status
-   page.
+   page. They show what that start did; a record changed later shows only in
+   `release_live.sh status`, which SYSTEM MAINTAINENCE runs after every release.
 3. Symlinks the repo's **real** `backend/.env` and `.venv` into the live worktree.
 4. Rebuilds the frontend when the commit changes, and runs `npm ci` when the lockfile
    changes.
@@ -456,11 +457,12 @@ worktree:
   strict 17:05 rule if the calendar can't be read) and that no backtest refresh is
   running; then, last, writes the record (temporary file, then rename) and restarts. If
   the restart can't be sent, or starts a different commit, the old record is put back;
-- `rollback`: the same with the previous commit, without GitHub or the app. A running
-  refresh only warns. Inside the closed window it needs `--closed-window` and the user's
-  OK for that rollback, and is never started from 09:40 to 09:50 ET, so it can't run into
-  09:45–09:50. It swaps the two commits, so running it twice goes forward again: after
-  `NO ANSWER YET`, check `status` instead;
+- `rollback --to <commit>`: the same with the previous commit, without GitHub or the app.
+  It must name the previous commit (as `status` shows it): a rollback swaps the two
+  commits, so a second one would go forward again to the version just rolled back from.
+  A running refresh only warns. Inside the closed window it needs `--closed-window` and the
+  user's OK for that rollback, and is never started from 09:40 to 09:50 ET, so it can't run
+  into 09:45–09:50;
 - `init`: records the commit that runs now when there is no record. `install_autostart.sh`
   does the same on its first install, so the switch-over brings back the same commit.
 
@@ -470,7 +472,7 @@ Run it from the live worktree. While that worktree is on a commit from before th
 
 Its last line says how it ended: `RELEASED <commit>: trader true`, `REFUSED: …`,
 `RELEASED <commit>: TRADER FALSE …`, `NO ANSWER YET: …` or `FAILED: …`. Only one runs at a
-time (a lock in the support folder). A release or rollback isn't started from 09:20 ET
+time (a lock in the support folder). A release or rollback isn't started from 09:15 ET
 either: a restart can take minutes and must not still be running at the open.
 
 To undo the switch-over to this launcher: put back the launcher and plist from `backups/`,

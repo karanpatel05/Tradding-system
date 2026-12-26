@@ -79,8 +79,8 @@ if [[ -n "$RECORDED" ]]; then
 else
   log "serving ${SHA:0:7} (NOT the release record: $DETAIL)"
 fi
-# For the app's /api/system/status release block (ADR-0030); TRADING MONITOR checks
-# that running and recorded match.
+# For the app's /api/system/status release block (ADR-0030): what THIS start did. A record
+# changed later (a release killed before its restart) only shows in release_live.sh status.
 export TS_RELEASE_RUNNING="$SHA"
 export TS_RELEASE_RECORDED="$RECORDED"
 export TS_RELEASE_PROBLEM="$PROBLEM"

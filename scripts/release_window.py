@@ -1,9 +1,9 @@
 """Is the live service's restart window open? For scripts/release_live.sh (ADR-0030, ADR-0007).
 
 The window is CLOSED from 09:30 ET until the session close + 65 minutes on a trading day
-(17:05 normally, 14:05 on a 13:00 half day). This command starts nothing from 09:20 either,
+(17:05 normally, 14:05 on a 13:00 half day). This command starts nothing from 09:15 either,
 since a restart can take minutes and must not still be running at the open. It is open
-otherwise: before 09:20, after the close + 65 minutes,
+otherwise: before 09:15, after the close + 65 minutes,
 and all day on weekends and exchange holidays. Nothing is started from 09:40 to 09:50 ET,
 not even an explicit rollback, so a restart (which can take minutes, with a UI build) can't
 run into the 09:45-09:50 XSP entry.
@@ -28,8 +28,8 @@ from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 OPEN = time(9, 30)
-START_MARGIN = timedelta(minutes=10)   # a restart (up to minutes, with a UI build) begun at
-                                       # 09:29 would still run at the open: closed from 09:20
+START_MARGIN = timedelta(minutes=15)   # a restart (up to minutes, with a UI build) begun at
+                                       # 09:29 would still run at the open: closed from 09:15
 STRICT_CLOSE = time(16, 0)        # the strict rule's close: 16:00 + 65 min = 17:05
 AFTER_CLOSE = timedelta(minutes=65)
 NO_TOUCH = (time(9, 40), time(9, 50))   # 09:45-09:50 is the XSP entry; 5 min of margin

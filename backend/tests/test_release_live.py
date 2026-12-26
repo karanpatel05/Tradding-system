@@ -256,7 +256,7 @@ def test_release_twice_then_rollback_goes_back_to_the_right_commit(rig):
     second = rig.release("release", c3)
     assert _last(second) == f"RELEASED {c3[:7]}: trader true"
     assert rig.read_record() == (c3, c2) and rig.running() == c3
-    back = rig.release("rollback")
+    back = rig.release("rollback", "--to", c2[:7])
     assert _last(back) == f"RELEASED {c2[:7]}: trader true"
     assert rig.read_record() == (c2, c3) and rig.running() == c2
     assert rig.kickstarts() == 3
@@ -289,7 +289,7 @@ def test_releasing_over_a_bad_record_keeps_the_way_back(rig, bad):
     out = rig.release("release", c2)
     assert _last(out) == f"RELEASED {c2[:7]}: trader true", out.stdout + out.stderr
     assert rig.read_record() == (c2, rig.c1)               # the commit that was running
-    back = rig.release("rollback")
+    back = rig.release("rollback", "--to", rig.c1[:7])
     assert _last(back) == f"RELEASED {rig.c1[:7]}: trader true" and rig.running() == rig.c1
 
 
@@ -376,7 +376,7 @@ def test_rollback_works_with_github_and_the_app_unreachable(rig):
     _git(rig.repo, "remote", "set-url", "origin", "https://invalid.invalid/none.git")
     rig.clear("restarted")                                 # the app isn't answering now
     calls_before = (rig.ctl / "curl.calls").read_text().count("\n")
-    out = rig.release("rollback")
+    out = rig.release("rollback", "--to", rig.c1[:7])
     assert _last(out) == f"RELEASED {rig.c1[:7]}: trader true", out.stdout + out.stderr
     assert rig.read_record() == (rig.c1, c2) and rig.running() == rig.c1
     # The app is only asked after the restart, to report how it came back.
@@ -387,7 +387,7 @@ def test_rollback_works_with_github_and_the_app_unreachable(rig):
 def test_rollback_only_warns_about_a_running_refresh(rig):
     _two_releases(rig)
     rig.set("refresh_running")
-    out = rig.release("rollback")
+    out = rig.release("rollback", "--to", rig.c1[:7])
     assert out.returncode == 0 and "WARNING: a backtest refresh is running" in out.stdout
     assert rig.read_record()[0] == rig.c1
 
@@ -395,17 +395,17 @@ def test_rollback_only_warns_about_a_running_refresh(rig):
 def test_rollback_in_the_closed_window_needs_the_explicit_option(rig):
     c2 = _two_releases(rig)
     rig.set("window", "closed")
-    plain = rig.release("rollback")
+    plain = rig.release("rollback", "--to", rig.c1[:7])
     assert plain.returncode == 2 and "needs --closed-window" in _last(plain)
     assert rig.read_record() == (c2, rig.c1)
-    forced = rig.release("rollback", "--closed-window")
+    forced = rig.release("rollback", "--to", rig.c1[:7], "--closed-window")
     assert forced.returncode == 0 and rig.read_record() == (rig.c1, c2)
 
 
 def test_rollback_never_starts_from_0940_to_0950_even_with_the_option(rig):
     c2 = _two_releases(rig)
     rig.set("window", "no_touch")
-    out = rig.release("rollback", "--closed-window")
+    out = rig.release("rollback", "--to", rig.c1[:7], "--closed-window")
     assert out.returncode == 2 and "09:45-09:50" in _last(out)
     assert rig.read_record() == (c2, rig.c1) and rig.kickstarts() == 1
 
@@ -418,7 +418,7 @@ def test_two_release_runs_never_overlap(rig):
                              env=rig.env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True)
     time.sleep(2)
-    second = rig.release("rollback")
+    second = rig.release("rollback", "--to", rig.c1[:7])
     assert second.returncode == 2 and "another release_live.sh" in _last(second)
     rig.clear("window_sleep")
     out, _ = first.communicate(timeout=120)
@@ -436,9 +436,26 @@ def test_a_stale_lock_is_taken_over(rig):
     assert "removing a stale lock" in out.stdout and _last(out).startswith("RELEASED")
 
 
+def test_a_rollback_must_name_where_it_goes(rig):
+    c2 = _two_releases(rig)
+    plain = rig.release("rollback")
+    assert plain.returncode == 2 and f"rollback --to {rig.c1[:7]}" in _last(plain)
+    wrong = rig.release("rollback", "--to", c2[:7])
+    assert wrong.returncode == 2 and "isn't the previous commit" in _last(wrong)
+    assert rig.read_record() == (c2, rig.c1) and rig.kickstarts() == 1
+
+
+def test_a_second_rollback_is_never_silent(rig):
+    c2 = _two_releases(rig)                                # c2 is the bad release
+    assert rig.release("rollback", "--to", rig.c1[:7]).returncode == 0
+    again = rig.release("rollback")                        # would go FORWARD to c2
+    assert again.returncode == 2 and f"back to {c2[:7]}" in _last(again)
+    assert rig.read_record() == (rig.c1, c2) and rig.running() == rig.c1
+
+
 def test_rollback_without_a_previous_commit_refuses(rig):
     _released_on(rig, rig.c1)
-    out = rig.release("rollback")
+    out = rig.release("rollback", "--to", "abcdef1")
     assert out.returncode == 2 and "no previous commit" in _last(out)
 
 
@@ -566,7 +583,7 @@ def _at(h, m, s=0, day=(2026, 12, 28)):
 
 
 @pytest.mark.parametrize("now, state", [
-    (_at(9, 19, 59), "open"), (_at(9, 20), "closed"), (_at(9, 29, 59), "closed"),
+    (_at(9, 14, 59), "open"), (_at(9, 15), "closed"), (_at(9, 29, 59), "closed"),
     (_at(9, 30), "closed"), (_at(9, 39, 59), "closed"),
     (_at(9, 40), "no_touch"), (_at(9, 44, 59), "no_touch"), (_at(9, 45), "no_touch"),
     (_at(9, 49, 59), "no_touch"), (_at(9, 50), "closed"),
