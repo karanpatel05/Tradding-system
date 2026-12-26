@@ -293,9 +293,12 @@ def test_releasing_over_a_bad_record_keeps_the_way_back(rig, bad):
     assert _last(back) == f"RELEASED {rig.c1[:7]}: trader true" and rig.running() == rig.c1
 
 
-def test_no_answer_yet_says_not_to_roll_back_again():
+def test_no_answer_yet_advice_depends_on_the_command():
     text = (REAL / "scripts/release_live.sh").read_text()
-    assert "don't run rollback again" in text
+    after = text[text.index('if [[ "$ACTION" == rollback ]]; then'):]
+    rollback_line, release_line = after.splitlines()[1], after.splitlines()[3]
+    assert "don't run rollback again" in rollback_line
+    assert "then consider rollback" in release_line and "don't run rollback" not in release_line
 
 
 def test_release_refuses_a_commit_not_on_origin_main(rig):

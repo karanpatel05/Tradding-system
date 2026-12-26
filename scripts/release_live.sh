@@ -55,6 +55,7 @@ LABEL="com.tradingsystem.web"
 HEALTH_URL="http://127.0.0.1:8765/health"
 WAIT_SECONDS=180            # a changed commit rebuilds the UI (and npm ci if the lock moved)
 PY="$ROOT/.venv/bin/python"
+ACTION=""                   # release | rollback, for the last line's advice
 
 say() { echo "[release_live $(date '+%F %T')] $*"; }
 finish() { echo "$2"; exit "$1"; }
@@ -120,7 +121,10 @@ restart_and_check() {   # restart_and_check <sha> <old released> <old previous>
     fi
     finish 3 "RELEASED $(short "$sha"): TRADER FALSE - it can't trade or Kill; read trader_reason in /api/system/status and consider rollback"
   done
-  finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log, then status; don't run rollback again (it would swap back)"
+  if [[ "$ACTION" == rollback ]]; then
+    finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log, then status; don't run rollback again (it would swap back)"
+  fi
+  finish 4 "NO ANSWER YET: $(short "$sha") recorded and restarted, but the app isn't answering after ${WAIT_SECONDS}s (it may be waiting for the network). Check the log and status, then consider rollback"
 }
 
 cmd_status() {
@@ -215,8 +219,8 @@ cmd_init() {
 
 case "${1:-}" in
   status) cmd_status ;;
-  release) shift; cmd_release "$@" ;;
-  rollback) shift; cmd_rollback "$@" ;;
+  release) shift; ACTION=release; cmd_release "$@" ;;
+  rollback) shift; ACTION=rollback; cmd_rollback "$@" ;;
   init) cmd_init ;;
   *) echo "usage: release_live.sh status | release <commit> | rollback [--closed-window] | init" >&2; exit 1 ;;
 esac
