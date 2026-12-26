@@ -28,6 +28,10 @@ def seed() -> dict:
             "no_trade": {}, "missing": {}} for k in sc.STRATEGIES}}
 
 
+def installed(history):
+    return {**history, "seed_sha1": job.seed_sha1(history["strategies"])}
+
+
 def fly_rows(**extra):
     rows = {"2026-12-18": 5.0, SEED: 10.0, **{d: 1.0 for d in DAYS}, **extra}
     return [dict(zip(COLUMNS, [d, "traded", "", "", "official SPX/10", str(p)])) for d, p in sorted(rows.items())]
@@ -79,7 +83,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(job.xsp_data, "load_spot", lambda: {})
     folder = tmp_path / "strategy_comparison"
     folder.mkdir()
-    (folder / "history.json").write_text(json.dumps(seed()))
+    (folder / "history.json").write_text(json.dumps(installed(seed())))
     return w
 
 
@@ -214,7 +218,7 @@ def test_any_change_to_the_flys_past_pauses_it(world, change):
         history = seed()
         history["strategies"]["xsp_ironfly"]["days"] = {"2026-12-17": 1.0, SEED: 10.0}
         history["strategies"]["xsp_ironfly"]["missing"] = {"2026-12-18": "no data"}
-        (job._paths()[0]).write_text(json.dumps(history))
+        job._paths()[0].write_text(json.dumps(installed(history)))
         world.fly = fly_rows(**{"2026-12-17": 1.0})
     before = world.history()["xsp_ironfly"]
     world.run()
@@ -278,6 +282,34 @@ def test_a_seed_is_checked_and_never_replaces_a_history(world, tmp_path):
         job.install_seed(bad)
     assert not job._paths()[0].exists()
     assert job.install_seed(good) == 0 and set(world.history()) == set(sc.STRATEGIES)
+
+
+@pytest.mark.parametrize("edit", ["value", "removed", "added", "no fingerprint"])
+def test_a_changed_seed_stops_the_job(world, capsys, edit):
+    world.run()
+    served, path = world.served(), job._paths()[0]
+    history = json.loads(path.read_text())
+    days = history["strategies"]["qqq_1w"]["days"]
+    if edit == "value":
+        days[SEED] = 11.0
+    elif edit == "removed":
+        del days["2026-12-18"]
+    elif edit == "added":
+        days["2026-12-17"] = 1.0
+    else:
+        del history["seed_sha1"]
+    path.write_text(json.dumps(history))
+    before = path.read_bytes()
+    assert world.run() is False and "REFUSED" in capsys.readouterr().err
+    assert path.read_bytes() == before and world.served() == served
+
+
+def test_new_days_and_an_accepted_change_keep_the_fingerprint_valid(world):
+    world.run("2026-12-23")
+    world.fly = fly_rows(**{"2026-12-18": 6.0})                # inside the seed
+    assert world.run(accept="xsp_ironfly") is True
+    assert world.history()["xsp_ironfly"]["days"]["2026-12-18"] == 6.0
+    assert world.run() is True and world.row("xsp_ironfly")["status_note"] is None
 
 
 def test_it_refuses_to_run_with_the_live_account(monkeypatch, capsys):

@@ -15,6 +15,8 @@ checked seed, and this job only ever ADDS to it:
   * the last five days it added are worked out again on every run, and the XSP iron fly's
     whole history is compared with its file. If a past day no longer matches, that strategy
     stops where it is, says so on the tab, and waits for a person (``--accept KEY``);
+  * the seed's own results are fingerprinted. If they change by any other way than
+    ``--accept``, the job refuses to run;
   * each strategy stands alone: one that fails keeps its last good day.
 
     python -m scripts.refresh_comparison_backtest --check          # work it out, write nothing
@@ -28,6 +30,7 @@ import argparse
 import copy
 import csv
 import fcntl
+import hashlib
 import json
 import sys
 from datetime import date, datetime, time, timedelta
@@ -261,6 +264,14 @@ def _paths() -> tuple[Path, Path, Path]:
     return folder / "history.json", folder / "spx_5m.json", folder / ".refresh.lock"
 
 
+def seed_sha1(strategies: dict) -> str:
+    """A fingerprint of the results each strategy started with. New days don't change it."""
+    frozen = {k: [sorted([d, p] for d, p in h["days"].items() if d <= h["seed_through"]),
+                  sorted(d for d in h["no_trade"] if d <= h["seed_through"]), h["seed_through"]]
+              for k, h in strategies.items()}
+    return hashlib.sha1(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
+
+
 def load_history(path: Path) -> dict:
     history = json.loads(path.read_text())
     if history.get("schema") != 1 or set(history["strategies"]) != set(sc.STRATEGIES):
@@ -317,6 +328,10 @@ def refresh(through: date, *, alpaca=None, app=None, check: bool = False, accept
             print("A comparison refresh is already running.", flush=True)
             return True
         history = load_history(history_path)
+        if history.get("seed_sha1") != seed_sha1(history["strategies"]):
+            print("REFUSED: the results this job started from have changed. Nothing was written. Compare "
+                  "history.json with the seed that was installed.", file=sys.stderr, flush=True)
+            return False
         before = copy.deepcopy(history)
         strategies = history["strategies"]
         sessions = {k: sessions_between(h["seed_through"], through) for k, h in strategies.items()}
@@ -369,6 +384,8 @@ def refresh(through: date, *, alpaca=None, app=None, check: bool = False, accept
         if check:
             print("Check only: nothing written.", flush=True)
             return ok
+        if accept:                            # the one way a starting result may change
+            history["seed_sha1"] = seed_sha1(strategies)
         if history != before:
             xsp_job._atomic(history_path, json.dumps(history, separators=(",", ":"), ensure_ascii=False))
         served = sc.snapshot_path(xsp_data.DATA_ROOT)
@@ -391,11 +408,12 @@ def install_seed(source: Path) -> int:
         print("There is already a history; nothing changed.", file=sys.stderr)
         return 1
     seed = load_history(source)
+    seed["seed_sha1"] = seed_sha1(seed["strategies"])
     snapshot = snapshot_from(seed, {}, date.fromisoformat(max(checked_through(h) for h in seed["strategies"].values())))
     history_path.parent.mkdir(parents=True, exist_ok=True)
     xsp_job._atomic(history_path, json.dumps(seed, separators=(",", ":"), ensure_ascii=False))
     print(f"History installed: {len(snapshot['strategies'])} strategies, "
-          f"{sum(map(len, snapshot['daily'].values())):,} days, through {snapshot['data_through']}")
+          f"{sum(map(len, snapshot['daily'].values())):,} days, through {snapshot['data_through']}, fingerprint {seed['seed_sha1']}")
     return 0
 
 
