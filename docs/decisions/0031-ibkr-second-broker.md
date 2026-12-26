@@ -1,7 +1,7 @@
 # ADR-0031: IBKR as a second broker, one broker a day
 
-Status: **Approved to build** by the user (2026-12-26, via the PM: "just build IBKR design"), in the phases
-below; not built. · Code read at `main` 7249d1c.
+Status: **Approved to build** by the user (2026-12-26, via the PM: "just build IBKR design"). Phases 1 to 4 may
+start; the rest waits for the gate below. Not built. · Code read at `main` 7249d1c.
 
 ## Context
 
@@ -43,16 +43,21 @@ What IBKR's own pages say:
 | IBKR isn't ready | No new trades, with an alert. **Never a silent return to Alpaca** |
 
 - **"Ready"** is checked every morning on IBKR: connected; the intended live account; orders and fills readable
-  and matching the app's own; and equity of at least $2,000 plus the largest loss the day's trades can bring.
+  and matching the app's own; and enough equity. For one contract that is at least **$2,250 for QQQ** or
+  **$3,250 for XSP**: IBKR's $2,000 plus the largest loss of the day, rounded up. More contracts add their own
+  largest loss.
 - The user chose to skip a day rather than trade late. This is an exception to ADR-0027.
 - Fees and expiry results that arrive late are still read from the broker of that day.
 
 ### 2. Which strategy
 
-- **XSP first, one contract.** It settles in cash, so no shares are ever delivered.
-- **QQQ stays blocked on IBKR** until its expiry booking is proved and IBKR is shown to accept a spread held to
-  expiry. It can end with 100 shares per contract, which a small account can't carry.
-- **So on an IBKR day, QQQ doesn't trade at all** until then.
+- **QQQ first, one contract,** and only if phase 4 shows that IBKR accepts a spread held to expiry and that the
+  app can read how it ended. QQQ can end with 100 shares per contract, which a small account can't carry. So
+  IBKR may refuse the order or close the spread early.
+- **What the user is told:** "Held to expiry unless IBKR closes it first."
+- **At IBKR, QQQ needs a credit of at least $0.10.** Today's minimum of $0.02 couldn't pay IBKR's fees.
+- **XSP stays blocked on IBKR** until it has passed its own checks. It settles in cash but needs more money, and
+  its stops need the connection. On an IBKR day, a blocked strategy doesn't trade.
 
 ### 3. The boundary
 
@@ -88,8 +93,8 @@ Once the user has logged in, any program on the Mac can reach Gateway without a 
 ADR-0029:
 
 - **To connect at all:** only the live service, holding the trader lock.
-  Phase 5's test script is the one exception. It connects only to the paper login, and stops if the
-  account isn't a paper one.
+  Two scripts outside the app are the only exceptions: phase 3's check, which has no order code, and phase
+  4's test, which stops unless the account is a paper one.
 - **To send an order:** also a passed IBKR account check, on a day whose broker is IBKR.
 - The broker that isn't in use refuses every order.
 - Tests may never open a connection, this Mac included.
@@ -105,8 +110,8 @@ in once.
 
 - **IBKR's own closing:** the app watches for it from two and a half hours before the close. It books IBKR's
   real price and commission and alerts at once.
-- **Expiry:** XSP is booked at the settlement value the same day, as provisional, as today. IBKR's own record
-  must then confirm it. IBKR's Flex report is the likely source; its pages don't say how the API reports it.
+- **Expiry:** the day is marked provisional, as today, until IBKR's own record confirms it. The result is never
+  guessed. IBKR's Flex report is the likely source; its pages don't say how the API reports an expiry.
 - **Fees:** real commissions, reported with each fill, in the Journal, in sizing and on the Backtests tab.
 
 ### 7. What the app stores
@@ -116,40 +121,42 @@ The port, the client number, the account id and the Flex report token. The user 
 
 ## Phases
 
-- **The safety queue comes first:** startup retry, Kill fixes, released version, guard, routing removal.
-- Each phase is its own PR or set of PRs, and ends with a go/no-go. **A no-go stops the work** and goes to the
-  user.
-- **Nothing that can send an IBKR order is merged without the user's OK for that exact step,** the paper login
-  included.
+**Phases 1 to 4 don't touch the app's trading code.** They answer the cheap questions first.
 
-**Can't send an IBKR order:**
-
-| # | What | Who | Size | Go only if |
+| # | What | Who | Size | Done when |
 | --- | --- | --- | --- | --- |
-| 0 | Record today's Alpaca requests, as tests. IBKR's fees on the Backtests tab. Try the Python library in a separate environment | QQQ LIVE, XSP, FRONTEND, SYSTEM MAINTAINENCE | Small | Recordings repeat exactly; the library runs on Python 3.14 |
-| 1 | The boundary, with only Alpaca behind it | BACKEND, QQQ LIVE, XSP | Large | Every recorded request is identical, then one full live day passes |
-| 2 | Gateway connection and status, read only, with no order code | BACKEND | Medium | Ready by 09:15 on 10 trading days in a row, two weekly logins included |
-| 3 | Replay and booking: saved fills, lost replies, IBKR's own closing, reading IBKR's report | BACKEND, XSP | Large | Every recorded case books correctly |
-| 4 | The switch, the broker of the day, the Journal label. IBKR can't be chosen yet | BACKEND, FRONTEND | Medium | With Alpaca chosen, nothing changes |
+| 1 | IBKR's fees on the Backtests tab, for QQQ and XSP, lowest and highest case, labelled "backtest, estimated IBKR fees" | Strategy section, FRONTEND | Small | The user has seen the cost in the app |
+| 2 | An IBKR Pro account with spread permission, a second username, and Gateway on this Mac | User | – | The user can log in |
+| 3 | A read-only check of Gateway every trading morning, by a script outside the app | SYSTEM MAINTAINENCE | Small | **Gate A** |
+| 4 | One QQQ spread held to expiry on IBKR's paper login, by a script outside the app that refuses a live account | QQQ LIVE | Small | **Gate B** |
 
-**Can send an IBKR order. The user's OK for each:**
+**The gate before phase 5. All four are needed:**
 
-| # | What | Who | Size | Go only if |
+- **Gate A:** Gateway is ready by 09:15 ET on **10 trading days in a row**, two weekly logins included.
+- **Gate B:** IBKR **accepts the trade** at the planned balance, and **its own record of the expiry is read
+  correctly.** If the paper login can't give such a record, that is a no.
+- The safety queue is live: startup retry, Kill fixes, released version, guard, routing removal.
+- The user has seen the results of phases 1 to 4 and says go.
+
+**If gate A or gate B fails, the work stops** and the user is told.
+
+| # | What | Who | Size | Go on only if |
 | --- | --- | --- | --- | --- |
-| 5 | A test on IBKR's paper login, by a separate script that refuses any live account | BACKEND | Small | IBKR accepts the trade, and **IBKR's own record of one real expiry is read correctly** |
-| 6 | Orders, Kill and the guard | BACKEND, XSP | Large | Credit sign, lost reply, partial fill, disconnect and Kill all pass |
-| 7 | One XSP contract live, the user watching | All | – | The result is booked and confirmed before a second trade |
-| 8 | QQQ, only on a new decision | QQQ LIVE | Large | Section 2 |
+| 5 | The boundary, with only Alpaca behind it | BACKEND, QQQ LIVE, XSP | Large | Every recorded Alpaca request is identical, then one full live day passes |
+| 6 | The switch, the broker of the day, the Journal label, real fees. IBKR can't be chosen yet | BACKEND, FRONTEND | Medium | With Alpaca chosen, nothing changes |
+| 7 | Orders, saved fills, Kill and the guard | BACKEND | Large | Credit sign, lost reply, partial fill, disconnect and Kill all pass |
+| 8 | QQQ's expiry booking and IBKR's own closing | QQQ LIVE | Large | Every recorded case books correctly |
+| 9 | One QQQ contract live, the user watching | All | – | The result is booked and confirmed before a second trade |
 
-**The earliest proof of the expiry result is phase 5.** If the paper login can't give one, we stop there and ask
-the user. Phase 3 can show only that a report is read correctly, not that IBKR sends what we need.
-
-**Rollback:** choose Alpaca, which applies on the next trading day. During the day, On/Off and Kill. Until phase
-6 is live, IBKR can't be chosen.
+- **Nothing that can send an IBKR order is merged without the user's OK for that exact step.** That covers
+  phases 4, 7 and 9, the paper login included.
+- **Rollback:** choose Alpaca, which applies on the next trading day. During the day, On/Off and Kill. Until
+  phase 9, IBKR can't be chosen.
 
 ## Unknown until tested
 
-- How IBKR's API reports expiry, and when the report is ready.
+- How IBKR's API reports expiry, when the report is ready, and whether the paper login gives one.
+- How often IBKR would refuse or close our QQQ spread early. One paper trade can't answer this.
 - Whether XSP's broker-side stops (ADR-0006) keep working at IBKR while Gateway is down. XSP's own stops need
   the connection, so this decides how safe a disconnect is.
 - What happens to a working order when Gateway disconnects.
