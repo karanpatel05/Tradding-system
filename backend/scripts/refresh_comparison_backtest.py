@@ -10,7 +10,8 @@ The rules are in scripts/comparison_rules.py. Nothing outside this repository is
 ``history.json`` (beside the served snapshot) holds every strategy's days. It starts from a
 checked seed, and this job only ever ADDS to it:
   * a day whose market data is missing is left out, tried again for five sessions, and
-    never estimated;
+    never estimated. One missing XSP bar may come from SPX / 10, when the result doesn't
+    depend on it, and the tab says so;
   * the last five days it added are worked out again on every run, and the XSP iron fly's
     whole history is compared with its file. If a past day no longer matches, that strategy
     stops where it is, says so on the tab, and waits for a person (``--accept KEY``);
@@ -136,7 +137,8 @@ class SpxStore:
 
 # --- one strategy's history -------------------------------------------------------------
 # {"about": {...}, "seed_through": day, "days": {day: pnl},
-#  "no_trade": {day: why}, "missing": {day: why}}
+#  "no_trade": {day: why}, "missing": {day: why}, "filled": {day: how}}
+# "filled" names a price that came from SPX / 10 (comparison_rules.one_bar_from_spx).
 
 def checked_through(h: dict) -> str:
     return max([*h["days"], *h["no_trade"]])
@@ -146,9 +148,12 @@ def _outcome(h: dict, day: str):
     return h["days"][day] if day in h["days"] else "no trade" if day in h["no_trade"] else None
 
 
-def _put(h: dict, day: str, pnl: float | None, reason: str = "") -> None:
+def _put(h: dict, day: str, pnl: float | None, reason: str = "", note: str = "") -> None:
     for part in ("days", "no_trade", "missing"):
         h[part].pop(day, None)
+    h.setdefault("filled", {}).pop(day, None)
+    if note:
+        h["filled"][day] = note
     if pnl is None:
         h["no_trade"][day] = reason
     else:
@@ -204,7 +209,7 @@ def extend(key: str, h: dict, sessions: list[Session], data_for, *, accept: bool
         except Missing as why:
             h["missing"][day] = str(why)
         else:
-            _put(h, day, result.pnl, result.reason)
+            _put(h, day, result.pnl, result.reason, result.note)
 
 
 def copy_xsp_fly(h: dict, rows: list[dict], through: date, *, accept: bool = False) -> None:
@@ -244,7 +249,8 @@ def note_for(h: dict, sessions: list[Session], problem: str | None) -> str | Non
     recent = [s.day.isoformat() for s in sessions[-RECENT:]]
     gaps = [d for d in recent if d in h["missing"]]
     if not gaps:
-        return None
+        filled = [d for d in recent if d in h.get("filled", {})]
+        return f"{_label(filled[-1])}: {h['filled'][filled[-1]]}." if filled else None
     return f"{_label(gaps[-1])} is left out: {h['missing'][gaps[-1]]}."[:sc.NOTE_LENGTH]
 
 

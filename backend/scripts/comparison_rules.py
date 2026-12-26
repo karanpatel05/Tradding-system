@@ -14,7 +14,7 @@ offers ``spy()``, ``spy_close()``, ``qqq()``, ``xsp()``, ``spx()`` and
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
@@ -31,6 +31,7 @@ class Missing(Exception):
 class Result:
     pnl: float | None
     reason: str = ""
+    note: str = ""          # how a price was found, when it wasn't the usual way
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,52 @@ def index_spread(underlying: str, width: float):
     return rule
 
 
+class _WithXsp:
+    """The same market with other XSP bars."""
+
+    def __init__(self, market, bars: list[dict]):
+        self._market, self._bars = market, bars
+
+    def xsp(self) -> list[dict]:
+        return self._bars
+
+    def __getattr__(self, name):
+        return getattr(self._market, name)
+
+
+def one_bar_from_spx(rule):
+    """When exactly one XSP bar of the day is missing, take it from SPX / 10, which is how
+    XSP is defined (the PM, 2026-12-26). Only when it can't matter: the result must be the
+    same with that bar moved either way by 0.2 points, or by the largest gap between XSP
+    and SPX / 10 on the day's other bars if that is more. Otherwise the day stays out."""
+    def filled(session: Session, market) -> Result:
+        try:
+            return rule(session, market)
+        except Missing:
+            xsp, spx = ({b["t"]: b for b in bars if session.at(9, 30) <= b["t"] < session.close}
+                        for bars in (market.xsp(), market.spx()))
+            count = int((session.close - session.at(9, 30)) / (5 * MINUTE))
+            gone = [t for t in (session.at(9, 30) + 5 * i * MINUTE for i in range(count)) if t not in xsp]
+            if len(gone) != 1 or len(spx) != count:
+                raise
+            t = gone[0]
+            margin = max(0.2, *(abs(b[k] - spx[at][k] / 10) for at, b in xsp.items() for k in "oc"))
+            results = []
+            for move in (0.0, -margin, margin):
+                bar = {"t": t, **{k: round(spx[t][k] / 10, 2) + move for k in "ohlc"}}
+                try:
+                    results.append(rule(session, _WithXsp(market, sorted([*xsp.values(), bar], key=lambda b: b["t"]))))
+                except Missing:
+                    if not move:
+                        raise               # something else is missing too
+                    results.append(None)
+            if any(r != results[0] for r in results):
+                raise Missing(f"the {t:%H:%M} XSP price is missing, and the result depends on it") from None
+            what = "open" if t == session.at(9, 30) else "price"
+            return replace(results[0], note=f"{t:%H:%M} {what} from SPX/10")
+    return filled
+
+
 def spx_ten_wide(session: Session, market) -> Result:
     """The earlier SPX project: the nearest $5 strike, sold at the 10:30 bar's open."""
     bars = market.spx()
@@ -227,8 +274,8 @@ RULES = {
     "qqq_2w": qqq_spread(2, False),
     "qqq_re_1w": qqq_spread(1, True),
     "qqq_re_2w": qqq_spread(2, True),
-    "xsp_1w": index_spread("XSP", 1),
-    "xsp_2w": index_spread("XSP", 2),
+    "xsp_1w": one_bar_from_spx(index_spread("XSP", 1)),
+    "xsp_2w": one_bar_from_spx(index_spread("XSP", 2)),
     "spx_5w": index_spread("SPX", 5),
     "spx_10w": spx_ten_wide,
     "spx_put_10am": spx_put_10am,

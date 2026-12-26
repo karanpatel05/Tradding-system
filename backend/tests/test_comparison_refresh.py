@@ -138,6 +138,14 @@ def test_an_old_gap_is_neither_retried_nor_noted_for_ever(world):
     assert row["missing_days"] == ["2026-12-22"] and row["status_note"] is None
 
 
+def test_a_price_taken_from_spx_is_said_on_the_tab(world):
+    world.answers["xsp_1w"]["2026-12-22"] = Result(7.0, note="09:30 open from SPX/10")
+    world.run()
+    row = world.row("xsp_1w")
+    assert row["status_note"] == "Dec 22: 09:30 open from SPX/10." and row["missing_days"] == []
+    assert world.history()["xsp_1w"]["days"]["2026-12-22"] == 7.0 and world.row("xsp_2w")["status_note"] is None
+
+
 def test_a_no_trade_day_is_current_not_behind(world):
     world.answers["qqq_1w"]["2026-12-24"] = Result(None, "flat first hour")
     world.run()

@@ -138,7 +138,8 @@ changed in the research folder reaches the tab only when someone ports it here.
 - **First time:** the job does nothing until its history is in place. Install the checked
   seed once: `python -m scripts.refresh_comparison_backtest --install-seed FILE`.
 - **A day with missing market data** is left out and named on the tab. It is tried again for
-  five sessions and never estimated.
+  five sessions and never estimated. One missing XSP bar may come from SPX / 10 (how XSP is
+  defined), only when the result doesn't depend on its exact value, and the tab says so.
 - **"Updates are paused" on a strategy** means a past day's result no longer matches. Its
   numbers stay as they were. The log says which day. Find out why, then take the new result
   with `--accept STRATEGY`.

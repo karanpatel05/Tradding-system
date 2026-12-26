@@ -198,3 +198,50 @@ def test_a_straddle_without_an_entry_price_is_missing():
     day.quotes.pop(occ("SPY", FULL.day, "P", 700))
     with pytest.raises(Missing):
         RULES["spy_straddle"](FULL, day)
+
+
+# --- one missing XSP bar ------------------------------------------------------------------
+
+class TwoIndexes(Day):
+    def __init__(self, session, xsp, spx, quotes):
+        super().__init__(session, xsp, quotes)
+        self._spx = spx
+
+    def spx(self):
+        return self._spx
+
+
+def one_gap(opened, closed, settle, skip=("09:30",), spx_skip=(), prices=(0.80, 0.45), off=0.0):
+    xsp = five_minute(FULL, opened, closed, settle, skip=skip)
+    xsp[10]["o"] += off
+    spx = [{"t": b["t"], **{k: b[k] * 10 for k in "ohlc"}}
+           for b in five_minute(FULL, opened, closed, settle, skip=spx_skip)]
+    return TwoIndexes(FULL, xsp, spx, quotes(FULL, "XSP", "P", 702, 701, prices))
+
+
+def test_a_missing_open_comes_from_spx_when_it_cannot_matter():
+    result = RULES["xsp_1w"](FULL, one_gap(700, 702.4, 703))
+    assert result.pnl == 35.0 and result.note == "09:30 open from SPX/10"
+
+
+@pytest.mark.parametrize("day, why", [
+    (one_gap(702.25, 702.4, 703), "the first hour's direction would flip"),
+    (one_gap(702.1, 702.4, 703, off=0.35), "that day's bars differ by more than the usual margin"),
+    (one_gap(700, 702.15, 703, skip=("10:25",)), "the strike would move"),
+    (one_gap(700, 702.4, 701.9, skip=("15:55",)), "the settlement is inside the spread"),
+])
+def test_a_missing_bar_that_could_change_the_result_leaves_the_day_out(day, why):
+    with pytest.raises(Missing, match="depends on it"):
+        RULES["xsp_1w"](FULL, day)
+
+
+@pytest.mark.parametrize("skip, spx_skip", [(("09:30", "11:00"), ()), (("09:30",), ("09:30",))])
+def test_two_missing_bars_or_no_spx_bar_leave_the_day_out(skip, spx_skip):
+    with pytest.raises(Missing, match="first hour"):
+        RULES["xsp_1w"](FULL, one_gap(700, 702.4, 703, skip=skip, spx_skip=spx_skip))
+
+
+def test_a_complete_day_never_looks_at_spx():
+    day = Day(FULL, five_minute(FULL, 700, 702.4, 703), quotes(FULL, "XSP", "P", 702, 701, (0.80, 0.45)))
+    day.spx = lambda: pytest.fail("asked for SPX")
+    assert RULES["xsp_1w"](FULL, day).note == ""
