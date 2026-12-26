@@ -64,10 +64,17 @@ async def lifespan(app: FastAPI):
         # The account mode (paper unless ALPACA_ACCOUNT_MODE=live): in live mode the keys,
         # the host, the account and the database stamp must all agree before anything
         # trades; read-only, before any migration touches the database.
-        from app.broker import account_mode
+        # A failure that can clear by itself is waited out here (ADR-0029 section 4).
+        from app.broker import account_mode, alpaca_client
         from app.db.base import engine as db_engine
+        from app.engine import startup_retry
         try:
-            why = await account_mode.startup_check(db_engine)
+            why = await startup_retry.wait_for_check(
+                lambda: account_mode.startup_check(db_engine))
+        except (startup_retry.StartupStopped, asyncio.CancelledError):
+            await alpaca_client.aclose()
+            trader_lock.release()               # the next process can take over at once
+            raise
         except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
             logger.exception("Account mode startup check crashed")
             why = f"the account mode check crashed ({type(exc).__name__})"
