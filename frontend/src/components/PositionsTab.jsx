@@ -9,7 +9,8 @@ import { useStrategyRisk } from "../hooks/useStrategies.js";
 import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositions.jsx";
 import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
-import { nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { usePositions } from "./charts/marketData.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
 import "./positions.css";
 
@@ -99,7 +100,7 @@ export function FeesLine({ data }) {
   );
 }
 
-function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy }) {
+function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUnread }) {
   const credit = netCreditParts(s.session?.entry_credit);
   const held = heldToExpiry(s.session);
   const f = fundSizing(s);
@@ -123,7 +124,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy }) {
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
         </p>}
         <FeesLine data={data} />
-        <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} />
+        <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
     </section>
@@ -139,6 +140,10 @@ export default function PositionsTab({ onOpenStrategy }) {
   const orders = useOrdersToday();
   const totals = todayTotals(live.snapshot?.strategies);
   const fees = totalFees(live.snapshot?.strategies);
+  const broker = usePositions();
+  const warning = brokerWarning(broker.positions, broker.note, orders);
+  const missing = live.snapshot ? missingFigures(live.snapshot.strategies, keys) : 0;
+  const partial = missing ? ` · partial: ${missing} without data` : "";
   return (
     <div className="dashboard positions-page">
       <header className="page-head">
@@ -148,10 +153,11 @@ export default function PositionsTab({ onOpenStrategy }) {
         </div>
         <LiveUpdated live={live} />
       </header>
+      {warning && <div className="banner warn" role="status">{warning}</div>}
       <div className="positions-periods" aria-label="Today">
-        <Stat label="Today" value={totals.total} sub="Realized + open" />
-        <Stat label="Open P&L" value={totals.open} sub="At current marks" />
-        <Stat label="Realized today" value={totals.realized} sub="Net of fees" />
+        <Stat label="Today" value={totals.total} sub={"Realized + open" + partial} />
+        <Stat label="Open P&L" value={totals.open} sub={"At current marks" + partial} />
+        <Stat label="Realized today" value={totals.realized} sub={"Net of fees" + partial} />
         {fees && !(fees.fees === 0 && fees.net === 0) && (
           <div className="stat" aria-label="Fees today">
             <div className="stat-label">Fees today</div>
@@ -168,6 +174,7 @@ export default function PositionsTab({ onOpenStrategy }) {
           loading={!live.snapshot && !live.error}
           stops={stops[s.key]}
           risk={risks[s.key]}
+          brokerUnread={Boolean(warning)}
           onOpenStrategy={onOpenStrategy} />
       ))}
       {orders !== null && (

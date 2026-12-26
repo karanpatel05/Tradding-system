@@ -15,6 +15,7 @@ import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
+import { accountState } from "./components/accountData.js";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
 const Icon = ({ name }) => {
@@ -109,8 +110,9 @@ export default function App() {
         .account()
         .then((d) => {
           if (!alive) return;
-          setAcct(d.account && typeof d.account === "object" ? d.account : d);
-          setAccountError(null);
+          const read = accountState(d);
+          setAcct(read.account);
+          setAccountError(read.error);
         })
         .catch((e) => {
           if (alive) {
