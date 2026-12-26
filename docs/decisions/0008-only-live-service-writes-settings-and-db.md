@@ -1,7 +1,7 @@
 # ADR-0008: Only the live service writes the real `.env` and `trading.db`
 
 > **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
-> the order half of phase 2b is replaced by the arming rule; the database half stays open.
+> it finishes phase 2b, for `trading-live.db` as well as `trading.db`.
 
 Status: **Accepted** for phases 1 and 2a. They merged as #61 (7cf4e69) and #62 (7314c3f) and
 went live at the restart of 2026-12-03 23:42 ET onto 7b2f6c9, where `/health` showed
