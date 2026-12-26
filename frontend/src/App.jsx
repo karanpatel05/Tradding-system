@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useSnapshot } from "./hooks/useWebSocket.js";
+import { accountState } from "./components/accountData.js";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
@@ -108,8 +109,9 @@ export default function App() {
         .account()
         .then((d) => {
           if (!alive) return;
-          setAcct(d.account && typeof d.account === "object" ? d.account : d);
-          setAccountError(null);
+          const read = accountState(d);
+          setAcct(read.account);
+          setAccountError(read.error);
         })
         .catch((e) => {
           if (alive) {
