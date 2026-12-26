@@ -2,10 +2,13 @@
 
 One failed request used to make the service an observer for the whole day, for example when
 the Mac boots before the network is up. A passing failure (``account_mode.Passing``: no
-network, a timeout, a busy Alpaca, a reply that isn't Alpaca's, a busy database) is now
-retried in place, with no time limit, until the check passes or gives a real refusal.
+network, a timeout, a busy Alpaca, a reply that isn't Alpaca's) is now retried in place,
+with no time limit, until the check passes or gives a real refusal.
 
 * It never exits by itself: the launcher fetches the newest main at every start.
+* Only the network and Alpaca are waited for without limit. Any other passing fault
+  (``account_mode.Brief``: a locked database, a crash in the check) is refused after
+  ``BRIEF_LIMIT``, so a permanent one still ends with a dashboard that says why.
 * One alert after ``ALERT_AFTER``. Nothing answers meanwhile, /health included.
 * SIGTERM and SIGINT end the wait at once. During startup uvicorn's own handler only sets a
   flag nothing reads until startup is over, so a restart would hang until macOS killed the
@@ -20,13 +23,14 @@ import signal
 import time
 from collections.abc import Awaitable, Callable
 
-from app.broker.account_mode import Passing
+from app.broker.account_mode import Brief, Passing
 
 logger = logging.getLogger("trading.startup")
 
 TRY_TIMEOUT = 30.0                      # one whole check, so a hung request can't stall it
 WAITS = (5.0, 10.0, 20.0, 40.0, 60.0)   # between tries; then every minute
 ALERT_AFTER = 300.0
+BRIEF_LIMIT = 180.0                     # a passing fault that isn't the network: then refused
 ALERT_TIMEOUT = 10.0
 
 
@@ -74,12 +78,19 @@ async def _alert(waited: float, reason: str) -> None:
 
 async def _retry(check: Callable[[], Awaitable[str | None]]) -> str | None:
     started, tries, alerted = time.monotonic(), 0, False
+    brief_since: float | None = None
     while True:
         try:
             why = await asyncio.wait_for(check(), timeout=TRY_TIMEOUT)
         except TimeoutError:
             why = Passing(f"the account check got no answer in {TRY_TIMEOUT:.0f} s")
         waited = time.monotonic() - started
+        if not isinstance(why, Brief):
+            brief_since = None
+        elif brief_since is None:
+            brief_since = waited
+        elif waited - brief_since >= BRIEF_LIMIT:
+            why = f"{why}; still so after {(waited - brief_since) / 60:.0f} minutes of retries"
         if not isinstance(why, Passing):
             if tries:
                 logger.warning("Startup check %s after %d retries (%.0f s)",

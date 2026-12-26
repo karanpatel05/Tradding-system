@@ -50,8 +50,8 @@ class TraderLockError(PaperLockError):
 
 
 class AlpacaError(Exception):
-    """``from_alpaca``: the error body had Alpaca's own shape (JSON with a ``message``),
-    so it is Alpaca's answer and not, say, a hotel login page's or a proxy's."""
+    """``from_alpaca``: the error body had Alpaca's own shape (JSON with a ``message`` or
+    ``code``), so it is Alpaca's answer and not, say, a hotel login page's or a proxy's."""
 
     def __init__(self, status: int, message: str, *, from_alpaca: bool = False):
         super().__init__(f"Alpaca HTTP {status}: {message}")
@@ -183,8 +183,9 @@ async def request(method: str, path: str, *, params: dict | None = None,
     if not 200 <= r.status_code < 300:
         msg, ours = r.text, False
         try:
-            if said := r.json().get("message"):
-                msg, ours = str(said), True
+            body = r.json()
+            ours = "message" in body or "code" in body
+            msg = str(body.get("message") or r.text)
         except Exception:  # noqa: BLE001 - non-JSON error body
             pass
         raise AlpacaError(r.status_code, msg[:300], from_alpaca=ours)
