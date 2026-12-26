@@ -197,6 +197,11 @@ async def kill_switch() -> dict:
     result["followup_recheck"] = kill_followup.second_pass_pending()   # +60 s re-check
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
+    try:        # a leg Alpaca liquidated itself whose other leg this kill just closed
+        from app.engine.kill_records import close_flat_records
+        result["trades_closed"] += await close_flat_records()
+    except Exception:  # noqa: BLE001 - the +60 s and five-minute passes retry
+        logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped
     return result
 

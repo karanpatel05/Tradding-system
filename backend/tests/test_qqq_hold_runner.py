@@ -1138,3 +1138,21 @@ async def test_kh2_the_one_shot_and_a_restarted_worker_classify_once():
     await asyncio.gather(a.classify_once(DAY), b.classify_once(DAY))
     assert sum("PIN at the close" in m for m in a.alerts + b.alerts) == 1
     assert (await store.get_session(KEY, DAY))["status"] == "expiry_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_leg_record_left_open_by_an_earlier_kill_never_blocks_the_next_entry():
+    """Every trading day trades: an earlier day whose kill closed one leg (unknown price)
+    and left the other's record open, unbooked, doesn't stop or shrink today's entry."""
+    from app.db.base import session_scope
+    from app.db.models import TradeRecord
+    old = await store.create_session(KEY, DAY - timedelta(days=1), status="open")
+    ids = await store.open_leg_trades(KEY, "QQQ261115P00650000", "QQQ261115P00649000", 1,
+                                      0.5, 0.2, PLAN.entry - timedelta(days=1))
+    async with session_scope() as s:
+        (await s.get(TradeRecord, ids["sell"])).status = "closed"
+    old["data"].update(trade_ids=ids, open_qty=1, signal={
+        "right": "P", "short_strike": 650.0, "long_strike": 649.0,
+        "short_symbol": "QQQ261115P00650000", "long_symbol": "QQQ261115P00649000"})
+    await store.save(old)
+    await _held(qty=2)                                   # asserts today's 2 spreads are open

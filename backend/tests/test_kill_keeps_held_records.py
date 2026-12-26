@@ -111,6 +111,24 @@ async def _kill():
     return await dashboard.kill_switch()
 
 
+async def _restart(monkeypatch):
+    """What the next start does with the records: startup recovery, then which workers resume."""
+    from app import main
+    from app.engine import recovery
+    from app.engine.manager import engine_manager
+    monkeypatch.setattr(recovery, "_schedule_backfill", lambda: None)
+    started = []
+
+    async def start(key, coro):
+        coro.close()
+        started.append(key)
+    monkeypatch.setattr(engine_manager, "start_worker", start)
+    clean = await recovery.run_recovery()
+    await main._resume_active_workers()
+    assert KEY not in started                            # the kill still holds
+    return clean
+
+
 async def _records():
     return {t.symbol: (t.status, t.quantity, t.pnl) for t in await _trades()}
 
@@ -119,7 +137,7 @@ OPEN, CLOSED = ("open", 1.0, None), ("closed", 1.0, None)
 
 
 @pytest.mark.asyncio
-async def test_a_alpaca_unreachable_keeps_both_records_open(x):
+async def test_a_alpaca_unreachable_keeps_both_records_open(x, monkeypatch):
     await _spread(x)
     x.mode = "down"
     out = await _kill()
@@ -128,6 +146,10 @@ async def test_a_alpaca_unreachable_keeps_both_records_open(x):
     await kf.second_pass(0)                              # +60 s, still down: kept, alerted
     assert await _records() == {C663: OPEN, C664: OPEN}
     assert any("kill switch" in m for _, m in x.state["alerts"])
+    assert await _restart(monkeypatch) is False          # still down: alerted, kept
+    assert await _records() == {C663: OPEN, C664: OPEN}
+    x.mode = "ok"
+    assert await _restart(monkeypatch) is True           # back: the records match Alpaca
 
 
 @pytest.mark.asyncio
@@ -157,28 +179,16 @@ async def test_b_a_close_still_working_keeps_the_records_until_it_fills(x):
 
 @pytest.mark.asyncio
 async def test_b_a_restart_keeps_a_held_leg_and_closes_a_filled_one(x, monkeypatch):
-    from app import main
-    from app.engine import recovery
-    from app.engine.manager import engine_manager
-    monkeypatch.setattr(recovery, "_schedule_backfill", lambda: None)
-    started = []
-
-    async def start(key, coro):
-        coro.close()
-        started.append(key)
-    monkeypatch.setattr(engine_manager, "start_worker", start)
     await _spread(x)
     x.fill = {C663: 0, C664: 0}
     await _kill()
-    assert await recovery.run_recovery() is True         # records and Alpaca agree
+    assert await _restart(monkeypatch) is True           # records and Alpaca agree
     assert await _records() == {C663: OPEN, C664: OPEN}
     x.land("k1", 1)
     x.land("k2", 1)
     x.state["positions"] = []
-    assert await recovery.run_recovery() is True         # closed before the comparison
+    assert await _restart(monkeypatch) is True           # closed before the comparison
     assert await _records() == {C663: CLOSED, C664: CLOSED}
-    await main._resume_active_workers()
-    assert KEY not in started                            # the kill still holds
 
 
 @pytest.mark.asyncio
@@ -191,12 +201,16 @@ async def test_c_one_leg_closed_keeps_only_the_held_leg(x):
 
 
 @pytest.mark.asyncio
-async def test_c_part_of_a_leg_closed_keeps_its_record_open(x):
+async def test_c_part_of_a_leg_closed_keeps_its_record_open(x, monkeypatch):
     await _spread(x, qty=3)
     x.fill = {C663: 2, C664: 1}
     out = await _kill()
     assert out["fully_flat"] is False and out["trades_closed"] == 0
     assert await _records() == {C663: ("open", 3.0, None), C664: ("open", 3.0, None)}
+    x.state["positions"][0]["qty"], x.state["positions"][1]["qty"] = "-1", "2"
+    x.state["alerts"].clear()
+    assert await _restart(monkeypatch) is False          # the size differs: alerted, kept
+    assert any("vs local" in m for _, m in x.state["alerts"])
 
 
 @pytest.mark.asyncio
@@ -327,3 +341,50 @@ async def test_a_partly_closed_leg_is_alerted_not_booked_at_expiry(x, monkeypatc
     row = await store.get_session(KEY, DEC2)
     assert row["status"] == "open" and row["realized_pnl"] is None
     assert x.state["alerts"]
+
+
+# --- Alpaca's own 15:45 liquidation, then a kill before the bell ----------------------
+AT_1550 = datetime(2026, 12, 2, 20, 50, tzinfo=timezone.utc)
+
+
+def _liquidate(x, *legs):
+    from tests.test_qqq_short_only_liquidation import _broker_close
+    x.state["orders"]["open-1202"]["filled_at"] = "2026-12-02T15:30:29Z"
+    for leg in x.state["orders"]["open-1202"]["legs"]:
+        leg["filled_at"] = "2026-12-02T15:30:29Z"
+    liq = _broker_close("liq", [(sym, side, 1, px) for sym, side, px in legs])
+    for o in [liq, *liq["legs"]]:
+        o["filled_at"] = "2026-12-02T20:45:06Z"
+    x.state["orders"]["liq"] = liq
+    gone = {sym for sym, _, _ in legs}
+    x.state["positions"] = [p for p in x.state["positions"] if p["symbol"] not in gone]
+
+
+@pytest.mark.asyncio
+async def test_a_kill_after_alpaca_took_one_leg_leaves_no_phantom_record(x, monkeypatch):
+    """Alpaca bought back the short, the kill sold the long: all flat. The day can't be
+    booked from one leg, so the short's record is not kept for the expiry booking."""
+    await _spread(x)
+    _clock(monkeypatch, AT_1550)
+    _liquidate(x, (C663, "buy", 0.30))
+    out = await _kill()
+    assert x.sent == [(C664, "sell", 1)] and out["fully_flat"] is True
+    assert out["trades_closed"] == 2                     # as before this change
+    assert await _records() == {C663: CLOSED, C664: CLOSED}
+
+
+@pytest.mark.asyncio
+async def test_a_kill_after_alpaca_took_both_legs_keeps_them_for_the_real_price(x, monkeypatch):
+    await _spread(x)
+    _clock(monkeypatch, AT_1550)
+    _liquidate(x, (C663, "buy", 0.30), (C664, "sell", 0.10))
+    out = await _kill()
+    assert x.sent == [] and out["fully_flat"] is True and out["trades_closed"] == 0
+    await kf.second_pass(0)
+    assert await _records() == {C663: OPEN, C664: OPEN}
+    _clock(monkeypatch, AFTER_DEC2)
+    x.state["activities"] += [_fill("l1", C663, "liq-0", "buy", DEC2),
+                              _fill("l2", C664, "liq-1", "sell", DEC2)]
+    await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
+    row = await store.get_session(KEY, DEC2)
+    assert row["status"] == "settled" and row["realized_pnl"] == 20.0     # +50 - 30
