@@ -22,6 +22,9 @@ from tests.test_qqq_awaiting_expiry import _at
 from tests.test_qqq_expiry import DEC2, KEY
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 PRE_OPEN = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc)      # 08:30 ET on 12-04
 OPEN = datetime(2026, 12, 4, 14, 30, tzinfo=timezone.utc)          # 09:30:00 ET
 OPEN_05 = OPEN + timedelta(seconds=5)

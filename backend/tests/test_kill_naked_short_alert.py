@@ -10,6 +10,8 @@ from app.services import alerts
 from tests.test_kill_keeps_held_records import C663, C664, _kill, _spread, x  # noqa: F401
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures("armed")        # these press Kill (ADR-0029)
+
 
 async def _alerts(x):  # noqa: F811
     await asyncio.gather(*list(kf._bg))

@@ -924,6 +924,7 @@ async def _drain(strat):
         await asyncio.wait_for(t, 10)
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pressed,kill_s,runs", [
     (PLAN.close, 0, True),                                  # 16:00:00
@@ -949,6 +950,7 @@ async def test_kh2_the_kill_endpoint_classifies_a_held_day(monkeypatch, pressed,
         assert runners == [] and sess["status"] == "open"
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_nothing_runs_for_a_day_already_classified_or_with_hold_off(monkeypatch):
     clock, feed, broker, strat, runners = await _kill_setup(
@@ -965,6 +967,7 @@ async def test_kh2_nothing_runs_for_a_day_already_classified_or_with_hold_off(mo
     assert strat._kill_classify_task is None and runners == []
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_a_second_kill_reuses_the_one_in_flight(monkeypatch):
     pressed = PLAN.close + timedelta(minutes=2)
@@ -981,6 +984,7 @@ async def test_kh2_a_second_kill_reuses_the_one_in_flight(monkeypatch):
     assert sum("held to expiry" in m for rr in runners for m in rr.alerts) == 1
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_a_failure_inside_the_one_shot_is_alerted(monkeypatch):
     sent = []
@@ -1001,6 +1005,7 @@ async def test_kh2_a_failure_inside_the_one_shot_is_alerted(monkeypatch):
     assert any("classification after the kill switch failed" in m for m in sent)
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_giving_up_after_the_retries_alerts(monkeypatch):
     sent = []
@@ -1083,6 +1088,7 @@ async def test_rev_c_the_bar_retry_is_quiet():
     assert len([j for j in r.journal if "no 15:59 bar" in j]) == 1
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first,second", [
     (PLAN.close - timedelta(minutes=1), PLAN.close + timedelta(minutes=2)),    # 15:59 -> 16:02

@@ -9,6 +9,9 @@ from tests.test_qqq_fast_polling import START, _runner, _TimedBroker
 from tests.test_qqq_mid_rule import ENTRY_Q
 from tests.test_qqq_spread_runner import LONG, SHORT
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 RATE = {"transmitted": False, "http_status": 429, "detail": "rejected by Alpaca: rate limit"}
 
 

@@ -208,3 +208,16 @@ async def _recheck() -> int:
             logger.warning(message)
             _alert_soon(message, {"symbols": unknown, "price": "unknown"})
     return len(closed)
+
+
+async def shutdown() -> None:
+    """App shutdown: give a re-check still running a moment to finish (it only reads at
+    Alpaca), then cancel it; the next start repeats it."""
+    tasks = {t for t in _running if not t.done()
+             and t.get_loop() is asyncio.get_running_loop()}
+    if tasks:
+        _, late = await asyncio.wait(tasks, timeout=5.0)
+        for task in late:
+            task.cancel()
+        if late:
+            await asyncio.wait(late, timeout=5.0)

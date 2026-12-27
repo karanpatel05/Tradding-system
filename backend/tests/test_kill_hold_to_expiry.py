@@ -22,6 +22,9 @@ from tests.test_qqq_expiry import (AFTER_DEC2, C663, C664, DEC2, KEY, _nta, _ses
                                    _trades)
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 AT_1602 = datetime(2026, 12, 2, 21, 2, tzinfo=timezone.utc)      # 16:02 ET on 12-02
 LISTED = [{"symbol": C663, "qty": "-1", "side": "short", "asset_class": "us_option"},
           {"symbol": C664, "qty": "1", "side": "long", "asset_class": "us_option"}]

@@ -19,6 +19,8 @@ from tests.test_qqq_expiry import (AFTER_DEC2, C663, C664, DEC2, KEY, _fill, _nt
                                    _trades)
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+pytestmark = pytest.mark.usefixtures("armed")        # these press Kill (ADR-0029)
+
 AT_1400 = datetime(2026, 12, 2, 19, 0, tzinfo=timezone.utc)
 
 

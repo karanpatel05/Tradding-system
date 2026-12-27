@@ -139,7 +139,8 @@ launcher ever lost the flag, the service would not start, and macOS would keep t
    hand-started backend on another database.
    - `/health` shows `trader: false`, and `/api/system/status` gives the reason in its own
      words, not the lock's or the account check's.
-   - No strategy worker or broker task starts, and turning a strategy on is refused.
+   - No strategy worker starts, and nothing that belongs to the Alpaca account; market-data,
+     archive and calendar tasks still run. Turning a strategy on is refused.
    - The live service also alerts and names every unfinished trading day, because nothing is
      managing it. The alert is still sent if that list can't be read.
    - *Why:* the service would also be unable to Kill. After a crash, macOS restarts it and

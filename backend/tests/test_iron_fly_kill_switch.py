@@ -15,6 +15,9 @@ import pytest_asyncio
 from app.broker import alpaca_client as ac
 from app.broker import ledger, orders
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 SC, SP = "XSP991231C00600000", "XSP991231P00600000"      # far-future: never "expired"
 LC, LP = "XSP991231C00610000", "XSP991231P00590000"
 QQQ = "QQQ991231C00500000"

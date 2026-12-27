@@ -17,6 +17,9 @@ from app.config import get_settings
 from app.db.base import init_db, session_scope
 from app.db.models import TradeRecord
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 @pytest.fixture(autouse=True)
 def _cfg(monkeypatch):
