@@ -8,7 +8,7 @@
               results).
 
 The runner writes session rows, so this script ALWAYS uses a throwaway SQLite file and
-refuses the live trading.db.
+refuses trading.db and trading-live.db.
 
 Data (default backend/data_cache/xsp_bt): XSP_5m.json, XSP_1m.json, VIX1D_*.json,
 calib_YYYYMMDD.json, legs/YYYYMMDD.json (per-session leg candles).
@@ -30,10 +30,14 @@ from pathlib import Path
 # --- DB isolation: decided BEFORE any app import ------------------------------------
 _TMP_DB = Path(tempfile.mkdtemp(prefix="xsp_bt_")) / "replay.db"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
-if "trading.db" in os.environ["DATABASE_URL"]:  # pragma: no cover - belt and braces
-    sys.exit("refusing to run against trading.db")
-
 _BACKEND = Path(__file__).resolve().parent.parent
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+from app.real_db import real_database  # noqa: E402
+
+if _real := real_database(os.environ["DATABASE_URL"]):  # pragma: no cover - belt and braces
+    sys.exit(f"refusing to run against {_real}")
+
 DEFAULT_DATA = _BACKEND / "data_cache" / "xsp_bt"
 
 

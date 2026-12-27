@@ -7,6 +7,9 @@ import pytest
 from app.broker import alpaca_client as ac
 from app.strategies.qqq_credit_spread import broker as B
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 S, L = "QQQ261123P00650000", "QQQ261123P00649000"
 
 

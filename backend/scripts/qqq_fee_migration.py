@@ -21,6 +21,7 @@ import argparse
 from decimal import Decimal
 from pathlib import Path
 
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from app.services import qqq_backtest_report as report
 from app.services.alpaca_option_costs import option_costs
 from scripts.daily_backtest import load_rows, publish_rows

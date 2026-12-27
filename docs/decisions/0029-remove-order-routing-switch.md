@@ -75,6 +75,7 @@ The two real databases are `trading.db` and `trading-live.db`. A process without
   and lower case. `file:` addresses are read the same way. A SQLite address that can't be parsed
   counts as real. In-memory and empty addresses don't, and a relative path is resolved from the
   current folder.
+  A hard link under another name is not recognised.
 - **The effect on previews:** a copy named `trading.db` is refused too, so copies need another
   name.
 - **Tests use the same check,** and still refuse to run with no address set. Today their guard looks
@@ -90,7 +91,7 @@ launcher ever lost the flag, the service would not start, and macOS would keep t
 - **A real mismatch** (keys, account, address, database stamp) makes it an observer at once, as
   today.
 - **A passing failure** (no network, a timeout, a busy or failing Alpaca, a reply that isn't
-  Alpaca's, a busy database) is retried in place **with no time limit**, at most a minute apart.
+  Alpaca's) is retried in place **with no time limit**, at most a minute apart.
   When it clears, the service starts normally the same day, with nobody touching it.
   - *Why:* today one failed request at startup stops trading for the whole day, for example when
     the Mac boots before the network is up. An outage can last an hour or more.
@@ -100,6 +101,9 @@ launcher ever lost the flag, the service would not start, and macOS would keep t
   - **While it waits,** the service holds the trader lock and nothing answers, `/health` included.
     So "no answer" can mean waiting, and `trader: false` means refused. It alerts once after 5
     minutes. Kill couldn't reach Alpaca then either.
+- **A locked database, or a crash in the check itself,** is retried for 3 minutes and then
+  refused with its reason, so a permanent fault never leaves the service with no answer.
+  (Changed after approval, on the PM's instruction, 2026-12-26.)
 - **It doesn't restart itself.** The launcher fetches the newest `main` at every start until
   ADR-0030 is live, so a self-restart could put code live without the user's OK.
 - **As an observer it still accepts** sign-in and a saved cap. Kill and On/Off return 503 with
@@ -136,7 +140,8 @@ launcher ever lost the flag, the service would not start, and macOS would keep t
    hand-started backend on another database.
    - `/health` shows `trader: false`, and `/api/system/status` gives the reason in its own
      words, not the lock's or the account check's.
-   - No strategy worker or broker task starts, and turning a strategy on is refused.
+   - No strategy worker starts, and nothing that belongs to the Alpaca account; market-data,
+     archive and calendar tasks still run. Turning a strategy on is refused.
    - The live service also alerts and names every unfinished trading day, because nothing is
      managing it. The alert is still sent if that list can't be read.
    - *Why:* the service would also be unable to Kill. After a crash, macOS restarts it and

@@ -62,7 +62,8 @@ def test_pnl_days_months_year_reconcile_to_the_cent():
 
 def test_a_period_with_an_unknown_fee_has_null_fees():
     days = fr.apply_to_days("x", ss.daily_from_trades([
-        SimpleNamespace(status="closed", pnl=10.0, exit_time=__import__("datetime").datetime(
+        SimpleNamespace(id=1, strategy_key="x", entry_time=None, transmitted=False,
+                        status="closed", pnl=10.0, exit_time=__import__("datetime").datetime(
             2026, 12, 7, 18, tzinfo=__import__("datetime").timezone.utc))]), {})
     c = ss.pnl_calendar(days, 2026, date(2026, 12, 10))
     assert c["total_fees"] is None and c["total_gross"] is None

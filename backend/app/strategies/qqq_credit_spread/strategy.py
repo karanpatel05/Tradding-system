@@ -233,6 +233,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                          f"account and start the QQQ worker to classify it", None)
         return res
 
+    async def shutdown(self) -> None:
+        """App shutdown: end a classification still waiting after a kill. The day stays as
+        it is and the next start settles it."""
+        task = self._kill_classify_task
+        if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+            task.cancel()
+            await asyncio.wait({task}, timeout=10.0)
+
     async def _classify_after_kill_guarded(self, now, day) -> str | None:
         try:
             return await self.classify_after_kill(now, day=day)
@@ -354,8 +362,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     # --- Strategies screen ----------------------------------------------------
     async def research_record(self) -> dict | None:
         from app.services.strategy_summary import session_record
+        from app.services.unpriced import unpriced_days
         from app.strategies.qqq_credit_spread import store
-        return session_record(await store.recent_sessions(self.key, 1000))
+        return session_record(await store.recent_sessions(self.key, 1000),
+                              await unpriced_days(self.key))
 
     async def session_rows(self) -> list[dict] | None:
         from app.strategies.qqq_credit_spread import store

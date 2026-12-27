@@ -98,6 +98,7 @@ def test_strategies_and_allocation_ignore_the_spy_rows(client, monkeypatch):
     fa.reset_equity_cache()
 
 
+@pytest.mark.usefixtures("armed")
 def test_kill_switch_and_recovery_ignore_the_spy_history(client, monkeypatch):
     from app.engine import recovery
     from app.engine.reconciliation import fetch_snapshot

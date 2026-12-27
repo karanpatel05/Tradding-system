@@ -4,8 +4,10 @@
 // expired session). Paper with no password set runs open, with a dismissible banner.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api } from "../api.js";
-import { loginErrorText, logoutWithRetry, NO_PASSWORD_TEXT, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
-import BrandLogo from "./BrandLogo.jsx";
+import { HOME } from "../route.js";
+import { logoutWithRetry, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import Contain from "./Contain.jsx";
+import LoginScreen, { LoginNotice, LogoutUnfinished, Waiting } from "./LoginScreen.jsx";
 
 const SessionContext = createContext({ required: false, logout: null });
 export const useAppSession = () => useContext(SessionContext);
@@ -51,7 +53,8 @@ export default function SessionGate({ children }) {
     // No reset here: a retry from the logged-out screen must not flash the app back.
     if (await logoutWithRetry(() => api.logout())) {
       // A fresh page drops every socket and cached figure from the old session.
-      window.location.reload();
+      // replace, not assign: Back must not lead to the page with the account on it.
+      window.location.replace(HOME);
     } else {
       // Hide the app here, but don't imply the session ended on the server: it may not have.
       setLogoutFailed(true);
@@ -59,22 +62,18 @@ export default function SessionGate({ children }) {
   }, []);
 
   if (state == null) {
+    if (!unreachable) return <Waiting />;
     return (
-      <div className="login-wrap" role="status">
-        {unreachable ? (
-          <div className="card login-card">
-            <p>The server isn't answering.</p>
-            <button className="btn" onClick={load}>Try again</button>
-          </div>
-        ) : "Loading…"}
-      </div>
+      <LoginNotice title="Can't reach the app" action="Try again" onAction={load} hollow>
+        <p className="login-lead">The server isn't answering, so you can't log in yet.</p>
+      </LoginNotice>
     );
   }
   if (logoutFailed) return <LogoutUnfinished onRetry={logout} />;
   if (needsLogin(state)) return <LoginScreen originRefused={originRefused} noPassword={state.passwordSet === false} />;
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
-      {!state.required && state.passwordSet === false && <NoPasswordBanner />}
+      {!state.required && state.passwordSet === false && <Contain name="The no-password banner"><NoPasswordBanner /></Contain>}
       {originRefused && (
         <p className="banner error login-origin" role="alert">
           The server refused this address (origin check). Open the app from its usual address.
@@ -82,89 +81,6 @@ export default function SessionGate({ children }) {
       )}
       {children}
     </SessionContext.Provider>
-  );
-}
-
-function LoginScreen({ originRefused, noPassword }) {
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-
-  const submit = async (e) => {
-    e.preventDefault();
-    if (!password || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.login(password);
-      // Don't keep the password in memory while the page reloads.
-      setPassword("");
-      window.location.reload();
-    } catch (err) {
-      setError(loginErrorText(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="login-wrap">
-      <form className="card login-card" onSubmit={submit} aria-label="Log in">
-        <h1><BrandLogo /></h1>
-        {noPassword ? (
-          // Live mode with no password set: login is required but impossible (409).
-          <p className="banner warn" role="alert">{NO_PASSWORD_TEXT}</p>
-        ) : (
-          <p className="muted small">Enter the app password to continue.</p>
-        )}
-        <label htmlFor="login-password">Password</label>
-        <input
-          id="login-password"
-          className="input"
-          type="password"
-          autoComplete="current-password"
-          autoFocus
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        {(error || originRefused) && (
-          <p className="banner error" role="alert">
-            {error || loginErrorText({ status: 403 })}
-          </p>
-        )}
-        <button className="btn primary" type="submit" disabled={busy || !password || noPassword}>
-          {busy ? "Logging in…" : "Log in"}
-        </button>
-      </form>
-    </div>
-  );
-}
-
-// Shown when a logout didn't go through: the app is hidden on this screen, but the
-// session may still be valid on the server, so say so and offer to try again.
-function LogoutUnfinished({ onRetry }) {
-  const [busy, setBusy] = useState(false);
-  return (
-    <div className="login-wrap">
-      <div className="card login-card" role="alert" aria-label="Logout didn't finish">
-        <h1><BrandLogo /></h1>
-        <p>Logout didn't finish — try again.</p>
-        <p className="muted small">
-          The app is hidden on this screen, but your session may still be active on the server until a
-          logout goes through.
-        </p>
-        <button
-          className="btn primary"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            await onRetry();
-            setBusy(false);
-          }}
-        >
-          {busy ? "Logging out…" : "Try logging out again"}
-        </button>
-      </div>
-    </div>
   );
 }
 

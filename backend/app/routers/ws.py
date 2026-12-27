@@ -109,15 +109,18 @@ async def _strategy_positions_snapshot() -> list[dict]:
     } for t in rows]
 
 
-async def _positions_snapshot() -> list[dict]:
+async def _positions_snapshot() -> tuple[list[dict], str | None]:
+    """(broker positions, note). The note says that they couldn't be read, or what was left
+    out; the strategies' own records are in the frame either way."""
     if not alpaca_ready_cached():
-        return []
+        return [], "Alpaca not connected."
     try:
+        read = await get_positions()
         return [{"account": p.account, "symbol": p.symbol, "quantity": float(p.quantity)}
-                for p in await get_positions()]
+                for p in read.positions or []], read.note
     except Exception as exc:  # noqa: BLE001
         logger.debug("WS positions fetch failed: %s", exc)
-        return []
+        return [], "Position feed temporarily unavailable."
 
 
 async def _account_snapshot() -> dict:
@@ -144,6 +147,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
     tick = 0
     broker_positions: list[dict] = []
+    positions_note: str | None = None
     broker_account: dict = {}
     try:
         while True:
@@ -151,7 +155,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
             # Broker positions hit the API, so refresh them only every Nth tick;
             # strategy-tracked (incl. paper) positions are cheap DB reads each tick.
             if tick % POSITIONS_EVERY == 0:
-                broker_positions = await _positions_snapshot()
+                broker_positions, positions_note = await _positions_snapshot()
                 broker_account = await _account_snapshot()
             strat_positions = await _strategy_positions_snapshot()
             strat_symbols = {p["symbol"] for p in strat_positions}
@@ -166,6 +170,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
                 "market_overview": market_stream.snapshot(),  # live, from the stream cache
                 "strategies": await _strategies_snapshot(),
                 "positions": positions,
+                "positions_note": positions_note,
                 "account": broker_account,
             })
             tick += 1

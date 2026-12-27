@@ -1,10 +1,12 @@
+// The dashboard's page: the session check, then the login screen or the dashboard.
 import React from "react";
 import ReactDOM from "react-dom/client";
-import "./styles.css";
-import App from "./App.jsx";
+import "./fonts/fonts.css";
+import Contain from "./components/Contain.jsx";
+import LoadOperator from "./components/LoadOperator.jsx";
 import SessionGate from "./components/SessionGate.jsx";
 import StaleBuildBanner from "./components/StaleBuildBanner.jsx";
-import "./operator.css";
+import { guardRestoredPage } from "./restoredPage.js";
 
 // Discard the retired app credential saved by earlier versions of the console.
 try {
@@ -13,11 +15,13 @@ try {
   // The browser can disable access to local storage.
 }
 
+guardRestoredPage();
+
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <StaleBuildBanner />
+    <Contain name="The new-version bar"><StaleBuildBanner /></Contain>
     <SessionGate>
-      <App />
+      <LoadOperator />
     </SessionGate>
   </React.StrictMode>,
 );

@@ -357,6 +357,7 @@ async def test_confirmed_evidence_that_disagrees_with_tagged_fills_fails_closed(
         await ledger.app_net_positions()
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kill_switch_sees_nothing_to_close_after_confirmed_expiry(broker, monkeypatch):
     _pin_ledger_clock(monkeypatch, AFTER_DEC1)

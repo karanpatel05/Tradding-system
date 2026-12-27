@@ -75,11 +75,13 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
     setBusy(true);
     setActionMsg(null);
     try {
-      await (turnOn ? api.activate(s.key) : api.stop(s.key));
-      setActionMsg({ ok: true, text: `${s.name} turned ${turnOn ? "on" : "off"}` });
+      const result = await (turnOn ? api.activate(s.key) : api.stop(s.key));
+      const done = `${s.name} turned ${turnOn ? "on" : "off"}`;
+      // A note means it isn't as simple as "off": an open session nobody here manages.
+      setActionMsg(result?.note ? { tone: "warn", text: `${done}. ${result.note}` } : { tone: "ok", text: done });
       await load();
     } catch (e) {
-      setActionMsg({ ok: false, text: `Could not turn ${turnOn ? "on" : "off"} ${s.name}: ${e.message}` });
+      setActionMsg({ tone: "error", text: `Could not turn ${turnOn ? "on" : "off"} ${s.name}: ${e.message}` });
     } finally {
       setBusy(false);
     }
@@ -105,7 +107,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
         </div>
       </header>
       {error && <div className="banner error" role="alert">Could not load strategies: {error}</div>}
-      {actionMsg && <div className={"banner " + (actionMsg.ok ? "ok" : "error")} role="status">{actionMsg.text}</div>}
+      {actionMsg && <div className={"banner " + actionMsg.tone} role={actionMsg.tone === "ok" ? "status" : "alert"}>{actionMsg.text}</div>}
 
       <section className="sr-cards" aria-label="Strategies">
         {loading && !strategies.length ? (

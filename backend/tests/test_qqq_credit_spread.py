@@ -106,6 +106,7 @@ async def test_activate_endpoint_refuses_with_409_when_blocked(monkeypatch):
     assert not engine_manager.is_running(KEY)
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_worker_that_was_on_resumes_even_when_activation_is_blocked(monkeypatch):
     """A transient refusal at boot (routing not yet read, ps unreadable, model briefly
