@@ -81,10 +81,10 @@ def test_the_values_that_protect_a_position_are_these(tmp_path, form):
 @pytest.mark.parametrize("line", ["{0}: 5", "{0} 5", "{0}", "{0}:5", "{0}='5", 'export {0} "5'])
 def test_a_line_the_reader_skips_is_noticed(tmp_path, line):
     for name in CHECKED:
-        s = load(tmp_path, "A=1\n" + line.format(name.upper()) + "\nMAX_STRATEGIES=7\n")
-        assert name in s.bad_settings() and s.bad_lines() == [], (name, line)
-        assert getattr(s, name) == expected(name)
-        assert name == "max_strategies" or s.max_strategies == 7
+        other = "scan_interval_seconds" if name == "max_strategies" else "max_strategies"
+        s = load(tmp_path, f"A=1\n{line.format(name.upper())}\n{other.upper()}=7\n")
+        assert s.bad_settings() == [name] and s.bad_lines() == [], (name, line)
+        assert getattr(s, name) == expected(name) and getattr(s, other) == 7
 
 
 @pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN"])
@@ -97,8 +97,8 @@ def test_a_number_that_is_not_finite_is_bad(tmp_path, raw):
 def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
     for name, (low, high, open_low) in sc._RANGE.items():
         step = 1 if FIELDS[name].annotation is not float else 0.001
-        bad = [low - step] + ([low] if open_low else []) + ([high + step] if high < math.inf else [])
-        good = ([] if open_low else [low]) + ([high] if high < math.inf else [])
+        bad = [low - step] + ([low] if open_low else []) + [high + step]
+        good = ([] if open_low else [low]) + [high]
         for v in bad:
             assert load(tmp_path, f"{name.upper()}={v}\n").bad_settings() == [name], (name, v)
         for v in good:
@@ -142,6 +142,117 @@ def test_the_defaults_are_never_bad(tmp_path):
 def test_a_line_tied_to_no_setting_is_reported_by_number(tmp_path):
     s = load(tmp_path, f"# a comment\n\nMAX_STRATEGIES=7\n{SECRET} {SECRET}\n: 5\nUNKNOWN=1\n")
     assert s.bad_lines() == [4, 5] and s.bad_settings() == [] and s.max_strategies == 7
+
+
+VALID = {
+    "a byte order mark before a comment": "\ufeff# my settings\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "a byte order mark before a blank line": "\ufeff\n\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "an invisible character before a comment": "\u200b# x\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "the name in a note above": "NOTES='before:\nQQQ_SPREAD_PIN_BAND=0.3'\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "the name in a note below": "QQQ_SPREAD_PIN_BAND=0.2\nNOTES='before:\nQQQ_SPREAD_PIN_BAND=0.3'\n",
+    "a bad line above a good one": "QQQ_SPREAD_PIN_BAND: 0.3\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "a junk value above a good one": "QQQ_SPREAD_PIN_BAND=junk\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "a longer name": "QQQ_SPREAD_PIN_BAND=0.2\nQQQ_SPREAD_PIN_BAND-OLD=0.3\nQQQ_SPREAD_PIN_BAND.bak=1\n"
+                     "MY_QQQ_SPREAD_PIN_BAND=4\nQQQ_SPREAD_PIN_BAND_OLD=5\n",
+    "a commented copy": "#QQQ_SPREAD_PIN_BAND: 5\n  # QQQ_SPREAD_PIN_BAND 5\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "an odd key with the name as its value": "1=QQQ_SPREAD_PIN_BAND\nQQQ_SPREAD_PIN_BAND=0.2\n",
+    "Windows line ends": "# x\r\n\r\nQQQ_SPREAD_PIN_BAND=0.2\r\nexport TT_ACCOUNT_NUMBER='1'\r\n",
+    "quotes and comments": "export QQQ_SPREAD_PIN_BAND = '0.2'   # note\n",
+}
+
+
+@pytest.mark.parametrize("content", VALID.values(), ids=VALID)
+def test_a_file_that_works_is_never_flagged_and_its_value_stays(tmp_path, content):
+    """A false alarm would cost a trading day."""
+    s = load(tmp_path, content)
+    assert s.qqq_spread_pin_band == 0.2
+    assert s.bad_settings() == [] and s.bad_lines() == [] and s.unreadable() is None
+
+
+def test_an_exit_setting_keeps_the_good_line_below_a_bad_one(tmp_path):
+    s = load(tmp_path, "QQQ_SPREAD_HOLD_TO_EXPIRY: true\nQQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
+    assert s.qqq_spread_hold_to_expiry is False and s.bad_settings() == []
+
+
+def test_a_bad_line_below_a_good_one_counts_as_the_last_word(tmp_path):
+    for bad in ("QQQ_SPREAD_PIN_BAND: 0.3", "QQQ_SPREAD_PIN_BAND=junk"):
+        s = load(tmp_path, f"QQQ_SPREAD_PIN_BAND=0.2\n{bad}\n")
+        assert s.bad_settings() == ["qqq_spread_pin_band"] and s.qqq_spread_pin_band == 0.15
+
+
+@pytest.mark.parametrize("prefix", ["\u200b", "-", "- ", "$", ";", "\ufeff", "\n\ufeff", "* ", "é"])
+def test_a_stray_character_before_a_name_is_noticed(tmp_path, prefix):
+    s = load(tmp_path, f"{prefix}QQQ_SPREAD_MAX_SPREADS=0\nMAX_STRATEGIES=7\n")
+    assert s.bad_settings() == ["qqq_spread_max_spreads"], repr(prefix)
+    assert s.qqq_spread_max_spreads == 0 and s.max_strategies == 7     # a cap of 0 is never "not set"
+
+
+def test_a_file_in_another_encoding_is_noticed(tmp_path):
+    text = "QQQ_SPREAD_PIN_BAND=0.2\nMAX_STRATEGIES=7\n"
+    assert load(tmp_path, text.encode("utf-16-be")).bad_lines()          # no mark: reads as text
+    assert load(tmp_path, text.encode("utf-16-le")).bad_lines()
+    assert load(tmp_path, text.encode("utf-16")).unreadable()
+
+
+def test_settings_lost_between_old_mac_line_ends_are_named(tmp_path):
+    s = load(tmp_path, "TT_ACCOUNT_NUMBER='1\rQQQ_SPREAD_PIN_BAND=0.2\rX=1'\rMAX_STRATEGIES=7\r")
+    assert s.bad_settings() == ["qqq_spread_pin_band"] and s.max_strategies == 7
+
+
+def test_a_dashboard_save_repairs_the_login_line(tmp_path, monkeypatch):
+    """A saved token is appended below a line that can't be read."""
+    from app import settings_file
+    path = tmp_path / "settings.env"
+    path.write_text("TT_REFRESH_TOKEN: old\n")
+    monkeypatch.setenv("APP_ENV_FILE", str(path))
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")
+    monkeypatch.delenv("TT_REFRESH_TOKEN")
+    assert Settings(_env_file=str(path)).bad_settings() == ["tt_refresh_token"]
+    settings_file.write_env({"TT_REFRESH_TOKEN": "new"})
+    s = Settings(_env_file=str(path))
+    assert s.bad_settings() == [] and s.tt_refresh_token == "new"
+
+
+# --- values that break the check itself ------------------------------------------------------------
+def test_every_range_ends_somewhere():
+    assert all(math.isfinite(high) for _, high, _ in sc._RANGE.values())
+
+
+@pytest.mark.parametrize("raw", ["3000000000", "1e300", "9" * 400, "-3000000000"])
+def test_a_huge_number_never_stops_the_start(tmp_path, monkeypatch, raw):
+    from app.strategies import registry
+    numbers = [n for n in sc._RANGE]
+    for name in numbers:
+        with monkeypatch.context() as m:
+            use(m, tmp_path, f"{name.upper()}={raw}\n")
+            assert get_settings().bad_settings() == [name], name
+            assert all(registry.get_strategy(k).resume_block_reason() is None for k in (QQQ, XSP))
+            am.entries_block_reason(QQQ), am.entries_block_reason(XSP), am.entries_blocked_text()
+
+
+def test_a_check_that_raises_counts_as_not_fitting(monkeypatch):
+    """Set past the limits, straight on the running settings: the check overflows."""
+    monkeypatch.setattr(get_settings(), "xsp_fly_entry_fill_cutoff_before_close", 3e9)
+    assert IronFlyParams.for_xsp().entry_fill_cutoff_before_close == 30.0
+    assert "XSP_FLY_ENTRY_TIME" in am.entries_block_reason(XSP)
+    assert am.entries_block_reason(QQQ) is None
+
+
+def test_a_folder_that_cannot_be_resolved_takes_the_default(tmp_path, monkeypatch):
+    use(monkeypatch, tmp_path, "QQQ_SPREAD_LIVE_DIR=~nosuchuser-here/x\n")
+    s = get_settings()
+    assert s.bad_settings() == ["qqq_spread_live_dir"]
+    assert s.qqq_spread_live_dir == FIELDS["qqq_spread_live_dir"].default
+    assert am.entries_block_reason(QQQ) is None
+    from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
+    QqqCreditSpreadStrategy()
+
+
+def test_a_named_pipe_or_a_list_of_files_does_not_hang_or_raise(tmp_path):
+    import os
+    os.mkfifo(tmp_path / "pipe")
+    assert sc.read_file(tmp_path / "pipe", set(FIELDS)) == sc.FileCheck()
+    assert sc.read_file((tmp_path / "a", tmp_path / "b"), set(FIELDS)) == sc.FileCheck()
 
 
 def test_a_line_of_a_removed_setting_is_ignored_however_it_looks(tmp_path):
@@ -245,7 +356,7 @@ def test_no_other_numbers_in_range_can_clash(tmp_path):
         for n in names:
             low, high, open_low = sc._RANGE[n]
             step = 1 if FIELDS[n].annotation is int else 0.001
-            ends.append((low + step if open_low else low, 10_000 if high == math.inf else high))
+            ends.append((low + step if open_low else low, high))
         for which in (0, 1):
             s = load(tmp_path, "".join(f"{n.upper()}={e[which]}\n" for n, e in zip(names, ends)))
             assert s.bad_settings() == [] and build(s).validate() == [], (key, which)
@@ -297,11 +408,6 @@ def test_a_failed_morning_check_is_never_called_a_settings_block(tmp_path, monke
         assert am.entries_blocked_by_settings() == []
     finally:
         am._set_entries_block(None)
-
-
-def test_every_settings_kind_is_known():
-    assert {n for n in FIELDS if sc._IS_TEXT.fullmatch(n)} \
-        == {n for n, f in FIELDS.items() if f.annotation is str}
 
 
 def test_with_no_bad_line_the_status_has_nothing_new():
@@ -364,6 +470,8 @@ asyncio.run(go())
 @pytest.mark.parametrize("extra, starts", [
     ({"QQQ_SPREAD_PIN_BAND": "", "XSP_FLY_ENTRY_TIME": "x", "XSP_FLY_MODE": "live",
       "APP_NAME": "", "SCAN_INTERVAL_SECONDS": "x"}, True),
+    ({"QQQ_SPREAD_LIVE_DIR": "~nosuchuser-here/x",
+      "XSP_FLY_ENTRY_FILL_CUTOFF_BEFORE_CLOSE": "3000000000"}, True),
     ({"DATABASE_URL": ""}, False), ({"DATABASE_URL": "not a database"}, False)])
 def test_the_whole_app_starts_or_refuses(tmp_path, extra, starts):
     """In a process of its own, imports included. A bad database address still refuses."""

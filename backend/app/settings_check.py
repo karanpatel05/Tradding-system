@@ -32,21 +32,15 @@ _NAMED_ONLY = re.compile(
     r"scan_interval_seconds|asyncio_slow_callback_ms|trade_stream_shadow|app_name|environment|"
     r"app_secret_key|allowed_hosts|cors_origins|market_archive_symbols|frontend_dist|"
     r"tt_account_number|qqq_spread_live_dir|xsp_fly_stop_trigger|xsp_fly_settlement_trueup_since")
-# Text settings: never replaced, a line that can't be read is only skipped.
-_IS_TEXT = re.compile(r"tt_\w+|apca_\w+|database_url|environment|app_secret_key|allowed_hosts|"
-                      r"cors_origins|history_cache_dir|market_archive_symbols|frontend_dist|"
-                      r"watchlist|ema_\w+|xover_\w+_et|xover_\w+_interval|qqq_spread_live_dir|"
-                      r"xsp_fly_mode|xsp_fly_entry_time|xsp_fly_stop_trigger|"
-                      r"xsp_fly_settlement_trueup_since|app_name")
 # Settings removed on 2026-12-27: a line left for one of them is ignored, however it looks.
 _RETIRED = re.compile(r"EMA_\w+|XOVER_\w+|VIX_WAIT_POLL_SECONDS")
 
-_INF = math.inf
 # name: (lowest, highest, is the lowest itself refused). The strategies' own validate() has the
-# same limits; the uppers are far above any sensible value.
+# same lower limits; the uppers are far above any sensible value, and always finite: a huge number
+# makes date arithmetic raise.
 _RANGE: dict[str, tuple[float, float, bool]] = {
-    "qqq_spread_max_spreads": (0, _INF, False),
-    "qqq_spread_max_contracts": (0, _INF, False),
+    "qqq_spread_max_spreads": (0, 1_000, False),
+    "qqq_spread_max_contracts": (0, 1_000, False),
     # The spread is $1 wide, and 0 would offer that risk for no credit at all.
     "qqq_spread_min_credit": (0.01, 1, False),
     # Together: the grace always outlasts a re-price, so waiting for the fund can't eat the whole
@@ -57,26 +51,27 @@ _RANGE: dict[str, tuple[float, float, bool]] = {
     "qqq_spread_close_deadline_seconds": (0, 3599, True),
     "qqq_spread_improve_cents": (0, 2, False),
     "qqq_spread_pin_band": (0, 1, False),
-    "xsp_fly_max_flies": (0, _INF, False),
-    "xsp_fly_wing_width": (0, _INF, True),
-    "xsp_fly_stop_mult": (1, _INF, True),
-    "xsp_fly_capital_per_fly": (0, _INF, True),
-    "xsp_fly_starting_equity": (0, _INF, True),
-    "xsp_fly_max_daily_loss_per_contract": (0, _INF, True),
+    "xsp_fly_max_flies": (0, 1_000, False),
+    "xsp_fly_wing_width": (0, 1_000, True),
+    "xsp_fly_stop_mult": (1, 100, True),
+    "xsp_fly_capital_per_fly": (0, 10_000_000, True),
+    "xsp_fly_starting_equity": (0, 1_000_000_000, True),
+    "xsp_fly_max_daily_loss_per_contract": (0, 1_000_000, True),
     "xsp_fly_max_leg_spread": (0, 10, True),
     "xsp_fly_max_quote_age": (0, 300, True),
-    "xsp_fly_min_minutes_to_close": (0, _INF, False),
-    "xsp_fly_entry_fill_cutoff_before_close": (0, _INF, False),
-    "xsp_fly_recenter_distance": (0, _INF, False),
-    "xsp_fly_recenter_confirm_seconds": (0, _INF, False),
-    "xsp_fly_recenter_cooldown_seconds": (0, _INF, False),
+    "xsp_fly_min_minutes_to_close": (0, 390, False),
+    "xsp_fly_entry_fill_cutoff_before_close": (0, 390, False),
+    "xsp_fly_recenter_distance": (0, 1_000, False),
+    "xsp_fly_recenter_confirm_seconds": (0, 3_600, False),
+    "xsp_fly_recenter_cooldown_seconds": (0, 23_400, False),
     "xsp_fly_entry_walk_fraction": (0, 0.999999, False),
     "xsp_fly_entry_walk_seconds": (0, 60, False),
     "xsp_fly_entry_grace_seconds": (5, 19800, False),        # 0 never enters: a wake-up is late
     "xsp_fly_fees_per_contract": (0, 5, False),
-    "xsp_fly_broker_stop_offset": (0, _INF, False),
+    "xsp_fly_broker_stop_offset": (0, 100, False),
 }
-# Where the default would drop a protection or a limit, or where the reader should know which way it went.
+# Where the default would drop a protection or a limit, or where the reader should know which way
+# it went.
 ASSUMED: dict[str, tuple[object, str]] = {
     "xsp_fly_flatten_on_daily_loss": (True, "treated as on"),
     "qqq_spread_hold_to_expiry": (True, "treated as hold to expiry"),
@@ -94,7 +89,15 @@ def _is_time(value: str) -> bool:
         return False
 
 
-_TEXT = {"app_name": lambda v: bool(v.strip()), "xsp_fly_entry_time": _is_time,
+def _is_folder(value: str) -> bool:
+    try:
+        Path(value).expanduser()
+        return True
+    except (RuntimeError, ValueError):          # "~nosuchuser/x"
+        return False
+
+
+_TEXT = {"qqq_spread_live_dir": _is_folder, "app_name": lambda v: bool(v.strip()), "xsp_fly_entry_time": _is_time,
          "xsp_fly_mode": lambda v: v == "alpaca_paper"}
 
 
@@ -128,19 +131,25 @@ def fitted(key: str, build, settings):
     position (XSP's daily loss limit, its stop offset). Should that ever not be enough, all of the
     strategy's numbers do. Its on/off settings always stay."""
     from types import SimpleNamespace
-    params = build(settings)
-    if not params.validate():
+
+    def usable(source):
+        try:
+            params = build(source)
+            return None if params.validate() else params
+        except Exception:  # noqa: BLE001 - a value that makes the check itself fail doesn't fit
+            return None
+    if (params := usable(settings)) is not None:
         return params, ()
     fields = type(settings).model_fields
     prefix = next(p for p, k in _PREFIX.items() if k == key)
     numbers = tuple(n for n, f in fields.items() if n.startswith(prefix)
-                    and (n in _TEXT or f.annotation in (int, float)))
+                    and (n in PAIRS[key] or f.annotation in (int, float)))
     for names in (PAIRS[key], numbers):
-        params = build(SimpleNamespace(**{n: f.default if n in names else getattr(settings, n)
-                                          for n, f in fields.items()}))
-        if not params.validate():
-            break
-    return params, names
+        source = SimpleNamespace(**{n: f.default if n in names else getattr(settings, n)
+                                    for n, f in fields.items()})
+        if (params := usable(source)) is not None:
+            return params, names
+    return build(source), numbers
 
 
 def repairable(name: str, annotation) -> bool:
@@ -162,13 +171,11 @@ def owners(name: str) -> tuple[str, ...]:
     return (QQQ, XSP)                       # keys, broker address, database, data login
 
 
-def used(name: str) -> str:
+def used(name: str, annotation) -> str:
     """What the app does instead of the bad line, in words."""
     if name in ASSUMED:
         return ASSUMED[name][1]
-    if name in _TEXT or not _IS_TEXT.fullmatch(name):
-        return "default used"
-    return "line ignored"
+    return "default used" if repairable(name, annotation) else "line ignored"
 
 
 # --- the file's lines ------------------------------------------------------------------------
@@ -179,14 +186,27 @@ class FileCheck:
     unreadable: str | None = None                      # why the whole file can't be read
 
 
-_NAME = re.compile(r"\s*(?:export\s+)?['\"]?([A-Za-z_][A-Za-z0-9_]*)")
+# The setting a line names, also behind stray characters ("- NAME=5", a zero-width space). What
+# follows must end the name: NAME-OLD and NAME.bak are other names.
+_NAME = re.compile(r"[^A-Za-z_=#]*(?:export\s+)?[^A-Za-z_=#]*([A-Za-z_][A-Za-z0-9_]*)(?![\w.\-])")
+_NEWLINE = re.compile(r"\r\n|\n|\r")
+_INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060 \t\r\n\f\v\u00a0"
+
+
+def _named(text: str) -> str:
+    m = _NAME.match(text)
+    return m[1] if m else ""
 
 
 def read_file(path, known: set[str]) -> FileCheck:
-    """The lines python-dotenv skips without a word. Never keeps or logs a line's text."""
+    """The lines python-dotenv skips without a word. Never keeps or logs a line's text.
+
+    The last line that names a setting decides, as for the reader: a readable line below a bad
+    one is used, and then nothing is wrong. Text inside another setting's quotes counts only when
+    no line of its own sets the name (a quote closed too late swallowed it)."""
     from dotenv.parser import parse_stream
     out = FileCheck()
-    if not path or not (Path(path).is_file() or Path(path).is_fifo()):
+    if not path or isinstance(path, (list, tuple)) or not Path(path).is_file():
         return out
     try:
         content = Path(path).read_bytes().decode("utf-8")
@@ -196,22 +216,35 @@ def read_file(path, known: set[str]) -> FileCheck:
     except OSError as exc:
         out.unreadable = f"the settings file can't be opened ({type(exc).__name__})"
         return out
-    for b in parse_stream(io.StringIO(content)):
+    # The reader doesn't know a byte order mark: it loses a setting on that first line, but
+    # nothing when the line is blank or a comment.
+    bom = content.startswith("\ufeff")
+    content = content.removeprefix("\ufeff")
+    bad: set[str] = set()
+    good: set[str] = set()
+    swallowed: set[str] = set()
+    for b in parse_stream(io.StringIO(content, newline="")):
         start = b.original.string
-        line = b.original.line + start[:len(start) - len(start.lstrip())].count("\n")
-        for inner in start.strip().split("\n")[1:]:
-            # A quote closed only lines later: the settings in between were swallowed.
-            m = _NAME.match(inner)
-            if m and m[1].lower() in known and "=" in inner:
-                out.names.add(m[1].lower())
-        if not (b.error or (b.key and (b.value is None or not b.key.isidentifier()))):
+        body = start.lstrip()
+        line = b.original.line + len(_NEWLINE.findall(start[:len(start) - len(body)]))
+        visible = body.lstrip(_INVISIBLE)
+        if not visible or visible.startswith("#"):
             continue
-        m = _NAME.match(start.lstrip("\ufeff"))
-        name = m[1] if m else ""
-        if name.lower() in known:
-            out.names.add(name.lower())
-        elif (b.error or b.value is None) and not _RETIRED.fullmatch(name.upper()):
+        for inner in _NEWLINE.split(body.rstrip())[1:]:
+            if "=" in inner and (name := _named(inner).lower()) in known:
+                swallowed.add(name)
+        name = _named(body).lower()
+        lost = bom and line == 1
+        if b.key and b.key.isidentifier() and b.key.isascii() and b.value is not None and not lost:
+            good.add(b.key.lower())
+            bad.discard(b.key.lower())
+            continue
+        if name in known:
+            bad.add(name)
+        elif "\x00" in body or ((b.error or b.value is None)
+                                and not _RETIRED.fullmatch(name.upper())):
             out.lines.append(line)
+    out.names = bad | (swallowed - good)
     return out
 
 

@@ -414,7 +414,8 @@ live service on 2026-12-03. An observer never promotes itself to trader.
 
 A bad line never stops the start (`settings_check.py`). Bad means empty, invalid, out of range,
 not a finite number, or a line that names a setting but can't be read (`NAME: 5`, `NAME 5`, an
-unclosed quote).
+unclosed quote, a stray character before the name). The last line that names a setting decides, so a
+good line below a bad one is used and nothing is reported.
 
 - **The value:** the setting takes its default from `Settings`, never from a strategy's own
   dataclass. Exceptions: a bad cap counts as 0, and a bad `XSP_FLY_FLATTEN_ON_DAILY_LOSS` counts

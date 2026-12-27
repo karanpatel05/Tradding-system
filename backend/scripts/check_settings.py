@@ -5,8 +5,8 @@
 Run it with the live service's own file: a fresh checkout has no backend/.env of its own. It
 prints which file it read and how many settings lines that has; check both. Otherwise only
 setting names and line numbers, never a value. Changes nothing, opens no database and sends
-nothing. A DATABASE_URL line is not checked: the script uses an address of its own, and the live
-launcher exports the service's.
+nothing. Not checked: whether the database address, the broker address and the keys are the right ones.
+The app checks those itself when it starts, and refuses to trade if they are wrong.
 
 Exit code: 0 when every line can be used, 1 when not, 2 when nothing was checked."""
 from __future__ import annotations
@@ -41,6 +41,7 @@ def _check() -> int:
               f"and Kill doesn't work.")
         return 1
     print(f"Settings lines read: {_lines_read(path)}")
+    print("Not checked here: the database address, the broker address and the keys.")
     bad = account_mode.bad_settings_text()
     if not s.enable_live_orders:
         bad.append("ENABLE_LIVE_ORDERS (removed switch: delete the whole line)")

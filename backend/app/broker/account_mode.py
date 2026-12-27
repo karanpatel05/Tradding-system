@@ -567,7 +567,7 @@ def settings_problems() -> list[dict]:
         blocks = sc.owners(n)
         if n in sc.CAPS and is_live() and saved is not None and sc.CAPS[n] in saved:
             blocks = ()                     # the cap saved on the dashboard replaces the line
-        out.append(item(blocks, setting=n.upper(), used=sc.used(n)))
+        out.append(item(blocks, setting=n.upper(), used=sc.used(n, type(s).model_fields[n].annotation)))
     out += [item(tuple(_LABEL), line=n) for n in s.bad_lines()]
     for k in _LABEL:
         if (names := _unfit(k)):
