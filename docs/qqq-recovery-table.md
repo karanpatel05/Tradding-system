@@ -261,4 +261,7 @@ still means that nothing is booked. With 1 spread there is never a part, and not
 - An entry order that can't be read after the close is read again: for half an hour the same day, every
   5 minutes for an earlier day. Until then nothing is recorded at a guessed price.
 - Back only after the close, the same day or later, with recorded parts: its last orders are settled first, then
-  the day is classified.
+  Alpaca's own closes are booked and the day is classified (from 16:04 on the same day).
+- **Known limit:** a save that is written and then still reports an error leaves the worker with the older day.
+  A fill after that can be booked at the limit price, and the next morning may not book the day. No natural
+  cause is known.

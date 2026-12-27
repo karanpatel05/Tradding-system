@@ -536,6 +536,12 @@ class QqqSpreadRunner:
                 await self._sleep_until(min(watch_from, self._u_next.get(str(plan.day), now))
                                         if self._entry_pending(sess) else watch_from)
                 return
+            if now >= plan.close and self._entry_pending(sess):
+                # Back after the bell with entry fills still to add: the after-close step adds
+                # them first. The watch would book Alpaca's own closes against too few spreads.
+                await self._sleep_until(plan.close + timedelta(minutes=4))
+                await self._after_close(plan)
+                return
             await self._watch_hold(plan, sess)
             return
         if now < plan.final_close:                   # hold to the 15:50 flat exit

@@ -531,6 +531,39 @@ async def test_back_after_the_close_the_same_day(monkeypatch, tmp_path, back, la
     await _booked_next_morning(day)
 
 
+@pytest.mark.parametrize("back", [(15, 48), (16, 0), (16, 3), (16, 6)])
+@pytest.mark.parametrize("late, closed", [(0, 3), (2, 1), (2, 3), (2, 5)])
+async def test_back_after_alpaca_closed_some_itself(monkeypatch, tmp_path, back, late, closed):
+    """3 recorded; ``late`` more filled while the app was down, and Alpaca closed ``closed`` at
+    15:46: what filled is added first, then Alpaca's closes are booked."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    with monkeypatch.context() as m:
+        async def dead(*a, **k):
+            raise Crash
+        m.setattr(day.runner.broker, "cancel_confirmed", dead)
+        await _stop(worker)
+    second = list(day.alpaca.orders.values())[1]
+    if late:
+        day.alpaca.fill(second["id"], late, {SHORT: 0.71, LONG: 0.40})
+    day.clock.t = day.start.replace(hour=15, minute=46)
+    day.alpaca.liquidate(0.90, 0.40, qty=closed)
+    day.alpaca._cancel(second, "canceled")
+    day.clock.t = day.start.replace(hour=back[0], minute=back[1])
+    _new_worker(day)
+    await day.until(16, 30)
+    day.alpaca.expire("max_loss")
+    await day.next_morning()
+    n, s = 3 + late, await day.session()
+    want = 3 * 33 + late * 31 - 50 * closed - 100 * (n - closed) - 2 * FEE * (n + closed)
+    assert s["status"] == ("closed" if n == closed else "settled"), s["reason"]
+    assert s["realized_pnl"] == pytest.approx(want, abs=0.06)
+    assert not s["data"]["entry_working"] and "still filling" not in s["reason"]
+
+
 @pytest.mark.parametrize("comes", [True, False])
 async def test_leg_prices_that_come_after_the_net_price(monkeypatch, tmp_path, comes):
     """The first order shows its net price first; its legs' prices only once it is cancelled, or
