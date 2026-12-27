@@ -93,7 +93,7 @@ on the exact release. After one clean day that is booked right, phase 5 follows.
 | # | What | Who | Trading path? |
 | --- | --- | --- | --- |
 | 1 | The strike rule as a pure function, and the price record | XSP strategy; the rule checked by Strategy section | No |
-| 2a | Caps, shares and names work for a list of QQQ strategies, with only main in it | XSP strategy | **Yes** |
+| 2a | Caps, shares and names work for a list of QQQ strategies; only main exists and trades | XSP strategy | **Yes** |
 | 2b | Emergency stop, booking and recovery work for the same list | XSP strategy, reviewed by BACKEND | **Yes** |
 | 3a | The entry rules as pure functions, and the rollback check | Strategy section | No |
 | 3b | The strategy itself, switched off, with the switch refusing | QQQ LIVE | **Yes** |
