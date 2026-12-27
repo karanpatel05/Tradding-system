@@ -39,11 +39,18 @@ def _write(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def recorded(folder: Path, through: date | None = None) -> list[dict]:
-    """The app's day files in order, up to a day. One that can't be read raises."""
-    files = sorted(p for p in folder.glob("????-??-??.json")
-                   if through is None or p.stem <= through.isoformat())
-    return [json.loads(p.read_text()) for p in files]
+def recorded(folder: Path, through: date | None = None) -> tuple[list[dict], Exception | None]:
+    """The app's day files in order, up to a day, and the first error of any that can't be
+    read (left out)."""
+    days, failed = [], None
+    for p in sorted(folder.glob("????-??-??.json")):
+        if through is not None and p.stem > through.isoformat():
+            break
+        try:
+            days.append(json.loads(p.read_text()))
+        except (OSError, ValueError) as exc:
+            failed = failed or exc
+    return days, failed
 
 
 def _trades(folder: Path) -> dict:
@@ -59,7 +66,8 @@ def _pairs(day: dict) -> dict[str, tuple[float, float]]:
 
 def trade_credits(alpaca, day: dict) -> dict[str, float | None]:
     """The backtest's 10:30 credit (comparison_rules._spread) for range-edge's strikes and the
-    main spread's; None when a leg didn't trade."""
+    main spread's; None when a leg didn't trade, or the two prices don't fit together (the
+    research leaves such a day out too)."""
     from scripts.daily_backtest import historical_bars
     d = date.fromisoformat(day["day"])
     entry = datetime.combine(d, time(10, 30), ET)
@@ -74,7 +82,8 @@ def trade_credits(alpaca, day: dict) -> dict[str, float | None]:
     out = {}
     for who, pair in names.items():
         sold, bought = (_nearest(bars.get(s, []), entry, 90) for s in pair)
-        out[who] = round(sold["c"] - bought["c"], 2) if sold and bought else None
+        credit = round(sold["c"] - bought["c"], 2) if sold and bought else None
+        out[who] = credit if credit is not None and 0 <= credit < 1 else None      # $1 wide
     return out
 
 
@@ -120,11 +129,14 @@ def summary(rows: list[dict]) -> dict:
 def update(alpaca, folder: Path, through: date) -> str:
     """Add the missing trade prices up to ``through`` (the last completed session) and write
     the summary. ``alpaca``: the caller's client for data.alpaca.markets. Returns one line for
-    the log. Safe to run twice. Raises when something goes wrong, keeping the days it got."""
+    the log. Safe to run twice. A day that fails doesn't hold up the others: they are saved,
+    and the first error is raised at the end. No connection at all ends the run at once."""
     folder = Path(folder)
-    days = [d for d in recorded(folder, through) if d.get("strikes")] if folder.is_dir() else []
-    if not days:
+    files, failed = recorded(folder, through) if folder.is_dir() else ([], None)
+    days = [d for d in files if d.get("strikes")]
+    if not days and failed is None:
         return "range-edge record: no days yet"
+    import httpx
     trades, new = _trades(folder), 0
     try:
         for d in days:
@@ -132,13 +144,21 @@ def update(alpaca, folder: Path, through: date) -> str:
             if have and (None not in have.values()
                          or date.fromisoformat(d["day"]) < through - ASK_AGAIN):
                 continue
-            trades[d["day"]] = trade_credits(alpaca, d)
-            new += trades[d["day"]] != have
+            try:
+                got = trade_credits(alpaca, d)
+            except httpx.TransportError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - raised below, after the other days
+                failed = failed or exc
+                continue
+            trades[d["day"]], new = got, new + (got != have)
     finally:
         if trades:
             _write(folder / TRADES, trades)
     s = summary([row(d, trades) for d in days])
     _write(folder / SUMMARY, {"format": 1, **{k: s[k] for k in ("days", "shortfall", "last_day")}})
+    if failed is not None:
+        raise failed
     return f"range-edge record: {len(days)} days, {new} updated"
 
 
@@ -181,7 +201,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("folder", type=Path)
     folder = ap.parse_args(argv).folder
-    if not (days := recorded(folder)):
+    days, failed = recorded(folder)
+    if failed is not None:
+        print(f"A day file can't be read ({type(failed).__name__})", file=sys.stderr)
+    if not days:
         print(f"No day files in {folder}", file=sys.stderr)
         return 1
     print(report(days, _trades(folder)))

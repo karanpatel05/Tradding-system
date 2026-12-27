@@ -23,8 +23,8 @@ def day(d="2026-11-23", natural=0.04, usable=True, at="10:30:06", distance=3, mo
 class Alpaca:
     """Alpaca's option bars: 10:29 and 10:30; 10:30 is the backtest's."""
 
-    def __init__(self, status=200, silent=()):
-        self.asked, self.status, self.silent = [], status, silent
+    def __init__(self, bad=None, silent=(), price=PRICE):
+        self.asked, self.bad, self.silent, self.price = [], bad or {}, silent, price
         self.client = httpx.Client(base_url="https://data.alpaca.markets",
                                    transport=httpx.MockTransport(self._answer))
 
@@ -34,11 +34,13 @@ class Alpaca:
         self.asked.append(start.date().isoformat())
         assert req.method == "GET" and req.url.path == "/v1beta1/options/bars"
         assert (q["start"][11:16], q["end"][11:16], q["timeframe"]) == ("10:28", "10:32", "1Min")
-        if self.status != 200 and len(self.asked) > 1:
-            return httpx.Response(self.status)
+        if (bad := self.bad.get(self.asked[-1])) == "no connection":
+            raise httpx.ConnectError("no connection", request=req)
+        if bad:
+            return httpx.Response(bad)
         utc = f"{start:%Y-%m-%d}T15:"
         return httpx.Response(200, json={"next_page_token": None, "bars": {
-            s: [{"t": utc + "29:00Z", "c": 9.0}, {"t": utc + "30:00Z", "c": PRICE[s[-6:-3]]}]
+            s: [{"t": utc + "29:00Z", "c": 9.0}, {"t": utc + "30:00Z", "c": self.price[s[-6:-3]]}]
             for s in q["symbols"].split(",") if s[-6:-3] not in self.silent}})
 
 
@@ -82,14 +84,32 @@ def test_a_missed_evening_catches_up_and_the_day_still_running_waits(tmp_path):
     assert json.loads((tmp_path / "summary.json").read_text())["last_day"] == "2026-11-24"
 
 
-def test_a_failure_raises_and_keeps_the_days_it_got(tmp_path):
-    put(tmp_path, day(), day("2026-11-24"))
-    with pytest.raises(httpx.HTTPStatusError):
-        rep.update(Alpaca(status=500).client, tmp_path, THROUGH)
-    assert list(json.loads((tmp_path / "trades.json").read_text())) == ["2026-11-23"]
+def test_a_day_that_fails_never_holds_up_the_others(tmp_path):
+    put(tmp_path, day(), day("2026-11-24"), day("2026-11-25"))
+    for _ in range(2):                      # every evening the same, and never lost
+        with pytest.raises(httpx.HTTPStatusError, match="400"):
+            rep.update(Alpaca({"2026-11-23": 400}).client, tmp_path, THROUGH)
+        assert list(json.loads((tmp_path / "trades.json").read_text())) == ["2026-11-24", "2026-11-25"]
+        s = json.loads((tmp_path / "summary.json").read_text())
+        assert (s["days"], s["last_day"]) == (2, "2026-11-25")
     a = Alpaca()
-    assert rep.update(a.client, tmp_path, THROUGH).endswith("2 days, 1 updated")
-    assert a.asked == ["2026-11-24"]
+    assert rep.update(a.client, tmp_path, THROUGH).endswith("3 days, 1 updated")
+    assert a.asked == ["2026-11-23"]
+
+
+def test_without_a_connection_it_stops_at_once_and_keeps_what_it_got(tmp_path):
+    put(tmp_path, day(), day("2026-11-24"), day("2026-11-25"))
+    a = Alpaca({"2026-11-24": "no connection"})
+    with pytest.raises(httpx.ConnectError):
+        rep.update(a.client, tmp_path, THROUGH)
+    assert a.asked == ["2026-11-23", "2026-11-24"]            # not a time-out for every day
+    assert list(json.loads((tmp_path / "trades.json").read_text())) == ["2026-11-23"]
+
+
+@pytest.mark.parametrize("short, credit", [(0.08, 0.0), (0.07, None), (1.07, 0.99), (1.08, None)])
+def test_prices_that_do_not_fit_together_are_no_price(tmp_path, short, credit):
+    a = Alpaca(price={**PRICE, "647": short})                 # its long traded at 0.08
+    assert rep.trade_credits(a.client, day()) == {"edge": credit, "main": 0.23}
 
 
 def test_a_leg_that_never_traded_is_asked_for_a_week_and_then_left(tmp_path):
@@ -111,10 +131,14 @@ def test_no_folder_or_no_days_is_quiet(tmp_path):
     assert a.asked == [] and not (tmp_path / "none").exists() and len(files(tmp_path)) == 1
 
 
-def test_a_day_file_that_cannot_be_read_raises(tmp_path):
+def test_a_day_file_that_cannot_be_read_raises_after_the_others(tmp_path):
     (tmp_path / "2026-11-23.json").write_text("{half")
     with pytest.raises(ValueError):
         rep.update(Alpaca().client, tmp_path, THROUGH)
+    put(tmp_path, day("2026-11-24"))
+    with pytest.raises(ValueError):
+        rep.update(Alpaca().client, tmp_path, THROUGH)
+    assert json.loads((tmp_path / "summary.json").read_text())["last_day"] == "2026-11-24"
 
 
 def test_importing_it_loads_no_part_of_the_app(tmp_path):

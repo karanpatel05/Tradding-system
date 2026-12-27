@@ -413,7 +413,8 @@ def test_the_stand_in_day_is_the_one_used_here():
 async def test_the_report_reads_what_the_record_writes(tmp_path):
     from scripts import range_edge_report as rep
     await one_day(tmp_path, (at(10, 30), "open", {"signal": SIGNAL}))
-    day, = rep.recorded(tmp_path, DAY)
+    (day,), failed = rep.recorded(tmp_path, DAY)
+    assert failed is None
     r = rep.row(day, {"2026-11-23": {"edge": 0.05, "main": 0.23}})
     assert (r["short"], r["natural"], r["by_1031"], r["shortfall"], r["main_shortfall"]) == (
         647, 0.04, True, 0.01, 0.01)
