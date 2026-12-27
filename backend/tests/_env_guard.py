@@ -1,7 +1,6 @@
 """Refuse a test run next to a real backend/.env.
 
-backend/.env holds the real Alpaca/Tastytrade credentials and the order
-routing switch. A test run there can read real credentials and, through the app's own
+backend/.env holds the real Alpaca/Tastytrade credentials. A test run there can read real credentials and, through the app's own
 settings writers, overwrite real settings (on 2026-11-24 a test run through a symlinked
 .env switched order routing off for the live server). So tests refuse to run when:
 - backend/.env is a symlink (a worktree pointing at the real file), or

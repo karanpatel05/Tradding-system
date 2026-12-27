@@ -245,6 +245,7 @@ async def _trader_services():
     armed = order_arming.is_armed()
     if armed:
         await _alert_lock_failure()
+        await account_mode.alert_leftover_switch()
         await _startup_recovery()
         await _resume_active_workers()
     else:

@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { brokerLabel, liveOrdersOf, realMoneyWarning } from "./accountMode.js";
+import { brokerLabel } from "./accountMode.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 
 // Broker tab: Alpaca paper is the broker (orders, account); Tastytrade is market data
-// only. Shows probe-verified connection state, read-only Tastytrade and Alpaca API status
-// (masked Alpaca account), and the order-routing gate. No credentials are entered here —
-// they live in backend/.env only.
+// only. Shows probe-verified connection state and read-only Tastytrade and Alpaca API status
+// (masked Alpaca account). No credentials are entered here — they live in backend/.env only.
 export default function ApiTab({ onChange }) {
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -69,36 +68,7 @@ export default function ApiTab({ onChange }) {
     return () => clearInterval(id);
   }, []);
 
-  // --- Order routing (ENABLE_LIVE_ORDERS master gate) ---
-  const [health, setHealth] = useState(null);
-  const [arming, setArming] = useState(false); // confirm row visible
-  const [confirmText, setConfirmText] = useState("");
-  const [ordersMsg, setOrdersMsg] = useState(null);
-  useEffect(() => {
-    api
-      .orderRouting()
-      .then(setHealth)
-      .catch(() => {});
-  }, []);
-
-  // null when unknown (no field, or the read failed): shown as unknown, never as off.
-  const liveOn = liveOrdersOf(health);
   const mode = useAccountMode();
-  const setLive = async (enabled) => {
-    setOrdersMsg(null);
-    try {
-      const res = await api.setLiveOrders(enabled);
-      setHealth((h) => ({
-        ...(h || {}),
-        live_orders_enabled: res.live_orders_enabled,
-      }));
-      setArming(false);
-      setConfirmText("");
-      onChange?.();
-    } catch (e) {
-      setOrdersMsg(e.message || "Update failed");
-    }
-  };
 
   const reprobe = async () => {
     setErr(null);
@@ -280,82 +250,6 @@ export default function ApiTab({ onChange }) {
           >
             {alpacaChecking ? "Checking…" : "Test connection"}
           </button>
-        </section>
-
-        <section className="card">
-          <div className="card-head">
-            <h2>Order Routing</h2>
-            <span className={`mode-badge ${liveOn ? "danger" : "disabled"}`}>
-              {liveOn == null ? "UNKNOWN" : liveOn ? brokerLabel(mode).toUpperCase() : "SIMULATED"}
-            </span>
-          </div>
-          <p className="muted small">
-            {liveOn == null ? "Order-routing status is unavailable" : liveOn ? (
-              <>
-                Orders go to your {brokerLabel(mode)} account
-                {mode === "live" ? " (real money)" : mode === "paper" ? " (live trading locked)" : " (account mode unknown)"}
-              </>
-            ) : (
-              "Simulated — orders never leave the app"
-            )}
-            . The setting persists in <code>.env</code> across restarts.
-          </p>
-          {!liveOn && !arming && (
-            <button
-              className="btn primary"
-              style={{ marginTop: 10 }}
-              onClick={() => {
-                setOrdersMsg(null);
-                setArming(true);
-              }}
-            >
-              Send orders to {brokerLabel(mode)}…
-            </button>
-          )}
-          {!liveOn && arming && (
-            <div className="row gap center" style={{ marginTop: 10 }}>
-              <input
-                className="input"
-                placeholder="Type LIVE to confirm"
-                value={confirmText}
-                onChange={(e) => setConfirmText(e.target.value)}
-              />
-              {realMoneyWarning(mode, "send strategy orders") && (
-                <span className="real-money">{realMoneyWarning(mode, "send strategy orders")}</span>
-              )}
-              <button
-                className="btn danger"
-                disabled={confirmText !== "LIVE"}
-                onClick={() => setLive(true)}
-              >
-                Send orders to {brokerLabel(mode)}
-              </button>
-              <button
-                className="btn ghost"
-                onClick={() => {
-                  setOrdersMsg(null);
-                  setArming(false);
-                  setConfirmText("");
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {liveOn && (
-            <button
-              className="btn"
-              style={{ marginTop: 10 }}
-              onClick={() => setLive(false)}
-            >
-              Switch to simulation
-            </button>
-          )}
-          {ordersMsg && (
-            <div className="banner error" style={{ marginTop: 10 }}>
-              {ordersMsg}
-            </div>
-          )}
         </section>
       </div>
     </div>

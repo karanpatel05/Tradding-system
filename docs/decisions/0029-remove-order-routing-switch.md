@@ -1,6 +1,7 @@
 # ADR-0029: Remove the order-routing switch; only the armed live service may send orders
 
-Status: **Approved** by the user (2026-12-26, via the PM); not built. · Source: the user's
+Status: **Approved** by the user (2026-12-26, via the PM). Everything up to A2 is live
+since 2026-12-26; B and C are built and ship together; D follows. · Source: the user's
 request to remove the order-routing switch completely · Plan: BACKEND · Code read at `main`
 50d5aaa.
 
@@ -189,7 +190,9 @@ clear reason and an alert. Kill, closes and stops keep working.
 - **It is its own block.** The 09:15 block lasts one day and is cleared when that check passes.
 - **Only an armed service applies it,** so tests and previews that still set it aren't affected.
   PR C removes it from those.
-- **To clear it,** remove the line from the settings file and restart.
+- **Anything but a clear "true" counts as `false`:** an emptied or mistyped line must block
+  entries, not stop the service from starting.
+- **To clear it,** delete the whole line from the settings file and restart.
 - **It is visible:** `/api/system/status` shows it under `entries_blocked`, and
   `live_orders_enabled` reads false while it applies.
 - Ignoring it would start real trading for someone who had turned routing off. Making the

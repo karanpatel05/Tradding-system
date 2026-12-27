@@ -1,7 +1,7 @@
 """Alpaca PAPER executor for the XSP iron fly: real orders, real fills.
 
 Every order goes through the app's own Alpaca path (``broker.orders._transmit``):
-ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
+armed, keys and host -> durable intent row -> POST with
 ``client_order_id = tsys-<ref>``. The paper account is shared, so only the app's own
 tagged orders count (``broker.ledger``). Tastytrade is never sent an order.
 
@@ -64,10 +64,7 @@ class AlpacaPort:
         self.key = strategy_key
 
     def routing_block(self) -> str | None:
-        from app.config import get_settings
         from app.broker.account_mode import account_label
-        if not get_settings().enable_live_orders:
-            return f"order routing is off (ENABLE_LIVE_ORDERS): nothing would reach {account_label()}"
         if not ac.configured():
             return f"{account_label()} keys are not configured"
         try:
@@ -81,8 +78,8 @@ class AlpacaPort:
     async def submit(self, body: dict, intent: str, qty: int) -> dict:
         """Send an order the executor described, through the app's shared order path:
         mleg -> ``orders.submit_combo_order`` (per-leg intents from the app ledger,
-        signed limit), single leg -> ``orders.submit_option_order``. Both apply the routing gate and paper lock,
-        record an intent, and attach the tsys- tag.
+        signed limit), single leg -> ``orders.submit_option_order``. Both check that this
+        process may send orders (keys, host, armed), record an intent, and attach the tsys- tag.
 
         The fly's entry combo (intent ``fly_open``, every leg ``*_to_open``) is sent with
         ``position_intent="open"`` (ADR-0010 step 4b): when the account holds none of the
@@ -132,8 +129,6 @@ class AlpacaPort:
                 reason=intent, submit_before=deadline,
                 order_type=body.get("type", "limit"),
                 stop_price=float(body["stop_price"]) if "stop_price" in body else None)
-        if out.get("paper"):        # the gate turned off between checks: nothing was sent
-            out = {**out, "transmitted": False}
         return out
 
     async def find_by_ref(self, ref: str) -> tuple[str, dict | None]:
