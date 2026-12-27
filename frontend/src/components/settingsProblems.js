@@ -28,9 +28,17 @@ export function problemText(problem) {
     if (used === "treated as 0" && !blocks.length) return `${setting} can't be used. The cap saved on the dashboard is used.`;
     return `${setting} can't be used${instead(used)}. ${effect}`;
   }
-  if (text) return `${capital(text)}${instead(used)}. ${effect}`;
+  if (typeof text === "string" && text) return `${capital(text)}${instead(used)}. ${effect}`;
   if (line != null) return `Line ${line} of the settings file can't be read${instead(used)}. ${effect}`;
   return `A line in the settings file can't be used. ${effect}`;
+}
+
+// Whether Kill can act is the server's `trader`, never a guess: a bad key line, for one, blocks
+// both strategies and also leaves this service unable to send anything. Unknown says nothing.
+function killNote(trader) {
+  if (trader === true) return " Kill, closes and stops still work.";
+  if (trader === false) return " Kill can't send orders from here right now: if anything is open, close it in Alpaca's own app.";
+  return "";
 }
 
 // The System health row, or null when there is nothing to say.
@@ -43,7 +51,7 @@ export function settingsRow(status) {
     key: "settings", label: "Settings", tone: "warn",
     text: lines.length === 1 ? "1 problem" : `${lines.length} problems`,
     lines,
-    fix: `Fix ${lines.length === 1 ? "the line" : "these lines"} in the settings file, then restart through SYSTEM MAINTAINENCE.${blocking ? " Kill, closes and stops still work." : ""}`,
+    fix: `Fix ${lines.length === 1 ? "the line" : "these lines"} in the settings file, then restart through SYSTEM MAINTAINENCE.${blocking ? killNote(status.trader) : ""}`,
   };
 }
 

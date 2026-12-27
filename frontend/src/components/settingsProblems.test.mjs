@@ -40,12 +40,23 @@ test("the Settings row comes after Trading, warns, and says how to fix it once",
   const settings = row(status, "settings");
   assert.equal(settings.text, "2 problems");
   assert.equal(settings.lines.length, 2);
-  assert.equal(settings.fix, "Fix these lines in the settings file, then restart through SYSTEM MAINTAINENCE. Kill, closes and stops still work.");
+  assert.equal(settings.fix, "Fix these lines in the settings file, then restart through SYSTEM MAINTAINENCE. Kill, closes and stops still work."); // trader: true
   assert.equal(overallTone([settings]), "warn");
 });
 
+test("Kill is only promised by a service that is trading", () => {
+  const settings_problems = [p({ setting: "APCA_API_KEY_ID", used: "line ignored", blocks: ["QQQ", "XSP"] })];
+  const fix = (extra) => settingsRow({ settings_problems, ...extra }).fix;
+  assert.match(fix({ trader: true }), /MAINTAINENCE\. Kill, closes and stops still work\.$/);
+  assert.match(fix({ trader: false }), /Kill can't send orders from here right now: if anything is open, close it in Alpaca's own app\.$/);
+  assert.doesNotMatch(fix({ trader: false }), /still work/);
+  for (const trader of [undefined, null, "true", 1]) assert.match(fix({ trader }), /MAINTAINENCE\.$/, String(trader));
+  // A service that can't trade says so first, whatever the settings block.
+  assert.match(row({ trader: false, trader_reason: "no usable key", settings_problems, entries_blocked: "x", entries_blocked_by_settings: ["QQQ", "XSP"] }, "trading").text, /^Not trading: no usable key$/);
+});
+
 test("Kill is only mentioned when something is blocked", () => {
-  assert.equal(settingsRow({ settings_problems: [p({ setting: "A", used: "default used" })] }).fix, "Fix the line in the settings file, then restart through SYSTEM MAINTAINENCE.");
+  assert.equal(settingsRow({ trader: true, settings_problems: [p({ setting: "A", used: "default used" })] }).fix, "Fix the line in the settings file, then restart through SYSTEM MAINTAINENCE.");
 });
 
 test("Trading: short when settings alone block, any other reason in full", () => {
@@ -61,5 +72,6 @@ test("Trading: short when settings alone block, any other reason in full", () =>
 
 test("wording the page doesn't know yet is still shown", () => {
   assert.equal(problemText(p({ setting: "A", used: "something new", blocks: ["XSP"] })), "A can't be used (something new). No new XSP trades.");
+  assert.equal(problemText(p({ text: 5 })), "A line in the settings file can't be used. It doesn't block trading.");
   assert.equal(problemText(p({})), "A line in the settings file can't be used. It doesn't block trading.");
 });
