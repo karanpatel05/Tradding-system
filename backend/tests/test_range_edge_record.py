@@ -216,12 +216,15 @@ async def test_after_a_restart_mains_old_entry_is_not_called_still_filling(tmp_p
     assert "main_was_entering" not in day and day["entry"] == []
 
 
+@pytest.mark.parametrize("last", [600, 1200])
 @pytest.mark.parametrize("day", [DAY, date(2026, 11, 27)])
-def test_mains_entry_deadline_is_mains_own(day):
+def test_mains_entry_deadline_is_mains_own(monkeypatch, day, last):
+    from app import config
     from app.strategies.qqq_credit_spread import logic, params, runner
     owner = next(c for c in vars(runner).values() if hasattr(c, "_entry_deadline"))
+    monkeypatch.setattr(config.get_settings(), "qqq_spread_final_close_seconds", last)
     main = SimpleNamespace(p=params.QqqSpreadParams())
-    plan = logic.session_plan(day)
+    plan = logic.session_plan(day, last)
     assert rec.entry_deadline(rec.session(day)[1]) == owner._entry_deadline(main, plan)
 
 

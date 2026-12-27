@@ -39,8 +39,7 @@ START_DELAY = timedelta(seconds=3)          # after 10:30: the main spread reads
 ENTRY_WINDOW = timedelta(minutes=2)         # quotes until 10:32:00
 CLOSE_CHECK = timedelta(minutes=15)         # 15:45, when Alpaca may start closing
 CLOSE_LEAD = timedelta(seconds=10)          # subscribed again this long before it
-MAIN_DEADLINE = time_of_day(15, 0)          # the main spread enters until then, and never
-MAIN_LAST = timedelta(minutes=10)           # in the last 10 minutes (12:50 on a half day)
+MAIN_DEADLINE = time_of_day(15, 0)          # the main spread enters until then
 SUBSCRIBE_EVERY = 5.0                       # seconds: asked again after a dropped connection
 MAX_QUOTE_AGE = 30.0                        # seconds; as the main spread
 NEAR = 0.005                                # Alpaca's "within about 0.5%" of the short strike
@@ -143,8 +142,11 @@ def entry_finished(status: str, data: dict) -> bool:
 
 
 def entry_deadline(closed: datetime) -> datetime:
-    """Until when the main spread may enter (its runner's ``_entry_deadline``)."""
-    return min(datetime.combine(closed.date(), MAIN_DEADLINE, ET), closed - MAIN_LAST)
+    """Until when the main spread may enter (its runner's ``_entry_deadline``; loading that
+    would load the order code): 15:00, or its final close, 12:50 on a half day."""
+    from app.config import get_settings
+    final = closed - timedelta(seconds=get_settings().qqq_spread_final_close_seconds)
+    return min(datetime.combine(closed.date(), MAIN_DEADLINE, ET), final)
 
 
 # --- the main spread's row -------------------------------------------------------------------------
