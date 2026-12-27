@@ -95,7 +95,7 @@ class _DayLock:
 INTERRUPTED = "the rest was cancelled by a restart"
 ENTRY_LOOKUP_WAIT = timedelta(minutes=30)
 PART_READ_LIMIT = 3.0          # s: a slow ledger read never holds up the entry's re-pricing
-PART_RETRY = (2.0, 15.0)       # s before a part is tried again: the ledger behind, or a failure
+PART_RETRY = (2, 4, 8, 15, 30)   # s before a part is tried again: the ledger behind, or a failure
 
 
 @contextlib.contextmanager
@@ -269,6 +269,7 @@ class QqqSpreadRunner:
         self.entries_paused_fn = entries_paused_fn
         self._manage_only = False
         self._part_retry_at: datetime | None = None      # a part fill not recorded yet
+        self._part_tries = 0
         self._u_next: dict[str, datetime] = {}           # day -> next U re-check (open)
         self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
         self._u_fail_alerted: set[str] = set()
@@ -887,6 +888,7 @@ class QqqSpreadRunner:
             work = await self._work_order(s, l, qty, first, True, self._entry_deadline(plan),
                                           reprice, cancel_at_deadline=True,
                                           track=lambda m: self._track(sess, m),
+                                          note_part=lambda o: self._note_fill(sess["data"], o),
                                           on_part=lambda o: self._book_part(sess, o, qty))
         data = sess["data"]
         data["entry_order"] = work
@@ -1073,19 +1075,18 @@ class QqqSpreadRunner:
                 or any(f.get("px") is None for f in fills)
                 or (self._part_retry_at is not None and now < self._part_retry_at)):
             return
-        wait = PART_RETRY[1]
         try:
             legs = await asyncio.wait_for(self.broker.leg_quantities(*self._syms(sess)),
                                           PART_READ_LIMIT)
-            if min(legs) < total:                # the ledger decides (I2): it is behind
-                wait = PART_RETRY[0]
-            else:
+            if min(legs) >= total:               # the ledger decides (I2): else it is behind
                 async with _close_u_lock(self.key, sess["session_date"]):
                     await self._book_fills(sess, target, working=True)
-                self._part_retry_at = None
+                self._part_retry_at, self._part_tries = None, 0
                 return
         except Exception as exc:  # noqa: BLE001 - the entry goes on; tried again below
             logger.warning("QQQ part fill not recorded yet (%r); trying again", exc)
+        wait = PART_RETRY[min(self._part_tries, len(PART_RETRY) - 1)]
+        self._part_tries += 1
         self._part_retry_at = self.clock.now() + timedelta(seconds=wait)
 
     async def _book_fills(self, sess: dict, target: int, *, working: bool,
@@ -1108,8 +1109,8 @@ class QqqSpreadRunner:
             sess["reason"] = self._entry_reason(data, note)
             change = ("set", n, legs.get(s, net), legs.get(l, 0.0 if s not in legs
                                                            else max(0.0, legs[s] - net)))
-            await self.store.change_legs_and_save(sess, [change], expected_open=before)
-        if n > before:
+            saved = await self.store.change_legs_and_save(sess, [change], expected_open=before)
+        if saved and n > before:
             await self._log(f"QQQ entry: {sess['reason']} ({_acct()})", category="trade")
 
     async def _end_parts(self, sess: dict, target: int, note: str = "") -> None:
@@ -1866,7 +1867,7 @@ class QqqSpreadRunner:
                           deadline: datetime, reprice, *, cancel_at_deadline: bool,
                           track=None, fallback: float | None = None,
                           hard_deadline: datetime | None = None, on_refused=None,
-                          on_part=None) -> dict:
+                          note_part=None, on_part=None) -> dict:
         """Submit and chase a limit until filled, terminal, or the deadline. Re-price
         (cancel-confirmed + fresh tagged resubmit) when the new limit moves >= 1 cent.
 
@@ -1877,7 +1878,9 @@ class QqqSpreadRunner:
         last one; ``reprice`` gets the next window's number.
 
         ``on_part(order)``: called after every read while only part of ``qty`` has filled and
-        the rest is still wanted (never with one spread). It must not raise."""
+        the rest is still wanted (never with one spread). It must not raise. ``note_part``
+        (no waiting) only remembers the fill of an order just cancelled: the replacement goes
+        out first, and the next read books it."""
         price, info = _pricing(price)
         out = {"status": "rejected", "filled": 0, "order_ids": [], "reprices": [],
                "fill_price": None, "leg_prices": {}, "last_limit": round(price, 2),
@@ -2043,8 +2046,8 @@ class QqqSpreadRunner:
                     await track({"id": oid, "gone": True})
                 if remaining <= 0 or order_status(final) == "filled":
                     return done("filled")
-                if on_part is not None and fills:
-                    await on_part(final)
+                if note_part is not None:
+                    note_part(final)
                 out["reprices"].append({"at": self.clock.now().isoformat(),
                                         "from": round(price, 2), "to": round(new, 2)})
                 old_limit = price
@@ -3410,7 +3413,7 @@ class QqqSpreadRunner:
         problems: list[str] = []
         if int(sess["data"].get("sized_qty") or 0) > 1 and (sess["status"] == "entering"
                                                             or self._entry_pending(sess)):
-            await self._killed_entry(sess)
+            problems += await self._killed_entry(sess)
         data = sess["data"]
         if data.get("close_unsettled"):
             for m in data["close_unsettled"]:
@@ -3439,13 +3442,22 @@ class QqqSpreadRunner:
                                 f"long {lq} after the kill's flatten")
         return problems
 
-    async def _killed_entry(self, sess: dict) -> None:
+    async def _killed_entry(self, sess: dict) -> list[str]:
         """The kill stopped an entry of several spreads: book every fill its orders had, also
         those the worker never read, so the kill's own closes are priced against records of
-        the right size. The flatten has closed them, so the ledger no longer counts here."""
+        the right size. The flatten has closed them, so the ledger no longer counts here.
+        Returns what could not be settled: an order that might still fill, a fill without its
+        price."""
         await self._settle_unsettled(sess, adopt=False)
         data, plan = sess["data"], self.plan(sess["session_date"])
         note = "the rest was cancelled by the kill switch"
+        day = sess["session_date"]
+        problems = [f"QQQ entry order {m.get('id') or 'ref ' + str(m.get('ref'))} could not be "
+                    f"confirmed cancelled after the kill: it might still fill"
+                    for m in data.get("unsettled") or []]
+        problems += [f"QQQ entry order {f['id']} filled at an unknown price; the day {day} must "
+                     f"be booked by hand" for f in data.get("entry_late_fills") or []
+                     if f.get("px") is None]
         if sess["status"] == "entering":
             work = self._entry_work(data, "killed", "")
             if work["filled"] and work["priced"] == work["filled"]:
@@ -3455,12 +3467,13 @@ class QqqSpreadRunner:
             elif not work["filled"] and not data.get("unsettled"):
                 await self._finish(sess, "skipped", "entry stopped by the kill switch "
                                                     "(nothing filled)")
-            return
+            return problems
         await self._fold_entry(sess, 0)
         if data.get("entry_working") and not data.get("unsettled"):
             data["entry_working"] = False
             sess["reason"] = self._entry_reason(data, note)
             await self.store.save(sess)
+        return problems
 
     async def _hold_transient(self, plan: L.SessionPlan, exc: Exception | None) -> None:
         """A failed Alpaca read while holding (the watch, or the 16:04 step): back off and

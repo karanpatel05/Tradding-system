@@ -223,17 +223,19 @@ async def test_with_one_spread_none_of_this_runs(monkeypatch, tmp_path):
 
 async def test_legs_that_differ_are_not_recorded_as_whole_spreads(monkeypatch, tmp_path):
     day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
-    real = day.runner.broker.leg_quantities
+    real, reads = day.runner.broker.leg_quantities, []
 
     async def one_short(s, l):
+        reads.append(1)
         sq, lq = await real(s, l)
         return sq, max(0, lq - 1)
     monkeypatch.setattr(day.runner.broker, "leg_quantities", one_short)
     worker = _start(day)
     await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
     _steady(day, monkeypatch)
-    await _wait(day, worker, 30)
+    await _wait(day, worker, 300)
     assert await _records() == {}
+    assert len(reads) <= 4 + 300 / 30 + 1                    # asked less and less often
     await _stop(worker)
 
 
@@ -244,6 +246,7 @@ async def test_alpaca_closes_the_part_while_the_rest_still_works(monkeypatch, tm
     await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
     _steady(day, monkeypatch)
     await _wait(day, worker, 10)
+    day.clock.t = day.start.replace(hour=14, minute=55)
     day.alpaca.liquidate(0.90, 0.40, qty=3)
     second = list(day.alpaca.orders.values())[1]
     day.alpaca.fill(second["id"], 2, {SHORT: 0.71, LONG: 0.40})
@@ -336,8 +339,13 @@ async def test_a_day_changed_by_someone_else_is_never_overwritten(monkeypatch, t
     theirs["data"]["open_qty"], theirs["reason"] = 0, "closed by the kill switch"
     await store.save(theirs)
     mine["data"]["entry_late_fills"].append({"id": "x", "n": 2, "px": 0.31, "legs": {}})
-    before = await _records()
+    before, said = await _records(), []
+
+    async def log(message, **k):
+        said.append(message)
+    day.runner.log_fn = log
     await day.runner._book_fills(mine, 10, working=True)
+    assert not [m for m in said if m.startswith("QQQ entry")]    # nothing was written: say nothing
     assert await _records() == before
     assert (await day.session())["reason"] == mine["reason"] == "closed by the kill switch"
 
@@ -541,3 +549,62 @@ async def test_emergency_stop_with_nothing_filled(monkeypatch, tmp_path):
     out = await _kill(day, worker)
     s = await day.session()
     assert out["fully_flat"] and s["status"] == "skipped" and await _records() == {}
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("fault, says", [("cancel", "could not be confirmed cancelled after the kill"),
+                                         ("price", "filled at an unknown price")])
+async def test_emergency_stop_reports_an_entry_order_it_cannot_settle(monkeypatch, tmp_path, fault,
+                                                                      says, recorded):
+    """Everything is flat, but Kill must not look finished; the alert comes a minute later."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest", "fill") if recorded else (3, "fill"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) >= (2 if recorded else 1))
+    if recorded:
+        _steady(day, monkeypatch)
+        await _wait(day, worker, 10)
+        day.alpaca.fill(list(day.alpaca.orders)[1], 2, {SHORT: 0.71, LONG: 0.40})
+    await _stop(worker)
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+    real = AlpacaSpreadBroker.cancel_confirmed
+
+    async def cancel(self, oid, *a, **k):
+        final = await real(self, oid, *a, **k)
+        if fault == "cancel":
+            return None
+        for part in [final, *(final.get("legs") or [])]:
+            part["filled_avg_price"] = None
+        return final
+    monkeypatch.setattr(AlpacaSpreadBroker, "cancel_confirmed", cancel)
+    out = await _kill(day, worker)
+    assert out["fully_flat"] and [x for x in out["followup"] if says in x]
+    assert [a for a in day.alerts if says in a]
+
+
+async def test_the_replacement_goes_out_before_a_part_is_booked(monkeypatch, tmp_path):
+    """The part fills just before a re-price, and the ledger hangs: the rest is at Alpaca at once,
+    not after the booking gave up."""
+    day = await _day(monkeypatch, tmp_path, ("rest", "rest"), 10)
+    real, cancel, seen = day.runner.broker.leg_quantities, day.alpaca._cancel, []
+
+    def fill_then_cancel(o, status):
+        if o["id"] == "alp-1":
+            day.alpaca.fill(o["id"], 3, {SHORT: 0.73, LONG: 0.40})
+        cancel(o, status)
+
+    async def hangs_once(s, l):
+        seen.append(len(day.alpaca.orders))
+        if len(seen) == 1:
+            await asyncio.Event().wait()
+        return await real(s, l)
+    monkeypatch.setattr("app.strategies.qqq_credit_spread.runner.PART_READ_LIMIT", 0.05)
+    monkeypatch.setattr(day.alpaca, "_cancel", fill_then_cancel)
+    monkeypatch.setattr(day.runner.broker, "leg_quantities", hangs_once)
+    worker = _start(day)
+    await _until(day, worker, lambda: seen)
+    assert seen[0] == 2 and int(day.alpaca.orders["alp-2"]["qty"]) == 7
+    assert (await day.session())["data"]["entry_late_fills"][0]["n"] == 3     # a crash finds it
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 30)
+    assert await _check_books(day) == 3
+    await _stop(worker)

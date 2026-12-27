@@ -235,11 +235,11 @@ still means that nothing is booked. With 1 spread there is never a part, and not
 | Event with 3 of 10 held and 7 working | Result |
 |---|---|
 | 2 more fill | the records grow to 5, those 2 at their own price |
-| a re-price | cancel, confirm, book what filled meanwhile, send only the rest |
+| a re-price | cancel, confirm, send only the rest, then book what filled meanwhile |
 | 15:00, Pause | the rest is cancelled, the part is held |
 | crash or restart | `U` is cancelled, a late fill is added, the rest is never sent again |
-| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices |
-| the ledger is behind, unreadable or slow (3 s), or the save fails | nothing is booked now and the orders go on; tried again after 2 s, or 15 s after a failure |
+| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices. An order it can't confirm cancelled, or a fill without a price, is reported and alerted |
+| the ledger is behind, unreadable or slow (3 s), or the save fails | nothing is booked now and the orders go on; tried again after 2, 4, 8, 15 and then every 30 s |
 | the two legs differ | not recorded as whole spreads; the entry's end alerts and books the smaller number |
 
 - **One count.** `entry_late_fills` (each order's cumulative fill) is the only list that counts.
