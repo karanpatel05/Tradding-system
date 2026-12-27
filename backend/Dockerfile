@@ -8,7 +8,7 @@ WORKDIR /ui
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
-COPY site/ /site/
+COPY ["Landing PAGE/", "/Landing PAGE/"]
 RUN npm run build                 # production build is same-origin (see frontend/src/api.js)
 
 # --- Stage 2: FastAPI backend (serves the UI same-origin via FRONTEND_DIST) ---

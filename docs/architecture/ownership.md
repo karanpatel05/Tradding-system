@@ -96,7 +96,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `com.karan.spreadlive` (outside the repo) | **Nobody** | Never touched by any session. |
 | `.claude/launch.json` | SYSTEM MAINTAINENCE | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
 | `.gitignore` | SYSTEM MAINTAINENCE | |
-| `site/**` | FRONTEND | The landing page (#274), with made-up data only. **One source, two uses:** the app's own front page at `/`, and a public copy that isn't published. A change here also changes the app at its next release. Publishing the public copy, or changing it once it's published, needs the user's OK. |
+| `Landing PAGE/**` | FRONTEND | The landing page (#274), with made-up data only. **One source, two uses:** the app's own front page at `/`, and a public copy that isn't published. A change here also changes the app at its next release. Publishing the public copy, or changing it once it's published, needs the user's OK. |
 | `.github/workflows/site.yml` (planned) | FRONTEND | Would publish the public copy. SYSTEM MAINTAINENCE reviews every change. |
 | `docs/architecture/**`, `docs/decisions/**` | ARCHITECT | |
 | `docs/superpowers/specs/**`, `plans/**` | Author of each spec | New non-trivial specs get ARCHITECT review before build. |

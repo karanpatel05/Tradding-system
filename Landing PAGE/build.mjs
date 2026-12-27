@@ -1,4 +1,4 @@
-// Builds the public page into site/dist: node site/build.mjs
+// Builds the public page into its own dist folder: node "Landing PAGE/build.mjs"
 // It copies src/, fills in the owner's lines (content.mjs), then checks the result and refuses to
 // finish if anything private is in it.
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";

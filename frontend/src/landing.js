@@ -1,9 +1,9 @@
-// The app's front page: the same page as the public copy (site/), from the same files. It
+// The app's front page: the same page as the public copy (Landing PAGE/), from the same files. It
 // loads before login, so it holds nothing from the account and asks the server only one
 // thing: whether this browser is already logged in. If that fails, the page is unchanged.
-import page from "../../site/src/index.html?raw";
-import "../../site/src/style.css";
-import { appPage } from "../../site/content.mjs";
+import page from "../../Landing PAGE/src/index.html?raw";
+import "../../Landing PAGE/src/style.css";
+import { appPage } from "../../Landing PAGE/content.mjs";
 import { API_BASE } from "./apiBase.js";
 import { DASHBOARD } from "./route.js";
 import { needsLogin, sessionStateOf } from "./session.js";

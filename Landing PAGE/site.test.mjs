@@ -10,7 +10,7 @@ import { fill } from "./content.mjs";
 import { dashboardAddress } from "./src/panel.js";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const source = readFileSync(join(repo, "site/src/index.html"), "utf8");
+const source = readFileSync(join(repo, "Landing PAGE/src/index.html"), "utf8");
 
 test("the page builds and nothing private is in it", () => {
   const out = join(mkdtempSync(join(tmpdir(), "site-")), "dist");

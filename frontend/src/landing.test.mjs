@@ -3,13 +3,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { appPage } from "../../site/content.mjs";
+import { appPage } from "../../Landing PAGE/content.mjs";
 import { firstLoad } from "./firstLoad.mjs";
 import { DASHBOARD, routeFor } from "./route.js";
 // The public page's own tests, so they run wherever these do.
-import "../../site/site.test.mjs";
+import "../../Landing PAGE/site.test.mjs";
 
-const source = readFileSync(new URL("../../site/src/index.html", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../Landing PAGE/src/index.html", import.meta.url), "utf8");
 
 test("the main address is the landing page, and everything else the dashboard", () => {
   assert.deepEqual(routeFor({ pathname: "/" }), { page: "landing" });
