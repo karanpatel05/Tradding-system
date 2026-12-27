@@ -26,6 +26,7 @@ GOOD, STOP = 0.02, 0.03                 # dollars: the average shortfall's two m
 MIN_CREDIT, MIN_DAYS = 0.02, 10
 ASK_AGAIN = timedelta(days=7)           # a day without a trade at 10:30 is asked for this long
 TRADES, SUMMARY = "trades.json", "summary.json"
+SAVED = ("days", "no_credit_days", "shortfall", "last_day")      # the dashboard's fields
 
 
 # --- files ---------------------------------------------------------------------------------
@@ -95,14 +96,18 @@ def natural(day: dict, who: str, until: str = "99") -> float | None:
 
 
 def row(day: dict, trades: dict) -> dict:
-    """One recorded day with a signal, in numbers."""
+    """One recorded day with a signal, in numbers. A natural credit of zero or less is a true
+    answer, not a missing one: the spread couldn't have been sold. Such a day has no
+    shortfall and is counted on its own (``no_credit``), always beside the average."""
     s, traded = day["strikes"], trades.get(day["day"]) or {}
 
     def shortfall(who):
         have, back = natural(day, who), traded.get(who)
-        return None if have is None or back is None else round(back - have, 2)
+        return None if have is None or have <= 0 or back is None else round(back - have, 2)
+    edge = natural(day, "edge")
     return {"day": day["day"], "right": day["right"], "short": s["short"], "long": s["long"],
-            "distance": s["distance"], "moved": s["moved"], "natural": natural(day, "edge"),
+            "distance": s["distance"], "moved": s["moved"], "natural": edge,
+            "no_credit": edge is not None and edge <= 0,
             "no_entry": not day.get("entry"),
             "by_1031": natural(day, "edge", "10:31:00") is not None,
             "backtest": traded.get("edge"), "shortfall": shortfall("edge"),
@@ -117,12 +122,15 @@ def summary(rows: list[dict]) -> dict:
     compared = [r for r in rows if r["shortfall"] is not None]
     return {"recorded": len(rows), "days": len(compared),
             "shortfall": _average([r["shortfall"] for r in compared]),
-            "last_day": max((r["day"] for r in compared), default=None),
+            "no_credit_days": sum(r["no_credit"] for r in rows),
+            "last_day": max((r["day"] for r in rows if r["no_credit"] or r["shortfall"] is not None),
+                            default=None),            # the newest day in either count
             "main_shortfall": _average([r["main_shortfall"] for r in rows
                                         if r["main_shortfall"] is not None]),
             "no_entry": sum(r["no_entry"] for r in rows),
             "usable_by_1031": sum(r["by_1031"] for r in rows),
-            "small_credit": sum(r["natural"] < MIN_CREDIT for r in rows if r["natural"] is not None),
+            "priced": sum(r["natural"] is not None for r in rows),
+            "enough_credit": sum(r["natural"] is not None and r["natural"] >= MIN_CREDIT for r in rows),
             "moved": sum(r["moved"] > 0 for r in rows)}
 
 
@@ -156,7 +164,7 @@ def update(alpaca, folder: Path, through: date) -> str:
         if trades:
             _write(folder / TRADES, trades)
     s = summary([row(d, trades) for d in days])
-    _write(folder / SUMMARY, {"format": 1, **{k: s[k] for k in ("days", "shortfall", "last_day")}})
+    _write(folder / SUMMARY, {"format": 1, **{k: s[k] for k in SAVED}})
     if failed is not None:
         raise failed
     return f"range-edge record: {len(days)} days, {new} updated"
@@ -186,12 +194,15 @@ def report(days: list[dict], trades: dict) -> str:
                      f"{_cents(r['shortfall']):>9}  {_cents(r['main_shortfall']):>6}")
     s = summary(rows)
     lines += ["", f"Days with a signal: {s['recorded']}   without: {len(days) - len(rows)}",
-              f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} days "
-              f"(the main spread's: {_cents(s['main_shortfall'])})",
+              f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} days, and "
+              f"{s['no_credit_days']} days with no credit to take (not in the average)",
+              f"The main spread's average shortfall: {_cents(s['main_shortfall'])}",
               f"Recorded, but without entry prices: {s['no_entry']} days (the main spread's first "
               f"order came after 10:32, or the app restarted)",
               f"Usable quotes by 10:31: {s['usable_by_1031']} of {s['recorded']} days",
-              f"Credit under 2 cents: {s['small_credit']} days   moved out: {s['moved']} days",
+              f"Credit of at least 2 cents: {s['enough_credit']} of {s['priced']} days with quotes "
+              f"(the aim: 9 in 10)",
+              f"Moved out: {s['moved']} days",
               verdict(s)]
     errors = [d["day"] for d in days if d.get("state") == "error"]
     return "\n".join(lines + ([f"Ended early by an error: {', '.join(errors)}"] if errors else []))

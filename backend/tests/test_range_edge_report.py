@@ -61,7 +61,7 @@ def test_update_adds_the_backtests_price_and_the_summary(tmp_path):
     assert a.asked == ["2026-11-23", "2026-11-24"]
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": 0.06, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 2, "shortfall": 0.025, "last_day": "2026-11-24"}
+        "format": 1, "days": 2, "no_credit_days": 0, "shortfall": 0.025, "last_day": "2026-11-24"}
     after = files(tmp_path)
     assert {k: after[k] for k in before} == before                 # the app's files are only read
     assert set(after) - set(before) == {"trades.json", "summary.json"}        # nothing half-written
@@ -120,7 +120,7 @@ def test_a_leg_that_never_traded_is_asked_for_a_week_and_then_left(tmp_path):
         assert len(a.asked) == asks, through
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": None, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 0, "shortfall": None, "last_day": None}
+        "format": 1, "days": 0, "no_credit_days": 0, "shortfall": None, "last_day": None}
 
 
 def test_no_folder_or_no_days_is_quiet(tmp_path):
@@ -160,6 +160,21 @@ def test_the_shortfall_is_the_backtests_price_minus_the_natural():
     assert rep.row(day(), {})["shortfall"] is None
 
 
+@pytest.mark.parametrize("none", [0.0, -0.03])
+def test_a_day_with_no_credit_to_take_is_counted_and_shown_never_dropped(tmp_path, capsys, none):
+    """Live quotes that leave nothing for the seller are an answer; only absent, old or
+    crossed quotes are missing."""
+    put(tmp_path, day(natural=0.05), day("2026-11-24", natural=none), day("2026-11-25", usable=False))
+    rep.update(Alpaca().client, tmp_path, THROUGH)
+    assert json.loads((tmp_path / "summary.json").read_text()) == {
+        "format": 1, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
+    rep.main([str(tmp_path)])
+    text = capsys.readouterr().out
+    assert "1.0c over 1 days, and 1 days with no credit to take" in text
+    assert "at least 2 cents: 1 of 2 days with quotes" in text          # it counts against that aim
+    assert rep.row(day(natural=0.01), TRADED)["shortfall"] == 0.05       # one cent is a credit
+
+
 @pytest.mark.parametrize("natural, n, says", [
     ([0.04], 9, "Too early to judge: 9 of at least 10"), ([0.04], 10, "good"),
     ([0.04, 0.03], 10, "record 10 more"), ([0.03], 10, "record 10 more"),
@@ -176,7 +191,8 @@ def test_the_printed_report_counts_every_kind_of_day(tmp_path, capsys):
     assert rep.main([str(tmp_path)]) == 0
     text = capsys.readouterr().out
     assert "Days with a signal: 3   without: 1" in text
-    assert "Credit under 2 cents: 1 days   moved out: 1 days" in text
+    assert "Average shortfall: 3.5c over 2 days, and 0 days with no credit to take" in text
+    assert "Credit of at least 2 cents: 1 of 2 days with quotes" in text and "Moved out: 1 days" in text
     assert "Recorded, but without entry prices: 1 days" in text
     assert "Ended early by an error: 2026-11-27" in text
 
