@@ -6,7 +6,8 @@ Asked in this order, each time before an entry order is sent: ``strikes``, ``may
 Anything missing, unreadable or unknown is "wait", never "go". Nothing here says "no" by
 itself: ``last_word`` turns a "wait" into a "no" when the time to enter has run out.
 
-"Main" is the ``qqq_credit_spread`` strategy. A row is ``(status, data)`` of its saved day."""
+"Main" is the ``qqq_credit_spread`` strategy. It saves its day before it sends anything, so the
+saved day decides here, not the clock: a slow start can push its first order past its limit."""
 from __future__ import annotations
 
 import math
@@ -17,9 +18,9 @@ from datetime import date, datetime
 from app.strategies.qqq_range_edge import rule
 
 GO, WAIT, NO = "go", "wait", "no"
-WORST = 100.0                   # dollars one spread can lose. The whole $1 width: main's limit,
-#                                 and so its credit, can still move while it is entering.
-Row = tuple[str, Mapping]
+WORST = 100.08                  # dollars one spread can lose. The whole $1 width, because main's
+#                                 limit, and so its credit, can still move while it is entering;
+#                                 and the fees to open it, $0.04 for each of its two contracts.
 
 # Every status a QQQ day can have (qqq_credit_spread.store). One that isn't here is "wait".
 _SENT = frozenset({"entering", "open", "closing", "closed", "expiry_pending", "settled",
@@ -68,49 +69,58 @@ def _count(value) -> int | None:
     return int(value) if ok and value >= 0 and value == int(value) else None
 
 
-def main_finished(row: Row | None) -> bool:
-    """Main's entry is over: no order of it can fill any more, and none will be sent."""
-    if row is None:
-        return False
-    status, data = row
-    return status in _NOT_SENT | _SENT - {"entering"} and not data.get("entry_working") and not data.get("unsettled")
+@dataclass(frozen=True)
+class Main:
+    """The main spread's day, read just before asking."""
+    status: str | None              # of its saved day; None when it has none
+    data: Mapping
+    running: bool                   # its worker is
+    start_by: datetime              # it may begin until then (10:30 plus its grace)
 
+    def never_starts(self, now: datetime) -> bool:
+        """It has no day and won't get one that trades. A running worker always saves its day,
+        however slowly; one switched on after ``start_by`` saves it as missed."""
+        return self.status is None and not self.running and now > self.start_by
 
-def main_unfilled(row: Row | None, *, running: bool) -> int | None:
-    """How many of main's spreads can still need money, or None when that isn't known. The row
-    can be late, but only ever shows too few filled. ``running``: main's worker is; when it
-    isn't, nothing keeps the row up to date, so an unfinished entry counts in full."""
-    if main_finished(row):
-        return 0
-    if row is None:
-        return None
-    status, data = row
-    size = _count(data.get("entry_target") if data.get("entry_target") is not None else data.get("sized_qty"))
-    if not size or status not in _SENT:
-        return None
-    if status == "entering" or not running:
-        return size
-    filled = _count(data.get("entry_quantity", 0))
-    return None if filled is None else max(0, size - filled)
+    def finished(self, now: datetime) -> bool:
+        """Its entry is over: no order of it can fill any more, and none will be sent."""
+        if self.status is None:
+            return self.never_starts(now)
+        return (self.status in _NOT_SENT | _SENT - {"entering"}
+                and not self.data.get("entry_working") and not self.data.get("unsettled"))
+
+    def unfilled(self, now: datetime) -> int | None:
+        """How many of its spreads can still need money, or None when that isn't known. Its day
+        can be saved late, but only ever shows too few filled. When its worker isn't running,
+        nothing keeps the day up to date, so an unfinished entry counts in full."""
+        if self.finished(now):
+            return 0
+        wanted = self.data.get("entry_target")          # there once an entry is booked in parts
+        size = _count(self.data.get("sized_qty") if wanted is None else wanted)
+        if not size or self.status not in _SENT | {"pending"}:
+            return None
+        if self.status in ("pending", "entering") or not self.running:
+            return size
+        filled = _count(self.data.get("entry_quantity", 0))
+        return None if filled is None else max(0, size - filled)
 
 
 # --- the four questions -----------------------------------------------------------------------
 
-def strikes(day: date, now: datetime, main: Row | None, *, row_by: datetime, own: Mapping | None = None) -> Pick:
+def strikes(day: date, now: datetime, main: Main, own: Mapping | None = None) -> Pick:
     """Range-edge's strikes, once main's can't change any more. A signal saved on a "pending"
-    day can: after a restart that day works it out again. ``row_by``: main can't start its day
-    after this. ``own``: main's signal as range-edge works it out, used only when main's day
-    ended without one, or never began."""
+    day can: after a restart that day works it out again. ``own``: main's signal as range-edge
+    works it out, used only when main's day ended without one or will never begin."""
     def wait(reason: str) -> Pick:
         return Pick(Answer(WAIT, reason))
-    status, data = main or (None, {})
+    status = main.status
     if status == "pending":
         return wait("the main spread hasn't started its entry, so its strikes can still change")
-    if status is None and now <= row_by:
+    if status is None and not main.never_starts(now):
         return wait("the main spread hasn't begun its day yet")
     if status is not None and status not in _SENT | _NOT_SENT:
         return wait(f"the main spread's day has a status this version doesn't know ({status})")
-    signal, worked_out = data.get("signal"), False
+    signal, worked_out = main.data.get("signal"), False
     if not signal:
         if status in _SENT:
             return wait("the main spread's day has no saved signal")
@@ -128,21 +138,21 @@ def strikes(day: date, now: datetime, main: Row | None, *, row_by: datetime, own
     return Pick(Answer(GO, f"sell {found.short:g}, buy {found.long:g}"), right, found, worked_out)
 
 
-def may_start(now: datetime, main: Row | None, *, start: datetime, xsp: str | None) -> Answer:
+def may_start(now: datetime, main: Main, *, start: datetime, xsp: str | None) -> Answer:
     """Main goes first: range-edge starts when main's entry is over, or at ``start`` (10:31).
     An XSP entry goes first too, for as long as it takes. ``xsp``: today's status, None without
     a day."""
     if xsp is not None and xsp not in _XSP_DONE:
         why = "" if xsp in _XSP_ENTERING else f" (it has a status this version doesn't know: {xsp})"
         return Answer(WAIT, f"the XSP fly's entry isn't finished{why}")
-    if not main_finished(main) and now < start:
+    if not main.finished(now) and now < start:
         return Answer(WAIT, "the main spread goes first")
     return Answer(GO, "its turn")
 
 
 def money(buying_power: float | None, spreads: int, unfilled: int | None) -> Answer:
     """Enough for range-edge's own worst loss and main's, for every spread main hasn't recorded
-    as filled (``main_unfilled``). ``buying_power``: Alpaca's options buying power."""
+    as filled (``Main.unfilled``). ``buying_power``: Alpaca's options buying power."""
     if spreads < 1:
         raise ValueError("range-edge has no size")
     if unfilled is None:
@@ -152,8 +162,8 @@ def money(buying_power: float | None, spreads: int, unfilled: int | None) -> Ans
         return Answer(WAIT, "Alpaca's buying power can't be read")
     need = WORST * (spreads + unfilled)
     if buying_power < need:
-        rest = f", ${WORST * unfilled:,.0f} of it for the main spread" if unfilled else ""
-        return Answer(WAIT, f"not enough buying power: it needs ${need:,.0f}{rest}")
+        rest = f", ${WORST * unfilled:,.2f} of it for the main spread" if unfilled else ""
+        return Answer(WAIT, f"not enough buying power: it needs ${need:,.2f}{rest}")
     return Answer(GO, "enough buying power")
 
 

@@ -20,7 +20,7 @@ def at(h, m=0, s=0):
     return datetime(2027, 1, 20, h, m, s, tzinfo=ET)
 
 
-START, UNTIL, ROW_BY = at(10, 31), at(15), at(10, 40, 5)
+START, UNTIL, START_BY = at(10, 31), at(15), at(10, 40)
 
 
 def signal(**change):
@@ -29,8 +29,13 @@ def signal(**change):
             "first_hour_high": 503.2, "first_hour_low": 498.4, **change}
 
 
-def main(status="open", **data):
-    return status, {"signal": signal(), "sized_qty": 3, "entry_quantity": 3, **data}
+def main(status="open", running=True, **data):
+    return R.Main(status, {"signal": signal(), "sized_qty": 3, "entry_quantity": 3, **data}, running, START_BY)
+
+
+def bare(status=None, running=True, **data):
+    """A day without a signal, or no day at all."""
+    return R.Main(status, data, running, START_BY)
 
 
 ALL = ["pending", "entering", "open", "closing", "closed", "expiry_pending", "settled", "shares_open", "error",
@@ -52,7 +57,7 @@ def test_a_wait_becomes_a_no_with_its_reason_only_at_the_last_entry_time():
 
 @pytest.mark.parametrize("status", [s for s in ALL if s != "pending"])
 def test_mains_strikes_count_from_entering_on(status):
-    pick = R.strikes(DAY, at(10, 30, 9), main(status), row_by=ROW_BY)
+    pick = R.strikes(DAY, at(10, 30, 9), main(status))
     assert pick.answer.go and pick.right == "P" and not pick.own
     assert (pick.strikes.short, pick.strikes.long, pick.strikes.moved) == (498.0, 497.0, 0)
 
@@ -60,10 +65,11 @@ def test_mains_strikes_count_from_entering_on(status):
 def test_a_signal_on_a_pending_day_is_not_used_even_late():
     """After a restart a pending day works its signal out again and may replace it."""
     for now in (at(10, 30, 9), at(14, 59)):
-        pick = R.strikes(DAY, now, main("pending"), row_by=ROW_BY, own=signal())
-        assert pick.answer.decision == R.WAIT and pick.strikes is None and "still change" in pick.answer.reason
-    moved = signal(short_strike=500.0)                     # the corrected bar, once main has sent
-    pick = R.strikes(DAY, at(10, 33), ("entering", {"signal": moved}), row_by=ROW_BY)
+        for running in (True, False):
+            pick = R.strikes(DAY, now, main("pending", running), own=signal())
+            assert pick.answer.decision == R.WAIT and pick.strikes is None and "still change" in pick.answer.reason
+    corrected = bare("entering", signal=signal(short_strike=500.0))        # once main has sent
+    pick = R.strikes(DAY, at(10, 33), corrected)
     assert (pick.strikes.short, pick.strikes.distance) == (498.0, 2)
 
 
@@ -72,34 +78,52 @@ def test_a_signal_on_a_pending_day_is_not_used_even_late():
     ("C", 500.0, 504.0, 0), ("C", 502.0, 504.0, 0), ("C", 503.0, 505.0, 1), ("C", 504.0, 506.0, 2)])
 def test_it_never_shares_a_contract_with_main(right, short, want, moved):
     out = -1 if right == "P" else 1
-    row = ("open", {"signal": signal(right=right, short_strike=short, long_strike=short + out)})
-    got = R.strikes(DAY, at(10, 32), row, row_by=ROW_BY).strikes
+    day = bare("open", signal=signal(right=right, short_strike=short, long_strike=short + out))
+    got = R.strikes(DAY, at(10, 32), day).strikes
     assert (got.short, got.moved) == (want, moved)
     assert not {got.short, got.long} & {short, short + out}
 
 
-def test_it_works_mains_strikes_out_itself_only_when_main_never_will():
+def test_without_a_saved_day_it_waits_unless_main_can_never_begin_one():
+    own, late = signal(short_strike=501.0), START_BY + timedelta(seconds=1)
+    assert R.strikes(DAY, START_BY, bare(running=False), own).answer.decision == R.WAIT    # it may be switched on
+    for now in (late, at(14, 59)):                          # running but slow: its first order can still come
+        assert R.strikes(DAY, now, bare(), own).answer.decision == R.WAIT
+        assert bare().unfilled(now) is None and not bare().finished(now)
+    alone = bare(running=False)
+    pick = R.strikes(DAY, late, alone, own)
+    assert pick.answer.go and pick.own and pick.strikes.short == 498.0
+    # The other rules agree, so range-edge can trade on a day when main is off.
+    assert R.may_start(late, alone, start=START, xsp=None).go and alone.unfilled(late) == 0
+    assert R.money(R.WORST, 1, alone.unfilled(late)).go
+
+
+def test_it_works_mains_strikes_out_itself_when_main_ended_without_a_signal():
     own = signal(short_strike=501.0)
-    assert R.strikes(DAY, ROW_BY, None, row_by=ROW_BY, own=own).answer.decision == R.WAIT
-    late = R.strikes(DAY, ROW_BY + timedelta(seconds=1), None, row_by=ROW_BY, own=own)
-    assert late.answer.go and late.own and late.strikes.short == 498.0
     for status in ("skipped", "missed", "failed"):
-        assert R.strikes(DAY, at(10, 32), (status, {}), row_by=ROW_BY, own=own).own
-        assert R.strikes(DAY, at(10, 32), (status, {}), row_by=ROW_BY).answer.decision == R.WAIT    # not ready
-        assert not R.strikes(DAY, at(10, 32), main(status), row_by=ROW_BY, own=own).own             # main has one
-    for status in ("entering", "open", "error"):           # sent, yet no signal: something is wrong
-        assert R.strikes(DAY, at(10, 32), (status, {}), row_by=ROW_BY, own=own).answer.decision == R.WAIT
+        assert R.strikes(DAY, at(10, 32), bare(status), own).own
+        assert R.strikes(DAY, at(10, 32), bare(status)).answer.decision == R.WAIT        # not ready yet
+        assert not R.strikes(DAY, at(10, 32), main(status), own).own                     # main's day has one
+    for status in ("entering", "open", "error"):            # sent, yet no signal: something is wrong
+        assert R.strikes(DAY, at(10, 32), bare(status), own).answer.decision == R.WAIT
+
+
+@pytest.mark.parametrize("status", ["newword", ""])
+def test_a_status_it_doesnt_know_waits(status):
+    day = main(status)
+    assert R.strikes(DAY, at(14), day, signal()).answer.decision == R.WAIT
+    assert not day.finished(at(14)) and day.unfilled(at(14)) is None
 
 
 @pytest.mark.parametrize("bad", [
     {"session_date": "2027-01-19"}, {"right": "X"}, {"short_strike": None}, {"first_hour_low": "abc"},
     {"first_hour_low": 0}, {"first_hour_high": float("nan")}, {"first_hour_high": 400.0}, {"short_strike": 502.5}])
 def test_a_signal_that_cannot_be_used_waits(bad):
-    pick = R.strikes(DAY, at(10, 32), ("open", {"signal": signal(**bad)}), row_by=ROW_BY)
+    pick = R.strikes(DAY, at(10, 32), bare("open", signal=signal(**bad)))
     assert pick.answer.decision == R.WAIT and pick.strikes is None
     gone = signal()
     del gone["first_hour_high"]
-    assert R.strikes(DAY, at(10, 32), ("open", {"signal": gone}), row_by=ROW_BY).answer.decision == R.WAIT
+    assert R.strikes(DAY, at(10, 32), bare("open", signal=gone)).answer.decision == R.WAIT
 
 
 # --- its turn -----------------------------------------------------------------------------
@@ -108,7 +132,7 @@ def test_it_starts_when_main_is_done_or_at_1031():
     early = at(10, 30, 12)
     assert R.may_start(early, main("open"), start=START, xsp=None).go
     for row in (main("entering"), main("open", entry_working=True), main("open", unsettled=[{"id": "a"}]),
-                main("pending"), None, main("somethingnew")):
+                main("pending"), bare(), bare(running=False), main("somethingnew")):
         assert R.may_start(early, row, start=START, xsp=None).decision == R.WAIT
         assert R.may_start(START - timedelta(milliseconds=1), row, start=START, xsp=None).decision == R.WAIT
         assert R.may_start(START, row, start=START, xsp=None).go
@@ -125,36 +149,38 @@ def test_it_waits_for_an_xsp_entry_however_late(xsp, go):
 
 # --- the money ----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("row, unfilled", [
-    (main("entering"), 3),                                                      # nothing recorded yet
-    (main("entering", entry_quantity=2), 3),
+@pytest.mark.parametrize("day, unfilled", [
+    (main("pending"), 3), (bare("pending"), None),                               # still to come: all, or not known
+    (main("entering"), 3), (main("entering", entry_quantity=2), 3),              # nothing is recorded yet
     (main("open", entry_target=3, entry_quantity=1, entry_working=True), 2),
+    (main("open", sized_qty=5, entry_target=3, entry_quantity=1, entry_working=True), 2),
+    (main("open", entry_quantity=1, entry_working=True), 2),                     # no target: the size counts
     (main("open", entry_target=3, entry_quantity=3, entry_working=True), 0),
-    (main("open", entry_target=3, entry_quantity=5, entry_working=True), 0),    # filled more than wanted
-    (main("open", entry_quantity=1, unsettled=[{"id": "a"}]), 2),               # an order whose end isn't known
-    (main("open", entry_quantity=1), 0),                                        # over, part filled: that's all
+    (main("open", entry_target=3, entry_quantity=5, entry_working=True), 0),     # filled more than wanted
+    (main("open", entry_quantity=1, unsettled=[{"id": "a"}]), 2),                # an order whose end isn't known
+    (main("open", entry_quantity=1), 0),                                         # over, part filled: that's all
     (main("closed"), 0), (main("skipped"), 0), (main("missed"), 0),
     (main("entering", sized_qty=None), None), (main("entering", sized_qty=0), None),
     (main("open", entry_working=True, entry_target="3"), None),
     (main("open", entry_working=True, entry_target=3, entry_quantity="1"), None),
-    (main("pending"), None), (main("newword"), None), (None, None)])
-def test_what_main_may_still_need(row, unfilled):
-    assert R.main_unfilled(row, running=True) == unfilled
+    (bare(), None), (bare(running=False), None)])
+def test_what_main_may_still_need(day, unfilled):
+    assert day.unfilled(at(10, 32)) == unfilled
 
 
-def test_main_counts_in_full_when_nothing_keeps_its_row_up_to_date():
-    row = main("open", entry_target=3, entry_quantity=2, entry_working=True)
-    assert R.main_unfilled(row, running=True) == 1 and R.main_unfilled(row, running=False) == 3
-    assert R.main_unfilled(main("open"), running=False) == 0          # its entry had ended
+def test_main_counts_in_full_when_nothing_keeps_its_day_up_to_date():
+    part = dict(entry_target=3, entry_quantity=2, entry_working=True)
+    assert main("open", True, **part).unfilled(START) == 1 and main("open", False, **part).unfilled(START) == 3
+    assert main("open", False).unfilled(START) == 0                   # its entry had ended
 
 
 @pytest.mark.parametrize("spreads", [1, 3, 10])
 @pytest.mark.parametrize("unfilled", [0, 1, 3, 10])
-def test_the_money_covers_both_to_the_dollar(spreads, unfilled):
-    need = 100.0 * (spreads + unfilled)
+def test_the_money_covers_both_to_the_cent(spreads, unfilled):
+    need = 100.08 * (spreads + unfilled)                               # a $1 width, and the fees to open
     assert R.money(need, spreads, unfilled).go
     short = R.money(need - 0.01, spreads, unfilled)
-    assert short.decision == R.WAIT and f"${need:,.0f}" in short.reason
+    assert short.decision == R.WAIT and f"${need:,.2f}" in short.reason
     assert ("main spread" in short.reason) is (unfilled > 0)
 
 
