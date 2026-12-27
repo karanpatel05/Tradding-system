@@ -52,12 +52,16 @@ class RealClock:
         await asyncio.sleep(max(0.0, seconds))
 
 
+_connecting: set[asyncio.Task] = set()      # connects under way; one may outlive its day
+
+
 class Quotes:
     """The app's shared quote stream: subscribe beside, read from the cache."""
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._next = 0.0
+        self._closed = False
 
     @staticmethod
     def _stream():
@@ -84,7 +88,12 @@ class Quotes:
             st = self._stream()
             # Connecting has the stream's own limit. Giving up during it would leave that
             # connection behind while the next reader opens a second one.
-            if await st._ensure():
+            _connecting.add(me := asyncio.current_task())
+            try:
+                up = await st._ensure()
+            finally:
+                _connecting.discard(me)
+            if up and not self._closed:
                 await asyncio.wait_for(ask(st), SUBSCRIBE_LIMIT)
         except Exception as exc:  # noqa: BLE001 - no quote is a missing sample, not a fault
             logger.debug("range-edge record: subscribe failed (%s)", type(exc).__name__)
@@ -102,7 +111,8 @@ class Quotes:
         return None if not px or at is None else {"price": px, "age": round(time.time() - at, 1)}
 
     async def close(self) -> None:
-        if self._task is not None:
+        self._closed = True
+        if self._task is not None and self._task not in _connecting:    # a connect finishes
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
 

@@ -470,6 +470,29 @@ async def test_a_slow_connect_never_leaves_a_second_connection(monkeypatch, firs
     assert not still_open
 
 
+@pytest.mark.asyncio
+async def test_a_day_that_ends_during_a_connect_lets_the_connect_finish(monkeypatch):
+    connected, asked = asyncio.Event(), []
+
+    class Connecting(Stream):
+        async def _ensure(self):
+            await _real_sleep(0.1)
+            connected.set()
+            return True
+
+        async def _ask(self, what, symbol):
+            asked.append(symbol)
+    stream = Connecting("works")
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+    q = rec.Quotes()
+    q.want(["a"])
+    await _real_sleep(0.02)
+    await asyncio.wait_for(q.close(), 0.05)                      # and nobody waits for it
+    task = q._task
+    await asyncio.wait_for(task, 1)
+    assert connected.is_set() and not asked and not rec._connecting
+
+
 # --- it can't trade -------------------------------------------------------------------------------
 WHOLE_DAY = """
 import asyncio, sys, json
