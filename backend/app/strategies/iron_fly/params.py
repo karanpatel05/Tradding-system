@@ -244,16 +244,16 @@ class IronFlyParams:
         if settings is None:
             from app.config import get_settings
             settings = get_settings()
-        p = cls._xsp(settings)
         # Always usable, so an open fly is managed whatever the settings say: numbers that don't
-        # fit together give way to their defaults (``settings_fit``: no new entry).
-        return cls._xsp(settings_check.with_default_numbers(settings, "xsp_fly_")) \
-            if p.validate() else p
+        # fit together give way to their defaults (``unfit_settings``: no new entry).
+        return settings_check.fitted(settings_check.XSP, cls._xsp, settings)[0]
 
     @classmethod
-    def settings_fit(cls) -> bool:
+    def unfit_settings(cls) -> tuple[str, ...]:
+        """The settings that gave way because they don't fit together."""
+        from app import settings_check
         from app.config import get_settings
-        return not cls._xsp(get_settings()).validate()
+        return settings_check.fitted(settings_check.XSP, cls._xsp, get_settings())[1]
 
     @classmethod
     def _xsp(cls, settings) -> "IronFlyParams":

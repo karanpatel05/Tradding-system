@@ -109,6 +109,23 @@ async def test_kill_closes_an_open_fly_on_bad_settings(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", FILES)
+async def test_an_open_fly_is_settled_and_trued_up_after_a_restart(monkeypatch, tmp_path, name):
+    day = xsp.Day(monkeypatch, ramp(at(D, 15, 50), at(D, 16, 0), 600.0, 602.3))
+    day.alpaca.day_expire_at = at(D, 16, 0)
+    try:
+        assert (await day.to(at(D, 10, 0)))["status"] == "open"
+        await _xsp_restart(day, monkeypatch, tmp_path, FILES[name])
+        s = await day.to(at(D, 20, 0))
+        assert s["status"] == "settled" and s["settlement_price"] == pytest.approx(602.3)
+        day.alpaca.activities = xsp._rows(s, 602.28)
+        s = await day.to(at(xsp.NEXT, 8, 5))
+        assert s["reconciliation"]["settlement"]["status"] == "adjusted"
+    finally:
+        await day.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_working_xsp_entry_is_cancelled_after_a_restart(monkeypatch, tmp_path):
     day = xsp.Day(monkeypatch, flat(600.2))
     day.alpaca.may_fill = lambda o: False                       # it rests
@@ -121,6 +138,21 @@ async def test_a_working_xsp_entry_is_cancelled_after_a_restart(monkeypatch, tmp
         assert day.alpaca.bodies[before:] == []
         assert not [o for o in day.alpaca.orders.values() if o["status"] in xsp._OPEN]
         assert s["status"] not in ("open", "entering")
+    finally:
+        await day.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_saved_xsp_entry_wait_ends_with_nothing_sent(monkeypatch, tmp_path):
+    """The day waits for clean data at 10:00; the app restarts on a bad file."""
+    day = xsp.Day(monkeypatch, flat(600.2))
+    day.feed.spot_stale_until = at(D, 11, 0)
+    try:
+        assert (await day.to(at(D, 10, 0)))["status"] == "waiting"
+        await _xsp_restart(day, monkeypatch, tmp_path, FILES["every setting empty"])
+        s = await day.to(at(D, 11, 30))                         # clean again since 11:00
+        assert s["status"] == "skipped" and "bad settings" in s["reason"]
+        assert day.alpaca.bodies == []
     finally:
         await day.stop()
 

@@ -200,15 +200,40 @@ def test_a_bad_cap_blocks_only_when_its_line_is_used(tmp_path, monkeypatch, live
     assert am.strategy_cap(QQQ) == (0 if blocked else 1)              # never "no cap"
 
 
-def test_numbers_that_do_not_fit_together_give_way_but_the_switches_stay(tmp_path, monkeypatch):
+def test_only_the_numbers_that_do_not_fit_give_way(tmp_path, monkeypatch):
+    """The others may protect an open position, so a clash elsewhere never resets them."""
     use(monkeypatch, tmp_path, "QQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\nQQQ_SPREAD_PIN_BAND=0.4\n"
-        "QQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
+        "QQQ_SPREAD_REPRICE_SECONDS=7\nQQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
     p = QqqSpreadParams.from_settings()
-    assert p.validate() == [] and (p.close_deadline_seconds, p.pin_band) == (300, 0.15)
-    assert p.hold_to_expiry is False
-    use(monkeypatch, tmp_path, "XSP_FLY_ENTRY_TIME=12:45\nXSP_FLY_BROKER_STOPS=false\n")
+    assert p.validate() == [] and (p.final_close_seconds, p.close_deadline_seconds) == (600, 300)
+    assert (p.pin_band, p.reprice_seconds, p.hold_to_expiry) == (0.4, 7.0, False)
+    use(monkeypatch, tmp_path, "XSP_FLY_ENTRY_FILL_CUTOFF_BEFORE_CLOSE=200\n"
+        "XSP_FLY_MAX_DAILY_LOSS_PER_CONTRACT=150\nXSP_FLY_BROKER_STOP_OFFSET=0.25\n"
+        "XSP_FLY_BROKER_STOPS=false\n")
     p = IronFlyParams.for_xsp()
-    assert p.validate() == [] and p.entry_time.hour == 9 and p.broker_stops is False
+    assert p.validate() == [] and p.entry_fill_cutoff_before_close == 30.0
+    assert (p.max_daily_loss_per_contract, p.broker_stop_offset, p.broker_stops) \
+        == (150.0, 0.25, False)
+
+
+def test_no_other_numbers_in_range_can_clash(tmp_path):
+    """Each number at both ends of its range, the pair at its defaults: always valid."""
+    from itertools import product
+    for key, build in ((QQQ, QqqSpreadParams._from), (XSP, IronFlyParams._xsp)):
+        names = [n for n in sc._RANGE if key in sc.owners(n) and n not in sc.PAIRS[key]
+                 and n not in sc.CAPS]
+        ends = []
+        for n in names:
+            low, high, open_low = sc._RANGE[n]
+            step = 1 if FIELDS[n].annotation is int else 0.001
+            ends.append((low + step if open_low else low, 10_000 if high == math.inf else high))
+        for which in (0, 1):
+            s = load(tmp_path, "".join(f"{n.upper()}={e[which]}\n" for n, e in zip(names, ends)))
+            assert s.bad_settings() == [] and build(s).validate() == [], (key, which)
+        for (i, a), (j, b) in product(enumerate(names), repeat=2):       # one low, one high
+            if i != j:
+                s = load(tmp_path, f"{a.upper()}={ends[i][0]}\n{b.upper()}={ends[j][1]}\n")
+                assert build(s).validate() == [], (a, b)
 
 
 # --- names, never values --------------------------------------------------------------------------
@@ -241,7 +266,8 @@ def test_the_dashboard_can_tell_what_each_problem_does(tmp_path, monkeypatch):
         "QQQ_SPREAD_MAX_SPREADS": ("treated as 0", []),         # the saved cap is used
         "TT_REFRESH_TOKEN": ("line ignored", ["QQQ", "XSP"]),
         "XSP_FLY_FLATTEN_ON_DAILY_LOSS": ("treated as on", ["XSP"]),
-        "the QQQ numbers don't fit together": ("defaults used", ["QQQ"])}
+        "QQQ_SPREAD_FINAL_CLOSE_SECONDS and QQQ_SPREAD_CLOSE_DEADLINE_SECONDS don't fit together":
+            ("defaults used", ["QQQ"])}
 
 
 def test_a_failed_morning_check_is_never_called_a_settings_block(tmp_path, monkeypatch):
