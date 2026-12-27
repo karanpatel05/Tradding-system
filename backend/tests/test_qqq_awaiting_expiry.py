@@ -158,7 +158,7 @@ async def test_the_positions_view_omits_awaiting_legs_without_a_drift_warning(
         return {"account_number": "PA0000"} if path == "/v2/account" else await fake(method, path, **kw)
     monkeypatch.setattr(account.ac, "request", request)
     with caplog.at_level("INFO", logger="trading"):
-        assert await account.positions() == []
+        assert await account.positions() == account.PositionsRead([], None)
     assert not any("drift" in r.getMessage() for r in caplog.records)
     assert sum("awaiting broker expiry booking" in r.getMessage() for r in caplog.records) == 2
 

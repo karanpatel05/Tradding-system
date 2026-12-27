@@ -72,12 +72,16 @@ async def market_minutes(symbol: str, day: date | None = None) -> dict:
 
 @router.get("/positions")
 async def positions() -> dict:
-    """Alpaca paper positions (shared account). Degrades gracefully."""
+    """The app's positions at Alpaca. ``positions`` is null, with a ``note``, when they can't
+    be read: an empty list always means that they were read and nothing is held."""
     if not alpaca_ready_cached():
-        return {"positions": [], "note": "Alpaca not connected."}
+        return {"positions": None, "note": "Alpaca not connected."}
     out: list[dict] = []
     try:
-        for p in await get_positions():
+        read = await get_positions()
+        if read.positions is None:
+            return {"positions": None, "note": read.note}
+        for p in read.positions:
             out.append({
                 "account": p.account,
                 "symbol": p.symbol,
@@ -88,8 +92,8 @@ async def positions() -> dict:
             })
     except Exception as exc:  # noqa: BLE001
         logger.warning("Position fetch failed: %s", exc)
-        return {"positions": [], "note": "Position feed temporarily unavailable."}
-    return {"positions": out, "note": None}
+        return {"positions": None, "note": "Position feed temporarily unavailable."}
+    return {"positions": out, "note": read.note}
 
 
 @router.get("/account")
@@ -98,7 +102,9 @@ async def account() -> dict:
     if not alpaca_ready_cached():
         return {"account": {}, "note": "Alpaca not connected."}
     try:
-        return {"account": await get_account_summary(), "note": None}
+        summary = await get_account_summary()
+        return {"account": summary,
+                "note": None if summary else "Account feed temporarily unavailable."}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Account summary fetch failed: %s", exc)
         return {"account": {}, "note": "Account feed temporarily unavailable."}
