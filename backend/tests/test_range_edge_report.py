@@ -12,10 +12,13 @@ PRICE = {"647": 0.14, "646": 0.08, "650": 0.46, "649": 0.23}
 THROUGH = date(2026, 11, 27)
 
 
-def day(d="2026-11-23", natural=0.04, usable=True, at="10:30:06", distance=3, moved=0, **extra):
-    s = {"at": at, "edge": {"usable": usable, "natural": natural if usable else None},
-         "main": {"usable": True, "natural": 0.22}}
-    return {"day": d, "right": "P", "state": "done", "entry": [s],
+def quote(at, natural, usable=True, main=0.22):
+    return {"at": at, "edge": {"usable": usable, "natural": natural if usable else None},
+            "main": {"usable": True, "natural": main}}
+
+
+def day(d="2026-11-23", natural=0.04, usable=True, at="10:30:58", distance=3, moved=0, **extra):
+    return {"day": d, "right": "P", "state": "done", "entry": [quote(at, natural, usable)],
             "strikes": {"short": 647, "long": 646, "distance": distance, "moved": moved},
             "main": {"short": 650, "long": 649}, **extra}
 
@@ -155,9 +158,43 @@ def test_the_shortfall_is_the_backtests_price_minus_the_natural():
     r = rep.row(day(), TRADED)
     assert (r["backtest"], r["natural"], r["shortfall"], r["main_shortfall"]) == (0.06, 0.04, 0.02, 0.01)
     assert r["by_1031"] and not rep.row(day(at="10:31:05"), TRADED)["by_1031"]
+    assert r["first_shortfall"] == 0.02
     none = rep.row(day(usable=False), TRADED)
     assert none["natural"] is None and none["shortfall"] is None
     assert rep.row(day(), {})["shortfall"] is None
+
+
+def with_entry(*quotes):
+    return {**day(), "entry": list(quotes)}
+
+
+def test_the_gap_is_taken_when_the_backtests_price_was_made(tmp_path):
+    """The backtest sells at the 10:30 minute's last trade: QQQ's move since the first quote
+    must not count as a cost."""
+    d = with_entry(quote("10:30:05", 0.10), quote("10:30:50", 0.05), quote("10:31:00", 0.04, main=0.21),
+                   quote("10:31:01", 0.01))
+    r = rep.row(d, TRADED)
+    assert (r["natural"], r["shortfall"], r["first_shortfall"], r["main_shortfall"]) == (0.04, 0.02, -0.04, 0.02)
+    put(tmp_path, d)
+    rep.update(Alpaca().client, tmp_path, THROUGH)
+    assert json.loads((tmp_path / "summary.json").read_text())["shortfall"] == 0.02
+
+
+@pytest.mark.parametrize("quotes, natural", [
+    ([("10:30:45", 0.05, True)], 0.05), ([("10:30:44", 0.05, True)], None),          # the 15 seconds
+    ([("10:31:01", 0.05, True)], None),
+    ([("10:30:46", 0.05, True), ("10:30:59", None, False)], 0.05)])                  # the last usable one
+def test_without_a_quote_near_1031_the_day_is_missing_for_the_gap(quotes, natural):
+    r = rep.row(with_entry(*(quote(*q) for q in quotes)), TRADED)
+    assert r["natural"] == natural and (r["shortfall"] is None) is (natural is None)
+    assert r["no_credit"] is False and r["first_shortfall"] is not None
+
+
+def test_no_credit_is_judged_at_that_moment_too():
+    first_none = rep.row(with_entry(quote("10:30:05", -0.02), quote("10:31:00", 0.03)), TRADED)
+    assert first_none["no_credit"] is False and first_none["shortfall"] == 0.03
+    then_none = rep.row(with_entry(quote("10:30:05", 0.05), quote("10:31:00", 0.0)), TRADED)
+    assert then_none["no_credit"] is True and then_none["shortfall"] is None
 
 
 @pytest.mark.parametrize("none", [0.0, -0.03])
@@ -171,7 +208,7 @@ def test_a_day_with_no_credit_to_take_is_counted_and_shown_never_dropped(tmp_pat
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
     assert "1.0c over 1 days, and 1 days with no credit to take" in text
-    assert "at least 2 cents: 1 of 2 days with quotes" in text          # it counts against that aim
+    assert "at least 2 cents: 1 of 2 days with a quote at 10:31" in text          # it counts against that aim
     assert rep.row(day(natural=0.01), TRADED)["shortfall"] == 0.05       # one cent is a credit
 
 
@@ -192,7 +229,7 @@ def test_the_printed_report_counts_every_kind_of_day(tmp_path, capsys):
     text = capsys.readouterr().out
     assert "Days with a signal: 3   without: 1" in text
     assert "Average shortfall: 3.5c over 2 days, and 0 days with no credit to take" in text
-    assert "Credit of at least 2 cents: 1 of 2 days with quotes" in text and "Moved out: 1 days" in text
+    assert "Credit of at least 2 cents: 1 of 2 days with a quote at 10:31" in text and "Moved out: 1 days" in text
     assert "Recorded, but without entry prices: 1 days" in text
     assert "Ended early by an error: 2026-11-27" in text
 
