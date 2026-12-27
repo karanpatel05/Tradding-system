@@ -12,12 +12,16 @@
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T14:45:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T14:45:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"group": 1, "calls": ["XSP261123C00600000", "XSP261123P00600000"]}
 {"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--XSP261123C006000-<ref-4>", "limit_price": "1.89", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123C00600000", "time_in_force": "day", "type": "limit"}}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-4>", "params": null, "body": null}
 {"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--XSP261123P006000-<ref-5>", "limit_price": "1.69", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "XSP261123P00600000", "time_in_force": "day", "type": "limit"}}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-5>", "params": null, "body": null}
+{"group_end": 1}
+{"group": 2, "calls": ["XSP261123C00610000", "XSP261123P00590000"]}
 {"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--XSP261123C006100-<ref-6>", "limit_price": "0.05", "position_intent": "sell_to_close", "qty": "1", "side": "sell", "symbol": "XSP261123C00610000", "time_in_force": "day", "type": "limit"}}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-6>", "params": null, "body": null}
 {"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--XSP261123P005900-<ref-7>", "limit_price": "0.05", "position_intent": "sell_to_close", "qty": "1", "side": "sell", "symbol": "XSP261123P00590000", "time_in_force": "day", "type": "limit"}}
 {"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-7>", "params": null, "body": null}
+{"group_end": 2}
 {"repeat": 3, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T14:45:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}]}

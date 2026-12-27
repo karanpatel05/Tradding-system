@@ -1,5 +1,5 @@
 """Every request the XSP iron fly sends to Alpaca on made-up days, compared with saved
-files (ADR-0031, phase 1a; the format and how to save: tests/alpaca_recording.py).
+files (the format, and how to save them: tests/alpaca_recording.py).
 
 What runs is the app's own: the worker loop, the runner on the settings' defaults, the
 executor, the port, the order layer, the ledger and the kill switch. Made up: Alpaca (an
@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 import httpx
 import pytest
@@ -34,6 +35,7 @@ NEXT = D + timedelta(days=1)
 # conftest scripts this away in XSP test files; here the real reader must run.
 _REAL_ACTIVITIES = activities.account_activities
 _OPEN = ("new", "partially_filled")
+REAL_LIMIT = 60.0           # real seconds a stretch of a day may take (they take 1 to 5)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -170,8 +172,12 @@ class Day:
         self.clock.hold_at(t)
         if self.task is None:
             self.task = asyncio.ensure_future(self.runner.run_forever())
+        give_up = monotonic() + REAL_LIMIT
         while self.clock.now() < t:
             assert not self.task.done(), "the worker ended early"
+            assert monotonic() < give_up, (
+                f"the made-up day is stuck at {self.clock.now():%H:%M:%S} on its way to "
+                f"{t:%H:%M:%S}, after {REAL_LIMIT:g} s of real time")
             await asyncio.sleep(0)
         await asyncio.sleep(0.01)            # let its last step finish: it is parked now
         return await store.get_session(KEY, D)
@@ -180,6 +186,12 @@ class Day:
         self.task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await self.task
+
+    async def stop(self) -> None:
+        """After a day that failed half-way: its worker must not run on into the next test."""
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+            await asyncio.wait([self.task], timeout=REAL_LIMIT)
 
 
 def _status(s: dict) -> dict:
@@ -306,7 +318,10 @@ async def record(monkeypatch, name: str) -> Recorder:
     run, path = DAYS[name]
     day = Day(monkeypatch, path or _up_then_down)
     day.rec.lanes(monkeypatch, ord_mod, "_close_guarded_leg")     # Kill closes legs side by side
-    await run(day)
+    try:
+        await run(day)
+    finally:
+        await day.stop()
     return day.rec
 
 

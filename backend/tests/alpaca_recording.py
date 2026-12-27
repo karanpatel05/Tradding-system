@@ -1,6 +1,6 @@
 """Record every request the app sends to Alpaca on a made-up day, and compare it with the
-saved file (ADR-0031, phase 1a). When the Alpaca code moves behind the broker boundary,
-these files prove that nothing sent to Alpaca changed. Shared by the QQQ and XSP days.
+saved file: it shows whether a change alters what the app sends to Alpaca. Shared by the
+QQQ and XSP days.
 
 A strategy brings its own stand-in Alpaca (an async ``handler(httpx.Request) ->
 httpx.Response``); this module sits in front of it, at the HTTP transport:
@@ -14,18 +14,25 @@ httpx.Response``); this module sits in front of it, at the HTTP transport:
 
 The file is ``tests/recordings/alpaca/<name>.jsonl``: a header line, then one line per
 request in the order sent: method, host, path, params and body, every value exactly as
-sent (fields sorted by name, which JSON ignores). Headers (the keys) are never saved. A cycle of identical requests, such as an order polled for
-hours, is one ``{"repeat": n, "requests": [...]}`` line.
+sent (fields sorted by name, which JSON ignores). Headers (the keys) are never saved. A
+cycle of identical requests, such as an order polled for hours, is one
+``{"repeat": n, "requests": [...]}`` line.
 
 Only two kinds of value are renamed, because they are new on every run: the random end of
 the app's client order ids (``tsys-xsp_iron_fly-XSP-<ref-1>``, numbered as they are sent)
 and Alpaca's order ids, which take the number of the request that made the order
-(``<order-1>`` is ref 1's). So a request for the wrong order still shows. Anything else that changes from run to run
-makes the test fail; it is never hidden.
+(``<order-1>`` is ref 1's). Orders the app didn't send in the recording are
+``<other-order-1>`` and so on, in the order Alpaca's replies list them. So a request for
+the wrong order still shows. Anything else that changes from run to run makes the test
+fail; it is never hidden.
 
-Left out: the status page's own read (GET /v2/account through a client of its own), since
-when it runs depends on the time of day. Any other request to Alpaca that doesn't go
-through ``alpaca_client`` is recorded and marked ``"client": "direct"``.
+Calls that run side by side (``lanes``) stand between ``{"group": 1, "calls": [...]}`` and
+``{"group_end": 1}``, so two groups sent as one show.
+
+Left out: the status page's own read (services/alpaca_status.py), since when it runs
+depends on the time of day. Any other request to Alpaca that doesn't go through
+``alpaca_client`` is recorded and marked ``"client": "direct"``; one to any other host
+fails ``check()``. So does a request without the expected keys.
 
 To save files after a change that is meant to alter the requests, run the tests with
 RECORD_ALPACA_REQUESTS=1, read the diff, and give the reason in the same PR. CI refuses it.
@@ -38,6 +45,7 @@ import contextvars
 import json
 import os
 import re
+import sys
 import types
 from pathlib import Path
 from urllib.parse import unquote
@@ -49,17 +57,30 @@ from app.broker import alpaca_client as ac
 FORMAT = 1
 FOLDER = Path(__file__).parent / "recordings" / "alpaca"
 SAVE_ENV = "RECORD_ALPACA_REQUESTS"
-_RANDOM_END = re.compile(r"-([0-9a-f]{8,32})$")
+_RANDOM_END = re.compile(r"-([0-9a-f]{8})$")          # order_store.new_ref: exactly 8
 _LONGEST_CYCLE = 6
-_STATUS_READ = ("GET", "/v2/account")          # services/alpaca_status.py, its own client
+_STATUS_PAGE = "app.services.alpaca_status"
 _lane: contextvars.ContextVar[tuple[int, str] | None] = contextvars.ContextVar("alpaca_lane", default=None)
 _REAL_CLIENT = httpx.AsyncClient
 
 
+def _called_from(module: str) -> bool:
+    f = sys._getframe(1)
+    while f is not None:
+        if f.f_globals.get("__name__") == module:
+            return True
+        f = f.f_back
+    return False
+
+
 class Recorder:
-    def __init__(self, handler) -> None:
-        self.handler = handler
-        self.entries: list[dict] = []          # {"mark"} | {"lane", "request"}
+    """``keys``: the made-up key id and secret every request must carry (never saved)."""
+
+    def __init__(self, handler, keys: tuple[str, str] = ("PK", "sk")) -> None:
+        self.handler, self.keys = handler, keys
+        self.entries: list[dict] = []          # {"mark"} | {"lane", "request"} | group lines
+        self._sent: set[str] = set()           # client ids of the orders sent here
+        self._calls: dict[int, list[str]] = {}
         self._order_ids: dict[str, str] = {}   # Alpaca's id -> the client id it was sent with
         self._groups = self._running = 0
         self.errors: list[str] = []            # what the stand-in could not answer
@@ -75,8 +96,7 @@ class Recorder:
         monkeypatch.setattr(ac.httpx, "AsyncClient", factory)
 
     async def _send_direct(self, req: httpx.Request) -> httpx.Response:
-        if not (req.url.host == "alpaca.markets" or req.url.host.endswith(".alpaca.markets")) \
-                or (req.method, req.url.path) == _STATUS_READ:
+        if _called_from(_STATUS_PAGE):
             return httpx.Response(503, json={"message": "not part of the recording"})
         return await self._send(req, direct=True)
 
@@ -92,11 +112,17 @@ class Recorder:
             raise
 
     async def _record(self, req: httpx.Request, direct: bool) -> httpx.Response:
+        assert f".{req.url.host}".endswith(".alpaca.markets"), f"not Alpaca: {req.url.host}"
+        keys = tuple(req.headers.get(h) for h in ("APCA-API-KEY-ID", "APCA-API-SECRET-KEY"))
+        assert keys == self.keys, "the Alpaca key headers are missing or not the test's keys"
         params: dict[str, str] = {}
         for k, v in req.url.params.multi_items():
             assert k not in params, f"parameter sent twice: {k} ({req.method} {req.url.path})"
             params[k] = v
         body = json.loads(req.content) if req.content else None
+        client_id = (body or {}).get("client_order_id") if req.method == "POST" else None
+        if client_id:
+            self._sent.add(client_id)
         # Saved before the stand-in answers: it may raise (a reply lost after the order
         # landed), and that request was sent all the same.
         self.entries.append({"lane": _lane.get(), "direct": direct, "request": {
@@ -105,7 +131,7 @@ class Recorder:
             "params": params or None, "body": body}})
         res = await self.handler(req)
         if req.url.path.startswith("/v2/orders") and res.content:
-            sent = (body or {}).get("client_order_id") if req.method == "POST" else None
+            sent = client_id
             self._learn(json.loads(res.content), sent)
         return res
 
@@ -132,42 +158,52 @@ class Recorder:
         async def call(first, *args, **kw):
             if not self._running:
                 self._groups += 1
+                self._calls[self._groups] = []
+                self.entries.append({"group": self._groups})
             self._running += 1
+            self._calls[self._groups].append(str(first))
             token = _lane.set((self._groups, str(first)))
             try:
                 return await real(first, *args, **kw)
             finally:
                 self._running -= 1
+                if not self._running:
+                    self.entries.append({"group_end": self._groups})
                 with contextlib.suppress(ValueError):
                     _lane.reset(token)
         monkeypatch.setattr(owner, name, call)
 
     # --- the file ---------------------------------------------------------------
     def _ordered(self) -> list[dict]:
-        out, block = [], []
-        for e in [*self.entries, {"mark": None}]:
-            if e.get("lane") is not None:
+        out, block = [], None
+        for e in self.entries:
+            if "group" in e:
+                out.append({"group": e["group"], "calls": sorted(self._calls[e["group"]])})
+                block = []
+            elif "group_end" in e:
+                out += sorted(block, key=lambda x: x["lane"] or (0, ""))   # stable in a lane
+                out.append(e)
+                block = None
+            elif block is not None:
                 block.append(e)
-                continue
-            out += sorted(block, key=lambda x: x["lane"])       # stable: order kept in a lane
-            block = []
-            out.append(e)
-        return out[:-1]
+            else:
+                out.append(e)
+        return out + (block or [])
 
     def _named(self) -> list[dict]:
         refs: dict[str, int] = {}              # client id -> its number
-        others: dict[str, int] = {}            # orders the app didn't send in this recording
-
-        def number(seen: dict[str, int], value: str) -> int:
-            return seen.setdefault(value, len(seen) + 1)
+        # Orders the app didn't send in this recording, as Alpaca's replies list them.
+        others = {oid: i for i, oid in enumerate(
+            (o for o, client_id in self._order_ids.items() if client_id not in self._sent), 1)}
 
         def text(v: str) -> str:
             if v in self._order_ids:
                 sent_with = self._order_ids[v]
-                return (f"<order-{refs[sent_with]}>" if sent_with in refs
-                        else f"<other-order-{number(others, v)}>")
-            if v.startswith(ac.TAG_PREFIX) and (m := _RANDOM_END.search(v)):
-                return f"{v[:m.start(1)]}<ref-{number(refs, v)}>"
+                return f"<other-order-{others[v]}>" if v in others else f"<order-{refs[sent_with]}>"
+            if v in self._sent or v.startswith(ac.TAG_PREFIX):
+                n = refs.setdefault(v, len(refs) + 1)
+                if v.startswith(ac.TAG_PREFIX) and (m := _RANDOM_END.search(v)):
+                    return f"{v[:m.start(1)]}<ref-{n}>"
             return v
 
         def walk(v):
@@ -180,8 +216,8 @@ class Recorder:
             return v
         out = []
         for e in self._ordered():
-            if "mark" in e:
-                out.append({"mark": e["mark"]})
+            if "request" not in e:
+                out.append(e)
                 continue
             r = e["request"]
             out.append({"method": r["method"], "host": r["host"],
@@ -242,7 +278,7 @@ def _folded(rows: list[dict]) -> list[dict]:
         best = (0, 0)
         for size in range(1, _LONGEST_CYCLE + 1):
             cycle = rows[i:i + size]
-            if len(cycle) < size or any("mark" in r for r in cycle):
+            if len(cycle) < size or any("method" not in r for r in cycle):
                 break
             n = 1
             while rows[i + n * size:i + (n + 1) * size] == cycle:
