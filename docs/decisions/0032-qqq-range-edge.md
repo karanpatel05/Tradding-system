@@ -105,13 +105,21 @@ day identical, and the live caps, shares and sizes unchanged.
 
 After phase 5 it is finished and switched off.
 
-**Rollback.** Going back to a version from before phase 2 or 3 is refused in any of these cases:
+**Rollback.** Two kinds of older version matter. From phase 2b on, booking, Emergency stop and the position count read
+range-edge's saved days, even while the app has no such strategy. A version before 2b doesn't know them.
 
-- range-edge holds a spread or shares, or has a day that isn't booked. The older version wouldn't manage them;
-- range-edge has **ever** had shares delivered, even on a day long since booked. The older version would count their sale
-  but not their delivery. Its QQQ share count would be wrong for good, and its Emergency stop could leave main's shares
-  unsold;
-- range-edge is switched on. The saved "on" would start it again at the next upgrade, so the user switches it off first.
+Going back is refused in these cases:
+
+- **To any version without the strategy:** range-edge holds a spread or shares, or has a day that isn't booked, because
+  nothing would manage it. Or it is switched on, because the saved "on" would start it again at the next upgrade. The user
+  switches it off first.
+- **To a version before 2b:** range-edge has **ever** had shares delivered, even on a day long since booked. That version
+  would count their sale but not their delivery. Its QQQ share count would be wrong for good, and its Emergency stop could
+  leave main's shares unsold.
+
+**Allowed with a warning: to a version before 2b, when range-edge has days that expired without shares.** That version
+counts their contracts as still open, for good. It reports a mismatch at every start, and its Emergency stop still closes
+today's positions but **never reports flat**. The warning names the days and says to check Alpaca after every Emergency stop.
 
 SYSTEM MAINTAINENCE enforces this before every rollback, with a small read-only command from phase 3 that answers
 "allowed" or "refused" and why. It reads the database, not the app, because a broken version may not answer. If it can't
