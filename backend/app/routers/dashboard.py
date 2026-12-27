@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date
 
@@ -18,6 +19,8 @@ from app.services.market import get_market_overview, get_market_status
 logger = logging.getLogger("trading.dashboard")
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+
+RECHECK_WAIT = 5.0          # s the kill's reply waits for the records' re-check (retried later)
 
 
 @router.get("/market/status")
@@ -197,6 +200,11 @@ async def kill_switch() -> dict:
     result["followup_recheck"] = kill_followup.second_pass_pending()   # +60 s re-check
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
+    try:        # a leg Alpaca liquidated itself whose other leg this kill just closed
+        from app.engine.kill_records import close_flat_records
+        result["trades_closed"] += await asyncio.wait_for(close_flat_records(), RECHECK_WAIT)
+    except Exception:  # noqa: BLE001 - the +60 s and five-minute passes retry
+        logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped
     return result
 
@@ -259,6 +267,12 @@ async def _index_legs_still_held(*, check_orders: bool = False,
         all_held["symbols"] = (await _ledger_still_held(check_orders=check_orders,
                                                         apply_broker_closes=False)
                                if held is not None else None)
+        if all_held["symbols"] is not None:
+            try:        # a leg the order history doesn't show at all is not proven closed
+                from app.engine.kill_records import unproven_legs
+                all_held["symbols"] |= await unproven_legs()
+            except Exception:  # noqa: BLE001 - unreadable: keep them open
+                all_held["symbols"] = None
     from app.broker.orders import is_guarded_option
     return None if held is None else {sym for sym in held if is_guarded_option(sym)}
 
