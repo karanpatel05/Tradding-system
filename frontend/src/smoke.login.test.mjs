@@ -11,7 +11,7 @@ import { firstLoad } from "./firstLoad.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 test("the dashboard isn't loaded before the session check", () => {
-  const files = firstLoad("src/main.js", "src/console.jsx");
+  const files = firstLoad("src/main.jsx");
   assert.ok(files.includes("src/components/LoginScreen.jsx"), "the walk works");
   for (const f of ["src/App.jsx", "src/Operator.jsx", "src/operator.css", "src/styles.css", "src/components/Dashboard.jsx"]) {
     assert.ok(!files.includes(f), f + " is in the first load");

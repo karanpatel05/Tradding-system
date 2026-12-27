@@ -1,4 +1,5 @@
-// The dashboard's page: the session check, then the login screen or the dashboard.
+// The app's one page, at "/" and at "/dashboard" (the server sends the same index.html for
+// both): the session check, then the login screen or the dashboard.
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./fonts/fonts.css";
