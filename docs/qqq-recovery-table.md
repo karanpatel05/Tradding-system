@@ -225,3 +225,27 @@ without a replacement or `held=0` (I3), no second close while a close is in `U` 
 `entering` with `held>0` after the window (I5), never `skipped` / `closed` without the
 evidence (I6), an error never removing an order from `U` (I1), and no entry order in `U`
 at a close or 16:00 without an alert (I7). The surviving mutations should be killed by asserting I1–I10 directly.
+
+## Part-filled entry (more than 1 spread)
+
+As soon as part of an entry fills, the day is `open` with that part, and its working order stays in
+`U` (E13, E14, I5): the state recovery already had, now reached by the normal entry too. `entering`
+still means that nothing is booked. With 1 spread there is never a part, and nothing changes.
+
+| Event with 3 of 10 held and 7 working | Result |
+|---|---|
+| 2 more fill | the records grow to 5, those 2 at their own price |
+| a re-price | cancel, confirm, book what filled meanwhile, send only the rest |
+| 15:00, Pause | the rest is cancelled, the part is held |
+| crash or restart | `U` is cancelled, a late fill is added, the rest is never sent again |
+| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices |
+| the ledger is behind, unreadable or slow (3 s), or the save fails | nothing is booked now and the orders go on; tried again after 2 s, or 15 s after a failure |
+| the two legs differ | not recorded as whole spreads; the entry's end alerts and books the smaller number |
+
+- **One count.** `entry_late_fills` (each order's cumulative fill) is the only list that counts.
+  `entry_order` keeps the entry's own history; a fill in both counts once.
+- **One write.** Leg records, booked fills and the day's row are one transaction. A failed one puts
+  the worker's copy back to what is stored.
+- **On the row:** `entry_target`, `entry_working`; the reason reads "sold 3 of 10 @ 0.33 credit,
+  still filling". The API gives `entry_held`, `entry_wanted`, `entry_filling` in today's session.
+- **An older version** reads such a day as E14: it cancels the rest and holds the part.

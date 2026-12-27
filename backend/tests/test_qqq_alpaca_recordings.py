@@ -117,6 +117,45 @@ async def test_a_partial_fill_then_the_rest(monkeypatch, tmp_path):
     day.check("qqq_partial_fill")
 
 
+async def _falling(day, monkeypatch) -> None:
+    quotes = day.feed.quotes
+
+    async def a_cent_per_order(occs, expiry, max_age=30):
+        down = 0.01 * min(2, len(day.alpaca.orders))
+        return {o: dict(quotes[o], bid=round(0.80 - down, 2)) if o == SHORT else dict(quotes[o])
+                for o in occs}
+    monkeypatch.setattr(day.feed, "option_quotes", a_cent_per_order)
+
+
+@pytest.mark.asyncio
+async def test_ten_spreads_that_fill_in_three_parts(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path, plan=(3, 4, "fill"), qty=10)
+    await _falling(day, monkeypatch)
+    await day.until(16, 6)
+    assert (await day.session())["data"]["open_qty"] == 10
+    day.alpaca.expire("max_loss")
+    await day.next_morning()
+    assert (await day.session())["status"] == "settled"
+    day.check("qqq_ten_in_parts")
+
+
+@pytest.mark.asyncio
+async def test_kill_with_three_of_ten_held(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path, plan=(3, "rest", "rest", "fill"), qty=10)
+    await _falling(day, monkeypatch)
+    worker = asyncio.ensure_future(day.until(16, 6))
+    while day.clock.now() < day.start + timedelta(seconds=40):
+        assert not worker.done()
+        await day.clock.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+    assert (await day.session())["data"]["open_qty"] == 3
+    day.rec.mark("kill")
+    assert (await dashboard.kill_switch())["fully_flat"]
+    assert day.alpaca._net() == {}
+    day.check("qqq_kill_three_of_ten")
+
+
 @pytest.mark.asyncio
 async def test_the_entrys_reply_is_lost(monkeypatch, tmp_path):
     """The order lands and fills, but the reply never comes: it is looked up, never resent
