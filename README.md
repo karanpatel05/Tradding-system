@@ -1,4 +1,99 @@
-# Multi-Strategy Automated Trading System
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-stacked-on-dark.svg">
+  <img src="docs/brand/logo-stacked-on-light.svg" alt="KESHA Capitals logo" height="96">
+</picture>
+
+# KESHA Capitals
+
+**Multi-Strategy Automated Trading System**
+
+This is an automated options-trading system with its own web dashboard, running with real
+money on its owner's Mac. Each trading day it checks the market calendar, reads the account
+balance, decides whether there is a trade, sizes it, places the order, follows it to
+settlement and records the result, with no one at the keyboard. The interesting engineering
+is in the failure cases: lost replies, restarts in the middle of a trade, bad prices and
+early market closes. When something is uncertain, the system is built to look it up or wait
+before it sends another order.
+
+### How it fits together
+
+```mermaid
+flowchart TD
+    prices["Tastytrade<br/>live prices"]
+    subgraph service["Trading service (FastAPI)"]
+        strategies["Calendar and<br/>strategies"]
+        sizing["Sizing and limits"]
+        orders["Order execution"]
+        ledger["Trade records"]
+        strategies --> sizing --> orders --> ledger
+    end
+    broker["Alpaca<br/>broker"]
+    db[("SQLite")]
+    dashboard["React dashboard<br/>Monitoring"]
+    backtests["Daily backtests"]
+    prices --> service
+    orders -->|orders| broker
+    broker -->|fills| ledger
+    ledger --> db --> dashboard
+    prices ~~~ backtests
+    backtests --> dashboard
+```
+
+### One trading day
+
+This is the QQQ strategy. Dashed boxes are the safe exits, where nothing is traded.
+
+```mermaid
+flowchart TD
+    open["Is the market<br/>open today?"]
+    snap["9:30 am<br/>Save balance"]
+    size["10:30 am<br/>Set trade size"]
+    signal["Up or down in<br/>the first hour?"]
+    order["Place the order"]
+    hold["Order filled<br/>Hold to expiry"]
+    settle["Settle the result"]
+    book["Update journal<br/>Fees next day"]
+    x1["Market closed<br/>No trade"]
+    x2["Paused, or limit<br/>is 0: no trade"]
+    x3["No signal<br/>No trade"]
+    x4["Not filled<br/>Order cancelled"]
+    open -.-> x1
+    open --> snap --> size
+    size --> signal
+    size -.-> x2
+    signal -.-> x3
+    signal --> order
+    order --> hold --> settle --> book
+    order -.-> x4
+    classDef exit stroke-dasharray: 5 5
+    class x1,x2,x3,x4 exit
+```
+
+### Engineering highlights
+
+- **No blind retries.** Every order carries its own id. If a reply is lost, the retry reuses
+  that id, and the system finds the order that already exists
+  ([`orders.py`](backend/app/broker/orders.py)).
+- **Only one trader at a time.** A lock turns a second copy of the app into a read-only
+  observer ([`trader_lock.py`](backend/app/engine/trader_lock.py),
+  [ADR-0005](docs/decisions/0005-single-trader-lock.md)).
+- **The right account, or no trading.** At startup it checks that the keys, broker address,
+  account and database all match ([`account_mode.py`](backend/app/broker/account_mode.py)).
+- **Restarts are expected.** It compares its records with the broker's when it starts, then
+  resumes the strategies that were on ([`recovery.py`](backend/app/engine/recovery.py)).
+- **Protection that lives at the broker.** The iron fly strategy's stop orders rest at Alpaca,
+  so they don't depend on this app staying up
+  ([ADR-0006](docs/decisions/0006-broker-stop-limits.md)).
+- **Two calendars, cross-checked.** Each morning it compares its exchange calendar with the
+  broker's. If they disagree, the earlier close wins
+  ([`calendar_check.py`](backend/app/services/calendar_check.py)).
+- **Real costs.** Estimated fees are replaced with the broker's actual fees the next day
+  ([`fee_reconciler.py`](backend/app/services/fee_reconciler.py),
+  [ADR-0012](docs/decisions/0012-book-real-alpaca-fees.md)).
+- **Tested on every change.** More than 2,000 automated tests run on each pull request
+  ([`ci.yml`](.github/workflows/ci.yml), [`backend/tests`](backend/tests)).
+
+## Details
 
 A local trading app that runs two same-day (0DTE) options strategies:
 
@@ -44,6 +139,8 @@ deploy/    backtest-refresher.sh
     host that don't match.
   - The live keys are entered by the user only, in a git-ignored file. The paper database,
     `backend/trading.db`, is kept as an archive.
+  - Only the live service opens these two files (ADR-0029). Any other process stops with a
+    message; give it a copy under another name.
 - **The password login** is required in live mode (ADR-0023).
   - It covers every route and the WebSocket. Only `GET /health`, the login routes
     (`/api/session`, login and logout) and the dashboard's own page and assets stay open.
@@ -68,6 +165,10 @@ deploy/    backtest-refresher.sh
   - it cancels every strategy worker and flattens only the app's own tagged orders and
     positions;
   - it reports `fully_flat`;
+  - **known risk, accepted 2026-12-26:** it closes a QQQ spread with two market orders, the
+    short's buy-back first, then the long's sale, without waiting for the first to fill. If
+    only the long fills, the short is left without its protection and its loss is not
+    limited. The kill's reply and an alert say so at once: check Alpaca and close it there;
   - afterwards, a read-and-alert check reconciles QQQ's unsettled orders. It never sends
     a new order.
   - One case leads to a later order: a kill with delivered QQQ shares out of hours sells
@@ -168,6 +269,8 @@ European: no assignment and no shares.
 
 ## Dashboard
 
+- **Addresses:** `/` is the landing page (the same page as the public copy in [`site/`](site/)), and
+  `/dashboard` is the dashboard. It asks for the password when it's needed, and can be bookmarked.
 - **Overview:** the market board, account figures, and strategy activity and health.
 - **Positions:** what's open now, and today's results by strategy. Each shows gross,
   fees and net. Fees are labelled *est.* until Alpaca's actual fees replace them the next
@@ -191,10 +294,12 @@ actions keep their confirmation dialogs.
 
 ## Backtests
 
-- **One job, two strategies.** The LaunchAgent `com.tradingsystem.backtest-refresh`
-  (`deploy/backtest-refresher.sh`) keeps both backtests current.
-  - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min.
+- **One job, three updates.** The LaunchAgent `com.tradingsystem.backtest-refresh`
+  (`deploy/backtest-refresher.sh`) keeps the QQQ and XSP backtests and the Backtests tab current.
+  - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min, the
+    Backtests tab at close + 90 min.
   - It catches up after sleep or login.
+  - It reads its list of jobs only when it starts: restart it after adding one.
   - Install it with `python3 scripts/install_backtest_refresh.py --install`, outside
     market hours.
 - **The data sources:**

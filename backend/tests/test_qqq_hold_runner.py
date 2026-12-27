@@ -924,6 +924,7 @@ async def _drain(strat):
         await asyncio.wait_for(t, 10)
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pressed,kill_s,runs", [
     (PLAN.close, 0, True),                                  # 16:00:00
@@ -949,6 +950,7 @@ async def test_kh2_the_kill_endpoint_classifies_a_held_day(monkeypatch, pressed,
         assert runners == [] and sess["status"] == "open"
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_nothing_runs_for_a_day_already_classified_or_with_hold_off(monkeypatch):
     clock, feed, broker, strat, runners = await _kill_setup(
@@ -965,6 +967,7 @@ async def test_kh2_nothing_runs_for_a_day_already_classified_or_with_hold_off(mo
     assert strat._kill_classify_task is None and runners == []
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_a_second_kill_reuses_the_one_in_flight(monkeypatch):
     pressed = PLAN.close + timedelta(minutes=2)
@@ -981,6 +984,7 @@ async def test_kh2_a_second_kill_reuses_the_one_in_flight(monkeypatch):
     assert sum("held to expiry" in m for rr in runners for m in rr.alerts) == 1
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_a_failure_inside_the_one_shot_is_alerted(monkeypatch):
     sent = []
@@ -1001,6 +1005,7 @@ async def test_kh2_a_failure_inside_the_one_shot_is_alerted(monkeypatch):
     assert any("classification after the kill switch failed" in m for m in sent)
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kh2_giving_up_after_the_retries_alerts(monkeypatch):
     sent = []
@@ -1083,6 +1088,7 @@ async def test_rev_c_the_bar_retry_is_quiet():
     assert len([j for j in r.journal if "no 15:59 bar" in j]) == 1
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first,second", [
     (PLAN.close - timedelta(minutes=1), PLAN.close + timedelta(minutes=2)),    # 15:59 -> 16:02
@@ -1138,3 +1144,21 @@ async def test_kh2_the_one_shot_and_a_restarted_worker_classify_once():
     await asyncio.gather(a.classify_once(DAY), b.classify_once(DAY))
     assert sum("PIN at the close" in m for m in a.alerts + b.alerts) == 1
     assert (await store.get_session(KEY, DAY))["status"] == "expiry_pending"
+
+
+@pytest.mark.asyncio
+async def test_a_leg_record_left_open_by_an_earlier_kill_never_blocks_the_next_entry():
+    """Every trading day trades: an earlier day whose kill closed one leg (unknown price)
+    and left the other's record open, unbooked, doesn't stop or shrink today's entry."""
+    from app.db.base import session_scope
+    from app.db.models import TradeRecord
+    old = await store.create_session(KEY, DAY - timedelta(days=1), status="open")
+    ids = await store.open_leg_trades(KEY, "QQQ261115P00650000", "QQQ261115P00649000", 1,
+                                      0.5, 0.2, PLAN.entry - timedelta(days=1))
+    async with session_scope() as s:
+        (await s.get(TradeRecord, ids["sell"])).status = "closed"
+    old["data"].update(trade_ids=ids, open_qty=1, signal={
+        "right": "P", "short_strike": 650.0, "long_strike": 649.0,
+        "short_symbol": "QQQ261115P00650000", "long_symbol": "QQQ261115P00649000"})
+    await store.save(old)
+    await _held(qty=2)                                   # asserts today's 2 spreads are open

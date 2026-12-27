@@ -14,16 +14,16 @@ from app.services import fee_reconciler as fr
 from app.services import strategy_summary as ss
 
 
-def test_the_live_qqq_case_reconciles():
-    # credit 0.31, debit 0.90, 1 spread: net -59.16 with 4 fills x $0.04 estimated
-    assert fd.gross(-59.16, fd.cents(0.16)) == -59.0
-    assert round(fd.gross(-59.16, 0.16) - 0.16, 2) == -59.16
-    assert fd.gross(None, 0.16) is None and fd.gross(-59.16, None) is None
+def test_a_qqq_loss_reconciles():
+    # made-up: credit 0.40, debit 0.65, 1 spread: net -25.16 with 4 fills x $0.04 estimated
+    assert fd.gross(-25.16, fd.cents(0.16)) == -25.0
+    assert round(fd.gross(-25.16, 0.16) - 0.16, 2) == -25.16
+    assert fd.gross(None, 0.16) is None and fd.gross(-25.16, None) is None
 
 
 def test_session_estimates_come_from_each_store():
     assert fd.session_estimate({"fees": 0.48}) == 0.48                 # the iron fly column
-    assert fd.session_estimate({"realized_pnl": -59.16, "data": {"fees": 0.16}}) == 0.16
+    assert fd.session_estimate({"realized_pnl": -25.16, "data": {"fees": 0.16}}) == 0.16
     assert fd.session_estimate({"realized_pnl": 1.0, "data": {}}) == 0.0   # as booked_fees
     assert fd.session_estimate({"realized_pnl": 1.0}) is None               # no fee field
     assert fd.session_estimate({"fees": "estimated"}) is None           # never a status string
@@ -33,7 +33,7 @@ def _cal():
     rows = [
         {"session_date": "2026-12-07", "status": "settled", "realized_pnl": 100.0,
          "fees": 0.5},
-        {"session_date": "2026-12-08", "status": "settled", "realized_pnl": -59.16,
+        {"session_date": "2026-12-08", "status": "settled", "realized_pnl": -25.16,
          "data": {"fees": 0.16}},
         {"session_date": "2026-12-09", "status": "skipped", "realized_pnl": None},
     ]
@@ -45,11 +45,11 @@ def test_pnl_days_months_year_reconcile_to_the_cent():
     days = _cal()
     d7, d8 = days["2026-12-07"], days["2026-12-08"]
     assert (d7["pnl"], d7["fees"], d7["fees_status"], d7["gross"]) == (100.08, 0.42, "actual", 100.5)
-    assert (d8["pnl"], d8["fees"], d8["fees_status"], d8["gross"]) == (-59.16, 0.16, "estimated", -59.0)
+    assert (d8["pnl"], d8["fees"], d8["fees_status"], d8["gross"]) == (-25.16, 0.16, "estimated", -25.0)
     c = ss.pnl_calendar(days, 2026, date(2026, 12, 10))
     dec = c["months"][11]
     assert dec["fees"] == 0.58 and dec["fees_status"] == "estimated"
-    assert dec["gross"] == round(dec["pnl"] + dec["fees"], 2) == 41.5
+    assert dec["gross"] == round(dec["pnl"] + dec["fees"], 2) == 75.5
     assert c["total_fees"] == 0.58 and c["total_gross"] == round(c["total"] + 0.58, 2)
     assert c["fees_status"] == "estimated"
     assert c["month_to_date_fees"] == 0.58 and c["year_to_date_fees"] == 0.58
@@ -62,7 +62,8 @@ def test_pnl_days_months_year_reconcile_to_the_cent():
 
 def test_a_period_with_an_unknown_fee_has_null_fees():
     days = fr.apply_to_days("x", ss.daily_from_trades([
-        SimpleNamespace(status="closed", pnl=10.0, exit_time=__import__("datetime").datetime(
+        SimpleNamespace(id=1, strategy_key="x", entry_time=None, transmitted=False,
+                        status="closed", pnl=10.0, exit_time=__import__("datetime").datetime(
             2026, 12, 7, 18, tzinfo=__import__("datetime").timezone.utc))]), {})
     c = ss.pnl_calendar(days, 2026, date(2026, 12, 10))
     assert c["total_fees"] is None and c["total_gross"] is None
@@ -100,12 +101,12 @@ def test_session_rows_get_the_estimate_and_the_actual_once_booked(monkeypatch):
     monkeypatch.setattr(fr, "trueups", ups)
     strat = SimpleNamespace(key="x", booked_fees=booked)
     view = {"sessions": [{"session_date": "2026-12-07", "realized_pnl": 100.0},
-                         {"session_date": "2026-12-08", "realized_pnl": -59.16}]}
+                         {"session_date": "2026-12-08", "realized_pnl": -25.16}]}
     rows = asyncio.run(fd.add_session_fees(strat, view))["sessions"]
     assert rows[0] == {"session_date": "2026-12-07", "realized_pnl": 100.0, "fees": 0.5,
                        "fees_status": "estimated", "gross_pnl": 100.5,
                        "fees_actual": 0.42, "realized_pnl_actual": 100.08}
-    assert rows[1]["gross_pnl"] == -59.0 and "fees_actual" not in rows[1]
+    assert rows[1]["gross_pnl"] == -25.0 and "fees_actual" not in rows[1]
 
 
 def test_live_positions_get_todays_fees(monkeypatch):
@@ -113,10 +114,10 @@ def test_live_positions_get_todays_fees(monkeypatch):
         return 0.16
     strat = SimpleNamespace(key="x", booked_fees=booked,
                             params=SimpleNamespace(hold_to_expiry=True))
-    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": -59.16},
+    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": -25.16},
                                        date(2026, 12, 24)))
     assert out["fees"] == 0.16 and out["fees_status"] == "estimated"
-    assert out["gross_realized"] == -59.0 and out["fees_to_close_est"] == 0.0
+    assert out["gross_realized"] == -25.0 and out["fees_to_close_est"] == 0.0
 
 
 # --- CODE REVIEWER #231 blockers ---
@@ -163,7 +164,7 @@ def test_live_qqq_fees_are_zero_while_the_spread_is_open():
         return {"status": "open", "realized_pnl": None}
 
     async def closed_session(day):
-        return {"status": "closed", "realized_pnl": -59.16}
+        return {"status": "closed", "realized_pnl": -25.16}
     strat = SimpleNamespace(key="qqq_credit_spread", booked_fees=booked,
                             session_today=open_session,
                             params=SimpleNamespace(hold_to_expiry=True))
@@ -171,9 +172,9 @@ def test_live_qqq_fees_are_zero_while_the_spread_is_open():
                                        date(2026, 12, 24)))
     assert out["fees"] == 0.0 and out["gross_realized"] == 0.0
     strat.session_today = closed_session
-    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": -59.16},
+    out = asyncio.run(fd.add_live_fees(strat, {"positions": [], "realized_pnl": -25.16},
                                        date(2026, 12, 24)))
-    assert out["fees"] == 0.16 and out["gross_realized"] == -59.0
+    assert out["fees"] == 0.16 and out["gross_realized"] == -25.0
 
 
 def test_an_empty_period_is_zero_and_estimated():

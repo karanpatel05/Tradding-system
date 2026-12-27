@@ -48,6 +48,18 @@ test("Journal pieces render with realistic and older data", async (t) => {
       assert.match(out, /−\$40\.00/);
       assert.equal(html([mod.StrategyBreakdown, { detail: OLD }]), "");
     });
+    await t.test("price unknown: said in the cell and the breakdown, never $0", () => {
+      const lost = { date: "2026-12-28", realized_pnl: null, trade_count: 2, open_count: 0, unpriced_count: 1, by_strategy: [
+        { key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", pnl: null, status: "settled", unpriced_count: 1 }] };
+      const cell = html([mod.DayCell, { day: 28, dateStr: "2026-12-28", row: lost, filter: "all" }]).replace(/<!-- -->/g, "");
+      assert.match(cell, /price unknown/);
+      assert.doesNotMatch(cell, /\$0/);
+      const part = html([mod.DayCell, { day: 29, dateStr: "2026-12-29", row: { ...lost, realized_pnl: 30 }, filter: "all" }]).replace(/<!-- -->/g, "");
+      assert.match(part, /\+\$30.*excl\. 1, price unknown/s);
+      const table = html([mod.StrategyBreakdown, { detail: lost }]).replace(/<!-- -->/g, "");
+      assert.match(table, /—<small class="unpriced-note">1 trade, price unknown<\/small>/);
+      assert.doesNotMatch(html([mod.DayCell, { day: 22, dateStr: "2026-12-22", row: ROW, filter: "all" }]), /price unknown/);
+    });
   } finally {
     await vite.close();
   }

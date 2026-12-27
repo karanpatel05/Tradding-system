@@ -16,6 +16,9 @@ from app.db.base import init_db, session_scope
 from app.db.models import OrderIntent
 from app.engine import execution
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 BLOCKED = "blocked: Alpaca live endpoint locked (paper only)"
 
 

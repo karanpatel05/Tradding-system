@@ -18,6 +18,9 @@ from app.strategies.qqq_credit_spread import expiry, store
 from tests.test_qqq_expiry import C663, C664, KEY, _pin_ledger_clock, dec2
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 NIGHT = datetime(2026, 12, 3, 4, tzinfo=timezone.utc)          # 23:00 ET on 12-02
 BEFORE_OPEN = datetime(2026, 12, 3, 14, 29, tzinfo=timezone.utc)  # 09:29 ET on 12-03
 PAST_0930 = datetime(2026, 12, 3, 14, 31, tzinfo=timezone.utc)   # 09:31 ET on 12-03
@@ -155,7 +158,7 @@ async def test_the_positions_view_omits_awaiting_legs_without_a_drift_warning(
         return {"account_number": "PA0000"} if path == "/v2/account" else await fake(method, path, **kw)
     monkeypatch.setattr(account.ac, "request", request)
     with caplog.at_level("INFO", logger="trading"):
-        assert await account.positions() == []
+        assert await account.positions() == account.PositionsRead([], None)
     assert not any("drift" in r.getMessage() for r in caplog.records)
     assert sum("awaiting broker expiry booking" in r.getMessage() for r in caplog.records) == 2
 

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { feesText, firstNumber, periodFeesText } from "./feesData.js";
 import { signedUsd, tone, humanize } from "./strategyUi.jsx";
+import { PRICE_UNKNOWN, unpricedCount, unpricedNote } from "./unpriced.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -37,6 +38,9 @@ function weekdayGrid(year, month) {
 
 const iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+
+// The line under a figure that leaves out trades with no known price.
+const Left = ({ n, known }) => (n ? <p className="unpriced-note">{unpricedNote(n, known)}</p> : null);
 
 export default function StrategyPnl({ keyName }) {
   const today = nyToday();
@@ -85,6 +89,8 @@ export default function StrategyPnl({ keyName }) {
   const monthDays = (data?.days || []).filter((r) => Number(r.date.slice(5, 7)) === month && r.pnl != null);
   const dayMax = Math.max(1, ...monthDays.map((r) => Math.abs(r.pnl)));
   const loading = !data || data.year !== year;
+  // A year whose only trades have no known price has no total, not a $0 one.
+  const total = data?.sessions === 0 && unpricedCount(data, "total_unpriced_count") ? null : data?.total;
 
   return (
     <section className="card pnl" aria-label="Realized P&L">
@@ -108,8 +114,9 @@ export default function StrategyPnl({ keyName }) {
           <dl className="pnl-figures">
             <div>
               <dt>{year === thisYear ? "Year to date" : `${year} total`}</dt>
-              <dd className={tone(data?.total)}>{loading ? "—" : signedUsd(data.total)}</dd>
+              <dd className={tone(total)}>{loading ? "—" : signedUsd(total)}</dd>
               <p>{loading ? " " : `${data.sessions} session${data.sessions === 1 ? "" : "s"} · ${data.wins} won`}</p>
+              {!loading && <Left n={unpricedCount(data, "total_unpriced_count")} known={data.sessions > 0} />}
               {!loading && periodFeesText(firstNumber(data.total_fees, data.fees), firstNumber(data.total_gross, data.gross), data.fees_status, signedUsd) &&
                 <p className="pnl-fees">{periodFeesText(firstNumber(data.total_fees, data.fees), firstNumber(data.total_gross, data.gross), data.fees_status, signedUsd)}</p>}
             </div>
@@ -117,6 +124,7 @@ export default function StrategyPnl({ keyName }) {
               <dt>{MONTH_NAMES[month - 1]}</dt>
               <dd className={tone(sel.sessions ? sel.pnl : null)}>{loading ? "—" : sel.sessions ? signedUsd(sel.pnl) : "—"}</dd>
               <p>{loading ? " " : `${sel.sessions} session${sel.sessions === 1 ? "" : "s"} · ${sel.wins} won`}</p>
+              {!loading && <Left n={unpricedCount(sel)} known={sel.sessions > 0} />}
               {!loading && sel.sessions > 0 && periodFeesText(sel.fees, sel.gross, sel.fees_status, signedUsd) &&
                 <p className="pnl-fees">{periodFeesText(sel.fees, sel.gross, sel.fees_status, signedUsd)}</p>}
             </div>
@@ -124,6 +132,7 @@ export default function StrategyPnl({ keyName }) {
               <dt>Today</dt>
               <dd className={tone(data?.today)}>{loading ? "—" : signedUsd(data.today)}</dd>
               <p>{byDate[today]?.partial ? "So far, position still open" : "New York session"}</p>
+              {!loading && <Left n={unpricedCount(data, "today_unpriced_count")} known={data.today != null} />}
               {!loading && periodFeesText(firstNumber(byDate[today]?.fees, data.today_fees), byDate[today]?.gross, byDate[today]?.fees_status ?? "estimated", signedUsd) &&
                 <p className="pnl-fees">{periodFeesText(firstNumber(byDate[today]?.fees, data.today_fees), byDate[today]?.gross, byDate[today]?.fees_status ?? "estimated", signedUsd)}</p>}
             </div>
@@ -133,6 +142,7 @@ export default function StrategyPnl({ keyName }) {
             {MONTHS.map((label, i) => {
               const m = months[i] || { month: i + 1, pnl: 0, sessions: 0 };
               const h = m.sessions ? Math.max(2, (Math.abs(m.pnl) / maxAbs) * 100) : 0;
+              const left = unpricedNote(unpricedCount(m), m.sessions > 0);
               const future = year === thisYear && i + 1 > Number(today.slice(5, 7));
               return (
                 <button
@@ -140,8 +150,8 @@ export default function StrategyPnl({ keyName }) {
                   className={"pnl-bar" + (m.month === month ? " on" : "") + (m.pnl < 0 ? " neg" : " pos") + (future ? " future" : "")}
                   onClick={() => setMonth(m.month)}
                   aria-pressed={m.month === month}
-                  aria-label={`${MONTH_NAMES[i]}: ${m.sessions ? signedUsd(m.pnl) : "no sessions"}`}
-                  title={m.sessions ? `${MONTH_NAMES[i]} ${signedUsd(m.pnl)}${Number.isFinite(m.fees) ? ` (fees ${feesText(m.fees, m.fees_status)})` : ""}` : `${MONTH_NAMES[i]}, no sessions`}
+                  aria-label={`${MONTH_NAMES[i]}: ${[m.sessions ? signedUsd(m.pnl) : left ? null : "no sessions", left].filter(Boolean).join(", ")}`}
+                  title={m.sessions ? `${MONTH_NAMES[i]} ${signedUsd(m.pnl)}${Number.isFinite(m.fees) ? ` (fees ${feesText(m.fees, m.fees_status)})` : ""}${left ? `, ${left}` : ""}` : `${MONTH_NAMES[i]}, ${left || "no sessions"}`}
                 >
                   <span className="pnl-bar-up">{m.sessions > 0 && m.pnl >= 0 && <i style={{ height: `${h}%` }} />}</span>
                   <span className="pnl-bar-down">{m.sessions > 0 && m.pnl < 0 && <i style={{ height: `${h}%` }} />}</span>
@@ -166,13 +176,15 @@ export default function StrategyPnl({ keyName }) {
                   const priced = r && r.pnl != null;
                   const alpha = priced ? 0.06 + 0.2 * (Math.abs(r.pnl) / dayMax) : 0;
                   const bg = priced ? (r.pnl >= 0 ? `rgba(20, 124, 102, ${alpha})` : `rgba(182, 63, 79, ${alpha})`) : undefined;
-                  const label = priced ? signedUsd(r.pnl) : r ? humanize(r.status) : key > today ? "" : "No session";
+                  const left = unpricedNote(unpricedCount(r), priced);
+                  const word = r ? humanize(left && !priced ? PRICE_UNKNOWN : r.status) : "";
+                  const label = priced ? signedUsd(r.pnl) : r ? word : key > today ? "" : "No session";
                   return (
                     <span
                       key={di}
                       className={"pnl-day" + (key === today ? " today" : "") + (priced ? " " + tone(r.pnl) : r ? " status" : key > today ? " future" : " none")}
                       style={bg ? { background: bg } : undefined}
-                      title={`${key}: ${label || "upcoming"}${r?.partial ? " (so far)" : ""}${priced && Number.isFinite(r.fees) ? ` · fees ${feesText(r.fees, r.fees_status)}` : ""}`}
+                      title={`${key}: ${label || "upcoming"}${r?.partial ? " (so far)" : ""}${priced && Number.isFinite(r.fees) ? ` · fees ${feesText(r.fees, r.fees_status)}` : ""}${priced && left ? ` · ${left}` : ""}`}
                     >
                       <b>{d}</b>
                       {priced ? (
@@ -181,7 +193,7 @@ export default function StrategyPnl({ keyName }) {
                           <em className="short">{compactUsd(r.pnl)}</em>
                         </>
                       ) : (
-                        <em className="word">{r ? humanize(r.status) : ""}</em>
+                        <em className="word">{word}</em>
                       )}
                     </span>
                   );

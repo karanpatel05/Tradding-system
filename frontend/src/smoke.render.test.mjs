@@ -22,6 +22,7 @@ const PAGES = [
   ["/src/components/PositionsTab.jsx", { onOpenStrategy() {} }],
   ["/src/components/StrategiesTab.jsx", { focus: null, onFocusHandled() {}, onOpenAllocation() {} }],
   ["/src/components/AllocationTab.jsx", {}],
+  ["/src/components/BacktestsTab.jsx", {}],
   ["/src/components/CalendarTab.jsx", {}],
   ["/src/components/ApiTab.jsx", { onChange() {} }],
   ["/src/components/KillSwitch.jsx", {}],

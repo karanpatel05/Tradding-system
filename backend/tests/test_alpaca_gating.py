@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.broker import alpaca_client
 from app.broker import status as tt_status
+from app.broker.account import PositionsRead
 from app.config import get_settings
 from app.main import app
 from app.routers import dashboard, ws
@@ -50,7 +51,52 @@ def test_account_endpoint_when_alpaca_down(monkeypatch):
 def test_positions_endpoint_when_alpaca_down():
     svc._cache.update(at=1.0, value=None)
     r = _client().get("/api/positions")
-    assert r.json() == {"positions": [], "note": "Alpaca not connected."}
+    assert r.json() == {"positions": None, "note": "Alpaca not connected."}
+
+
+@pytest.mark.parametrize("read, reply", [
+    (PositionsRead([], None), {"positions": [], "note": None}),
+    (PositionsRead(None, "why"), {"positions": None, "note": "why"}),
+    (PositionsRead([], "left out"), {"positions": [], "note": "left out"})],
+    ids=["nothing held", "unread", "left out"])
+def test_positions_endpoint_tells_unread_from_nothing_held(monkeypatch, read, reply):
+    svc._cache.update(at=1.0, value={"status": "ok"})
+
+    async def positions():
+        return read
+    monkeypatch.setattr(dashboard, "get_positions", positions)
+    assert _client().get("/api/positions").json() == reply
+
+
+def test_a_broken_reader_is_unread_not_empty(monkeypatch):
+    svc._cache.update(at=1.0, value={"status": "ok"})
+
+    async def boom():
+        raise RuntimeError("x")
+    monkeypatch.setattr(dashboard, "get_positions", boom)
+    body = _client().get("/api/positions").json()
+    assert body["positions"] is None and body["note"]
+
+
+def test_an_account_that_could_not_be_read_says_so(monkeypatch):
+    svc._cache.update(at=1.0, value={"status": "ok"})
+
+    async def nothing():
+        return {}
+    monkeypatch.setattr(dashboard, "get_account_summary", nothing)
+    assert _client().get("/api/account").json() == {
+        "account": {}, "note": "Account feed temporarily unavailable."}
+
+
+@pytest.mark.asyncio
+async def test_the_ws_frame_carries_the_reason(monkeypatch):
+    assert await ws._positions_snapshot() == ([], "Alpaca not connected.")
+    svc._cache.update(at=1.0, value={"status": "ok"})
+
+    async def unread():
+        return PositionsRead(None, "why")
+    monkeypatch.setattr(ws, "get_positions", unread)
+    assert await ws._positions_snapshot() == ([], "why")
 
 
 def test_ready_cached_requires_ok_and_configured(monkeypatch):

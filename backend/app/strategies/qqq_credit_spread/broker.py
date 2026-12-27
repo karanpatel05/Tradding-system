@@ -123,6 +123,8 @@ class AlpacaSpreadBroker:
             return f"{account_label()} keys are not configured"
         try:
             ac.trading_base()
+        except ac.NotArmedError as exc:          # not the live service (ADR-0029)
+            return str(exc)
         except ac.PaperLockError as exc:
             return f"paper lock: {exc}"
         return None
@@ -191,6 +193,8 @@ class AlpacaSpreadBroker:
             logger.info("cancel %s: %s", order_id, exc)
         except httpx.HTTPError as exc:
             logger.warning("cancel %s transport error: %r", order_id, exc)
+        except ac.NotArmedError as exc:          # this process may not write: nothing was sent
+            logger.error("cancel %s refused: %s", order_id, exc)
         loops = max(1, int(wait / step))
         o = None
         for _ in range(loops):

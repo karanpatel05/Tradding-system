@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
 import { useSnapshot } from "./hooks/useWebSocket.js";
+import BrandLogo from "./components/BrandLogo.jsx";
 import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
 import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
+import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
+import { AppBoundary, KillBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
+import { accountState } from "./components/accountData.js";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
 const Icon = ({ name }) => {
@@ -23,6 +27,7 @@ const Icon = ({ name }) => {
     Positions: "M4 5h16v2H4V5zm0 6h16v2H4v-2zm0 6h10v2H4v-2z",
     Strategies: "M13 2L3 14h7l-1 8 10-12h-7l1-8z",
     Allocation: "M11 2v9H2a10 10 0 0 1 9-9zm2 0a10 10 0 0 1 9 9h-9V2zM2 13h9v9a10 10 0 0 1-9-9zm11 0h9a10 10 0 0 1-9 9v-9z",
+    Backtests: "M4 20V10h4v10H4zm6 0V4h4v16h-4zm6 0v-7h4v7h-4z",
     Journal: "M7 2h10a2 2 0 012 2v16l-7-3-7 3V4a2 2 0 012-2z",
     API: "M12.65 10A6 6 0 1 0 7 14h.65l4.35 4.35V21h3v-3h3v-3h2v-5h-7.35zM7 12a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
   };
@@ -45,6 +50,7 @@ const NAV_LABELS = {
   Chart: "Chart",
   Strategies: "Strategies",
   Allocation: "Allocation",
+  Backtests: "Backtests",
   Journal: "Journal",
   API: "Connections",
 };
@@ -89,7 +95,13 @@ function ChartFullscreen() {
   </>;
 }
 
+// A display error stays where it happened: one tab, one small part, or at worst this whole
+// frame, and Emergency stop stays on screen in every case.
 export default function App() {
+  return <AppBoundary><Shell /></AppBoundary>;
+}
+
+function Shell() {
   const [auth, setAuth] = useState(null); // null = loading
   const [strategyFocus, setStrategyFocus] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -108,8 +120,9 @@ export default function App() {
         .account()
         .then((d) => {
           if (!alive) return;
-          setAcct(d.account && typeof d.account === "object" ? d.account : d);
-          setAccountError(null);
+          const read = accountState(d);
+          setAcct(read.account);
+          setAccountError(read.error);
         })
         .catch((e) => {
           if (alive) {
@@ -195,23 +208,14 @@ export default function App() {
       <div className={chartOpen ? "layout layout-chart" : "layout"}>
         {!chartOpen && <aside className="sidebar">
           <div className="brand">
-            <span className="brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 20 20">
-                <rect x="3" y="9" width="3" height="8" rx="1" fill="#a5b4fc" />
-                <rect x="8.5" y="4" width="3" height="13" rx="1" fill="#fafafa" />
-                <rect x="14" y="7" width="3" height="10" rx="1" fill="#71717a" />
-              </svg>
-            </span>
-            <span className="brand-text">
-              Trading<span className="brand-accent">System</span>
-            </span>
+            <BrandLogo />
           </div>
 
           <div className="workspace-label">Trading workspace</div>
           {navigation}
 
           <div className="sidebar-foot">
-            <SystemDot feedConnected={connected && auth.connected} onOpen={() => setTab("Dashboard")} />
+            <PartBoundary name="System status"><SystemDot feedConnected={connected && auth.connected} onOpen={() => setTab("Dashboard")} /></PartBoundary>
             {!auth.connected && (
               <button
                 className="btn ghost full"
@@ -227,10 +231,10 @@ export default function App() {
         <div className="operator-workspace">
           <header className="operator-toolbar">
             {chartOpen ? navigation : <div className="operator-title">
-              Operator console <ModeBadge />
+              Operator console <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>
             </div>}
             <div className="operator-tools">
-              {chartOpen && <ModeBadge />}
+              {chartOpen && <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>}
               {chartOpen && (
                 <span className="small muted">
                   <span className={connected && auth.connected ? "dot live" : "dot"} />{" "}
@@ -242,17 +246,18 @@ export default function App() {
                   {connecting ? "Connecting…" : "Connect market data"}
                 </button>
               )}
-              {chartOpen && <ChartFullscreen />}
-              <KillSwitch />
+              {chartOpen && <PartBoundary name="Full screen"><ChartFullscreen /></PartBoundary>}
+              <KillBoundary><KillSwitch /></KillBoundary>
               <LogoutButton />
             </div>
           </header>
-          <ConnectionBanner auth={auth} />
-          <StrategyNotices />
+          <PartBoundary name="The connection status"><ConnectionBanner auth={auth} /></PartBoundary>
+          <PartBoundary name="Strategy notices"><StrategyNotices /></PartBoundary>
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
             </div>}
+            <TabBoundary key={tab} name={NAV_LABELS[tab]}>
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}
@@ -290,8 +295,10 @@ export default function App() {
               />
             )}
             {tab === "Allocation" && <AllocationTab />}
+            {tab === "Backtests" && <BacktestsTab />}
             {tab === "Journal" && <CalendarTab />}
             {tab === "API" && <ApiTab onChange={refresh} />}
+            </TabBoundary>
           </main>
         </div>
       </div>

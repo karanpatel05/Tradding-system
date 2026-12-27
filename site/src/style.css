@@ -1,0 +1,176 @@
+/* KESHA Capitals public page. One look with the app's login: the same logo, light blue,
+   ink and typefaces (Archivo for headings, Geist for everything else). */
+@font-face { font-family: "Geist"; font-weight: 400 600; font-display: swap; src: url("fonts/geist-latin.woff2") format("woff2"); }
+@font-face { font-family: "Archivo Wide"; font-weight: 600; font-stretch: 115%; font-display: swap; src: url("fonts/archivo-wide-600-latin.woff2") format("woff2"); }
+:root {
+  color-scheme: dark; scroll-behavior: smooth;
+  --blue: #8fc1d4; --blue-deep: #7db4c9; --ink: #0a1a21; --page: #09090b;
+  --text: #fafafa; --soft: #d0d0d6; --dim: #b1b1ba; --line: #34343b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text); font: 400 16px/1.6 "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; text-wrap: pretty; }
+h1, h2, p, ol, dl, dd { margin: 0; padding: 0; }
+ol { list-style: none; }
+a { color: inherit; }
+svg { display: block; max-width: 100%; }
+h1, h2 { font-family: "Archivo Wide", "Geist", sans-serif; font-weight: 600; letter-spacing: -.03em; line-height: 1.02; }
+h2 { margin-bottom: 16px; font-size: 52px; }
+section { padding-top: 150px; scroll-margin-top: -80px; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+.top-f :focus-visible, footer :focus-visible { outline-color: var(--ink); }
+.wrap { width: min(1200px, 100% - 48px); margin-inline: auto; }
+.m { display: none; }
+.logo { flex: none; }
+.mut { max-width: 62ch; color: var(--dim); }
+.btn { display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 20px; border: 0; font: 600 15.5px "Geist", sans-serif; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.pri { background: var(--ink); color: #fff; }
+.sec { border: 2px solid var(--ink); background: none; color: var(--ink); }
+.skip { position: absolute; left: -999px; z-index: 2; padding: 12px 18px; background: var(--ink); color: #fff; }
+.skip:focus { left: 12px; top: 12px; }
+
+/* Top */
+.top-f { position: relative; overflow: hidden; padding-bottom: 400px; background: var(--blue); color: var(--ink); }
+.top-f .wrap { position: relative; }
+.giant { position: absolute; right: -60px; top: 76px; height: 760px; max-width: none; color: var(--blue-deep); }
+nav { display: flex; align-items: center; gap: 28px; height: 76px; font-size: 15px; font-weight: 500; }
+nav a { text-decoration: none; }
+nav .hide { padding: 10px 0; }
+nav .hide:hover { text-decoration: underline; text-underline-offset: 5px; }
+nav .sp { flex: 1; }
+.hero { padding-top: 56px; }
+.hero h1 { max-width: 11.5ch; font-size: 92px; }
+.hero p { max-width: 48ch; margin: 26px 0; font-size: 20px; font-weight: 500; }
+.hero .small { max-width: 80ch; margin: 20px 0 0; font-size: 15px; }
+.hero .small + .small { margin-top: 4px; }
+
+/* The sample dashboard, in the app's own colours */
+.over { position: relative; margin-top: -340px; }
+.cap { margin-top: 14px; font-size: 14.5px; color: var(--dim); }
+.win { overflow: hidden; border: 1px solid #3b3b44; background: #0c0c0e; font-size: 13px; line-height: 1.5; }
+.w-top { display: flex; justify-content: space-between; align-items: center; height: 48px; padding: 0 16px; border-bottom: 1px solid #222226; }
+.sample { padding: 3px 12px; border: 1px solid #6b5526; border-radius: 99px; background: #211b10; color: #e5b85c; font-weight: 500; }
+.w-body { display: grid; grid-template-columns: 150px minmax(0, 1fr) 250px; }
+.w-nav { display: grid; align-content: start; gap: 2px; padding: 14px 10px; border-right: 1px solid #222226; }
+.w-nav span { padding: 7px 10px; border-radius: 8px; color: #a1a1aa; }
+.w-nav .on { background: #18181b; color: var(--text); }
+.w-main { min-width: 0; padding: 14px 16px; }
+.w-title { margin-bottom: 6px; color: #a1a1aa; }
+.w-title b { margin-right: 4px; color: var(--text); font-weight: 600; }
+.w-title span { float: right; }
+.ax { font: 11.5px "Geist", sans-serif; fill: #a1a1aa; }
+.key { fill: var(--blue); }
+.w-side { display: grid; align-content: start; gap: 12px; padding: 14px; border-left: 1px solid #222226; }
+.w-card { padding: 14px; border: 1px solid #222226; border-radius: 10px; background: #111113; }
+.w-h { display: grid; gap: 4px; margin-bottom: 10px; font-weight: 500; }
+.w-dot { color: #4ade9a; font-weight: 400; }
+.w-dot.off, .w-card p, .w-card dt { color: #a1a1aa; }
+.w-card dl { display: grid; gap: 6px; }
+.w-card dl div { display: flex; justify-content: space-between; }
+.w-card dd { font-variant-numeric: tabular-nums; }
+
+/* The logo's five rows: one trading day */
+.k { position: relative; margin-top: 52px; padding-left: 160px; }
+.stem { position: absolute; left: 0; top: 0; bottom: 0; width: 120px; background: var(--blue); }
+.k ol { display: grid; gap: 40px; }
+.k li { display: grid; grid-template-columns: 130px 220px 1fr; align-items: center; gap: 20px; min-height: 80px; padding: 10px 28px; background: var(--blue); color: var(--ink); }
+.k li:nth-child(1), .k li:nth-child(5) { margin-left: 160px; }
+.k li:nth-child(2), .k li:nth-child(4) { margin-left: 80px; }
+.k time { font-weight: 600; }
+.k b { font-size: 20px; font-weight: 600; letter-spacing: -.01em; line-height: 1.15; }
+.k span { font-size: 15.5px; font-weight: 500; line-height: 1.35; }
+
+/* When things go wrong */
+.led { width: 100%; margin-top: 44px; border-collapse: collapse; text-align: left; }
+.led thead th { padding: 0 24px 12px 0; font-size: 15px; font-weight: 600; color: var(--dim); }
+.led thead th:last-child, .led td:last-child { padding-right: 0; text-align: right; white-space: nowrap; }
+.led tbody th, .led td { padding: 22px 32px 22px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.led tbody th { width: 34%; font-size: 21px; font-weight: 600; letter-spacing: -.01em; line-height: 1.25; }
+.led td { color: var(--soft); }
+.code { color: var(--blue); font-size: 15px; text-underline-offset: 4px; }
+
+/* How it fits together */
+.sys { margin-top: 48px; }
+.sys text { text-anchor: middle; }
+.sys .start { text-anchor: start; }
+.bt { font-size: 14.5px; font-weight: 600; fill: var(--text); }
+.bs { font-size: 13px; fill: var(--dim); }
+.bx { fill: #151518; stroke: #47474f; }
+.bx.i { fill: var(--blue); stroke: var(--blue); }
+.bx.i + .bt, .bx.i + .bt + .bs { fill: var(--ink); }
+.ct { fill: none; stroke: #47474f; }
+.ar { fill: none; stroke: var(--text); stroke-width: 1.4; }
+.ahp { fill: var(--text); }
+
+.stack dl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 28px; margin-top: 36px; }
+.stack dt { font-size: 15px; color: var(--dim); }
+.stack dd { margin-top: 4px; font-size: 18px; font-weight: 500; line-height: 1.4; }
+
+footer { margin-top: 130px; padding: 40px 0; background: var(--blue); color: var(--ink); font-size: 15px; font-weight: 500; }
+footer .wrap { display: flex; align-items: center; gap: 32px; }
+footer p { flex: 1; }
+footer button { padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+
+/* Log in, for anyone whose browser holds no dashboard address */
+dialog { width: min(440px, 100% - 40px); padding: 32px; border: 0; background: var(--blue); color: var(--ink); }
+dialog::backdrop { background: #09090bcc; }
+dialog :focus-visible { outline-color: var(--ink); }
+dialog h2 { margin-bottom: 10px; font-size: 30px; }
+dialog .plain { display: block; margin: 20px 0 0; padding: 8px 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 500; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+dialog form { margin-top: 12px; }
+dialog label { display: block; margin-bottom: 8px; font-weight: 600; }
+dialog input { width: 100%; height: 48px; padding: 0 12px; border: 2px solid var(--ink); border-radius: 0; background: #fff; color: var(--ink); font: 16px "Geist", sans-serif; }
+dialog .help, dialog .error { margin-top: 8px; font-size: 14.5px; line-height: 1.45; }
+dialog .error { color: #7a1420; font-weight: 600; }
+dialog .error:empty { display: none; }
+dialog .btn { margin-top: 20px; }
+[hidden] { display: none !important; }
+
+@media (max-width: 900px) {
+  .sys.d { display: none; }
+  .sys.m { display: block; }
+  h2 { font-size: 35px; }
+  section { padding-top: 96px; scroll-margin-top: -50px; }
+  .wrap { width: calc(100% - 40px); }
+  nav { height: 64px; }
+  nav .hide, .giant { display: none; }
+  nav { gap: 12px; }
+  nav .btn { padding: 0 14px; }
+  .top-f { padding-bottom: 300px; }
+  .hero { padding-top: 36px; }
+  .hero h1 { font-size: clamp(42px, 12.6vw, 76px); }
+  .hero p { margin: 20px 0; font-size: 17.5px; }
+  .over { margin-top: -256px; }
+  .w-body { display: block; }
+  .w-nav { display: flex; overflow: hidden; padding: 8px; border: 0; border-bottom: 1px solid #222226; }
+  .w-nav span { white-space: nowrap; }
+  .w-main { padding: 12px 10px; }
+  .w-side { padding: 0 10px 12px; border: 0; }
+  .sys.m { max-width: 440px; }
+  .k { margin-top: 36px; padding-left: 48px; }
+  .stem { width: 36px; }
+  .k ol { gap: 20px; }
+  .k li { display: block; padding: 14px; }
+  .k li:nth-child(1), .k li:nth-child(5) { margin-left: 48px; }
+  .k li:nth-child(2), .k li:nth-child(4) { margin-left: 24px; }
+  .k time { font-size: 14px; }
+  .k b, .k span { display: block; }
+  .k b { margin: 2px 0 4px; font-size: 18px; }
+  .k span { font-size: 14.5px; }
+  .led thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .led, .led tbody { display: block; }
+  .led tbody tr { display: block; padding: 20px 0; border-top: 1px solid var(--line); }
+  .led tbody th, .led td { display: block; width: auto; padding: 0 0 8px; border: 0; }
+  .led td:last-child { text-align: left; }
+  .stack dl { grid-template-columns: 1fr; gap: 18px; }
+  footer { margin-top: 90px; }
+  footer .wrap { display: grid; justify-items: start; gap: 18px; }
+}
+@media (max-width: 360px) {
+  nav .logo { height: 20px; width: auto; }
+  nav .btn { padding: 0 10px; font-size: 14px; }
+}
+@media (max-width: 600px) {
+  .win .d { display: none; }
+  .win .m { display: block; }
+}
+@media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { brokerWarning, missingFigures, nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
 
 test("broker stop status words follow BACKEND's mapping", () => {
   for (const s of ["working", "new", "accepted"]) assert.equal(stopStatus(s), "working");
@@ -59,4 +59,23 @@ test("orders: newest first, ET time, price text", () => {
 
 test("nyDate is the New York calendar date", () => {
   assert.equal(nyDate(new Date("2026-12-24T03:00:00Z")), "2026-12-23");
+});
+
+test("Alpaca unreadable: the page says its positions are only the app's records", () => {
+  assert.match(brokerWarning(null, "Alpaca not connected.", []), /^Alpaca can't be read right now \(Alpaca not connected\)\..*check Alpaca\.$/);
+  // Only the orders read failed: still warns, without a made-up reason.
+  assert.match(brokerWarning([], null, "error"), /^Alpaca can't be read right now\. Positions here/);
+  // Loading, read fine, or a server with no orders route: no alarm.
+  for (const [p, o] of [[undefined, undefined], [[], []], [[{ symbol: "QQQ" }], null]]) assert.equal(brokerWarning(p, null, o), null);
+  // Read fine, but a position is left out: the server's own sentence, with or without rows.
+  for (const p of [[], [{ symbol: "SPY" }]]) assert.equal(brokerWarning(p, "Not shown, because they differ.", []), "Not shown, because they differ.");
+});
+
+test("a strategy without complete figures is counted, not silently left out of the totals", () => {
+  const ok = { realized_pnl: 0, unrealized_pnl: 0 };
+  assert.equal(missingFigures({ a: ok, b: ok }, ["a", "b"]), 0);
+  assert.equal(missingFigures({ a: ok, b: null }, ["a", "b"]), 1);
+  assert.equal(missingFigures({ a: ok, b: { realized_pnl: 5, unrealized_pnl: null } }, ["a", "b"]), 1);
+  assert.equal(missingFigures({ a: ok }, ["a", "b"]), 1);
+  assert.equal(missingFigures(undefined, []), 0);
 });

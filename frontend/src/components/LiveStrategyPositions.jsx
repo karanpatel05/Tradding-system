@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { signedUsd, tone } from "./strategyUi.jsx";
+import { PRICE_UNKNOWN } from "./unpriced.js";
 
 const refreshMs = 5000;
 const nyTime = new Intl.DateTimeFormat("en-US", {
@@ -77,12 +78,12 @@ function PnlFigure({ label, value, title, approx = false }) {
   );
 }
 
-function PositionLegs({ name, legs, closed = false, stops = null }) {
+function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread = false }) {
   if (!Array.isArray(legs)) {
     return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : "Open positions unavailable"}</p>;
   }
   if (!legs.length) {
-    return <p className="strat-live-empty">{closed ? "No positions closed today" : "No open positions"}</p>;
+    return <p className="strat-live-empty">{closed ? "No positions closed today" : brokerUnread ? "No open positions in the app's records. Alpaca can't confirm it right now." : "No open positions"}</p>;
   }
   // Broker stops (Positions only): a column when any open leg has one.
   const stopOf = (leg) => stops?.[String(leg.symbol).replace(/\s+/g, "")] || null;
@@ -109,7 +110,7 @@ function PositionLegs({ name, legs, closed = false, stops = null }) {
                   <td className="num">{leg.quantity ?? "—"}</td>
                   <td className="num">{premium(leg.entry_price)}</td>
                   <td className="num">
-                    {premium(closed ? leg.exit_price : leg.mark)}
+                    {closed && leg.price_unknown && leg.exit_price == null ? PRICE_UNKNOWN : premium(closed ? leg.exit_price : leg.mark)}
                     {leg.outcome && <small className="strat-leg-time">{leg.outcome}</small>}
                     {!leg.outcome && Number.isFinite(exitTime) && <time dateTime={leg.exit_time} className="strat-leg-time">
                       {nyTime.format(exitTime)}
@@ -117,7 +118,7 @@ function PositionLegs({ name, legs, closed = false, stops = null }) {
                   </td>
                   <td className={"num " + tone(pnl)}
                     title={!closed && leg.approximate ? "No current quote: valued at its last mark this session, or $0" : undefined}>
-                    {signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
+                    {closed && leg.price_unknown && pnl == null ? PRICE_UNKNOWN : signedUsd(pnl)}{!closed && leg.approximate && <small className="strat-approx"> approx.</small>}
                   </td>
                   {showStops && <td className={stopOf(leg)?.warn ? "stop-warn" : undefined}>{stopOf(leg)?.text || "—"}</td>}
                 </tr>
@@ -133,7 +134,7 @@ function PositionLegs({ name, legs, closed = false, stops = null }) {
 }
 
 // Notes and leg tables for one strategy's live row (open legs, then legs closed today).
-export function StrategyLegs({ strategy, data, loading, stops = null }) {
+export function StrategyLegs({ strategy, data, loading, stops = null, brokerUnread = false }) {
   return (
     <>
       {data?.inconsistent && <p className="strat-expiry-note" role="status">
@@ -152,7 +153,7 @@ export function StrategyLegs({ strategy, data, loading, stops = null }) {
       {loading || !data ? (
         <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>
       ) : <>
-        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} />
+        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} brokerUnread={brokerUnread} />
         <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
       </>}
     </>

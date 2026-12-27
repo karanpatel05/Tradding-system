@@ -36,7 +36,7 @@ export function healthRows({ mode, status, alpaca, tastytrade, feedConnected, sn
   rows.push({ key: "trading", label: "Trading", link: "Strategies",
     tone: status == null ? "idle" : status.trader === false ? "bad" : status.entries_blocked ? "warn" : "ok",
     text: status == null ? "Checking…"
-      : status.trader === false ? `Not trading: ${status.trader_reason || "observer mode"}`
+      : status.trader === false ? `Not trading: ${status.trader_reason || "the server gave no reason"}`
       : status.entries_blocked ? `New entries blocked: ${status.entries_blocked}`
       : status.trader_note || "Running" });
   const serving = tastytrade?.serving === "tastytrade";

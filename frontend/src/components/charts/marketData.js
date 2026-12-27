@@ -1,3 +1,4 @@
+import { positionsState } from "./positionsState.js";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api.js";
 import { subscribeMarketTicks } from "../../hooks/marketTicks.js";
@@ -240,13 +241,14 @@ export function useQuotes(symbols, onUpdate) {
   return state;
 }
 
-// App-owned broker positions (Alpaca paper). Never substituted with sample data.
+// App-owned broker positions. Never substituted with sample data. undefined until the first
+// reply, null when the broker could not be read.
 export function usePositions() {
-  const [state, setState] = useState({ positions: null, note: null });
+  const [state, setState] = useState({ positions: undefined, note: null });
   useEffect(() => {
     let alive = true;
     const run = () => api.positions()
-      .then(r => alive && setState({ positions: r.positions || [], note: r.note }))
+      .then(r => alive && setState(positionsState(r)))
       .catch(e => alive && setState({ positions: null, note: e.message }));
     run();
     const id = setInterval(run, 30000);

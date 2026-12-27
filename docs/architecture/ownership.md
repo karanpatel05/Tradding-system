@@ -50,6 +50,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `services/strategy_controls.py`, `strategy_summary.py`, `strategy_positions.py`, `strategy_directory.py`, `strategy_performance.py`, `strategy_session.py` | Strategy section | PR #29 "one contract per responsibility". |
 | `services/backtest_*.py`, `bundled_backtests.py` | Strategy section | Generic report plumbing. |
 | `services/xsp_full_backtest.py` | XSP strategy | |
+| `services/strategy_comparison.py`, `routers/research.py` | FRONTEND | The Backtests tab: research results only, from a published snapshot. |
 | `services/qqq_backtest_report.py` | QQQ LIVE STRATEGY | |
 | `marketdata/**`, `tastytrade/**`, `providers/**` | BACKEND | Shared data layer; strategies consume it. |
 | `options/**` | BACKEND | Mostly leftovers of the removed Options builder. Kept for now; removal to be designed. |
@@ -67,6 +68,8 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | --- | --- | --- |
 | `backend/scripts/xsp_*`, `fetch_xsp_alpaca_history.py`, `run_xsp_fly_backtest.py`, `refresh_xsp_backtest.py` | XSP strategy | Research and backtest refresh. Not the same as top-level `scripts/`. |
 | `backend/scripts/refresh_qqq_backtest.py`, `qqq_backtest_days.py` | QQQ LIVE STRATEGY | |
+| `backend/scripts/publish_strategy_comparison.py` | FRONTEND | Publishes the Backtests tab's snapshot by hand, from a folder. |
+| `backend/scripts/refresh_comparison_backtest.py`, `comparison_rules.py` | Strategy section | The nightly update of the Backtests tab: its rules and its history. |
 | `backend/scripts/daily_backtest.py` | BACKEND | Shared exchange-calendar and CSV publishing helpers for the backtest refreshes. |
 | `backend/tests/__init__.py`, `_env_guard.py`, `conftest.py` | BACKEND | Hotspot: the test-safety guard (PR #16). Never weaken it. |
 | `backend/tests/fly_fakes.py` | XSP strategy | Hotspot for anyone touching fly tests. |
@@ -79,7 +82,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `src/components/charts/**`, `src/hooks/marketTicks.js` | CHART | |
 | `src/components/StrategiesTab.jsx`, `StrategyDetail.jsx`, `StrategyCard.jsx`, `StrategyPnl.jsx`, `LiveStrategyPositions.jsx`, `strategyData.js`, `strategyUi.jsx`, `strategies.css`, `backtests/**` | FRONTEND | Builds what the Strategy section's back-end contract exposes. |
 | `src/App.jsx`, `api.js`, `main.jsx`, `operator.css`, `styles.css`, `hooks/useWebSocket.js` | FRONTEND | `App.jsx` and `api.js` are hotspots. |
-| Every other `src/components/*` (Dashboard, Allocation, Calendar, Api, KillSwitch, banners, chips) | FRONTEND | |
+| Every other `src/components/*` (Dashboard, Backtests, Allocation, Calendar, Api, KillSwitch, banners, chips) | FRONTEND | |
 | `src/redesign/`, `redesign.html`, `redesign-preview/` | FRONTEND | Sample data only. |
 | `package.json`, `package-lock.json`, `vite.config.*` | FRONTEND | A lockfile change triggers `npm ci` on the live service at restart. |
 
@@ -88,11 +91,13 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | Path | Owner | Notes |
 | --- | --- | --- |
 | `scripts/` (`run_live.sh`, `run_web.sh`, `install_autostart.sh`, `uninstall_autostart.sh`, `install_backtest_refresh.py`) | SYSTEM MAINTAINENCE | The installed copy of the launcher must come from an `origin/main` checkout. |
-| `deploy/`, `docker-compose.yml`, `docs/cloud-deployment.md` | SYSTEM MAINTAINENCE | |
+| `deploy/`, `docker-compose.yml`, `backend/Dockerfile`, `docs/cloud-deployment.md` | SYSTEM MAINTAINENCE | |
 | LaunchAgent `com.tradingsystem.web`, the `-live` worktree, live restarts | SYSTEM MAINTAINENCE | Never from 09:30 ET to the close + 65 min (17:05; 14:05 on a half day; ADR-0007); user approval required. |
 | `com.karan.spreadlive` (outside the repo) | **Nobody** | Never touched by any session. |
 | `.claude/launch.json` | SYSTEM MAINTAINENCE | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
 | `.gitignore` | SYSTEM MAINTAINENCE | |
+| `site/**` | FRONTEND | The landing page (#274), with made-up data only. **One source, two uses:** the app's own front page at `/`, and a public copy that isn't published. A change here also changes the app at its next release. Publishing the public copy, or changing it once it's published, needs the user's OK. |
+| `.github/workflows/site.yml` (planned) | FRONTEND | Would publish the public copy. SYSTEM MAINTAINENCE reviews every change. |
 | `docs/architecture/**`, `docs/decisions/**` | ARCHITECT | |
 | `docs/superpowers/specs/**`, `plans/**` | Author of each spec | New non-trivial specs get ARCHITECT review before build. |
 | `README.md` | Shared, see below | Each section belongs to the owner of what it describes. |

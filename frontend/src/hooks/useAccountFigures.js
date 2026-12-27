@@ -4,6 +4,7 @@ import { useStrategies } from "./useStrategies.js";
 import { useLiveStrategyPositions } from "../components/LiveStrategyPositions.jsx";
 import { todayOf } from "../components/StrategyCard.jsx";
 import { accountPeriods, fundTotals, listedStrategies, provisionalPart, sumKnown } from "../components/strategyData.js";
+import { sumUnpriced, unpricedCount } from "../components/unpriced.js";
 
 export function useAccountFigures() {
   const directory = useStrategies({ refreshMs: 30000 });
@@ -23,7 +24,9 @@ export function useAccountFigures() {
     today: {
       value: todayTotal,
       // Strategies without a figure are left out of the total; say so rather than hide it.
-      missing: todayTotal == null ? 0 : todays.filter((t) => t.value == null).length,
+      missing: todayTotal == null ? 0
+        : todays.filter((t, i) => t.value == null && !unpricedCount(liveRow(cards[i].key))).length,
+      unpriced: sumUnpriced(cards.map((s) => liveRow(s.key))),
       provisional: provisionalPart(todays),
       live: todays.some((t) => t.live),
     },

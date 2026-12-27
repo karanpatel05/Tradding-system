@@ -23,6 +23,7 @@ import time
 
 import httpx
 
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from app.broker import alpaca_client
 from app.services import qqq_backtest_report as report
 from scripts.daily_backtest import exchange_sessions, load_rows, publish_rows

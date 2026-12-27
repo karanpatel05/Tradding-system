@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the one daily backtest-refresh job (QQQ and XSP) as a macOS user job.
+"""Install the one daily backtest-refresh job (QQQ, XSP and the Backtests tab) as a macOS user job.
 
 The job, com.tradingsystem.backtest-refresh, runs deploy/backtest-refresher.sh from the
 live checkout: the same loop as the VPS's docker compose "refresher" service. Each strategy
@@ -67,7 +67,7 @@ def job_config(library: Path) -> dict:
     config = build_config(repo, live, library)
     missing = [p for p in (live / "deploy/backtest-refresher.sh",
                            *(live / f"backend/scripts/refresh_{s}_backtest.py"
-                             for s in ("qqq", "xsp")))
+                             for s in ("qqq", "xsp", "comparison")))
                if not p.is_file()]
     if missing or not os.access(repo / ".venv/bin/python", os.X_OK):
         raise SystemExit("Restart the live service onto a release that contains "

@@ -24,6 +24,11 @@ test("schedule: without details it shows the state and dashes; idle phases are n
   assert.equal(row.exit, "—");
 });
 
+test("trading row: no reason from the server is said plainly", () => {
+  const rows = healthRows({ mode: "live", status: { trader: false }, alpaca: null, tastytrade: null, feedConnected: false, snapshot: null, notices: [] });
+  assert.equal(rows.find((r) => r.key === "trading").text, "Not trading: the server gave no reason");
+});
+
 test("health: each signal's tone and text; loading shows Checking…", () => {
   const ok = healthRows({
     mode: "live",

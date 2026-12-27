@@ -4,7 +4,7 @@
 // this page and a fresh index.html tells whether they differ.
 
 // The entry bundle's path in an index.html: the first module script under /assets/, with
-// its attributes in any order. Null when there is none (e.g. the dev server's /src/main.jsx).
+// its attributes in any order. Null when there is none (e.g. the dev server's /src/main.js).
 export function entryFromHtml(html) {
   for (const [, attrs] of String(html || "").matchAll(/<script\b([^>]*)>/gi)) {
     if (!/\btype=["']module["']/i.test(attrs)) continue;
