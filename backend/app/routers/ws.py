@@ -13,7 +13,6 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
 from app.auth.gate import APP_SESSION_COOKIE, is_authenticated
-from app.config import get_settings
 from app.engine.manager import engine_manager
 from app.services.alpaca_status import alpaca_ready_cached
 from app.services.chart_data import ChartDataError, parse_symbols
@@ -91,10 +90,7 @@ async def _strategies_snapshot() -> list[dict]:
 
 
 async def _strategy_positions_snapshot() -> list[dict]:
-    """Positions the strategies are *tracking* (open TradeRecords). These exist in
-    both paper and live mode — so the dashboard reflects an open trade even when no
-    real broker order was sent (ENABLE_LIVE_ORDERS off)."""
-    paper = not get_settings().enable_live_orders
+    """Positions the strategies are *tracking* (open TradeRecords)."""
     async with session_scope() as session:
         rows = (await session.execute(
             select(TradeRecord).where(TradeRecord.status == "open")
@@ -105,19 +101,22 @@ async def _strategy_positions_snapshot() -> list[dict]:
         "side": "long" if t.side == "buy" else "short",
         "entry_price": t.entry_price,
         "strategy_key": t.strategy_key,
-        "source": "paper" if paper else "strategy",
+        "source": "strategy",
     } for t in rows]
 
 
-async def _positions_snapshot() -> list[dict]:
+async def _positions_snapshot() -> tuple[list[dict], str | None]:
+    """(broker positions, note). The note says that they couldn't be read, or what was left
+    out; the strategies' own records are in the frame either way."""
     if not alpaca_ready_cached():
-        return []
+        return [], "Alpaca not connected."
     try:
+        read = await get_positions()
         return [{"account": p.account, "symbol": p.symbol, "quantity": float(p.quantity)}
-                for p in await get_positions()]
+                for p in read.positions or []], read.note
     except Exception as exc:  # noqa: BLE001
         logger.debug("WS positions fetch failed: %s", exc)
-        return []
+        return [], "Position feed temporarily unavailable."
 
 
 async def _account_snapshot() -> dict:
@@ -144,6 +143,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
     tick = 0
     broker_positions: list[dict] = []
+    positions_note: str | None = None
     broker_account: dict = {}
     try:
         while True:
@@ -151,7 +151,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
             # Broker positions hit the API, so refresh them only every Nth tick;
             # strategy-tracked (incl. paper) positions are cheap DB reads each tick.
             if tick % POSITIONS_EVERY == 0:
-                broker_positions = await _positions_snapshot()
+                broker_positions, positions_note = await _positions_snapshot()
                 broker_account = await _account_snapshot()
             strat_positions = await _strategy_positions_snapshot()
             strat_symbols = {p["symbol"] for p in strat_positions}
@@ -166,6 +166,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
                 "market_overview": market_stream.snapshot(),  # live, from the stream cache
                 "strategies": await _strategies_snapshot(),
                 "positions": positions,
+                "positions_note": positions_note,
                 "account": broker_account,
             })
             tick += 1

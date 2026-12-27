@@ -1,0 +1,14 @@
+{"format": 1, "day": "qqq_kill_beside_the_users_own"}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys-qqq_credit_spread-QQQ-<ref-1>", "legs": [{"position_intent": "sell_to_open", "ratio_qty": "1", "side": "sell", "symbol": "QQQ261123P00650000"}, {"position_intent": "buy_to_open", "ratio_qty": "1", "side": "buy", "symbol": "QQQ261123P00649000"}], "limit_price": "-0.33", "order_class": "mleg", "qty": "1", "time_in_force": "day", "type": "limit"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders/<order-1>", "params": {"nested": "true"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
+{"mark": "kill"}
+{"repeat": 3, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T15:30:15+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}]}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/positions", "params": null, "body": null}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--QQQ261123P006500-<ref-2>", "position_intent": "buy_to_close", "qty": "1", "side": "buy", "symbol": "QQQ261123P00650000", "time_in_force": "day", "type": "market"}}
+{"method": "POST", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": null, "body": {"client_order_id": "tsys--QQQ261123P006490-<ref-3>", "position_intent": "sell_to_close", "qty": "1", "side": "sell", "symbol": "QQQ261123P00649000", "time_in_force": "day", "type": "market"}}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T15:30:15+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
+{"repeat": 6, "requests": [{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T20:44:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}]}
+{"mark": "a minute later"}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T20:44:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}
+{"method": "GET", "host": "paper-api.alpaca.markets", "path": "/v2/orders", "params": {"after": "2026-11-22T20:44:00+00:00", "direction": "desc", "limit": "500", "nested": "true", "status": "all"}, "body": null}

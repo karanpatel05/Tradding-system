@@ -44,8 +44,10 @@ class IronFlyStrategy(BaseStrategy):
     # the Strategies screen, not a count of ledger rows.
     async def research_record(self) -> dict | None:
         from app.services.strategy_summary import session_record
+        from app.services.unpriced import unpriced_days
         from app.strategies.iron_fly import store
-        return session_record(await store.recent_sessions(self.key, 1000))
+        return session_record(await store.recent_sessions(self.key, 1000),
+                              await unpriced_days(self.key))
 
     async def session_rows(self) -> list[dict] | None:
         from app.strategies.iron_fly import store
@@ -267,9 +269,8 @@ class IronFlyStrategy(BaseStrategy):
 
     def resume_block_reason(self) -> str | None:
         """A fly worker that was on always resumes at boot unless its settings are
-        invalid: a refusal (routing off, keys missing) must never strand an open fly.
-        Its orders still go through the gated path, so nothing is sent while routing
-        is off; a rejected stop close alerts."""
+        invalid: a refusal (keys missing) must never strand an open fly.
+        Its orders still go through the gated path; a rejected stop close alerts."""
         errs = self.params.validate()
         return f"Invalid {self.params.ticker} fly settings: {'; '.join(errs)}." if errs else None
 

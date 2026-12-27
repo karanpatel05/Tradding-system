@@ -19,6 +19,8 @@ logger = logging.getLogger("trading.dashboard")
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
+RECHECK_WAIT = 5.0          # s the kill's reply waits for the records' re-check (retried later)
+
 
 @router.get("/market/status")
 async def market_status() -> dict:
@@ -70,12 +72,16 @@ async def market_minutes(symbol: str, day: date | None = None) -> dict:
 
 @router.get("/positions")
 async def positions() -> dict:
-    """Alpaca paper positions (shared account). Degrades gracefully."""
+    """The app's positions at Alpaca. ``positions`` is null, with a ``note``, when they can't
+    be read: an empty list always means that they were read and nothing is held."""
     if not alpaca_ready_cached():
-        return {"positions": [], "note": "Alpaca not connected."}
+        return {"positions": None, "note": "Alpaca not connected."}
     out: list[dict] = []
     try:
-        for p in await get_positions():
+        read = await get_positions()
+        if read.positions is None:
+            return {"positions": None, "note": read.note}
+        for p in read.positions:
             out.append({
                 "account": p.account,
                 "symbol": p.symbol,
@@ -86,8 +92,8 @@ async def positions() -> dict:
             })
     except Exception as exc:  # noqa: BLE001
         logger.warning("Position fetch failed: %s", exc)
-        return {"positions": [], "note": "Position feed temporarily unavailable."}
-    return {"positions": out, "note": None}
+        return {"positions": None, "note": "Position feed temporarily unavailable."}
+    return {"positions": out, "note": read.note}
 
 
 @router.get("/account")
@@ -96,7 +102,9 @@ async def account() -> dict:
     if not alpaca_ready_cached():
         return {"account": {}, "note": "Alpaca not connected."}
     try:
-        return {"account": await get_account_summary(), "note": None}
+        summary = await get_account_summary()
+        return {"account": summary,
+                "note": None if summary else "Account feed temporarily unavailable."}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Account summary fetch failed: %s", exc)
         return {"account": {}, "note": "Account feed temporarily unavailable."}
@@ -115,6 +123,9 @@ async def kill_switch() -> dict:
     Idempotent and partial-failure-aware (see EngineManager.kill_all). Returns a
     structured report so the UI can show whether exposure actually reached zero.
     """
+    from app.engine import order_arming
+    if (why := order_arming.block_reason()) is not None:
+        return await _kill_nothing_sent(why)
     pressed_at = _now_et()                     # KH2 decides from when Kill was pressed
     report = await engine_manager.kill_all(flatten=flatten_all)
     # The workers are cancelled: end any saved entry wait now, before the ledger reads
@@ -128,6 +139,10 @@ async def kill_switch() -> dict:
         logger.exception("Kill switch: marking the strategies stopped failed")
         stopped = None
         await _stop_mark_failed()
+    danger: list[str] = []
+    if not report.fully_flat:           # before anything slow: a short left without its long
+        from app.engine.kill_exposure import check_and_alert
+        danger = await check_and_alert()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -174,6 +189,7 @@ async def kill_switch() -> dict:
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("Kill follow-up failed to run")
         followup = kill_followup.could_not_run()
+    followup = [(line, True) for line in danger] + followup
     # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
     # decision): run it just after the open; the five-minute expiry pass runs it too.
     try:
@@ -197,8 +213,23 @@ async def kill_switch() -> dict:
     result["followup_recheck"] = kill_followup.second_pass_pending()   # +60 s re-check
     result["trades_closed"] = await close_open_trades(keep_index_symbols=held,
                                                       ledger_held=ledger_held)
+    try:        # a leg Alpaca liquidated itself whose other leg this kill just closed
+        from app.engine.kill_records import recheck_within
+        result["trades_closed"] += await recheck_within(RECHECK_WAIT)
+    except Exception:  # noqa: BLE001 - the +60 s and five-minute passes retry
+        logger.exception("Kill records re-check failed")
     result["strategies_stopped"] = stopped
     return result
+
+
+async def _kill_nothing_sent(why: str) -> dict:
+    """Kill in a process that can't send orders (ADR-0029): say so, never flat or partly
+    done, and leave every record alone - closing them would only hide what is still held."""
+    report = await engine_manager.kill_all(flatten=flatten_all)      # refuses, says why
+    logger.error("KILL SWITCH: nothing was sent: %s", why)
+    return {**report.to_dict(), "nothing_sent": why, "fully_flat": False, "followup": [],
+            "followup_alerted": [], "followup_recheck": False, "trades_closed": 0,
+            "strategies_stopped": []}
 
 
 async def _stop_mark_failed() -> None:
@@ -259,6 +290,12 @@ async def _index_legs_still_held(*, check_orders: bool = False,
         all_held["symbols"] = (await _ledger_still_held(check_orders=check_orders,
                                                         apply_broker_closes=False)
                                if held is not None else None)
+        if all_held["symbols"] is not None:
+            try:        # a leg the order history doesn't show at all is not proven closed
+                from app.engine.kill_records import unproven_legs
+                all_held["symbols"] |= await unproven_legs()
+            except Exception:  # noqa: BLE001 - unreadable: keep them open
+                all_held["symbols"] = None
     from app.broker.orders import is_guarded_option
     return None if held is None else {sym for sym in held if is_guarded_option(sym)}
 

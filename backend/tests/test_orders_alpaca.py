@@ -1,4 +1,4 @@
-"""Alpaca order routing (paper-locked, shared account): routing gate and paper-host lock,
+"""Alpaca order routing (paper-locked, shared account): the paper-host lock,
 exact Alpaca request bodies with the `tsys-` ownership tag, durable intent rows, cancel of
 app-owned orders only (incl. untagged resting bracket legs), and bracket-fill polling.
 All HTTP goes through httpx.MockTransport — never the network."""
@@ -16,6 +16,9 @@ from app.db.base import init_db, session_scope
 from app.db.models import OrderIntent
 from app.engine import execution
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 BLOCKED = "blocked: Alpaca live endpoint locked (paper only)"
 
 
@@ -25,13 +28,7 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PK")
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(s, "enable_live_orders", False)
-
     monkeypatch.setattr(ord_mod, "_CANCEL_STEP", 0.0)
-
-
-def _gate_on(monkeypatch):
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
 
 
 class Broker:
@@ -114,30 +111,6 @@ async def _intent(ref: str) -> OrderIntent:
 
 # ------------------------------------------------------------------ equity
 @pytest.mark.asyncio
-async def test_equity_gate_off_simulates_without_network(monkeypatch):
-    _mock(monkeypatch, _bomb_handler)
-
-    async def mid(symbol):
-        return 101.25
-    monkeypatch.setattr(ord_mod, "_mid", mid)
-    out = await execution.submit_equity_order("AAPL", "enter_long", 10, reason="t")
-    assert out["transmitted"] is False and out["paper"] is True
-    assert out["fill_price"] == 101.25
-
-
-@pytest.mark.asyncio
-async def test_equity_gate_off_no_mid_no_fill(monkeypatch):
-    _mock(monkeypatch, _bomb_handler)
-
-    async def none_mid(symbol):
-        return None
-    monkeypatch.setattr(ord_mod, "_mid", none_mid)
-    out = await ord_mod.submit_equity_order("AAPL", "enter_long", 10)
-    assert out["transmitted"] is False and out.get("fill_price") is None
-    assert "no quote" in out["detail"]
-
-
-@pytest.mark.asyncio
 async def test_equity_zero_quantity_and_unknown_intent(monkeypatch):
     _mock(monkeypatch, _bomb_handler)
     out = await ord_mod.submit_equity_order("NVDA", "enter_long", 0)
@@ -168,7 +141,6 @@ async def test_legacy_flag_does_not_block_normal_order_routing(tmp_path, monkeyp
         await init_db()
         async with session_scope() as session:
             session.add(SystemFlag(key="safe_mode", on=True, reason="old mismatch"))
-        _gate_on(monkeypatch)
         broker = Broker()
         _mock(monkeypatch, broker)
         out = await ord_mod.submit_equity_order("AAPL", "enter_long", 5)
@@ -181,7 +153,6 @@ async def test_legacy_flag_does_not_block_normal_order_routing(tmp_path, monkeyp
 @pytest.mark.asyncio
 async def test_equity_paper_lock_blocks_live_host(monkeypatch, caplog):
     await init_db()
-    _gate_on(monkeypatch)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
     _mock(monkeypatch, _bomb_handler)
     before = await _intent_count("PLOCK")
@@ -196,7 +167,6 @@ async def test_equity_paper_lock_blocks_live_host(monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_equity_transmits_tagged_market_order(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker()
     _mock(monkeypatch, b)
     out = await ord_mod.submit_equity_order("AAPL", "exit_short", 5, reason="t")
@@ -216,7 +186,6 @@ async def test_equity_transmits_tagged_market_order(monkeypatch):
 @pytest.mark.asyncio
 async def test_equity_rejection_returns_reason(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(post_status=422, post_json={"message": "insufficient buying power"})
     _mock(monkeypatch, b)
     out = await ord_mod.submit_equity_order("AAPL", "enter_long", 5)
@@ -228,7 +197,6 @@ async def test_equity_rejection_returns_reason(monkeypatch):
 @pytest.mark.asyncio
 async def test_equity_transport_error_is_a_failure_not_a_crash(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
 
     def boom(req):
         raise httpx.ConnectTimeout("timed out", request=req)
@@ -246,7 +214,6 @@ async def test_equity_5xx_is_unknown_state_and_keeps_ref(monkeypatch, status):
     landed): flag unknown_state and keep the ref, so the retry reuses the client_order_id
     instead of sending a second, fresh order."""
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(post_status=status, post_json={"message": "internal error"})
     _mock(monkeypatch, b)
     out = await ord_mod.submit_equity_order("AAPL", "exit_long", 5)
@@ -258,7 +225,6 @@ async def test_equity_5xx_is_unknown_state_and_keeps_ref(monkeypatch, status):
 @pytest.mark.asyncio
 async def test_equity_4xx_is_a_definitive_rejection(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     _mock(monkeypatch, Broker(post_status=403, post_json={"message": "forbidden"}))
     out = await ord_mod.submit_equity_order("AAPL", "exit_long", 5)
     assert out["transmitted"] is False and not out.get("unknown_state")
@@ -269,7 +235,6 @@ async def test_equity_retry_with_ref_reuses_client_order_id(monkeypatch):
     """After an unknown-state failure the retry must reuse the same order-store ref, so a
     POST that actually landed can never be duplicated by a fresh client_order_id."""
     await init_db()
-    _gate_on(monkeypatch)
 
     def boom(req):
         raise httpx.ReadTimeout("timed out", request=req)
@@ -288,7 +253,6 @@ async def test_equity_retry_with_ref_reuses_client_order_id(monkeypatch):
 @pytest.mark.asyncio
 async def test_equity_duplicate_client_order_id_resolves_existing_order(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     from app.engine.order_store import record_intent
     ref = await record_intent("", "DUPE", "exit_long", 5)
     b = Broker(post_status=422, post_json={"message": "client_order_id must be unique"})
@@ -304,7 +268,6 @@ async def test_equity_duplicate_client_order_id_resolves_existing_order(monkeypa
 @pytest.mark.asyncio
 async def test_equity_duplicate_of_rejected_order_is_a_definitive_failure(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     from app.engine.order_store import record_intent
     ref = await record_intent("", "DUPR", "exit_long", 5)
     b = Broker(post_status=422, post_json={"message": "client_order_id must be unique"})
@@ -318,17 +281,8 @@ async def test_equity_duplicate_of_rejected_order_is_a_definitive_failure(monkey
 
 # ------------------------------------------------------------------ bracket
 @pytest.mark.asyncio
-async def test_bracket_gate_off_shape(monkeypatch):
-    _mock(monkeypatch, _bomb_handler)
-    out = await execution.submit_bracket_order("AAPL", "long", 10, 100.0, 95.0, 110.0)
-    assert out["transmitted"] is False and out["paper"] is True and out["bracket"] is True
-    assert out["stop"] == 95.0 and out["target"] == 110.0
-
-
-@pytest.mark.asyncio
 async def test_bracket_body_and_shape(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker()
     _mock(monkeypatch, b)
     out = await ord_mod.submit_bracket_order("AAPL", "long", 10, 100.0, 95.0, 110.0)
@@ -347,7 +301,6 @@ async def test_bracket_body_and_shape(monkeypatch):
 @pytest.mark.asyncio
 async def test_bracket_short_side_and_penny_rounding(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker()
     _mock(monkeypatch, b)
     # ATR-derived levels are unrounded floats; Alpaca rejects sub-penny prices.
@@ -364,7 +317,6 @@ async def test_bracket_short_side_and_penny_rounding(monkeypatch):
 @pytest.mark.asyncio
 async def test_bracket_paper_lock(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
     _mock(monkeypatch, _bomb_handler)
     before = await _intent_count("PLOCKB")
@@ -387,19 +339,13 @@ OCC_B = "QQQ260904C00725000"
 
 
 @pytest.mark.asyncio
-async def test_combo_gate_off_and_empty(monkeypatch):
+async def test_combo_without_legs_is_refused(monkeypatch):
     _mock(monkeypatch, _bomb_handler)
-    out = await execution.submit_combo_order("QQQ", [{**LEG_A, "action": "SELL"},
-                                                     {**LEG_B, "action": "BUY"}],
-                                             net_price=1.25, reason="entry")
-    assert out["transmitted"] is False and out["paper"] is True
-    assert out["legs"] == 2 and "QQQ" in out["detail"]
     assert (await execution.submit_combo_order("QQQ", [], net_price=1.0))["transmitted"] is False
 
 
 @pytest.mark.asyncio
 async def test_combo_rejects_more_than_four_legs(monkeypatch):
-    _gate_on(monkeypatch)
     _mock(monkeypatch, _bomb_handler)
     legs = [{"expiry": date(2026, 8, 7), "strike": 700.0 + i, "right": "C", "action": "BUY"}
             for i in range(6)]
@@ -410,7 +356,6 @@ async def test_combo_rejects_more_than_four_legs(monkeypatch):
 @pytest.mark.asyncio
 async def test_combo_position_intent_from_app_ledger(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     # The app is short 1 of leg A (its own filled tagged mleg); a manual, untagged order
     # put the shared account long 5 of leg A. Only the app's own net decides open/close.
     app_mleg = {"id": "p1", "client_order_id": "tsys-old", "order_class": "mleg",
@@ -440,7 +385,6 @@ async def test_combo_position_intent_from_app_ledger(monkeypatch):
 @pytest.mark.asyncio
 async def test_combo_sell_to_close_and_market_without_net(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     app_long = {"id": "p2", "client_order_id": "tsys-old2", "order_class": "simple",
                 "status": "filled", "symbol": OCC_A, "side": "buy", "filled_qty": "2",
                 "legs": None}
@@ -459,7 +403,6 @@ async def test_combo_sell_to_close_and_market_without_net(monkeypatch):
 async def test_combo_limit_price_sign_debit_vs_credit(monkeypatch):
     """Alpaca mleg: positive limit = debit (BUY), negative = credit (SELL)."""
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker()
     _mock(monkeypatch, b)
     legs = [{**LEG_A, "action": "SELL"}, {**LEG_B, "action": "BUY"}]
@@ -477,14 +420,7 @@ def _open(oid, coid, sym, **kw):
 
 
 @pytest.mark.asyncio
-async def test_cancel_gate_off_is_noop(monkeypatch):
-    _mock(monkeypatch, _bomb_handler)
-    assert await execution.cancel_symbol_orders("NVDA") == {"cancelled": 0, "paper": True}
-
-
-@pytest.mark.asyncio
 async def test_cancel_symbol_orders_skips_untagged_and_waits(monkeypatch):
-    _gate_on(monkeypatch)
     b = Broker(orders=[_open("o1", "tsys-1", "AAPL"), _open("o2", "manual", "AAPL")])
     _mock(monkeypatch, b)
     out = await ord_mod.cancel_symbol_orders("AAPL")
@@ -498,7 +434,6 @@ async def test_cancel_filled_bracket_resting_legs(monkeypatch):
     """The worker's exit path: entry filled, take-profit + stop legs resting with
     Alpaca-generated (untagged) client ids. Both legs must be targeted; once one is
     cancelled the sibling's DELETE may 422 — that must not abort the loop."""
-    _gate_on(monkeypatch)
     tp = _open("tp1", "alpaca-gen-1", "AAPL", type="limit")
     sl = _open("sl1", "alpaca-gen-2", "AAPL", type="stop")
     parent = {"id": "par1", "client_order_id": "tsys-br", "symbol": "AAPL", "side": "buy",
@@ -520,7 +455,6 @@ async def test_cancel_filled_bracket_resting_legs(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cancel_reports_pending_when_orders_linger(monkeypatch):
-    _gate_on(monkeypatch)
     monkeypatch.setattr(ord_mod, "_CANCEL_WAIT", 0.05)
     b = Broker(orders=[_open("o1", "tsys-1", "AAPL")])
 
@@ -536,7 +470,6 @@ async def test_cancel_reports_pending_when_orders_linger(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cancel_underlying_matches_option_root_only(monkeypatch):
-    _gate_on(monkeypatch)
     b = Broker(orders=[
         _open("q1", "tsys-q1", "QQQ260807C00725000"),
         _open("qm", "tsys-qm", "QQQM260807C00200000"),
@@ -554,7 +487,6 @@ async def test_cancel_underlying_matches_option_root_only(monkeypatch):
 async def test_cancel_waits_through_pending_cancel(monkeypatch):
     """Alpaca DELETE is async (204 -> pending_cancel -> canceled) and shares stay
     reserved meanwhile, so pending_cancel must count as still open."""
-    _gate_on(monkeypatch)
     o1 = _open("o1", "tsys-1", "AAPL")
     b = Broker(orders=[o1])
     seen = []
@@ -577,7 +509,6 @@ async def test_cancel_waits_through_pending_cancel(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cancel_stuck_in_pending_cancel_reports_pending(monkeypatch):
-    _gate_on(monkeypatch)
     monkeypatch.setattr(ord_mod, "_CANCEL_WAIT", 0.05)
     o1 = _open("o1", "tsys-1", "AAPL")
     b = Broker(orders=[o1])
@@ -606,7 +537,6 @@ def _leg(lid, typ, status="new", price=None, at=None):
 
 @pytest.mark.asyncio
 async def test_poll_bracket_fill_stop_and_target(monkeypatch):
-    _gate_on(monkeypatch)
     at = "2026-11-17T15:30:00.123456789Z"
     want_ms = 1_794_929_400_123
     b = Broker(orders=[_bracket("par1", "tsys-x", "AAPL", [
@@ -628,7 +558,6 @@ async def test_poll_bracket_fill_stop_and_target(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_poll_bracket_fill_by_ref_then_latest_for_symbol(monkeypatch):
-    _gate_on(monkeypatch)
     at = "2026-11-17T15:30:00Z"
     newer = _bracket("new", "tsys-new", "AAPL", [_leg("t2", "limit"), _leg("s2", "stop")])
     older = _bracket("old", "tsys-old", "AAPL", [
@@ -647,7 +576,6 @@ async def test_poll_bracket_fill_by_ref_then_latest_for_symbol(monkeypatch):
 async def test_poll_fallback_ignores_brackets_older_than_the_trade(monkeypatch):
     """No stored parent id (e.g. a trade opened simulated): the symbol fallback must not
     pick up an app bracket submitted before this trade's entry (days-old fill)."""
-    _gate_on(monkeypatch)
     entry_ms = 1_794_929_400_000                                # 2026-11-17T15:30:00Z
     old = _bracket("old", "tsys-old", "AAPL", [
         _leg("t1", "limit", status="filled", price="111", at="2026-11-10T15:00:00Z"),
@@ -668,7 +596,6 @@ async def test_poll_fallback_ignores_brackets_older_than_the_trade(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parent_status", ["canceled", "rejected", "expired"])
 async def test_poll_dead_parent_entry_never_filled(monkeypatch, parent_status):
-    _gate_on(monkeypatch)
     par = _bracket("par1", "tsys-x", "AAPL", [_leg("tp", "limit", status="canceled"),
                                               _leg("sl", "stop", status="canceled")],
                    status=parent_status)
@@ -679,7 +606,6 @@ async def test_poll_dead_parent_entry_never_filled(monkeypatch, parent_status):
 
 @pytest.mark.asyncio
 async def test_poll_entry_filled_but_all_exits_terminal_unfilled(monkeypatch):
-    _gate_on(monkeypatch)
     _mock(monkeypatch, Broker(orders=[_bracket("par1", "tsys-x", "AAPL", [
         _leg("tp", "limit", status="canceled"), _leg("sl", "stop", status="expired")])]))
     assert await ord_mod.poll_bracket_fill("AAPL", "par1") == DEAD
@@ -687,7 +613,6 @@ async def test_poll_entry_filled_but_all_exits_terminal_unfilled(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_poll_no_app_bracket_found(monkeypatch):
-    _gate_on(monkeypatch)
     manual = _bracket("man", "manual", "MSFT", [_leg("t", "limit"), _leg("s", "stop")])
     _mock(monkeypatch, Broker(orders=[manual]))
     assert await ord_mod.poll_bracket_fill("MSFT", "gone") == DEAD
@@ -697,7 +622,6 @@ async def test_poll_no_app_bracket_found(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live_status", ["new", "held", "accepted", "pending_cancel"])
 async def test_poll_still_holding_while_an_exit_child_is_live(monkeypatch, live_status):
-    _gate_on(monkeypatch)
     _mock(monkeypatch, Broker(orders=[_bracket("par1", "tsys-x", "AAPL", [
         _leg("tp", "limit", status="canceled"), _leg("sl", "stop", status=live_status)])]))
     assert await ord_mod.poll_bracket_fill("AAPL", "par1") is None
@@ -705,7 +629,6 @@ async def test_poll_still_holding_while_an_exit_child_is_live(monkeypatch, live_
 
 @pytest.mark.asyncio
 async def test_poll_partially_filled_then_canceled_parent_still_holding(monkeypatch):
-    _gate_on(monkeypatch)
     par = _bracket("par1", "tsys-x", "AAPL", [_leg("tp", "limit", status="new"),
                                               _leg("sl", "stop", status="held")],
                    status="canceled")
@@ -715,10 +638,7 @@ async def test_poll_partially_filled_then_canceled_parent_still_holding(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_poll_bracket_fill_gate_off_and_error(monkeypatch):
-    _mock(monkeypatch, _bomb_handler)
-    assert await ord_mod.poll_bracket_fill("AAPL", "x") is None
-    _gate_on(monkeypatch)
+async def test_poll_bracket_fill_error(monkeypatch):
     _mock(monkeypatch, lambda req: httpx.Response(500, json={"message": "down"}))
     assert await ord_mod.poll_bracket_fill("AAPL", "x") == {
         "price": None, "ms": None, "reason": "error"}
@@ -728,7 +648,6 @@ async def test_poll_bracket_fill_gate_off_and_error(monkeypatch):
 @pytest.mark.asyncio
 async def test_submit_paths_never_touch_tastytrade(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
 
     # the Tastytrade order/account helpers are gone (see test_flatten_alpaca's
     # source check); every submit path below must run on the Alpaca fake alone

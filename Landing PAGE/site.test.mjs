@@ -10,7 +10,7 @@ import { fill } from "./content.mjs";
 import { dashboardAddress } from "./src/panel.js";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const source = readFileSync(join(repo, "site/src/index.html"), "utf8");
+const source = readFileSync(join(repo, "Landing PAGE/src/index.html"), "utf8");
 
 test("the page builds and nothing private is in it", () => {
   const out = join(mkdtempSync(join(tmpdir(), "site-")), "dist");
@@ -40,6 +40,11 @@ test("the check catches what must never be published", () => {
     for (const text of samples) {
       assert.ok(textProblems("a.css", ` ${text} `).some((p) => p.includes(what)), `${what}: ${text}`);
     }
+  }
+  // In the words on the page. Styles and drawings are full of harmless numbers.
+  for (const [what, text] of [["an amount in a currency", "USD 1,234.56"], ["a large number", "Balance 48,213.55"], ["a percentage", "+12.4%"], ["a percentage", "up 7 %"], ["something like an account id", "PA1AAAA0BBBB"], ["a long number", "123456789"], ["an amount in a currency", "500 dollars"]]) {
+    assert.ok(textProblems("index.html", `<p>${text}</p>`).some((p) => p.includes(what)), text);
+    assert.ok(textProblems("index.html", `<svg aria-label="${text}"></svg>`).some((p) => p.includes(what)), "in a label: " + text);
   }
   assert.ok(textProblems("a.js", "fetch('/x')").length, "a network call");
   assert.ok(textProblems("index.html", "<p onclick=x>").length, "an inline script and no content policy");

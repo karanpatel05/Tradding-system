@@ -167,9 +167,6 @@ def _blocked() -> str | None:
     """Why no order may be sent now (the same gates as flatten_all), or None."""
     from app.broker import alpaca_client as ac
     from app.broker import orders
-    from app.config import get_settings
-    if not get_settings().enable_live_orders:
-        return "live orders are off (ENABLE_LIVE_ORDERS)"
     if not ac.configured():
         return "Alpaca is not configured"
     for check in (orders._observer_blocked, orders._paper_lock_blocked):
@@ -292,6 +289,10 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _alert(f"kill switch share close at the open failed: {exc}; retrying")
             return "failed"
         if not out.get("transmitted"):
+            if out.get("unarmed"):
+                # The process is shutting down (ADR-0029): nothing was sent and nothing is
+                # wrong with the close. It stays "pending" or "sending"; the next start sends it.
+                return "blocked"
             if out.get("unknown_state") or out.get("http_status") == 429:
                 return await _retrying(state, now, str(out.get("detail")))
             await _mark({"status": "failed", "note": str(out.get("detail"))})
@@ -435,6 +436,16 @@ def schedule_at_open() -> asyncio.Task | None:
     except RuntimeError:
         return None
     return _task
+
+
+async def shutdown() -> None:
+    """App shutdown: end the open's one-shot before this process gives up trading. The
+    record stays, and ``rearm`` picks it up at the next start."""
+    task = _task
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        return
+    task.cancel()
+    await asyncio.wait({task}, timeout=10.0)
 
 
 async def rearm() -> None:

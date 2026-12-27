@@ -1,7 +1,7 @@
 # ADR-0014: Alpaca `trade_updates` stream for order state (XSP and QQQ)
 
-> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
-> the stream will no longer depend on `ENABLE_LIVE_ORDERS`.
+> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (2026-12-26):
+> the stream no longer depends on `ENABLE_LIVE_ORDERS`.
 
 Status: **Accepted; rollout in progress.**
 - Step 1, the persistent HTTP client, is merged (#112): about 250 ms per call before,

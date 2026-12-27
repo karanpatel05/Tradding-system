@@ -21,6 +21,9 @@ from tests.test_qqq_awaiting_expiry import _at
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 from tests.test_qqq_spread_runner import clean_db  # noqa: F401  (autouse: fresh rows)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 ET = L.ET
 HALF_DAYS = [date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)]
 

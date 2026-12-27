@@ -11,6 +11,9 @@ from app.broker import alpaca_client as ac
 from app.broker import latency, trade_stream as ts
 from app.config import get_settings
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 @pytest.fixture(autouse=True)
 def _cfg(monkeypatch):
@@ -18,7 +21,6 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PK")
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "trade_stream_shadow", True)
 
     async def nothing_held():          # never read the real ledger / Alpaca in tests
@@ -195,8 +197,8 @@ def test_a_refusal_is_down_with_its_text_backoff_and_one_alert(monkeypatch):
     assert stream.connected is False and stream.down_since is not None
 
 
-def test_routing_off_or_shadow_off_never_connects(monkeypatch):
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+def test_without_keys_or_with_shadow_off_it_never_connects(monkeypatch):
+    monkeypatch.setattr(get_settings(), "apca_api_key_id", "")
     connect, calls = _connects()
     naps = []
 
@@ -207,7 +209,7 @@ def test_routing_off_or_shadow_off_never_connects(monkeypatch):
     with pytest.raises(Stop):
         asyncio.run(ts.TradeStream(connect, sleep=sleep).run())
     assert calls == [] and naps == [ts.IDLE_CHECK_SECONDS] * 2
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
+    monkeypatch.setattr(get_settings(), "apca_api_key_id", "PK")
     monkeypatch.setattr(get_settings(), "trade_stream_shadow", False)
     naps.clear()
     with pytest.raises(Stop):

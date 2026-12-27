@@ -5,6 +5,7 @@ import fcntl
 
 import httpx
 
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from app.services import qqq_backtest_report as report
 from scripts.daily_backtest import exchange_sessions, load_seeded_rows, publish_rows, run_daily_refresh
 from scripts.qqq_backtest_days import price_session

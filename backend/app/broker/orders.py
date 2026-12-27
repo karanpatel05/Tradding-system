@@ -1,20 +1,17 @@
-"""Order routing to the Alpaca PAPER account, gated by ENABLE_LIVE_ORDERS (default OFF).
+"""Orders to the configured Alpaca account (paper or live, ``broker.account_mode``).
 
-The paper account is SHARED, so the app only ever submits, cancels and counts orders it
+The account is SHARED, so the app only ever submits, cancels and counts orders it
 created: every submit carries `client_order_id = tag(ref)` (`tsys-` + order-store ref).
 
-OFF -> no network order call; a simulated fill at the sanity-guarded facade mid is returned
-       (transmitted: False, paper: True). A missing mid means NO fill, never a made-up price.
-ON  -> check order on every transmit path: quantity -> gate -> paper lock
-       (`trading_base()`; a non-paper host is refused before any intent row or request) ->
-       durable `record_intent` -> POST /v2/orders (tagged) -> `mark_perm_id(ref, alpaca_id)`.
-       Alpaca has no dry-run; a 4xx rejection returns transmitted: False with its message.
-
-Return shapes match the old app/engine/execution.py so callers don't change.
+Every transmit path checks: quantity -> observer -> armed, keys and host
+(`trading_base()`; refused before any intent row or request) -> durable `record_intent` ->
+POST /v2/orders (tagged) -> `mark_perm_id(ref, alpaca_id)`. Only the armed live service gets
+past it (ADR-0029); nothing is ever simulated. Alpaca has no dry-run; a 4xx rejection
+returns transmitted: False with its message.
 
 `flatten_all` (kill switch) cancels and closes ONLY app-owned orders/quantities, each
-close a tagged order on the same paper-lock -> intent -> transmit path; it never uses
-Alpaca's bulk DELETE /v2/orders or /v2/positions."""
+close a tagged order on the same path; it never uses Alpaca's bulk DELETE /v2/orders or
+/v2/positions."""
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +23,7 @@ from datetime import datetime
 import httpx
 
 from app.broker import alpaca_client as ac
-from app.broker.alpaca_client import AlpacaError, PaperLockError
-from app.config import get_settings
+from app.broker.alpaca_client import AlpacaError, NotArmedError, PaperLockError
 
 logger = logging.getLogger("trading.broker.orders")
 
@@ -72,17 +68,10 @@ def intent_to_action(intent: str) -> str:
         raise ValueError(f"Unknown order intent: {intent}")
 
 
-# --- indirection points (tests monkeypatch these) ---------------------------
-async def _mid(symbol: str) -> float | None:
-    from app.marketdata.facade import stock_quote
-    q = await stock_quote(symbol)
-    return (q or {}).get("price")
-
-
 # --- Alpaca transmit plumbing -------------------------------------------------
 def _observer_blocked() -> dict | None:
     """The blocked dict while another backend holds the single-trader lock: this process
-    is an observer and refuses every order path, simulated fills included."""
+    is an observer and refuses every order path."""
     from app.engine import trader_lock
     if trader_lock.is_observer():
         logger.error("Order refused: %s", trader_lock.detail())
@@ -90,11 +79,32 @@ def _observer_blocked() -> dict | None:
     return None
 
 
+def _unarmed_blocked() -> dict | None:
+    """The blocked dict when this process isn't the armed live service (ADR-0029). Asks the
+    one gate every write passes, ``trading_base``; its other refusals have their own text."""
+    try:
+        ac.trading_base()
+    except NotArmedError as exc:
+        logger.error("Order refused: %s", exc)
+        return _unarmed(exc)
+    except PaperLockError:
+        pass
+    return None
+
+
+def _unarmed(exc: Exception) -> dict:
+    """``unarmed``: nothing is wrong with the order, this process may not send it. A caller
+    that keeps state must leave it to be sent by the live service, not mark it failed."""
+    return {"transmitted": False, "detail": f"blocked: {exc}", "unarmed": True}
+
+
 def _paper_lock_blocked() -> dict | None:
     """The blocked dict when routing can't go to Alpaca paper: another backend holds the
-    trader lock, no paper keys configured (refused before any request), or the
-    configured host is not the paper host."""
+    trader lock, this process isn't armed (ADR-0029), no paper keys configured (refused
+    before any request), or the configured host is not the paper host."""
     if (blocked := _observer_blocked()) is not None:
+        return blocked
+    if (blocked := _unarmed_blocked()) is not None:
         return blocked
     if not ac.configured():
         logger.error("Order refused: %s", _no_keys_detail())
@@ -176,11 +186,14 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     the same `ref` so the client_order_id is identical; a duplicate-id rejection is then
     resolved to the existing order."""
     from app.engine.order_store import mark_perm_id
-    if (blocked := _observer_blocked()) is not None:
+    if (blocked := _observer_blocked() or _unarmed_blocked()) is not None:
         return {**blocked, "ref": ref}
     body = {**body, "client_order_id": ac.tag(ref)}
     try:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
+    except NotArmedError as exc:     # disarmed between the check and the POST (shutdown)
+        logger.error("%s refused: %s (ref %s)", what, exc, ref)
+        return {**_unarmed(exc), "ref": ref}
     except PaperLockError:       # base URL changed between the check and the POST
         logger.error("%s refused by paper lock (ref %s)", what, ref)
         return {"transmitted": False, "detail": _blocked_detail(), "ref": ref}
@@ -222,17 +235,6 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     if (blocked := _observer_blocked()) is not None:
         return blocked
     action = intent_to_action(intent)
-    s = get_settings()
-    if not s.enable_live_orders:
-        mid = await _mid(symbol)
-        if mid is None:
-            logger.warning("[PAPER] %s %s x%d — no quote, no fill", action, symbol, quantity)
-            return {"transmitted": False, "paper": True, "fill_price": None,
-                    "detail": f"paper {action} {symbol} x{quantity}: no quote, no fill"}
-        logger.warning("[PAPER] %s %s x%d @ %.2f (%s) — simulated fill",
-                       action, symbol, quantity, mid, reason)
-        return {"transmitted": False, "paper": True, "fill_price": mid,
-                "detail": f"paper {action} {symbol} x{quantity} @ {mid:.2f}"}
     if (blocked := _paper_lock_blocked()) is not None:
         return blocked
     from app.engine.order_store import record_intent
@@ -254,14 +256,6 @@ async def submit_bracket_order(symbol: str, side: str, quantity: int, entry_pric
         raise ValueError(f"Unknown side: {side!r}")
     if (blocked := _observer_blocked()) is not None:
         return blocked
-    s = get_settings()
-    if not s.enable_live_orders:
-        logger.warning("[PAPER] BRACKET %s %s x%d entry~%.2f stop %.2f target %.2f (%s)",
-                       side, symbol, quantity, entry_price, stop, target, reason)
-        return {"transmitted": False, "paper": True, "bracket": True,
-                "detail": f"paper bracket {side} {symbol} x{quantity} "
-                          f"(stop {stop:.2f} / target {target:.2f})",
-                "stop": stop, "target": target}
     if (blocked := _paper_lock_blocked()) is not None:
         return blocked
     from app.engine.order_store import record_intent
@@ -324,9 +318,6 @@ async def cancel_symbol_orders(symbol: str) -> dict:
     that follows would otherwise reject."""
     if (blocked := _observer_blocked()) is not None:
         return {"cancelled": 0, "detail": blocked["detail"]}
-    s = get_settings()
-    if not s.enable_live_orders:
-        return {"cancelled": 0, "paper": True}
     if (blocked := _paper_lock_blocked()) is not None:
         return {"cancelled": 0, "detail": blocked["detail"]}
     from app.broker.ledger import app_open_orders
@@ -392,7 +383,7 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
                               reason: str = "", submit_before: datetime | None = None,
                               order_type: str = "limit", stop_price: float | None = None) -> dict:
     """Single-leg options DAY order on the same path as every other order:
-    ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> tagged POST.
+    armed, keys and host -> durable intent row -> tagged POST.
     ``order_type`` "limit" (needs ``limit_price``), "stop" (a STOP market order that
     triggers at ``stop_price``), "stop_limit" (triggers at ``stop_price``, then rests as
     a limit at ``limit_price``, e.g. a broker-side buy_to_close stop) or "market" (no
@@ -416,9 +407,6 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
         return {"transmitted": False, "detail": f"bad {order_type} order price"}
     if (blocked := _observer_blocked()) is not None:
         return blocked
-    if not get_settings().enable_live_orders:
-        return {"transmitted": False, "detail": "blocked: order routing is off "
-                                                "(ENABLE_LIVE_ORDERS)"}
     if (blocked := _paper_lock_blocked()) is not None:
         return blocked
     from app.engine.order_store import record_intent
@@ -492,12 +480,6 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
                           f"{MAX_COMBO_LEGS} legs (got {len(legs)}); not split"}
     if (blocked := _observer_blocked()) is not None:
         return blocked
-    s = get_settings()
-    if not s.enable_live_orders:
-        logger.warning("[PAPER] COMBO %s %s x%d legs net~%s (%s)",
-                       action, underlying, len(legs), net_price, reason)
-        return {"transmitted": False, "paper": True, "legs": len(legs),
-                "detail": f"paper combo {action} {underlying} {len(legs)} legs"}
     if (blocked := _paper_lock_blocked()) is not None:
         return blocked
     from app.broker.ledger import app_net_positions
@@ -563,11 +545,7 @@ async def poll_bracket_fill(symbol: str, ref=None, *, since_ms: int | None = Non
     - {price: None, ms: None, reason: "bracket"} for a dead bracket: no app bracket for
       the ref/symbol, the parent ended unfilled (canceled/rejected/expired), or the entry
       filled but every exit child ended without a fill
-    - {..., reason: "error"} on a lookup error (transient; retried next cycle)
-    Paper mode -> None (the worker simulates fills on 1m bars, unchanged)."""
-    s = get_settings()
-    if not s.enable_live_orders:
-        return None
+    - {..., reason: "error"} on a lookup error (transient; retried next cycle)"""
     from app.broker.ledger import app_orders
     try:
         orders = await app_orders("all")
@@ -975,21 +953,24 @@ async def _close_delivered_lot(sym: str, app_qty: int, qty: int, side: str, *,
 async def flatten_all() -> str:
     """Kill-switch flatten of what the APP opened on the shared paper account.
 
-    Gate ON: paper lock (refused before any request) -> cancel app-owned open orders ->
+    Armed, keys and host (refused before any request) -> cancel app-owned open orders ->
     hold (not close) any symbol with an app order still live, or every symbol if that
-    can't be checked -> for each other app net position, a tagged market DAY close for the app quantity capped at
+    can't be checked -> for each other app net position, a tagged market DAY close for the
+    app quantity capped at
     the account's same-direction position (options: single leg, *_to_close) -> poll the
     app ledger up to _FLATTEN_WAIT seconds.
-    Gate OFF: transmits nothing; raises if the app holds anything.
-    Alpaca not configured (no keys): "No open positions." with no Alpaca call (gate ON or
-    OFF) unless an open trade is marked transmitted — then the keys were removed after
-    the app sent orders, the broker may still hold them, and it raises (not flat).
+    Alpaca not configured (no keys): "No open positions." with no Alpaca call, unless an
+    open trade is marked transmitted — then the keys were removed after the app sent
+    orders, the broker may still hold them, and it raises (not flat).
     Raises RuntimeError("Flatten incomplete: ...") when anything app-owned remains or the
     configured broker cannot be read, so the kill switch never reports flat on a guess."""
     from app.broker.ledger import account_positions, app_net_positions, option_past_close
     if (blocked := _observer_blocked()) is not None:
         # Not flat as far as this process can tell: the trading backend owns the orders.
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
+    if (blocked := _unarmed_blocked()) is not None:
+        # It can't close anything, so it never reports flat, with or without keys.
+        raise RuntimeError(f"Flatten incomplete: nothing was sent, {blocked['detail']}")
     if not ac.configured():
         sent = await transmitted_open_trades()
         if sent:
@@ -1002,32 +983,6 @@ async def flatten_all() -> str:
             raise RuntimeError("Flatten incomplete: Alpaca is not configured and the XSP "
                                "iron fly has an unresolved session")
         return "No open positions."
-    s = get_settings()
-    if not s.enable_live_orders:
-        try:
-            app_net = await app_net_positions()
-            acct = await account_positions() if app_net else {}
-        except _LOOKUP_ERRORS as exc:
-            raise RuntimeError(f"Flatten incomplete: {_UNREADABLE} ({exc})") from exc
-        # As below: QQQ legs flat at Alpaca before their expiry posts aren't "not flat".
-        from app.engine.reconciliation import AWAITING, _awaiting_expiry
-        awaiting = await _awaiting_expiry(app_net, acct)
-        app_net = {k: v for k, v in app_net.items() if k not in awaiting}
-        waiting = f"{AWAITING}: {_fmt(awaiting)} (flat at Alpaca, nothing sent); " \
-            if awaiting else ""
-        # As the live branch: the account holds at least the app's quantity, same side.
-        held = {k: v for k, v in app_net.items()
-                if option_past_close(k) and _in_expiry_window(k)
-                and int((acct.get(k) or {}).get("qty") or 0) * v >= v * v}
-        if held:
-            app_net = {k: v for k, v in app_net.items() if k not in held}
-            waiting += f"{_past_close_label(held)}: {_fmt(held)} (past the close, nothing sent); "
-        if not app_net:
-            return f"{waiting}No open positions."
-        logger.warning("[FLATTEN-PAPER] would close %s — ENABLE_LIVE_ORDERS off",
-                       _fmt(app_net))
-        raise RuntimeError(f"Flatten incomplete: {waiting}not flat: {_fmt(app_net)} "
-                           f"(paper: not transmitted)")
     if (blocked := _paper_lock_blocked()) is not None:
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
 

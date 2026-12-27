@@ -14,13 +14,15 @@ import pytest
 
 from app.broker import alpaca_client as ac
 from app.broker import ledger, orders
-from app.config import get_settings
 from app.engine import kill_share_close as ksc
 from app.strategies.qqq_credit_spread import expiry, store
 from tests.test_kill_hold_to_expiry import kill_order, pin_day, second_pin_day
 from tests.test_qqq_awaiting_expiry import _at
 from tests.test_qqq_expiry import DEC2, KEY
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
+
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
 
 PRE_OPEN = datetime(2026, 12, 4, 13, 30, tzinfo=timezone.utc)      # 08:30 ET on 12-04
 OPEN = datetime(2026, 12, 4, 14, 30, tzinfo=timezone.utc)          # 09:30:00 ET
@@ -227,18 +229,15 @@ async def test_nothing_is_sent_when_the_app_no_longer_holds_shares(broker, monke
 
 
 @pytest.mark.asyncio
-async def test_live_orders_off_blocks_the_send_and_keeps_it_pending(broker, monkeypatch):  # noqa: F811
+async def test_missing_keys_block_the_send_and_keep_it_pending(broker, monkeypatch):  # noqa: F811
     """Blocker 1: the same gates as flatten_all."""
     await premarket_kill(broker, monkeypatch)
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+    monkeypatch.setattr(ac, "configured", lambda: False)
     _at(monkeypatch, OPEN_05)
     assert await ksc.execute_pending(OPEN_05) == "blocked"
     assert await ksc.execute_pending(OPEN_05) == "blocked"
     assert broker["writes"] == [] and (await ksc._state())["status"] == "pending"
-    assert alerts(broker, "live orders are off") == 1
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
-    monkeypatch.setattr(ac, "configured", lambda: False)
-    assert await ksc.execute_pending(OPEN_05) == "blocked" and broker["writes"] == []
+    assert alerts(broker, "Alpaca is not configured") == 1
 
 
 @pytest.mark.asyncio

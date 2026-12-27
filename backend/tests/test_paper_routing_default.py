@@ -1,5 +1,5 @@
-"""Order routing defaults to the Alpaca PAPER account, but stays refused without paper keys
-or with a non-paper host; and no test run can read or write the real backend/.env."""
+"""Orders go to the Alpaca PAPER account by default, and are refused without paper keys or
+with a non-paper host; and no test run can read or write the real backend/.env."""
 from __future__ import annotations
 
 import os
@@ -9,11 +9,10 @@ import pytest
 
 from app.broker import alpaca_client as ac
 from app.broker import orders
-from app.config import Settings, get_settings
+from app.config import get_settings
 
-
-def test_routing_defaults_to_alpaca_paper():
-    assert Settings.model_fields["enable_live_orders"].default is True
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
 
 
 @pytest.fixture
@@ -24,10 +23,8 @@ def no_network(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_routing_on_without_paper_keys_is_refused_before_any_request(monkeypatch,
-                                                                           no_network):
+async def test_an_order_without_paper_keys_is_refused_before_any_request(monkeypatch, no_network):
     s = get_settings()
-    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "apca_api_key_id", "")
     monkeypatch.setattr(s, "apca_api_secret_key", "")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
@@ -40,20 +37,18 @@ async def test_routing_on_without_paper_keys_is_refused_before_any_request(monke
 
 
 @pytest.mark.asyncio
-async def test_routing_on_with_a_non_paper_host_is_refused(monkeypatch, no_network):
+async def test_a_non_paper_host_is_refused(monkeypatch, no_network):
     s = get_settings()
-    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "apca_api_key_id", "k")
     monkeypatch.setattr(s, "apca_api_secret_key", "x")
     monkeypatch.setattr(s, "apca_api_base_url", "https://api.alpaca.markets")
     assert orders._paper_lock_blocked()["detail"] == orders.BLOCKED_DETAIL
 
 
-def test_tests_never_see_real_credentials_or_routing():
+def test_tests_never_see_real_credentials():
     s = get_settings()
     assert s.apca_api_key_id == "" and s.apca_api_secret_key == ""
     assert s.tt_provider_secret == "" and s.tt_refresh_token == ""
-    assert s.enable_live_orders is False          # tests opt in explicitly
 
 
 def test_env_writers_are_redirected_during_tests():

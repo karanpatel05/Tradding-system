@@ -23,3 +23,12 @@ test("a successful read: none, or the rows", () => {
   assert.deepEqual(positionsState({ positions: rows, note: null }), { positions: rows, note: null });
   assert.equal(positionsMessage(rows, null), null);
 });
+
+test("a position left out because the records and the account differ is always mentioned", () => {
+  const note = "Not shown, because the app's records and the Alpaca account differ: QQQ (app +2, account +0). Check Alpaca.";
+  const rows = [{ symbol: "SPY" }];
+  assert.deepEqual(positionsState({ positions: rows, note }), { positions: rows, note });
+  // It was the only one: neither "none" nor "unavailable".
+  assert.deepEqual(positionsState({ positions: [], note }), { positions: [], note });
+  assert.equal(text({ positions: [], note }), note);
+});

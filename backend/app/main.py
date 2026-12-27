@@ -58,22 +58,34 @@ def warn_if_open() -> bool:
 async def lifespan(app: FastAPI):
     logger.info("Starting %s (env=%s)", settings.app_name, settings.environment)
     _slow_callback_logging(settings.asyncio_slow_callback_ms)
-    from app.engine import trader_lock
+    from app.engine import order_arming, trader_lock
     # First: only one backend per database may trade. A second one is an observer.
     await trader_lock.acquire(settings.database_url)
     if not trader_lock.is_observer():
         # The account mode (paper unless ALPACA_ACCOUNT_MODE=live): in live mode the keys,
         # the host, the account and the database stamp must all agree before anything
         # trades; read-only, before any migration touches the database.
-        from app.broker import account_mode
+        # A failure that can clear by itself is waited out here (ADR-0029 section 4).
+        from app.broker import account_mode, alpaca_client
         from app.db.base import engine as db_engine
+        from app.engine import startup_retry
         try:
-            why = await account_mode.startup_check(db_engine)
+            why = await startup_retry.wait_for_check(
+                lambda: account_mode.startup_check(db_engine))
+        except (startup_retry.StartupStopped, asyncio.CancelledError):
+            try:
+                await alpaca_client.aclose()
+            except Exception:  # noqa: BLE001 - the lock must still be released
+                logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
+            trader_lock.release()               # the next process can take over at once
+            raise
         except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
             logger.exception("Account mode startup check crashed")
             why = f"the account mode check crashed ({type(exc).__name__})"
+        account_mode.record_startup_result(why)
         if why is not None:
             await account_mode.refuse_trading(why)
+    await _arm_orders()                 # before _trader_services: its tasks may write
     warn_if_open()
     try:
         if trader_lock.is_observer():
@@ -82,30 +94,97 @@ async def lifespan(app: FastAPI):
             logger.error("Observer mode: no strategy workers, no orders, read-only API")
             if not trader_lock.forced():      # the account check already alerted, once
                 await _alert_observer_start(trader_lock.health().get("trader_reason", ""))
+            from app.release import alert_problem
+            await alert_problem()       # a wrong version may be why it can't trade
             yield
             return
         async with _trader_services():
             yield
     finally:
-        try:                                    # K1: drop a pending post-kill re-check
-            from app.engine import kill_followup
-            await kill_followup.shutdown()
-        except Exception:  # noqa: BLE001 - shutdown must still release the lock
-            logger.exception("Kill follow-up shutdown failed")
-        if not trader_lock.is_observer():
-            # Stop the strategy workers while this process still holds the lock, so a
-            # successor can never trade alongside them in the moment between release
-            # and event-loop teardown.
-            from app.engine.manager import engine_manager
-            for worker_id in engine_manager.running_workers():
-                await engine_manager.stop_worker(worker_id)
-        # The shared Alpaca HTTP client (keep-alive pool): closed once nothing uses it.
-        from app.broker import alpaca_client
         try:
-            await alpaca_client.aclose()
-        except Exception:  # noqa: BLE001 - shutdown must still release the lock
-            logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
-        trader_lock.release()
+            await _stop_senders()
+        finally:
+            # Whatever failed above, and before the lock goes: a successor may trade the
+            # moment it is released.
+            order_arming.disarm()
+            # The shared Alpaca HTTP client (keep-alive pool): closed once nothing uses it.
+            from app.broker import alpaca_client
+            try:
+                await alpaca_client.aclose()
+            except Exception:  # noqa: BLE001 - shutdown must still release the lock
+                logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
+            finally:
+                trader_lock.release()
+
+
+async def _stop_senders() -> None:
+    """Shutdown, while this process still holds the lock: end everything that can still
+    write to Alpaca (the background tasks ended with ``_trader_services``). A step that
+    fails doesn't skip the next one; the disarm follows whatever happens here."""
+    from app.engine import kill_followup, kill_records, kill_share_close, trader_lock
+    from app.engine.manager import engine_manager
+
+    async def strategies() -> None:
+        from app.strategies.registry import list_strategies
+        for strat in list_strategies():
+            if hasattr(strat, "shutdown"):
+                try:
+                    await strat.shutdown()
+                except Exception:  # noqa: BLE001 - the others must stop too
+                    logger.exception("Stopping %s's own tasks failed", strat.key)
+
+    async def workers() -> None:
+        if not trader_lock.is_observer():
+            for worker_id in engine_manager.running_workers():
+                try:
+                    await engine_manager.stop_worker(worker_id)
+                except Exception:  # noqa: BLE001 - the others must stop too
+                    logger.exception("Stopping worker %s failed", worker_id)
+    steps = [("the kill follow-up", kill_followup.shutdown),
+             ("the kill's share close", kill_share_close.shutdown),
+             ("the kill's record re-check", kill_records.shutdown),
+             ("the strategies' own tasks", strategies),
+             ("the strategy workers", workers)]
+    for what, step in steps:
+        try:
+            await step()
+        except Exception:  # noqa: BLE001 - shutdown must still disarm and release the lock
+            logger.exception("Stopping %s failed", what)
+
+
+async def _arm_orders() -> None:
+    """ADR-0029: only the live service may write to Alpaca, once the lock and the account
+    check allow it. If the live service itself can't be armed, it is handled exactly like
+    a failed account check: an observer (no workers, no orders) and one alert. Any other
+    process simply stays unarmed."""
+    from app import settings_file
+    from app.broker import account_mode
+    from app.engine import order_arming, trader_lock
+    if trader_lock.is_observer():
+        return                                  # already refused, with its own alert
+    try:
+        why = order_arming.arm()
+    except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why
+        logger.exception("Arming orders crashed")
+        why = f"arming crashed ({type(exc).__name__})"
+    if why is not None and settings_file.is_live_service():
+        await account_mode.refuse_trading(f"orders could not be armed: {why}")
+
+
+async def _alert_lock_failure() -> None:
+    """The lock file couldn't be taken: this process trades on (fail open, so Kill always
+    works), but a second backend on the same database would not be kept out."""
+    from app.engine import trader_lock
+    from app.services.alerts import send_alert
+    if (why := trader_lock.failure()) is None:
+        return
+    try:
+        await asyncio.wait_for(send_alert(
+            "trader_lock_failed", f"Trading WITHOUT the single-trader lock: {why}. A second "
+            f"backend on this database would not be stopped from trading too.", {}),
+            timeout=OBSERVER_ALERT_TIMEOUT)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Trader lock failure alert failed")
 
 
 def _slow_callback_logging(ms: float) -> None:
@@ -131,9 +210,10 @@ async def _alert_observer_start(reason: str) -> None:
     makes; it is not trading state."""
     import os
     from app.services.alerts import send_alert
+    from app.broker.account_mode import unfinished_text
     msg = (f"Backend pid {os.getpid()} started as a read-only OBSERVER and places no "
            f"orders: {reason}. If this is the live service, nothing trades until the "
-           f"other backend is stopped and this one restarted.")
+           f"other backend is stopped and this one restarted.{await unfinished_text()}")
     try:
         # Bounded: a hung alert channel must never stall an observer's startup.
         await asyncio.wait_for(send_alert("trader_lock_observer", msg, {"pid": os.getpid()}),
@@ -154,58 +234,70 @@ async def _trader_services():
     from app.services import strategy_caps
     await strategy_caps.refresh()               # the saved live caps, before any worker
     logger.info("Database initialized")
+    from app.release import alert_problem
+    await alert_problem()                       # ADR-0030: a wrong or unknown version, once
     logger.info(
         "Orders -> Alpaca %s account (%s). Market data -> Tastytrade OAuth (API tab or "
         "POST /api/auth/connect). App boots without either connection.",
         account_mode.mode(), account_mode.expected_host()
     )
-    await _startup_recovery()
-    await _resume_active_workers()
-    from app.broker.status import refresher
-    asyncio.create_task(refresher())
-    from app.services.alpaca_status import alpaca_refresher
-    asyncio.create_task(alpaca_refresher())
-    from app.services.minute_archive import run_minute_archive
-    archive_task = asyncio.create_task(run_minute_archive(), name="market-minute-archive")
-    # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
-    from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
-    qqq_expiry_task = asyncio.create_task(monitor_qqq_expiries(), name="qqq-expiry-reconciliation")
-    # ADR-0012: next-day true-up of the fee estimates with Alpaca's actual fees (GET only).
-    from app.services.fee_reconciler import monitor_fees
-    fees_task = asyncio.create_task(monitor_fees(), name="fee-reconciliation")
-    from app.services.fund_allocation import run_snapshot_scheduler
-    fund_task = asyncio.create_task(run_snapshot_scheduler(), name="fund-snapshot")
-    # ADR-0014 step 2: the trade_updates stream in shadow mode (log only; trader only).
-    from app.broker.trade_stream import run_shadow
-    stream_task = asyncio.create_task(run_shadow(), name="trade-stream-shadow")
-    # Live mode: the account check again each trading morning (09:15 ET); paper: no-op.
-    recheck_task = asyncio.create_task(account_mode.daily_recheck(), name="account-mode-recheck")
-    # ADR-0027: alert each weekday morning if the trading calendar can't see 30 days ahead.
-    from app.services.trading_calendar import run_horizon_check
-    calendar_task = asyncio.create_task(run_horizon_check(), name="calendar-horizon-check")
-    # ADR-0027: today's session checked against Alpaca's calendar at startup and 08:00 ET.
-    from app.services.calendar_check import run_daily as run_calendar_check
-    calendar_check_task = asyncio.create_task(run_calendar_check(),
-                                              name="calendar-cross-check")
-    # ADR-0028: the chart's P&L line, once a minute (live service only; never trades).
-    from app.services.chart_overlay import run_pnl_sampler
-    pnl_task = asyncio.create_task(run_pnl_sampler(), name="pnl-sampler")
+    from app.engine import order_arming
+    armed = order_arming.is_armed()
+    if armed:
+        await _alert_lock_failure()
+        await account_mode.alert_leftover_switch()
+        await _startup_recovery()
+        await _resume_active_workers()
+    else:
+        logger.warning("No strategy worker or broker task starts: %s", order_arming.block_reason())
+    tasks = [asyncio.create_task(run(), name=name) for name, run in _background(armed)]
     try:
         yield
     finally:
-        pnl_task.cancel()
-        recheck_task.cancel()
-        archive_task.cancel()
-        qqq_expiry_task.cancel()
-        fund_task.cancel()
-        fees_task.cancel()
-        stream_task.cancel()
-        calendar_task.cancel()
-        calendar_check_task.cancel()
-        await asyncio.gather(archive_task, qqq_expiry_task, fund_task, fees_task, stream_task,
-                             recheck_task, calendar_task, calendar_check_task, pnl_task,
-                             return_exceptions=True)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         logger.info("Shutting down")
+
+
+def _background(armed: bool) -> list[tuple]:
+    """(name, coroutine function) of every background task. All are kept and cancelled at
+    shutdown. An unarmed process (ADR-0029) gets none that belongs to the Alpaca account:
+    it doesn't trade it, so it doesn't book, watch or alert about it either."""
+    from app.broker import account_mode
+    from app.broker.status import refresher
+    from app.broker.trade_stream import run_shadow
+    from app.services.alpaca_status import alpaca_refresher
+    from app.services.calendar_check import run_daily as run_calendar_check
+    from app.services.chart_overlay import run_pnl_sampler
+    from app.services.fee_reconciler import monitor_fees
+    from app.services.fund_allocation import run_snapshot_scheduler
+    from app.services.minute_archive import run_minute_archive
+    from app.services.trading_calendar import run_horizon_check
+    from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
+    anywhere = [
+        ("tastytrade-status", refresher),
+        ("market-minute-archive", run_minute_archive),
+        # ADR-0027: alert each weekday morning if the calendar can't see 30 days ahead.
+        ("calendar-horizon-check", run_horizon_check),
+    ]
+    if not armed:
+        return anywhere
+    return [*anywhere,
+            ("alpaca-status", alpaca_refresher),
+            # Runs whether or not the QQQ worker does: the runner never books an expiry itself.
+            ("qqq-expiry-reconciliation", monitor_qqq_expiries),
+            # ADR-0012: next-day true-up of the fee estimates with Alpaca's fees (GET only).
+            ("fee-reconciliation", monitor_fees),
+            ("fund-snapshot", run_snapshot_scheduler),
+            # ADR-0014 step 2: the trade_updates stream in shadow mode (log only).
+            ("trade-stream-shadow", run_shadow),
+            # Live mode: the account check again each trading morning (09:15); paper: no-op.
+            ("account-mode-recheck", account_mode.daily_recheck),
+            # ADR-0027: today's session against Alpaca's calendar, at startup and 08:00 ET.
+            ("calendar-cross-check", run_calendar_check),
+            # ADR-0028: the chart's P&L line, once a minute (live service only).
+            ("pnl-sampler", run_pnl_sampler)]
 
 
 async def _startup_recovery() -> None:
@@ -326,13 +418,13 @@ app.include_router(research_router)
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["system"])
 async def health() -> dict:
     """The open liveness probe (no login, ADR-0023): only ``status`` and the booleans
-    ``trader`` (false when this backend is an observer) and ``settings_writable``
+    ``trader`` (false when this backend is an observer or can't send orders) and ``settings_writable``
     (ADR-0008). The mode, the reasons and the rest are on /api/system/status."""
     from app import settings_file
-    from app.engine import trader_lock
+    from app.engine import order_arming
     return {
         "status": "ok",
-        "trader": bool(trader_lock.health()["trader"]),
+        "trader": bool(order_arming.health()["trader"]),
         "settings_writable": bool(settings_file.health()["settings_writable"]),
     }
 

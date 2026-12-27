@@ -11,6 +11,7 @@ import CalendarTab from "./components/CalendarTab.jsx";
 import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
+import { AppBoundary, KillBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
@@ -94,7 +95,13 @@ function ChartFullscreen() {
   </>;
 }
 
+// A display error stays where it happened: one tab, one small part, or at worst this whole
+// frame, and Emergency stop stays on screen in every case.
 export default function App() {
+  return <AppBoundary><Shell /></AppBoundary>;
+}
+
+function Shell() {
   const [auth, setAuth] = useState(null); // null = loading
   const [strategyFocus, setStrategyFocus] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -208,7 +215,7 @@ export default function App() {
           {navigation}
 
           <div className="sidebar-foot">
-            <SystemDot feedConnected={connected && auth.connected} onOpen={() => setTab("Dashboard")} />
+            <PartBoundary name="System status"><SystemDot feedConnected={connected && auth.connected} onOpen={() => setTab("Dashboard")} /></PartBoundary>
             {!auth.connected && (
               <button
                 className="btn ghost full"
@@ -224,10 +231,10 @@ export default function App() {
         <div className="operator-workspace">
           <header className="operator-toolbar">
             {chartOpen ? navigation : <div className="operator-title">
-              Operator console <ModeBadge />
+              Operator console <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>
             </div>}
             <div className="operator-tools">
-              {chartOpen && <ModeBadge />}
+              {chartOpen && <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>}
               {chartOpen && (
                 <span className="small muted">
                   <span className={connected && auth.connected ? "dot live" : "dot"} />{" "}
@@ -239,17 +246,18 @@ export default function App() {
                   {connecting ? "Connecting…" : "Connect market data"}
                 </button>
               )}
-              {chartOpen && <ChartFullscreen />}
-              <KillSwitch />
+              {chartOpen && <PartBoundary name="Full screen"><ChartFullscreen /></PartBoundary>}
+              <KillBoundary><KillSwitch /></KillBoundary>
               <LogoutButton />
             </div>
           </header>
-          <ConnectionBanner auth={auth} />
-          <StrategyNotices />
+          <PartBoundary name="The connection status"><ConnectionBanner auth={auth} /></PartBoundary>
+          <PartBoundary name="Strategy notices"><StrategyNotices /></PartBoundary>
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
             </div>}
+            <TabBoundary key={tab} name={NAV_LABELS[tab]}>
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}
@@ -290,6 +298,7 @@ export default function App() {
             {tab === "Backtests" && <BacktestsTab />}
             {tab === "Journal" && <CalendarTab />}
             {tab === "API" && <ApiTab onChange={refresh} />}
+            </TabBoundary>
           </main>
         </div>
       </div>

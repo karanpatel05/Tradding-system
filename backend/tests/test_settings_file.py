@@ -27,11 +27,11 @@ def _leftovers(directory: Path) -> list[str]:
 
 
 # --- the gate ---------------------------------------------------------------------
-def test_without_the_flag_both_routes_refuse_and_change_nothing(tmp_path, monkeypatch):
+def test_without_the_flag_the_route_refuses_and_changes_nothing(tmp_path, monkeypatch):
     from app.auth import routes as auth_routes
     from app.main import app
     env = tmp_path / "settings.env"
-    env.write_text("ENABLE_LIVE_ORDERS=false\nTT_PROVIDER_SECRET=old\n")
+    env.write_text("TRADE_STREAM_SHADOW=false\nTT_PROVIDER_SECRET=old\n")
     before = env.read_bytes()
     monkeypatch.setenv("APP_ENV_FILE", str(env))
     monkeypatch.setattr(get_settings(), "tt_provider_secret", "old")
@@ -40,12 +40,9 @@ def test_without_the_flag_both_routes_refuse_and_change_nothing(tmp_path, monkey
 
     r = client.put("/api/auth/tastytrade", json={"provider_secret": "new", "refresh_token": "x"})
     assert r.status_code == 409 and "read-only" in r.json()["detail"]
-    r = client.put("/api/system/live-orders", json={"enabled": True})
-    assert r.status_code == 409 and "read-only" in r.json()["detail"]
 
     assert env.read_bytes() == before
     assert get_settings().tt_provider_secret == "old"
-    assert get_settings().enable_live_orders is False
 
 
 def test_observer_may_never_write_even_with_the_flag(settings_writer, monkeypatch):
@@ -53,7 +50,7 @@ def test_observer_may_never_write_even_with_the_flag(settings_writer, monkeypatc
     ok, why = settings_file.writes_allowed()
     assert not ok and "observer" in why
     with pytest.raises(settings_file.SettingsReadOnly):
-        settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+        settings_file.write_env({"TRADE_STREAM_SHADOW": "true"})
     assert not settings_writer.exists()
 
 
@@ -79,7 +76,7 @@ def test_health_reports_whether_settings_are_writable(monkeypatch, settings_writ
     client = TestClient(app)
     assert client.get("/health").json()["settings_writable"] is True
     monkeypatch.delenv("TS_LIVE_SERVICE")
-    assert client.get("/health").json() == {"status": "ok", "trader": True,
+    assert client.get("/health").json() == {"status": "ok", "trader": False,
                                             "settings_writable": False}
     body = client.get("/api/system/status").json()     # the reason: authenticated route
     assert body["settings_writable"] is False and "not the live service" in body["settings_reason"]
@@ -87,17 +84,17 @@ def test_health_reports_whether_settings_are_writable(monkeypatch, settings_writ
 
 # --- the write --------------------------------------------------------------------
 def test_write_upserts_lines(settings_writer):
-    settings_writer.write_text("A=1\nENABLE_LIVE_ORDERS=false\n")
-    settings_file.write_env({"ENABLE_LIVE_ORDERS": "true", "NEW": "x"})
-    assert settings_writer.read_text() == "A=1\nENABLE_LIVE_ORDERS=true\nNEW=x\n"
+    settings_writer.write_text("A=1\nTRADE_STREAM_SHADOW=false\n")
+    settings_file.write_env({"TRADE_STREAM_SHADOW": "true", "NEW": "x"})
+    assert settings_writer.read_text() == "A=1\nTRADE_STREAM_SHADOW=true\nNEW=x\n"
 
 
-@pytest.mark.parametrize("value", ["a\nENABLE_LIVE_ORDERS=true", "a\rENABLE_LIVE_ORDERS=true",
-                                   "a\r\nENABLE_LIVE_ORDERS=true", "a\u2028B=1", "a\x00b",
+@pytest.mark.parametrize("value", ["a\nTRADE_STREAM_SHADOW=true", "a\rTRADE_STREAM_SHADOW=true",
+                                   "a\r\nTRADE_STREAM_SHADOW=true", "a\u2028B=1", "a\x00b",
                                    "a b", "a#b", "a'b", 'a"b', "é"])
 def test_a_value_that_is_not_a_plain_token_is_refused(settings_writer, value):
-    """dotenv splits lines on \r too: "tok\rENABLE_LIVE_ORDERS=true" would flip routing
-    at the next restart. Nothing is written."""
+    """dotenv splits lines on \r too: "tok\rTRADE_STREAM_SHADOW=true" would change another
+    setting at the next restart. Nothing is written."""
     settings_writer.write_text("A=1\n")
     with pytest.raises(ValueError):
         settings_file.write_env({"TT_REFRESH_TOKEN": value})
@@ -119,24 +116,23 @@ def test_real_token_shapes_are_accepted(settings_writer):
 def test_tt_save_maps_a_bad_value_to_422_and_changes_nothing(settings_writer, monkeypatch):
     from app.auth import routes as auth_routes
     from app.main import app
-    settings_writer.write_text("ENABLE_LIVE_ORDERS=false\n")
+    settings_writer.write_text("TRADE_STREAM_SHADOW=false\n")
     monkeypatch.setattr(get_settings(), "tt_refresh_token", "old")
     monkeypatch.setattr(auth_routes, "reset_tt_session", lambda: pytest.fail("no reset"))
     r = TestClient(app).put("/api/auth/tastytrade",
-                            json={"refresh_token": "tok\rENABLE_LIVE_ORDERS=true"})
+                            json={"refresh_token": "tok\rTRADE_STREAM_SHADOW=true"})
     assert r.status_code == 422
-    assert settings_writer.read_text() == "ENABLE_LIVE_ORDERS=false\n"
+    assert settings_writer.read_text() == "TRADE_STREAM_SHADOW=false\n"
     assert get_settings().tt_refresh_token == "old"
 
 
 def test_route_level_observer_gets_503_and_nothing_is_written(settings_writer, monkeypatch):
     from app.main import app
-    settings_writer.write_text("ENABLE_LIVE_ORDERS=false\n")
+    settings_writer.write_text("TRADE_STREAM_SHADOW=false\n")
     monkeypatch.setattr(trader_lock, "is_observer", lambda: True)
     client = TestClient(app)
-    assert client.put("/api/system/live-orders", json={"enabled": True}).status_code == 503
     assert client.put("/api/auth/tastytrade", json={"refresh_token": "x"}).status_code == 503
-    assert settings_writer.read_text() == "ENABLE_LIVE_ORDERS=false\n"
+    assert settings_writer.read_text() == "TRADE_STREAM_SHADOW=false\n"
 
 
 def test_write_goes_through_a_symlink_keeping_it_and_the_mode(tmp_path, monkeypatch):
@@ -151,10 +147,10 @@ def test_write_goes_through_a_symlink_keeping_it_and_the_mode(tmp_path, monkeypa
     monkeypatch.setenv("APP_ENV_FILE", str(link))
     monkeypatch.setenv("TS_LIVE_SERVICE", "1")
 
-    settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+    settings_file.write_env({"TRADE_STREAM_SHADOW": "true"})
 
     assert link.is_symlink() and os.path.realpath(link) == str(real.resolve())
-    assert real.read_text() == "A=1\nENABLE_LIVE_ORDERS=true\n"
+    assert real.read_text() == "A=1\nTRADE_STREAM_SHADOW=true\n"
     assert stat.S_IMODE(os.stat(real).st_mode) == 0o600
     assert _leftovers(real.parent) == [] and _leftovers(link_dir) == []
 
@@ -210,11 +206,11 @@ def test_a_lost_file_behind_the_live_symlink_is_not_replaced(tmp_path, monkeypat
     monkeypatch.setenv("APP_ENV_FILE", str(link))
     monkeypatch.setenv("TS_LIVE_SERVICE", "1")
     with pytest.raises(settings_file.SettingsFileProblem, match="missing.*create an empty one"):
-        settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
+        settings_file.write_env({"TRADE_STREAM_SHADOW": "true"})
     assert not (tmp_path / "gone.env").exists() and _leftovers(tmp_path) == []
     (tmp_path / "gone.env").touch(0o600)                # the advice works
-    settings_file.write_env({"ENABLE_LIVE_ORDERS": "true"})
-    assert (tmp_path / "gone.env").read_text() == "ENABLE_LIVE_ORDERS=true\n"
+    settings_file.write_env({"TRADE_STREAM_SHADOW": "true"})
+    assert (tmp_path / "gone.env").read_text() == "TRADE_STREAM_SHADOW=true\n"
 
 
 def test_a_file_that_vanished_since_the_last_save_is_not_recreated(settings_writer):
@@ -231,26 +227,16 @@ def test_the_file_present_at_import_counts_as_seen(settings_writer):
     assert settings_file._known_file() == {os.path.realpath(settings_writer)}
 
 
-@pytest.mark.parametrize("url, body", [
-    ("/api/auth/tastytrade", {"refresh_token": "newtoken"}),
-    ("/api/system/live-orders", {"enabled": True})])
-def test_the_routes_say_the_file_is_missing_and_change_nothing(settings_writer, monkeypatch,
-                                                               url, body):
+def test_the_route_says_the_file_is_missing_and_changes_nothing(settings_writer, monkeypatch):
     from app.auth import routes as auth_routes
     from app.main import app
-    from app.routers import system
     monkeypatch.setattr(auth_routes, "reset_tt_session", lambda: pytest.fail("no reset"))
-
-    async def none_open():
-        return 0
-    monkeypatch.setattr(system, "_open_trade_count", none_open)
     monkeypatch.setattr(get_settings(), "tt_refresh_token", "old")
     monkeypatch.setattr(settings_file, "_seen", {os.path.realpath(settings_writer)})
-    r = TestClient(app).put(url, json=body)
+    r = TestClient(app).put("/api/auth/tastytrade", json={"refresh_token": "newtoken"})
     assert r.status_code == 409 and "missing" in r.json()["detail"]
     assert "newtoken" not in r.text and not settings_writer.exists()
     assert get_settings().tt_refresh_token == "old"
-    assert get_settings().enable_live_orders is False
 
 
 def test_every_other_byte_is_kept(settings_writer):

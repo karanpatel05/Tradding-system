@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { api } from "../api.js";
 import { HOME } from "../route.js";
 import { logoutWithRetry, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import Contain from "./Contain.jsx";
 import LoginScreen, { LoginNotice, LogoutUnfinished, Waiting } from "./LoginScreen.jsx";
 
 const SessionContext = createContext({ required: false, logout: null });
@@ -52,7 +53,8 @@ export default function SessionGate({ children }) {
     // No reset here: a retry from the logged-out screen must not flash the app back.
     if (await logoutWithRetry(() => api.logout())) {
       // A fresh page drops every socket and cached figure from the old session.
-      window.location.assign(HOME);
+      // replace, not assign: Back must not lead to the page with the account on it.
+      window.location.replace(HOME);
     } else {
       // Hide the app here, but don't imply the session ended on the server: it may not have.
       setLogoutFailed(true);
@@ -71,7 +73,7 @@ export default function SessionGate({ children }) {
   if (needsLogin(state)) return <LoginScreen originRefused={originRefused} noPassword={state.passwordSet === false} />;
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
-      {!state.required && state.passwordSet === false && <NoPasswordBanner />}
+      {!state.required && state.passwordSet === false && <Contain name="The no-password banner"><NoPasswordBanner /></Contain>}
       {originRefused && (
         <p className="banner error login-origin" role="alert">
           The server refused this address (origin check). Open the app from its usual address.

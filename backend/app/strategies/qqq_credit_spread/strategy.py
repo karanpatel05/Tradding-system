@@ -157,14 +157,11 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return "1m"
 
     def execution_label(self) -> str:
-        from app.config import get_settings
         from app.broker.account_mode import account_label
-        acct = account_label()
-        return acct if get_settings().enable_live_orders else f"{acct} (routing off)"
+        return account_label()
 
     def activation_block_reason(self) -> str | None:
         from app.broker import alpaca_client as ac
-        from app.config import get_settings
         p = self.params
         if (errs := p.validate()):
             return f"Invalid QQQ spread settings: {'; '.join(errs)}."
@@ -172,9 +169,6 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return why
         from app.broker.account_mode import account_label
         acct = account_label()
-        if not get_settings().enable_live_orders:
-            return (f"Order routing is off: turn on {acct} order routing "
-                    "(ENABLE_LIVE_ORDERS) first - this strategy never runs on simulated fills.")
         if not ac.configured():
             return (f"{acct} keys are not configured (APCA_* in backend/.env)."
                     if acct == "Alpaca paper" else
@@ -232,6 +226,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                          f"still {res!r}); the day stays open - check the {_acct()} "
                          f"account and start the QQQ worker to classify it", None)
         return res
+
+    async def shutdown(self) -> None:
+        """App shutdown: end a classification still waiting after a kill. The day stays as
+        it is and the next start settles it."""
+        task = self._kill_classify_task
+        if task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop():
+            task.cancel()
+            await asyncio.wait({task}, timeout=10.0)
 
     async def _classify_after_kill_guarded(self, now, day) -> str | None:
         try:
@@ -354,8 +356,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     # --- Strategies screen ----------------------------------------------------
     async def research_record(self) -> dict | None:
         from app.services.strategy_summary import session_record
+        from app.services.unpriced import unpriced_days
         from app.strategies.qqq_credit_spread import store
-        return session_record(await store.recent_sessions(self.key, 1000))
+        return session_record(await store.recent_sessions(self.key, 1000),
+                              await unpriced_days(self.key))
 
     async def session_rows(self) -> list[dict] | None:
         from app.strategies.qqq_credit_spread import store

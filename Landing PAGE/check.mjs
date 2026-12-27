@@ -21,6 +21,16 @@ const BANNED = [
   ["a key or token", /\b(?:AKIA|ASIA|PK|AK|CK)[A-Z0-9]{16,}\b|\bgh[pousr]_\w{20,}|\bsk-[\w-]{16,}|\beyJ[\w-]{10,}\.|\b[0-9a-f]{32,}\b/],
   ["a secret's name", /\b(?:APCA|ALPACA|TASTYTRADE|TT)_[A-Z_]+|X-Monitor-Token/],
 ];
+// Figures and ids in the words people see. Written numbers need a reason to be here.
+const WRITTEN = [
+  ["a percentage", /[+−-]?\d[\d,.]*\s?%/g],
+  ["a large number", /\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b/g],
+  ["an amount in a currency", /\b(?:USD|EUR|GBP|CAD)\s?[\d,.]+|\b[\d,.]+\s?(?:USD|EUR|GBP|CAD|dollars|euros|pounds)\b/gi],
+  ["a long number", /(?<![\d.])\d{7,}(?![\d.])/g],
+  ["something like an account id", /\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8,}\b/g],
+];
+const ALLOWED = new Set(["2,000"]); // "More than 2,000 automated tests"
+const WORDS_IN = /\b(?:aria-label|title|alt|content|value|placeholder)="([^"]*)"/g;
 const NO_NETWORK = /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon|\bimport\s*\(|\beval\s*\(/;
 
 export function textProblems(name, text) {
@@ -41,6 +51,10 @@ export function textProblems(name, text) {
   }
   if (name.endsWith(".js") && NO_NETWORK.test(text)) say("a network call or loaded code");
   if (name.endsWith(".html")) {
+    const words = [text.replace(/<(style|script)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]*>/g, " "), ...[...text.matchAll(WORDS_IN)].map((m) => m[1])].join(" \n ");
+    for (const [what, pattern] of WRITTEN) {
+      for (const [hit] of words.matchAll(pattern)) if (!ALLOWED.has(hit.trim())) say(what, hit.trim());
+    }
     if (!text.includes("default-src 'none'")) say("no content policy");
     if (/<script(?![^>]*\bsrc=)|\son\w+=|javascript:/i.test(text)) say("a script inside the page");
     if (/{{[\w-]+}}/.test(text)) say("a line that wasn't filled in");

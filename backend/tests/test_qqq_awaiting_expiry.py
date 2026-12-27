@@ -18,6 +18,9 @@ from app.strategies.qqq_credit_spread import expiry, store
 from tests.test_qqq_expiry import C663, C664, KEY, _pin_ledger_clock, dec2
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 NIGHT = datetime(2026, 12, 3, 4, tzinfo=timezone.utc)          # 23:00 ET on 12-02
 BEFORE_OPEN = datetime(2026, 12, 3, 14, 29, tzinfo=timezone.utc)  # 09:29 ET on 12-03
 PAST_0930 = datetime(2026, 12, 3, 14, 31, tzinfo=timezone.utc)   # 09:31 ET on 12-03
@@ -155,7 +158,7 @@ async def test_the_positions_view_omits_awaiting_legs_without_a_drift_warning(
         return {"account_number": "PA0000"} if path == "/v2/account" else await fake(method, path, **kw)
     monkeypatch.setattr(account.ac, "request", request)
     with caplog.at_level("INFO", logger="trading"):
-        assert await account.positions() == []
+        assert await account.positions() == account.PositionsRead([], None)
     assert not any("drift" in r.getMessage() for r in caplog.records)
     assert sum("awaiting broker expiry booking" in r.getMessage() for r in caplog.records) == 2
 
@@ -176,24 +179,6 @@ async def test_a_ledger_quantity_other_than_the_sessions_legs_is_still_a_mismatc
     issues, awaiting = await _issues()
     assert f"{C663}: account 0 < app-owned -2" in issues and awaiting == []
     with pytest.raises(RuntimeError, match="account position differs: 0"):
-        await orders.flatten_all()
-    assert broker["writes"] == []
-
-
-@pytest.mark.asyncio
-async def test_the_routing_off_kill_switch_reports_awaiting_too(broker, monkeypatch):  # noqa: F811
-    """BACKEND's nit: with ENABLE_LIVE_ORDERS off the kill switch only reports. Awaiting
-    legs are not "not flat" there either; past 09:30 they are again."""
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    _at(monkeypatch, NIGHT)
-    await dec2(broker)
-    broker["positions"] = []
-    assert await orders.flatten_all() == (
-        f"awaiting broker expiry booking: {C663} x1, {C664} x1 (flat at Alpaca, nothing "
-        "sent); No open positions.")
-    _at(monkeypatch, PAST_0930)
-    with pytest.raises(RuntimeError, match="not flat"):
         await orders.flatten_all()
     assert broker["writes"] == []
 

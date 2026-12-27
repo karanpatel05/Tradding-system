@@ -7,6 +7,9 @@ import pytest
 from app.broker import alpaca_client as ac
 from app.strategies.qqq_credit_spread import broker as B
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 S, L = "QQQ261123P00650000", "QQQ261123P00649000"
 
 
@@ -47,7 +50,6 @@ def routed(monkeypatch):
         return None
     monkeypatch.setattr(ac, "request", fake_request)
     monkeypatch.setattr(ac, "configured", lambda: True)
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(order_store, "record_intent", intent)
     monkeypatch.setattr(order_store, "mark_perm_id", mark)
@@ -61,15 +63,6 @@ async def test_submit_posts_a_tagged_paper_order(routed):
     method, path, body = routed[0]
     assert (method, path) == ("POST", "/v2/orders")
     assert body["client_order_id"] == "tsys-ref123" and body["limit_price"] == "-0.25"
-
-
-@pytest.mark.asyncio
-async def test_routing_off_never_posts(routed, monkeypatch):
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    out = await B.AlpacaSpreadBroker("k").submit_spread(S, L, 1, 0.25, True)
-    assert not out["transmitted"] and "order routing is off" in out["detail"]
-    assert routed == []
 
 
 @pytest.mark.asyncio

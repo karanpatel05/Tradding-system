@@ -7,9 +7,6 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,13 +17,15 @@ from app.broker import orders
 from app.config import get_settings
 from app.engine import trader_lock
 from app.engine.manager import engine_manager
+from tests._subprocess import run_python
 
-BACKEND = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
 def lock_on(monkeypatch):
-    """Lock enabled, no startup wait, state reset before and after."""
+    """The live service's process with the lock enabled, no startup wait, state reset
+    before and after."""
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")        # only it is armed to trade (ADR-0029)
     monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
     monkeypatch.setattr(trader_lock, "ACQUIRE_WAIT_SECONDS", 0.0)
     trader_lock.release()
@@ -73,9 +72,8 @@ def _free(path: str) -> bool:
 
 @pytest.fixture
 def routing_on(monkeypatch):
-    """Order routing fully enabled with fake keys; any Alpaca request fails the test."""
+    """Fake keys; any Alpaca request fails the test."""
     s = get_settings()
-    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "apca_api_key_id", "PKTEST")
     monkeypatch.setattr(s, "apca_api_secret_key", "sec")
 
@@ -164,10 +162,6 @@ async def test_observer_refuses_every_order_path(lock_on, routing_on):
             await orders.flatten_all()
         with pytest.raises(ac.TraderLockError):
             ac.trading_base()
-        # Simulated (routing off) fills are refused too: an observer does nothing.
-        get_settings().enable_live_orders = False
-        out = await orders.submit_equity_order("SPY", "enter_long", 1)
-        assert out["transmitted"] is False and out["detail"] == detail
     finally:
         trader_lock.release()
         os.close(holder)
@@ -197,14 +191,16 @@ def test_opt_out_env_skips_the_lock(monkeypatch, startup_spies):
     try:
         with TestClient(main.app) as client:
             health = client.get("/health").json()
-            assert health["trader"] is True and "trader_note" not in health
+            assert not trader_lock.is_observer()            # it ignores the other holder...
+            assert health["trader"] is False and "trader_note" not in health
+            # ...but switching the lock off never arms a process (ADR-0029)
             assert "disabled" in client.get("/api/system/status").json()["trader_note"]
     finally:
         os.close(holder)
         trader_lock.release()
 
 
-def test_other_process_sees_observer_while_first_instance_trades(lock_on, routing_on):
+def test_other_process_sees_observer_while_first_instance_trades(lock_on, routing_on, armed):
     """A real second process on the same DB file comes up as an observer; the first
     (this process) keeps the lock and its order gate stays open."""
     import asyncio
@@ -221,11 +217,7 @@ def test_other_process_sees_observer_while_first_instance_trades(lock_on, routin
             "    print('HEALTH=' + json.dumps(c.get('/health').json()))\n"
             "    print('STATUS=' + json.dumps(c.get('/api/system/status').json()))\n"
         )
-        env = {k: v for k, v in os.environ.items() if k != trader_lock.OPT_OUT_ENV}
-        env.update(APCA_API_KEY_ID="", APCA_API_SECRET_KEY="", ENABLE_LIVE_ORDERS="false",
-                   TT_PROVIDER_SECRET="", TT_REFRESH_TOKEN="")
-        proc = subprocess.run([sys.executable, "-c", script], cwd=BACKEND, env=env,
-                              capture_output=True, text=True, timeout=120)
+        proc = run_python(script, drop=(trader_lock.OPT_OUT_ENV,))
         line = next((l for l in proc.stdout.splitlines() if l.startswith("HEALTH=")), None)
         assert line, proc.stdout + proc.stderr
         health = json.loads(line[len("HEALTH="):])

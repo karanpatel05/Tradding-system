@@ -139,6 +139,8 @@ deploy/    backtest-refresher.sh
     host that don't match.
   - The live keys are entered by the user only, in a git-ignored file. The paper database,
     `backend/trading.db`, is kept as an archive.
+  - Only the live service opens these two files (ADR-0029). Any other process stops with a
+    message; give it a copy under another name.
 - **The password login** is required in live mode (ADR-0023).
   - It covers every route and the WebSocket. Only `GET /health`, the login routes
     (`/api/session`, login and logout) and the dashboard's own page and assets stay open.
@@ -163,6 +165,10 @@ deploy/    backtest-refresher.sh
   - it cancels every strategy worker and flattens only the app's own tagged orders and
     positions;
   - it reports `fully_flat`;
+  - **known risk, accepted 2026-12-26:** it closes a QQQ spread with two market orders, the
+    short's buy-back first, then the long's sale, without waiting for the first to fill. If
+    only the long fills, the short is left without its protection and its loss is not
+    limited. The kill's reply and an alert say so at once: check Alpaca and close it there;
   - afterwards, a read-and-alert check reconciles QQQ's unsettled orders. It never sends
     a new order.
   - One case leads to a later order: a kill with delivered QQQ shares out of hours sells
@@ -263,7 +269,7 @@ European: no assignment and no shares.
 
 ## Dashboard
 
-- **Addresses:** `/` is the landing page (the same page as the public copy in [`site/`](site/)), and
+- **Addresses:** `/` is the landing page (the same page as the public copy in [`Landing PAGE/`](Landing%20PAGE/)), and
   `/dashboard` is the dashboard. It asks for the password when it's needed, and can be bookmarked.
 - **Overview:** the market board, account figures, and strategy activity and health.
 - **Positions:** what's open now, and today's results by strategy. Each shows gross,

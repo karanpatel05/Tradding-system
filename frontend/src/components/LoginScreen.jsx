@@ -62,10 +62,11 @@ export function LoginNotice({ title, action, onAction, busy = false, hollow = fa
   );
 }
 
-// Seconds left of a wait that ends at `until` (ms), counted down on screen.
+// Seconds left of a wait that ends at `until`, counted down on screen. performance.now()
+// only runs forward, so changing the computer's clock can't stretch the wait.
 function useSecondsLeft(until) {
   const [, tick] = useState(0);
-  const left = until ? Math.max(0, Math.ceil((until - Date.now()) / 1000)) : 0;
+  const left = until ? Math.max(0, Math.ceil((until - performance.now()) / 1000)) : 0;
   useEffect(() => {
     if (!left) return undefined;
     const timer = setTimeout(() => tick((n) => n + 1), 250);
@@ -94,7 +95,7 @@ export default function LoginScreen({ originRefused, noPassword }) {
       window.location.reload();
     } catch (err) {
       const seconds = loginWait(err);
-      setFailure(seconds ? { seconds, until: Date.now() + seconds * 1000 } : { text: loginErrorText(err) });
+      setFailure(seconds ? { seconds, until: performance.now() + seconds * 1000 } : { text: loginErrorText(err) });
       setBusy(false);
       input.current?.focus();
     }

@@ -1,5 +1,5 @@
 // System health for the Overview card and the sidebar's one status dot: broker, market
-// data, order routing, today's fund snapshot, notices. One shared poll (cached resources),
+// data, today's fund snapshot, notices. One shared poll (cached resources),
 // however many components read it.
 import { useEffect, useState } from "react";
 import { api } from "../api.js";

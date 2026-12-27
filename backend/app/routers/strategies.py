@@ -16,7 +16,6 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.auth.manager import session_manager
-from app.config import get_settings
 from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -110,6 +109,9 @@ async def _today_pnl(strat, today, recent, fly_snapshot: dict | None = None) -> 
         from app.services.strategy_positions import holdings
         return (await holdings(strat, today))["realized_pnl"]
 
+    from app.services.unpriced import unpriced_days
+    if today in await unpriced_days(strat.key):
+        return None                       # an unknown price: never the known legs alone
     pnl = await strat.session_pnl_today(today)
     if pnl is None:
         pnl = session_pnl([t for t in recent if t.strategy_key == strat.key], today)
@@ -121,20 +123,25 @@ async def _daily_rows(strat) -> tuple[dict[str, dict], str]:
     from sqlalchemy import select
 
     from app.db.models import TradeRecord
-    from app.services.strategy_summary import daily_from_sessions, daily_from_trades
+    from app.services.strategy_summary import (daily_from_sessions, daily_from_trades,
+                                               mark_unpriced)
+    from app.services.unpriced import unpriced_days
 
     from app.services.fee_reconciler import apply_to_days, trueups
 
     ups = await trueups(strat.key)       # ADR-0012: booked days show Alpaca's real fees
+    unpriced = await unpriced_days(strat.key)
     rows = await strat.session_rows()
     if rows is not None:
-        return apply_to_days(strat.key, daily_from_sessions(rows), ups), "sessions"
+        return mark_unpriced(apply_to_days(strat.key, daily_from_sessions(rows), ups),
+                             unpriced), "sessions"
     async with session_scope() as session:
         trades = (await session.execute(
             select(TradeRecord).where(TradeRecord.strategy_key == strat.key,
                                       TradeRecord.status == "closed")
         )).scalars().all()
-    return apply_to_days(strat.key, daily_from_trades(trades), ups), "ledger"
+    return mark_unpriced(apply_to_days(strat.key, daily_from_trades(trades), ups),
+                         unpriced), "ledger"
 
 
 _UNSET = object()
@@ -193,6 +200,7 @@ async def _summary(strat, st, today, as_of, recent) -> dict:
     # External runners keep their own records, so the app cannot report theirs
     # (None, shown as "—").
     pnl = month_pnl = year_pnl = None
+    month_unpriced = year_unpriced = 0
     if strat.ready and not strat.external_runner:
         # A summary error must never blank the whole list (and its controls).
         have_pnl = False
@@ -205,6 +213,8 @@ async def _summary(strat, st, today, as_of, recent) -> dict:
             cal = await _calendar(strat, today.year, today, recent,
                                   **({"today_pnl": pnl} if have_pnl else {}))
             month_pnl, year_pnl = cal["month_to_date"], cal["year_to_date"]
+            month_unpriced = cal["month_to_date_unpriced_count"]
+            year_unpriced = cal["year_to_date_unpriced_count"]
         except Exception as exc:  # noqa: BLE001
             logger.warning("Month/year P&L unavailable for %s: %s", strat.key, exc)
     return {
@@ -227,6 +237,8 @@ async def _summary(strat, st, today, as_of, recent) -> dict:
         "session_pnl": pnl,
         "month_pnl": month_pnl,
         "year_pnl": year_pnl,
+        "month_unpriced_count": month_unpriced,
+        "year_unpriced_count": year_unpriced,
         **await strategy_directory.blocks(
             strat, st, running, as_of, blocked=blocked,
             holdings=strategy_directory.holdings_block(snapshot)),
@@ -405,7 +417,6 @@ async def detail(key: str) -> dict:
         "contracts": st.contracts if st else 1,
         "running": running,
         "broker_connected": session_manager.is_authenticated(),
-        "live_orders_enabled": get_settings().enable_live_orders,
         "last_signal_time": last_signal,
         "last_trade_time": last_trade,
         "external_runner": strat.external_runner,

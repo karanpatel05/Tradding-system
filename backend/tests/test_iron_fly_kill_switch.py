@@ -15,6 +15,9 @@ import pytest_asyncio
 from app.broker import alpaca_client as ac
 from app.broker import ledger, orders
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 SC, SP = "XSP991231C00600000", "XSP991231P00600000"      # far-future: never "expired"
 LC, LP = "XSP991231C00610000", "XSP991231P00590000"
 QQQ = "QQQ991231C00500000"
@@ -91,7 +94,6 @@ async def broker(monkeypatch):
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(st, "enable_live_orders", True)
     for name, v in (("_IDX_ATTEMPT", 0.05), ("_IDX_GROUP_WAIT", 0.6), ("_IDX_STEP", 0.01),
                     ("_CANCEL_WAIT", 0.05), ("_FLATTEN_WAIT", 0.2), ("_FLATTEN_STEP", 0.01)):
         monkeypatch.setattr(orders, name, v)
@@ -362,7 +364,7 @@ async def test_close_open_trades_keeps_still_held_index_legs_open():
         for sym, tx in ((SC, True), (LC, True), (QQQ, True), ("AAPL", False)):
             db.add(TradeRecord(strategy_key="k", symbol=sym, side="sell", quantity=1.0,
                                status="open", transmitted=tx))
-    assert await close_open_trades(keep_index_symbols={SC}) == 3
+    assert await close_open_trades(keep_index_symbols={SC}, ledger_held={SC}) == 3
     async with session_scope() as db:
         rows = {r.symbol: r.status for r in (await db.execute(select(TradeRecord))).scalars()}
     assert rows == {SC: "open", LC: "closed", QQQ: "closed", "AAPL": "closed"}

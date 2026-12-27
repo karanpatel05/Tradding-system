@@ -43,6 +43,7 @@ class _State:
     observer: bool = False
     reason: str | None = None
     note: str | None = None
+    failed: str | None = None        # the lock couldn't be taken and trading goes on
 
 
 _state = _State()
@@ -97,10 +98,15 @@ def _try_lock(path: str) -> tuple[int | None, str | None]:
     return fd, None
 
 
+def opted_out() -> bool:
+    """``TRADER_LOCK=off``: a deliberate opt-out (tests), not a failure."""
+    return os.environ.get(OPT_OUT_ENV, "").strip().lower() in ("off", "0", "false", "no")
+
+
 async def acquire(database_url: str) -> None:
     """Take the trader lock for this process, or enter observer mode. Never raises."""
     release()
-    if os.environ.get(OPT_OUT_ENV, "").strip().lower() in ("off", "0", "false", "no"):
+    if opted_out():
         _state.note = f"trader lock disabled ({OPT_OUT_ENV}=off)"
         logger.warning("Single-trader lock disabled by %s=off", OPT_OUT_ENV)
         return
@@ -117,6 +123,7 @@ async def acquire(database_url: str) -> None:
             # Fail open: the lock is defense in depth and must never stop the real
             # service from trading on its own.
             _state.note = f"trader lock unavailable ({exc!r}); trading without it"
+            _state.failed = f"the lock file {path} could not be taken ({type(exc).__name__})"
             logger.error("Single-trader lock could not be taken at %s: %r; continuing "
                          "as trader WITHOUT the lock", path, exc)
             return
@@ -182,6 +189,12 @@ def is_observer() -> bool:
 
 def observer_reason() -> str | None:
     return _state.reason if _state.observer else None
+
+
+def failure() -> str | None:
+    """Why this process trades WITHOUT the lock (it fails open), or None. main.py sends
+    it as an alert: a second backend would not be kept out."""
+    return _state.failed
 
 
 def health() -> dict:

@@ -100,8 +100,8 @@ def controls(strat, state: StrategyState | None, running: bool, sizing: dict | N
 def start_refusal(strat, state: StrategyState | None, running: bool) -> str | None:
     """Why ``POST /activate`` must refuse (409), or None. The Coming-Soon gate is
     checked by the route first, because it answers before any state lookup."""
-    from app.engine import trader_lock
-    if (reason := trader_lock.observer_reason()):
+    from app.engine import order_arming, trader_lock
+    if (reason := trader_lock.observer_reason() or order_arming.block_reason()):
         return reason
     if (reason := strat.activation_block_reason()):
         return reason
@@ -152,6 +152,12 @@ async def pause(strat) -> dict:
     stopped = await engine_manager.stop_worker(key)
     await _end_entry_wait(strat)
     if strat.managed_exit and await strat.has_unfinished_session():
+        from app.engine import order_arming
+        if (why := order_arming.block_reason()) is not None:
+            # "exiting" stays saved, for whichever process next trades this database.
+            note = f"{underlying} entries paused, but the open session is NOT managed here: {why}"
+            await log_event(note, level="error", category="action", strategy_key=key)
+            return {"key": key, "status": "exiting", "was_running": stopped, "note": note}
         await engine_manager.start_worker(key, strat.manage_existing())
         await log_event(managing, category="action", strategy_key=key)
         return {"key": key, "status": "exiting", "was_running": stopped}

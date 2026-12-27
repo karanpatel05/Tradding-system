@@ -38,7 +38,6 @@ async def broker(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
     settings = get_settings()
-    monkeypatch.setattr(settings, "enable_live_orders", True)
     monkeypatch.setattr(settings, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(ac, "configured", lambda: True)
     monkeypatch.setattr(orders, "_FLATTEN_WAIT", 0)
@@ -357,6 +356,7 @@ async def test_confirmed_evidence_that_disagrees_with_tagged_fills_fails_closed(
         await ledger.app_net_positions()
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_kill_switch_sees_nothing_to_close_after_confirmed_expiry(broker, monkeypatch):
     _pin_ledger_clock(monkeypatch, AFTER_DEC1)

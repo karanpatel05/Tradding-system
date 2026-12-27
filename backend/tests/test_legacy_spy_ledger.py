@@ -19,6 +19,9 @@ from app.engine import recovery
 from app.engine.reconciliation import fetch_snapshot
 from app.strategies.iron_fly import store
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 KEY = "spy_iron_fly"
 DAY = date(2020, 11, 30)
 CLOSE = datetime(2020, 11, 30, 21, tzinfo=timezone.utc)
@@ -32,8 +35,6 @@ async def broker(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
-    settings = get_settings()
-    monkeypatch.setattr(settings, "enable_live_orders", True)
     monkeypatch.setattr(ac, "configured", lambda: True)
     monkeypatch.setattr(ac, "base_url", lambda: "https://paper-api.alpaca.markets")
     state = {"orders": [{"id": "entry", "client_order_id": "tsys-entry", "symbol": CALL,

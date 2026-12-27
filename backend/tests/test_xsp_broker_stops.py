@@ -34,6 +34,9 @@ from tests.test_iron_fly_kill_switch import SC, SP, broker  # noqa: F401 - fixtu
 from tests.test_iron_fly_sim import SimClock, at, flat, ramp
 from tests.test_xsp_fly_sim import D, KEY, P, XspFeed, _clean, make
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 REAL_CANCEL_APP_ORDERS = orders._cancel_app_orders     # the kill-switch fixture stubs it
 STOP_TYPES = ("stop", "stop_limit")
 # The fields for_xsp takes from the XSP_FLY_* settings that decide what a session does
@@ -576,7 +579,6 @@ async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkey
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(st, "enable_live_orders", True)
     posts = []
 
     async def request(method, path, **kw):

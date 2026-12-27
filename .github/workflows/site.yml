@@ -1,11 +1,11 @@
 name: Public page
 
-# Checks site/ on pull requests. It publishes only when someone runs it by hand on main and
+# Checks "Landing PAGE/" on pull requests. It publishes only when someone runs it by hand on main and
 # types "publish": merging never does. GitHub Pages must also be turned on in the repo's
 # settings, which needs the owner's OK.
 on:
   pull_request:
-    paths: ["site/**", ".github/workflows/site.yml"]
+    paths: ["Landing PAGE/**", ".github/workflows/site.yml"]
   workflow_dispatch:
     inputs:
       confirm:
@@ -28,9 +28,9 @@ jobs:
         with:
           node-version: "26"
       - name: Tests
-        run: node --test site/*.test.mjs
+        run: node --test "Landing PAGE"/*.test.mjs
       - name: Build, refusing anything private
-        run: node site/build.mjs
+        run: node "Landing PAGE/build.mjs"
 
   publish:
     needs: check
@@ -50,8 +50,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
-      - run: node site/build.mjs
+      - run: node "Landing PAGE/build.mjs"
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site/dist
+          path: Landing PAGE/dist
       - uses: actions/deploy-pages@v5
