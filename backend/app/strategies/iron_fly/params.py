@@ -240,6 +240,23 @@ class IronFlyParams:
         default), priced on XSP's tick ($0.01 under $3.00, $0.05 from $3.00) with the limit
         never above the stop-close cap. A skipped, gapped or rejected stop is closed by the
         app at the fresh mid (stop_close_at_mid), never a market order."""
+        from app import settings_check
+        if settings is None:
+            from app.config import get_settings
+            settings = get_settings()
+        p = cls._xsp(settings)
+        # Always usable, so an open fly is managed whatever the settings say: numbers that don't
+        # fit together give way to their defaults (``settings_fit``: no new entry).
+        return cls._xsp(settings_check.with_default_numbers(settings, "xsp_fly_")) \
+            if p.validate() else p
+
+    @classmethod
+    def settings_fit(cls) -> bool:
+        from app.config import get_settings
+        return not cls._xsp(get_settings()).validate()
+
+    @classmethod
+    def _xsp(cls, settings) -> "IronFlyParams":
         legacy = cls.from_settings(settings)
         return replace(legacy, ticker="XSP", close_before_settlement=False,
                        stop_close_at_mid=True,
@@ -288,5 +305,5 @@ def _since(value: str) -> date | None:
     except ValueError:
         import logging
         logging.getLogger("trading.iron_fly").error(
-            "XSP_FLY_SETTLEMENT_TRUEUP_SINCE=%r is not an ISO date; back-fill off", value)
+            "XSP_FLY_SETTLEMENT_TRUEUP_SINCE is not an ISO date; back-fill off")
         return None

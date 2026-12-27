@@ -548,17 +548,81 @@ async def alert_leftover_switch() -> None:
         logger.exception("Leftover switch alert failed")
 
 
-def entries_block_reason() -> str | None:
-    """Why NEW entries are stopped, else None: the leftover of the removed switch, or today's
-    failed morning re-check (live). The latter is bound to the day it was set (a holiday or a
-    missed pass never carries it over). Never blocks Kill, flatten, stops or protective
+def _settings_block(key: str) -> str | None:
+    """The bad settings (app.settings_check) that keep this strategy from opening anything."""
+    from app import settings_check as sc
+    from app.config import get_settings
+    s = get_settings()
+    saved = db_caps()
+    bad = [sc.text(n) for n in s.bad_settings() if key in sc.owners(n)
+           # A cap saved on the dashboard replaces the line, so the line isn't used.
+           and not (n in sc.CAPS and is_live() and saved is not None and key in saved)]
+    if (lines := s.bad_lines()):
+        bad.append(f"line {', '.join(map(str, lines))} of the settings file (can't be read)")
+    if not _numbers_fit(key):
+        bad.append(f"the {_LABEL[key]} numbers don't fit together (defaults used for all of them)")
+    if not bad:
+        return None
+    return (f"bad settings: {'; '.join(bad)}. No new {_LABEL[key]} entries until that is fixed "
+            f"and the service restarted through SYSTEM MAINTAINENCE")
+
+
+_LABEL = {"qqq_credit_spread": "QQQ", "xsp_iron_fly": "XSP"}
+
+
+def _numbers_fit(key: str) -> bool:
+    if key == "xsp_iron_fly":
+        from app.strategies.iron_fly.params import IronFlyParams
+        return IronFlyParams.settings_fit()
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    return QqqSpreadParams.settings_fit()
+
+
+def entries_blocked_text() -> str | None:
+    """For the dashboard: the block on both strategies, or each one's own."""
+    if (both := entries_block_reason()) is not None:
+        return both
+    return " / ".join(w for k in _LABEL if (w := _settings_block(k))) or None
+
+
+def bad_settings_text() -> list[str]:
+    """Every bad setting by name (never a value), also those that block nothing."""
+    from app import settings_check as sc
+    from app.config import get_settings
+    s = get_settings()
+    return [*map(sc.text, s.bad_settings()), *(f"line {n} (can't be read)" for n in s.bad_lines()),
+            *(f"{_LABEL[k]} numbers don't fit together" for k in _LABEL if not _numbers_fit(k))]
+
+
+async def alert_bad_settings() -> None:
+    """Once at startup, one alert for all of them. Never raises."""
+    import asyncio
+    try:
+        if not (bad := bad_settings_text()):
+            return
+        blocked = [_LABEL[k] for k in _LABEL if _settings_block(k)]
+        what = (f"No new {' or '.join(blocked)} entries until they are fixed and the service "
+                f"restarted through SYSTEM MAINTAINENCE. Kill, closes and stops still work."
+                if blocked else "They block no trading.")
+        logger.error("BAD SETTINGS: %s", "; ".join(bad))
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"Settings that can't be used: {'; '.join(bad)}. {what}",
+            {"mode": mode()}), timeout=10)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Bad settings alert failed")
+
+
+def entries_block_reason(key: str | None = None) -> str | None:
+    """Why NEW entries are stopped, else None: the leftover of the removed switch, today's
+    failed morning re-check (live), or, for the strategy ``key``, its own bad settings. The re-check's block
+    lasts the day it was set (a holiday or a missed pass never carries it over). Never blocks Kill, flatten, stops or protective
     closes: those keep working."""
     if leftover_switch_off():
         return LEFTOVER_REASON
-    if _entries_block is None:
-        return None
-    reason, day = _entries_block
-    return reason if day == _today_et() else None
+    if _entries_block is not None and _entries_block[1] == _today_et():
+        return _entries_block[0]
+    return _settings_block(key) if key in _LABEL else None
 
 
 def _set_entries_block(reason: str | None) -> None:
