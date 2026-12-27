@@ -119,6 +119,9 @@ def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
     ("QQQ_SPREAD_PIN_BAND=-0.1", True), ("QQQ_SPREAD_MAX_SPREADS=-1", True),
     ("QQQ_SPREAD_MAX_SPREADS=0", False), ("XSP_FLY_FEES_PER_CONTRACT=-1", True),
     ("XSP_FLY_MAX_QUOTE_AGE=0", True), ("XSP_FLY_MAX_LEG_SPREAD=0", True),
+    # A larger offset leaves the stop order no valid price; more minutes skip every half day.
+    ("XSP_FLY_BROKER_STOP_OFFSET=1", False), ("XSP_FLY_BROKER_STOP_OFFSET=1.01", True),
+    ("XSP_FLY_MIN_MINUTES_TO_CLOSE=180", False), ("XSP_FLY_MIN_MINUTES_TO_CLOSE=181", True),
     ("XSP_FLY_BROKER_STOP_OFFSET=-0.1", True), ("XSP_FLY_MAX_DAILY_LOSS_PER_CONTRACT=0", True)])
 def test_the_limits_that_matter_most_written_out(tmp_path, line, bad):
     assert bool(load(tmp_path, line + "\n").bad_settings()) is bad
@@ -309,9 +312,11 @@ def test_each_group_blocks_what_the_plan_says():
         "sanity_jump_window_seconds", "history_cache_enabled", "history_cache_ttl_hours",
         "max_strategies", "scan_interval_seconds", "asyncio_slow_callback_ms",
         "trade_stream_shadow", "xover_risk_per_trade_pct", "xover_max_positions",
-        "xover_max_portfolio_risk_pct", "xover_max_daily_loss_pct", "xover_max_trades_per_day"}
+        "xover_max_portfolio_risk_pct", "xover_max_daily_loss_pct", "xover_max_trades_per_day",
+        "xsp_fly_stop_mult", "xsp_fly_close_before_settlement"}
     assert all(blocks[n] == (QQQ,) for n in TYPED if n.startswith("qqq_spread_"))
-    assert all(blocks[n] == (XSP,) for n in CHECKED if n.startswith("xsp_fly_"))
+    unused = {"xsp_fly_stop_mult", "xsp_fly_close_before_settlement"}
+    assert all(blocks[n] == (XSP,) for n in CHECKED if n.startswith("xsp_fly_") and n not in unused)
     for n in ("apca_api_key_id", "apca_api_secret_key", "apca_api_base_url", "database_url",
               "tt_provider_secret", "tt_refresh_token"):
         assert blocks[n] == (QQQ, XSP), n
@@ -331,6 +336,14 @@ def test_only_its_own_strategy_is_blocked(tmp_path, monkeypatch, line, blocked):
     text = am.entries_blocked_text()
     assert bool(text) == bool(blocked)
     assert len(am.bad_settings_text()) == 1
+
+
+def test_the_settings_that_block_nothing_really_change_nothing(tmp_path):
+    """XSP's stop multiple, trigger and hold to settlement are fixed in code."""
+    a = IronFlyParams.for_xsp(load(tmp_path, ""))
+    b = IronFlyParams.for_xsp(load(tmp_path, "XSP_FLY_STOP_MULT=3\nXSP_FLY_STOP_TRIGGER=mark\n"
+                                             "XSP_FLY_CLOSE_BEFORE_SETTLEMENT=true\n"))
+    assert a == b
 
 
 def test_a_failed_morning_check_still_blocks_both(tmp_path, monkeypatch):

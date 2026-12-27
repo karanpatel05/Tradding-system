@@ -33,7 +33,8 @@ _NAMED_ONLY = re.compile(
     r"sanity_\w+|xover_\w+|ema_\w+|watchlist|history_cache_\w+|max_strategies|"
     r"scan_interval_seconds|asyncio_slow_callback_ms|trade_stream_shadow|app_name|environment|"
     r"app_secret_key|allowed_hosts|cors_origins|market_archive_symbols|frontend_dist|"
-    r"tt_account_number|qqq_spread_live_dir|xsp_fly_stop_trigger|xsp_fly_settlement_trueup_since")
+    r"tt_account_number|qqq_spread_live_dir|xsp_fly_settlement_trueup_since|"
+    r"xsp_fly_stop_trigger|xsp_fly_stop_mult|xsp_fly_close_before_settlement")   # fixed in for_xsp
 # Settings removed on 2026-12-27: a line left for one of them is ignored, however it looks.
 _RETIRED = re.compile(r"EMA_\w+|XOVER_\w+|VIX_WAIT_POLL_SECONDS")
 
@@ -62,7 +63,7 @@ _RANGE: dict[str, tuple[float, float, bool]] = {
     "xsp_fly_max_daily_loss_per_contract": (0, 1_000_000, True),
     "xsp_fly_max_leg_spread": (0, 10, True),
     "xsp_fly_max_quote_age": (0, 300, True),
-    "xsp_fly_min_minutes_to_close": (0, 390, False),
+    "xsp_fly_min_minutes_to_close": (0, 180, False),         # over 195 would skip every half day
     "xsp_fly_entry_fill_cutoff_before_close": (0, 390, False),
     "xsp_fly_recenter_distance": (0, 1_000, False),
     "xsp_fly_recenter_confirm_seconds": (0, 3_600, False),
@@ -71,7 +72,7 @@ _RANGE: dict[str, tuple[float, float, bool]] = {
     "xsp_fly_entry_walk_seconds": (0, 60, False),
     "xsp_fly_entry_grace_seconds": (5, 19800, False),        # 0 never enters: a wake-up is late
     "xsp_fly_fees_per_contract": (0, 5, False),
-    "xsp_fly_broker_stop_offset": (0, 100, False),
+    "xsp_fly_broker_stop_offset": (0, 1, False),    # more leaves no valid price: no broker stop
 }
 # Where the default would drop a protection or a limit, or where the reader should know which way
 # it went.
