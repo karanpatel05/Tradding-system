@@ -18,6 +18,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -26,7 +27,8 @@ QQQ, XSP = "qqq_credit_spread", "xsp_iron_fly"
 CAPS = {"qqq_spread_max_spreads": QQQ, "xsp_fly_max_flies": XSP}
 _PREFIX = {"qqq_spread_": QQQ, "xsp_fly_": XSP}
 
-# Named, but they block nothing: no strategy trades on them.
+# Named, but they block nothing: no strategy prices, sizes or times a trade with them. (The QQQ
+# entry guard looks in qqq_spread_live_dir for the outside runner: the default is the right folder.)
 _NAMED_ONLY = re.compile(
     r"sanity_\w+|xover_\w+|ema_\w+|watchlist|history_cache_\w+|max_strategies|"
     r"scan_interval_seconds|asyncio_slow_callback_ms|trade_stream_shadow|app_name|environment|"
@@ -35,10 +37,11 @@ _NAMED_ONLY = re.compile(
 # Settings removed on 2026-12-27: a line left for one of them is ignored, however it looks.
 _RETIRED = re.compile(r"EMA_\w+|XOVER_\w+|VIX_WAIT_POLL_SECONDS")
 
-# name: (lowest, highest, is the lowest itself refused). The strategies' own validate() has the
-# same lower limits; the uppers are far above any sensible value, and always finite: a huge number
-# makes date arithmetic raise.
+# name: (lowest, highest, is the lowest itself refused). Most lower limits are also in the
+# strategies' own validate(). The uppers are far above any sensible value, and always finite: a huge
+# number makes date arithmetic raise.
 _RANGE: dict[str, tuple[float, float, bool]] = {
+    "max_strategies": (0, 100, False),          # the registry builds a placeholder for each
     "qqq_spread_max_spreads": (0, 1_000, False),
     "qqq_spread_max_contracts": (0, 1_000, False),
     # The spread is $1 wide, and 0 would offer that risk for no credit at all.
@@ -92,12 +95,19 @@ def _is_time(value: str) -> bool:
 def _is_folder(value: str) -> bool:
     try:
         Path(value).expanduser()
-        return True
+        return bool(value.strip())
     except (RuntimeError, ValueError):          # "~nosuchuser/x"
         return False
 
 
-_TEXT = {"qqq_spread_live_dir": _is_folder, "app_name": lambda v: bool(v.strip()), "xsp_fly_entry_time": _is_time,
+def _is_date_or_empty(value: str) -> bool:
+    try:
+        return not value.strip() or bool(date.fromisoformat(value.strip()))
+    except ValueError:
+        return False
+
+
+_TEXT = {"xsp_fly_settlement_trueup_since": _is_date_or_empty, "qqq_spread_live_dir": _is_folder, "app_name": lambda v: bool(v.strip()), "xsp_fly_entry_time": _is_time,
          "xsp_fly_mode": lambda v: v == "alpaca_paper"}
 
 
@@ -188,7 +198,7 @@ class FileCheck:
 
 # The setting a line names, also behind stray characters ("- NAME=5", a zero-width space). What
 # follows must end the name: NAME-OLD and NAME.bak are other names.
-_NAME = re.compile(r"[^A-Za-z_=#]*(?:export\s+)?[^A-Za-z_=#]*([A-Za-z_][A-Za-z0-9_]*)(?![\w.\-])")
+_NAME = re.compile(r"[^A-Za-z_=#]*(?:export\s+[^A-Za-z_=#]*)?([A-Za-z_][A-Za-z0-9_]*)(?![\w.\-])")
 _NEWLINE = re.compile(r"\r\n|\n|\r")
 _INVISIBLE = "\ufeff\u200b\u200c\u200d\u2060 \t\r\n\f\v\u00a0"
 

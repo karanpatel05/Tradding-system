@@ -127,7 +127,7 @@ def test_the_limits_that_matter_most_written_out(tmp_path, line, bad):
 def test_every_strategy_number_has_a_range():
     numbers = {n for n in TYPED if n.startswith(("qqq_spread_", "xsp_fly_"))
                and FIELDS[n].annotation is not bool}
-    assert numbers == set(sc._RANGE)
+    assert numbers == set(sc._RANGE) - {"max_strategies"}
 
 
 def test_the_defaults_are_never_bad(tmp_path):
@@ -238,14 +238,37 @@ def test_a_check_that_raises_counts_as_not_fitting(monkeypatch):
     assert am.entries_block_reason(QQQ) is None
 
 
-def test_a_folder_that_cannot_be_resolved_takes_the_default(tmp_path, monkeypatch):
-    use(monkeypatch, tmp_path, "QQQ_SPREAD_LIVE_DIR=~nosuchuser-here/x\n")
+@pytest.mark.parametrize("raw", ["~nosuchuser-here/x", ""])
+def test_a_folder_that_cannot_be_resolved_takes_the_default(tmp_path, monkeypatch, raw):
+    use(monkeypatch, tmp_path, f"QQQ_SPREAD_LIVE_DIR={raw}\n")
     s = get_settings()
     assert s.bad_settings() == ["qqq_spread_live_dir"]
     assert s.qqq_spread_live_dir == FIELDS["qqq_spread_live_dir"].default
     assert am.entries_block_reason(QQQ) is None
     from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
     QqqCreditSpreadStrategy()
+
+
+@pytest.mark.parametrize("raw, bad", [("zz", True), ("2026-13-01", True), ("2026-12-01", False),
+                                      ("", False)])
+def test_a_bad_true_up_date_is_named_and_blocks_nothing(tmp_path, monkeypatch, raw, bad):
+    use(monkeypatch, tmp_path, f"XSP_FLY_SETTLEMENT_TRUEUP_SINCE={raw}\n")
+    assert bool(get_settings().bad_settings()) is bad
+    assert am.entries_block_reason(XSP) is None
+    assert get_settings().xsp_fly_settlement_trueup_since == ("" if bad else raw)
+
+
+def test_a_huge_number_of_strategies_never_reaches_the_registry(tmp_path):
+    s = load(tmp_path, "MAX_STRATEGIES=100000000\n")
+    assert s.max_strategies == 5 and s.bad_settings() == ["max_strategies"]
+    assert load(tmp_path, "MAX_STRATEGIES=100\n").bad_settings() == []
+
+
+def test_a_very_long_line_is_read_quickly(tmp_path):
+    from time import perf_counter
+    t = perf_counter()
+    assert load(tmp_path, "-" * 200_000 + "\n").bad_lines() == [1]
+    assert perf_counter() - t < 5                           # it took minutes before
 
 
 def test_a_named_pipe_or_a_list_of_files_does_not_hang_or_raise(tmp_path):
@@ -447,6 +470,7 @@ def test_an_unreadable_file_starts_as_an_observer(live_service, quiet_startup, a
         path.chmod(0)
         s = Settings(_env_file=str(path))
         monkeypatch.setattr(get_settings(), "_unreadable", s.unreadable())
+    monkeypatch.setattr(main, "settings", get_settings())   # another test may have cleared the cache
     assert get_settings().unreadable()
     with TestClient(main.app) as client:
         assert client.get("/health").json()["trader"] is False

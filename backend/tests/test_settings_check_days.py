@@ -271,6 +271,35 @@ async def test_a_partly_filled_entry_keeps_its_part_and_never_sends_the_rest(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", FILES)
+async def test_no_qqq_entry_on_a_bad_file(monkeypatch, tmp_path, name):
+    ledger.reset_history_cache()
+    day = await open_day(monkeypatch, tmp_path)
+    _qqq_restart(day, monkeypatch, tmp_path, FILES[name])
+    await day.until(11, 0)
+    s = await day.session()
+    assert s["status"] == "skipped" and "bad settings" in s["reason"]
+    assert not day.alpaca.orders and not day.runner._manage_only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", ["before the entry", "just before the order"])
+async def test_each_of_the_two_qqq_checks_blocks_alone(monkeypatch, tmp_path, asked):
+    """The runner asks twice. Either one alone must stop the order."""
+    ledger.reset_history_cache()
+    day = await open_day(monkeypatch, tmp_path)
+    _qqq_restart(day, monkeypatch, tmp_path, "QQQ_SPREAD_MIN_CREDIT=nan\n")
+    if asked == "before the entry":
+        assert "QQQ_SPREAD_MIN_CREDIT" in day.runner.entry_block()
+        return
+    monkeypatch.setattr(day.runner, "entry_block", lambda: None)
+    await day.until(11, 0)
+    s = await day.session()
+    assert s["status"] == "skipped" and "QQQ_SPREAD_MIN_CREDIT" in s["reason"]
+    assert not day.alpaca.orders
+
+
+@pytest.mark.asyncio
 async def test_bad_xsp_lines_never_block_qqq(monkeypatch, tmp_path):
     ledger.reset_history_cache()
     day = await open_day(monkeypatch, tmp_path)
