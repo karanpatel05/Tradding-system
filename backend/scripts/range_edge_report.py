@@ -94,6 +94,7 @@ def row(day: dict, trades: dict) -> dict:
         return None if have is None or back is None else round(back - have, 2)
     return {"day": day["day"], "right": day["right"], "short": s["short"], "long": s["long"],
             "distance": s["distance"], "moved": s["moved"], "natural": natural(day, "edge"),
+            "no_entry": not day.get("entry"),
             "by_1031": natural(day, "edge", "10:31:00") is not None,
             "backtest": traded.get("edge"), "shortfall": shortfall("edge"),
             "main_shortfall": shortfall("main")}
@@ -110,6 +111,7 @@ def summary(rows: list[dict]) -> dict:
             "last_day": max((r["day"] for r in compared), default=None),
             "main_shortfall": _average([r["main_shortfall"] for r in rows
                                         if r["main_shortfall"] is not None]),
+            "no_entry": sum(r["no_entry"] for r in rows),
             "usable_by_1031": sum(r["by_1031"] for r in rows),
             "small_credit": sum(r["natural"] < MIN_CREDIT for r in rows if r["natural"] is not None),
             "moved": sum(r["moved"] > 0 for r in rows)}
@@ -166,6 +168,8 @@ def report(days: list[dict], trades: dict) -> str:
     lines += ["", f"Days with a signal: {s['recorded']}   without: {len(days) - len(rows)}",
               f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} days "
               f"(the main spread's: {_cents(s['main_shortfall'])})",
+              f"Recorded, but without entry prices: {s['no_entry']} days (the main spread's first "
+              f"order came after 10:32, or the app restarted)",
               f"Usable quotes by 10:31: {s['usable_by_1031']} of {s['recorded']} days",
               f"Credit under 2 cents: {s['small_credit']} days   moved out: {s['moved']} days",
               verdict(s)]

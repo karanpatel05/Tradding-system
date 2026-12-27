@@ -147,12 +147,13 @@ def test_the_verdict_uses_the_marks_set_beforehand(natural, n, says):
 
 def test_the_printed_report_counts_every_kind_of_day(tmp_path, capsys):
     put(tmp_path, day(), day("2026-11-24", natural=0.01, distance=1, moved=1),
-        {"day": "2026-11-25", "state": "no signal"}, day("2026-11-27", state="error"))
+        {"day": "2026-11-25", "state": "no signal"}, {**day("2026-11-27", state="error"), "entry": []})
     rep.update(Alpaca().client, tmp_path, THROUGH)
     assert rep.main([str(tmp_path)]) == 0
     text = capsys.readouterr().out
     assert "Days with a signal: 3   without: 1" in text
     assert "Credit under 2 cents: 1 days   moved out: 1 days" in text
+    assert "Recorded, but without entry prices: 1 days" in text
     assert "Ended early by an error: 2026-11-27" in text
 
 
