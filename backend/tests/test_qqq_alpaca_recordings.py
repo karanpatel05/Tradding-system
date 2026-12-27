@@ -5,12 +5,33 @@ request, in order, with a saved file. If one of these fails, the app now sends A
 something different: if that is on purpose, save the day again in the same PR and give the reason
 (tests/alpaca_recording.py says how)."""
 import asyncio
+import signal
 from datetime import timedelta
 
 import pytest
 
 from app.routers import dashboard
-from tests.qqq_alpaca_day import SHORT, open_day
+from tests.qqq_alpaca_day import LONG, SHORT, open_day
+
+# Orders go to the stand-in only; the guard itself (ADR-0029) is not touched. ``armed``
+# is undone after every test, and conftest checks that it was.
+pytestmark = pytest.mark.usefixtures("armed")
+LIMIT = 60                                     # seconds for one day; it takes about one
+
+
+class TooLong(BaseException):
+    """Not an ``Exception``, so no ``except`` in the app can swallow it."""
+
+
+@pytest.fixture(autouse=True)
+def _never_hangs():
+    def stop(*_):
+        raise TooLong(f"the day took more than {LIMIT} s")
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.alarm(LIMIT)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
 
 
 @pytest.mark.asyncio
@@ -119,18 +140,70 @@ async def test_kill_with_the_spread_open(monkeypatch, tmp_path):
     day.check("qqq_kill_open")
 
 
+async def _entry_order_working(day) -> None:
+    """Run until the entry order is at Alpaca, then stop the worker as a Kill does."""
+    worker = asyncio.ensure_future(day.until(11, 0))
+    while not day.alpaca.orders:
+        assert not worker.done(), "the worker ended without sending an order"
+        assert day.clock.now() < day.start + timedelta(minutes=1), "no order was sent"
+        await day.clock.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_kill_while_the_entry_order_is_working(monkeypatch, tmp_path):
     day = await open_day(monkeypatch, tmp_path, plan=("rest",))
-    worker = asyncio.ensure_future(day.until(11, 0))
-    while not day.alpaca.orders:
-        await day.clock.sleep(0)
-    worker.cancel()                            # as the kill stops it, right after the order
-    await asyncio.gather(worker, return_exceptions=True)
+    await _entry_order_working(day)
     day.rec.mark("kill")
     await dashboard.kill_switch()
     assert {o["status"] for o in day.alpaca.orders.values()} == {"canceled"}
     day.check("qqq_kill_entry_working")
+
+
+@pytest.mark.asyncio
+async def test_kill_leaves_the_users_own_orders_and_positions_alone(monkeypatch, tmp_path):
+    """The account also holds 2 more of the same long put, 50 shares and a working order,
+    all placed by the user. Kill closes one of each leg and touches nothing else."""
+    from app.engine import kill_followup
+    day = await open_day(monkeypatch, tmp_path)
+    day.alpaca.users_own()
+    await day.until(14, 0)
+    day.rec.mark("kill")
+    await dashboard.kill_switch()
+    day.rec.mark("a minute later")
+    await kill_followup.second_pass(0)
+    assert day.alpaca._net() == {LONG: 2} and day.alpaca.shares == 50
+    assert day.alpaca.orders["own-working"]["status"] == "new"
+    day.check("qqq_kill_beside_the_users_own")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_cancel_is_waited_for(monkeypatch, tmp_path):
+    """Alpaca shows ``pending_cancel`` for 5 reads before a re-price's cancel is done: the
+    replacement goes out only after that."""
+    day = await open_day(monkeypatch, tmp_path, plan=("rest", "fill"))
+    day.alpaca.slow_cancels = 5
+    quotes = day.feed.quotes
+
+    async def a_cent_lower(occs, expiry, max_age=30):
+        q = dict(quotes[SHORT], bid=0.79) if day.alpaca.orders else quotes[SHORT]
+        return {o: dict(q if o == SHORT else quotes[o]) for o in occs}
+    monkeypatch.setattr(day.feed, "option_quotes", a_cent_lower)
+    await day.until(11, 0)
+    assert [o["status"] for o in day.alpaca.orders.values()] == ["canceled", "filled"]
+    day.check("qqq_slow_cancel")
+
+
+@pytest.mark.asyncio
+async def test_kill_waits_for_a_slow_cancel(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path, plan=("rest",))
+    await _entry_order_working(day)
+    day.alpaca.slow_cancels = 5
+    day.rec.mark("kill")
+    await dashboard.kill_switch()
+    assert {o["status"] for o in day.alpaca.orders.values()} == {"canceled"}
+    day.check("qqq_kill_slow_cancel")
 
 
 @pytest.mark.asyncio

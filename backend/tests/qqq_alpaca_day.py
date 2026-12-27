@@ -70,6 +70,8 @@ class StandIn:
         # The app may take an error for "Alpaca can't be read" and go on: every test checks
         # that the stand-in could answer everything (``Day.done``).
         self.problems: list[str] = []
+        self.slow_cancels = 0        # reads for which a cancelled order stays pending_cancel
+        self._cancelling: dict[str, int] = {}
 
     # --- what the test makes happen ---------------------------------------------------
     def _legs(self, o: dict) -> list[dict]:
@@ -94,6 +96,20 @@ class StandIn:
             self.shares += qty if o["side"] == "buy" else -qty
         if o.get("legs"):
             o["filled_avg_price"] = o["limit_price"]
+
+    def users_own(self) -> None:
+        """What the user holds beside the app on the same account, with no tag of the app's:
+        2 more of the long put, 50 QQQ shares, and a working order to sell one of those puts."""
+        now = _utc(self.clock.now())
+        for oid, side, qty, filled, status in (("own-bought", "buy", 2, 2, "filled"),
+                                               ("own-working", "sell", 1, 0, "new")):
+            self.orders[oid] = {
+                "id": oid, "client_order_id": f"by-hand-{oid}", "order_class": "simple",
+                "symbol": LONG, "side": side, "qty": str(qty), "filled_qty": str(filled),
+                "filled_avg_price": "0.40" if filled else None, "limit_price": "0.90",
+                "status": status, "submitted_at": now, "created_at": now, "updated_at": now,
+                "filled_at": now if filled else None, "asset_class": "us_option", "type": "limit"}
+        self.shares += 50
 
     def liquidate(self, short_px: float, long_px: float, qty: int = 1) -> None:
         """Alpaca's own expiration close of the spread: no order of the app's."""
@@ -146,6 +162,21 @@ class StandIn:
                 if part["symbol"] != "QQQ":                      # the shares: self.shares
                     net[part["symbol"]] = net.get(part["symbol"], 0) + n
         return {s: n for s, n in net.items() if n and s not in self.gone}
+
+    def _cancel(self, o: dict, status: str) -> None:
+        for part in [o, *(o.get("legs") or [])]:
+            part["status"] = status
+
+    def _read(self, orders: list[dict]) -> list[dict]:
+        """These orders as one reply shows them; a slow cancel gets one read closer."""
+        out = json.loads(json.dumps(orders))
+        for o in orders:
+            if o["id"] in self._cancelling:
+                self._cancelling[o["id"]] -= 1
+                if self._cancelling[o["id"]] <= 0:
+                    del self._cancelling[o["id"]]
+                    self._cancel(o, "canceled")
+        return out
 
     def _positions(self) -> list[dict]:
         net = self._net()
@@ -212,7 +243,7 @@ class StandIn:
         if method == "POST" and path == "/v2/orders":
             return self._post(req)
         if method == "GET" and path == "/v2/orders":
-            return httpx.Response(200, json=self._list(params))
+            return httpx.Response(200, json=self._read(self._list(params)))
         if method == "GET" and path == "/v2/orders:by_client_order_id":
             o = next((o for o in self.orders.values()
                       if o["client_order_id"] == params["client_order_id"]), None)
@@ -222,12 +253,13 @@ class StandIn:
             if o is None:
                 return httpx.Response(404, json={"message": "not found"})
             if method == "GET":
-                return httpx.Response(200, json=o)
+                return httpx.Response(200, json=self._read([o])[0])
             if method == "DELETE":
                 if o["status"] in _CLOSING:
                     return httpx.Response(422, json={"message": "order is not cancelable"})
-                for part in [o, *(o.get("legs") or [])]:
-                    part["status"] = "canceled"
+                self._cancel(o, "pending_cancel" if self.slow_cancels else "canceled")
+                if self.slow_cancels:
+                    self._cancelling[o["id"]] = self.slow_cancels
                 return httpx.Response(204)
         if method == "GET" and path == "/v2/positions":
             return httpx.Response(200, json=self._positions())
