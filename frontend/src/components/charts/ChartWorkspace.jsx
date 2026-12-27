@@ -109,16 +109,6 @@ function ChartPane({index, pane, selected, tool, positions, settings, onSettings
 
 function SidePanel({active, watchlist, onPick, onRemove, onAdd, quotes, bars, live, archived}) {
   const stats = bars ? sessionStats(bars) : null;
-  const [side,setSide]=useState("Buy");
-  const [type,setType]=useState("Limit");
-  const [qty,setQty]=useState(10);
-  const [price,setPrice]=useState("");
-  const [tp,setTp]=useState("");
-  const [sl,setSl]=useState("");
-  const entry = Number(price) || stats?.last || 0;
-  const dir = side==="Buy" ? 1 : -1;
-  const risk = sl ? Math.abs(entry-Number(sl))*qty : null;
-  const reward = tp ? Math.abs(Number(tp)-entry)*qty : null;
   const rangePct = stats && stats.high>stats.low ? (stats.last-stats.low)/(stats.high-stats.low)*100 : null;
   return <aside className="cx-side" aria-label="Watchlist and symbol details">
     <section className="cx-watch">
@@ -144,20 +134,6 @@ function SidePanel({active, watchlist, onPick, onRemove, onAdd, quotes, bars, li
           <div><dt>VWAP</dt><dd>{fmt(stats.vwap)}</dd></div><div><dt>Volume</dt><dd>{Math.round(stats.volume).toLocaleString()}</dd></div>
         </dl>
       </> : <p className="cx-muted">Loading…</p>}
-    </section>
-    <section className="cx-ticket" aria-label="Order ticket preview">
-      <div className="cx-side-head"><h2>Order ticket</h2><span className="cx-source sample">Preview</span></div>
-      <div className="cx-seg" role="group" aria-label="Side">{["Buy","Sell"].map(s=><button key={s} aria-pressed={side===s} className={s.toLowerCase()} onClick={()=>setSide(s)}>{s}</button>)}</div>
-      <div className="cx-seg" role="group" aria-label="Order type">{["Limit","Market","Stop"].map(t=><button key={t} aria-pressed={type===t} onClick={()=>setType(t)}>{t}</button>)}</div>
-      <div className="cx-fields">
-        <label>Price<input type="number" step="0.01" disabled={type==="Market"} placeholder={fmt(stats?.last)} value={price} onChange={e=>setPrice(e.target.value)}/></label>
-        <label>Quantity<input type="number" min="1" value={qty} onChange={e=>setQty(Math.max(1,Math.floor(+e.target.value)||1))}/></label>
-        <label>Take profit<input type="number" step="0.01" value={tp} placeholder={stats?fmt(stats.last+dir*stats.last*0.004):""} onChange={e=>setTp(e.target.value)}/></label>
-        <label>Stop loss<input type="number" step="0.01" value={sl} placeholder={stats?fmt(stats.last-dir*stats.last*0.002):""} onChange={e=>setSl(e.target.value)}/></label>
-      </div>
-      <div className="cx-rr"><span>Risk {risk==null?"—":usd(risk)} · Reward {reward==null?"—":usd(reward)}</span><b>R:R {risk && reward ? (reward/risk).toFixed(2) : "—"}</b></div>
-      <button className="cx-submit" disabled title="Manual order routing is not connected to this ticket">{side} {qty} {active.symbol} · not connected</button>
-      <p className="cx-muted">Preview only. Orders are placed by strategies through the existing confirmation and live-order checks.</p>
     </section>
   </aside>;
 }
