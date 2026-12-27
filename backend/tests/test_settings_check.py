@@ -357,3 +357,33 @@ def test_the_script_names_what_is_wrong(tmp_path, content, code, said):
     assert all(x in out.stdout for x in said), out.stdout
     assert SECRET not in out.stdout + out.stderr
     assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("where", ["app.settings_check.read_file", "app.config.get_settings",
+                                   "app.broker.account_mode.bad_settings_text"])
+@pytest.mark.parametrize("error", ["ValueError", "SystemExit"])
+def test_the_script_never_prints_an_errors_text(tmp_path, where, error):
+    path = tmp_path / "settings.env"
+    path.write_text(f"TT_REFRESH_TOKEN={SECRET}\n")
+    module, name = where.rsplit(".", 1)
+    out = run_python(f"import importlib, runpy, sys\nsys.argv = ['check_settings']\n"
+                     f"m = importlib.import_module({module!r})\n"
+                     f"def broken(*a, **k):\n    raise {error}(open({str(path)!r}).read())\n"
+                     f"m.{name} = broken\n"
+                     f"runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE=str(path))
+    assert out.returncode == 2 and f"THE CHECK FAILED ({error})" in out.stdout, out.stdout + out.stderr
+    assert SECRET not in out.stdout + out.stderr and "Traceback" not in out.stderr
+
+
+def test_no_line_of_any_kind_reaches_the_scripts_output(tmp_path):
+    """A made-up secret in every setting, in every bad form, and in lines tied to nothing."""
+    path = tmp_path / "settings.env"
+    lines = [form.format(n.upper(), SECRET) for n in FIELDS
+             for form in ("{0}={1}", "{0}: {1}", "{0} {1}", "{0}='{1}")]
+    path.write_text("\n".join([*lines, SECRET, f"{SECRET} {SECRET}", f"={SECRET}", f"'{SECRET}"]))
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE=str(path))
+    assert out.returncode in (1, 2), out.stdout
+    assert SECRET not in out.stdout + out.stderr and "Traceback" not in out.stderr

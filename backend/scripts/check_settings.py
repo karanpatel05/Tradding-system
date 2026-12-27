@@ -3,17 +3,27 @@
     python -m scripts.check_settings            # backend/.env, or APP_ENV_FILE
 
 Prints setting names and line numbers, never a value. Changes nothing, opens no database and
-sends nothing. Exit code: 0 when every line can be used, 1 when not."""
+sends nothing. Exit code: 0 when every line can be used, 1 when
+not, 2 when the check itself failed."""
 from __future__ import annotations
 
 import sys
 
-import scripts._unused_db  # noqa: F401  (first: this script opens no database)
-from app.broker import account_mode
-from app.config import get_settings
-
 
 def main() -> int:
+    """Whatever goes wrong, only the kind of error is printed: its message or a traceback could
+    quote a line of the file."""
+    try:
+        return _check()
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        print(f"THE CHECK FAILED ({type(exc).__name__}). Nothing is known about the file.")
+        return 2
+
+
+def _check() -> int:
+    import scripts._unused_db  # noqa: F401  (first: this script opens no database)
+    from app.broker import account_mode
+    from app.config import get_settings
     s = get_settings()
     if (why := s.unreadable()):
         print(f"NOT USABLE: {why}. The app would start as a read-only observer: nothing trades "
