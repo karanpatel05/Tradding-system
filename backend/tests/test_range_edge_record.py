@@ -1,0 +1,409 @@
+"""The record of range-edge's real prices (ADR-0032 section 5): what it writes, that it can't
+send an order or reach Alpaca, and that the main spread's entry doesn't notice it."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.strategies.qqq_range_edge import record as rec
+from tests import qqq_alpaca_day
+from tests._subprocess import run_python
+from tests.qqq_alpaca_day import LONG, SHORT, open_day
+
+ET = rec.ET
+DAY = date(2026, 11, 23)
+OPEN, CLOSE = (datetime(2026, 11, 23, h, m, tzinfo=ET) for h, m in ((9, 30), (16, 0)))
+SIGNAL = {"right": "P", "short_strike": 650.0, "long_strike": 649.0,
+          "first_hour_high": 652.4, "first_hour_low": 647.6}
+_real_sleep = asyncio.sleep
+
+
+def at(h, m, s=0):
+    return datetime(2026, 11, 23, h, m, s, tzinfo=ET)
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def now(self):
+        return self.t
+
+    async def sleep(self, s):
+        self.t += timedelta(seconds=max(0.0, s))
+        await _real_sleep(0)
+
+
+class FakeQuotes:
+    def __init__(self, clock, price=652.0):
+        self.clock, self.px, self.first_ask, self.asked = clock, price, None, set()
+        self.book = {".QQQ261123P647": (0.12, 0.14), ".QQQ261123P646": (0.07, 0.08),
+                     ".QQQ261123P650": (0.44, 0.48), ".QQQ261123P649": (0.20, 0.22)}
+
+    def want(self, symbols):
+        self.first_ask = self.first_ask or self.clock.now()
+        self.asked |= set(symbols)
+
+    def quote(self, symbol):
+        b = self.book.get(symbol)
+        return b and {"bid": b[0], "ask": b[1], "bid_size": 5, "ask_size": 7, "age": 0.4}
+
+    def price(self):
+        return self.px and {"price": self.px, "age": 0.2}
+
+    async def close(self):
+        pass
+
+
+def main_from(clock, *steps):
+    """The main spread's row by time: steps = (from, status, data)."""
+    async def row(day):
+        assert day == DAY
+        now = [(s, d) for t, s, d in steps if clock.now() >= t]
+        return now[-1] if now else None
+    return row
+
+
+ORDERED = {"signal": SIGNAL, "unsettled": [{"id": "o1", "state": "resting"}]}
+
+
+async def one_day(tmp_path, *steps, start=at(10, 29), quotes=None, clock=None):
+    clock = clock or Clock(start)
+    q = quotes or FakeQuotes(clock)
+    q.clock = clock
+    d = rec.DayRecord(DAY, OPEN, CLOSE, clock=clock, quotes=q, where=tmp_path,
+                      row=main_from(clock, *steps), late_limit=timedelta(minutes=10))
+    await d.run()
+    return json.loads((tmp_path / "2026-11-23.json").read_text()), q
+
+
+# --- what it writes -----------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_whole_day(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "pending", {}), (at(10, 30, 5), "entering", ORDERED),
+                           (at(10, 30, 20), "open", {"signal": SIGNAL}))
+    assert day["state"] == "done" and day["main_seen"] == "10:30:05"
+    assert day["strikes"] == {"short": 647, "long": 646, "distance": 3, "own_short": 647,
+                              "own_long": 646, "moved": 0}
+    first, last = day["entry"][0], day["entry"][-1]
+    assert (first["at"], last["at"], len(day["entry"])) == ("10:30:05", "10:31:59", 115)
+    assert (first["edge"]["natural"], first["edge"]["mid"], first["edge"]["usable"]) == (0.04, 0.055, True)
+    assert first["main"]["natural"] == 0.22 and first["edge"]["short"]["bid_size"] == 5
+    assert day["before_close"]["at"] == "15:45:00" and day["before_close"]["edge"]["to_close"] == 0.07
+    assert day["before_close"]["near"] is False                       # 652 is 0.77% above 647
+    assert (day["expiry"]["edge"], day["expiry"]["own_strikes"], day["expiry"]["main"]) == (0, 0, 0)
+    assert [p.name for p in tmp_path.iterdir()] == ["2026-11-23.json"]        # no half file left
+
+
+@pytest.mark.asyncio
+async def test_a_moved_day_books_both_strikes_at_expiry(tmp_path):
+    near = {**SIGNAL, "first_hour_low": 649.3}
+    q = FakeQuotes(None, price=648.4)
+    q.book.update({".QQQ261123P648": (0.15, 0.17)})
+    day, _ = await one_day(tmp_path, (at(10, 30), "open", {"signal": near}), quotes=q)
+    assert (day["strikes"]["short"], day["strikes"]["own_short"], day["strikes"]["moved"]) == (648, 649, 1)
+    assert (day["expiry"]["edge"], day["expiry"]["own_strikes"], day["expiry"]["main"]) == (0, 0.6, 1)
+    assert day["before_close"]["near"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steps, status, until", [
+    (((at(10, 30), "skipped", {}),), "skipped", at(10, 31)),                 # main's day is over
+    ((), None, at(10, 41)),                                                  # main never started
+])
+async def test_without_a_signal_it_stops_for_the_day(tmp_path, steps, status, until):
+    day, q = await one_day(tmp_path, *steps)
+    assert (day["state"], day.get("main_status"), q.first_ask) == ("no signal", status, None)
+    assert q.clock.now() < until and "entry" not in day
+
+
+@pytest.mark.asyncio
+async def test_missing_stale_and_crossed_quotes_are_samples_without_a_price(tmp_path):
+    q = FakeQuotes(None)
+    del q.book[".QQQ261123P646"]
+    q.book[".QQQ261123P650"] = (0.50, 0.40)
+    day, _ = await one_day(tmp_path, (at(10, 30), "open", {"signal": SIGNAL}), quotes=q)
+    s = day["entry"][0]
+    assert (s["edge"]["usable"], s["edge"]["natural"], s["edge"]["long"]) == (False, None, None)
+    assert s["main"]["usable"] is False and day["state"] == "done"
+    fresh = {"bid": .1, "ask": .2, "age": 30.0}
+    assert rec.spread(fresh, fresh)["usable"] and not rec.spread({**fresh, "age": 30.1}, fresh)["usable"]
+    assert not rec.spread({**fresh, "bid": None}, fresh)["usable"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_goes_on_with_the_days_file(tmp_path):
+    class Stop(BaseException):
+        pass
+    clock = Clock(at(10, 29))
+    real = clock.sleep
+
+    async def dies(s):
+        await real(s)
+        if clock.now() > at(12, 0):
+            raise Stop
+    clock.sleep = dies
+    row = (at(10, 30), "open", {"signal": SIGNAL})
+    with pytest.raises(Stop):
+        await one_day(tmp_path, row, clock=clock)
+    before = json.loads((tmp_path / "2026-11-23.json").read_text())
+    assert before["state"] == "started"
+    after, _ = await one_day(tmp_path, row, start=at(13, 0))
+    assert after["entry"] == before["entry"] and after["state"] == "done"
+    again, q = await one_day(tmp_path, row, start=at(15, 59))               # nothing twice
+    assert again == after and q.first_ask is None
+
+
+# --- the main spread comes first -------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_it_asks_for_nothing_before_mains_first_order(tmp_path):
+    asked = []
+    clock = Clock(at(9, 31))
+    inner = main_from(clock, (at(10, 29), "pending", {}), (at(10, 30, 1), "entering", {"signal": SIGNAL}),
+                      (at(10, 30, 40), "entering", ORDERED))
+
+    async def row(day):
+        asked.append(clock.now())
+        return await inner(day)
+    q = FakeQuotes(clock)
+    await rec.DayRecord(DAY, OPEN, CLOSE, clock=clock, quotes=q, where=tmp_path, row=row,
+                        late_limit=timedelta(minutes=10)).run()
+    assert asked[0] >= at(10, 30, 3)                 # not even a read while main decides
+    assert q.first_ask >= at(10, 30, 40)             # "entering" alone is not an order
+
+
+@pytest.mark.asyncio
+async def test_a_first_order_after_1032_leaves_the_entry_empty_and_the_rest_recorded(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "pending", {}), (at(11, 5), "entering", ORDERED))
+    assert day["entry"] == [] and day["main_seen"] >= "11:05:00"
+    assert day["state"] == "done" and day["expiry"]
+
+
+class SlowClock:
+    """Follows the main day's clock and never moves it."""
+
+    def __init__(self, day):
+        self.day = day
+
+    def now(self):
+        return self.day.clock.now().astimezone(ET)
+
+    async def sleep(self, seconds):
+        until = self.now() + timedelta(seconds=seconds)
+        while self.now() < until:
+            await _real_sleep(0)
+
+
+class Stream:
+    """Stands in for the app's quote stream: anything but quotes and prices fails the test."""
+
+    def __init__(self, how):
+        self.how, self.calls = how, []
+
+    async def _ask(self, what, symbol):
+        self.calls.append((what, symbol))
+        if self.how == "fails":
+            raise RuntimeError("no quote")
+        if self.how == "hangs":
+            await asyncio.Event().wait()
+
+    async def quote(self, symbol, timeout=3.0):
+        await self._ask("quote", symbol)
+
+    async def trade_price(self, symbol, timeout=3.0):
+        await self._ask("trade", symbol)
+
+    def cached_quote(self, symbol):
+        import time
+        return ({"bid": .1, "ask": .12, "bid_size": 1, "ask_size": 1}, time.time()) \
+            if self.how == "works" else (None, None)
+
+    def cached_trade(self, symbol):
+        import time
+        return (652.0, time.time()) if self.how == "works" else (None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("armed")
+@pytest.mark.parametrize("how", ["works", "fails", "hangs"])
+@pytest.mark.parametrize("name", ["qqq_repriced_entry", "qqq_held_worthless", "qqq_kill_open"])
+async def test_mains_recorded_days_are_identical_with_it_running(monkeypatch, tmp_path, name, how):
+    """The real runner, order code and saved requests, with the record's own task beside it."""
+    stream = Stream(how)
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+    first_order = []
+    plan = ("rest", "rest", "fill") if name == "qqq_repriced_entry" else ("fill",)
+    day = await open_day(monkeypatch, tmp_path, plan=plan)
+    quotes, post = day.feed.quotes, day.alpaca._post
+
+    def _post(req):
+        first_order.append(len(stream.calls))
+        return post(req)
+    monkeypatch.setattr(day.alpaca, "_post", _post)
+    if name == "qqq_repriced_entry":
+        async def falling(occs, expiry, max_age=30):
+            down = max(0, int((day.clock.now() - day.start).total_seconds() // 4)) * 0.01
+            return {o: {**quotes[o], **({"bid": round(0.80 - down, 2), "mid": round(0.82 - down, 2)}
+                                        if o == SHORT else {})} for o in occs}
+        monkeypatch.setattr(day.feed, "option_quotes", falling)
+    task = asyncio.ensure_future(rec.run(clock=SlowClock(day), where=tmp_path / "out"))
+    try:
+        if name == "qqq_repriced_entry":
+            await day.until(11, 0)
+        elif name == "qqq_held_worthless":
+            await day.until(16, 6)
+            day.alpaca.expire("worthless")
+            await day.next_morning()
+        else:
+            from app.engine import kill_followup
+            from app.routers import dashboard
+            await day.until(14, 0)
+            day.rec.mark("kill")
+            assert (await dashboard.kill_switch())["fully_flat"]
+            day.rec.mark("a minute later")
+            await kill_followup.second_pass(0)
+            await day.next_morning()
+        for _ in range(200):
+            await _real_sleep(0)
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    day.check(name)
+    assert first_order[0] == 0 and stream.calls                 # it did run, and only after
+    assert {what for what, _ in stream.calls} <= {"quote", "trade"}
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_that_hangs_is_given_up_and_never_holds_a_sample(monkeypatch):
+    stream = Stream("hangs")
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+    monkeypatch.setattr(rec, "SUBSCRIBE_LIMIT", 0.05)
+    q = rec.Quotes()
+    q.want(["a"])
+    assert q.quote("a") is None and q.price() is None            # at once
+    await _real_sleep(0.02)
+    q.want(["a"])
+    assert len(stream.calls) == 1                                # one at a time
+    await _real_sleep(0.1)
+    assert q._task.done() and q._task.exception() is None
+    await q.close()
+
+
+# --- it can't trade -------------------------------------------------------------------------------
+WHOLE_DAY = """
+import asyncio, sys, json
+from datetime import datetime, timedelta
+from pathlib import Path
+from app.strategies.qqq_range_edge import record as r
+from app.db import base
+from app.db.models import QqqSpreadSession
+t = [datetime(2026, 11, 23, 10, 29, tzinfo=r.ET)]
+class Clock:
+    def now(self): return t[0]
+    async def sleep(self, s):
+        t[0] += timedelta(seconds=s); await asyncio.sleep(0)
+class Stream:
+    async def quote(self, s, timeout=0): pass
+    async def trade_price(self, s, timeout=0): pass
+    def cached_quote(self, s): return {"bid": .1, "ask": .12}, __import__("time").time()
+    def cached_trade(self, s): return 652.0, __import__("time").time()
+r.Quotes._stream = staticmethod(lambda: Stream())
+async def go():
+    await base.init_db()
+    async with base.session_scope() as db:
+        db.add(QqqSpreadSession(strategy_key=r.MAIN_KEY, session_date=t[0].date(), status="open",
+               data={"signal": {"right": "P", "short_strike": 650, "long_strike": 649,
+                                "first_hour_high": 652, "first_hour_low": 647.5}}))
+    task = asyncio.ensure_future(r.run(clock=Clock(), where=Path(sys.argv[1])))
+    f = Path(sys.argv[1]) / "2026-11-23.json"
+    for _ in range(200000):
+        await asyncio.sleep(0)
+        if f.exists() and json.loads(f.read_text())["state"] != "started": break
+    task.cancel(); await asyncio.gather(task, return_exceptions=True)
+    print(json.loads(f.read_text())["state"])
+asyncio.run(go())
+bad = sorted(m for m in sys.modules if m.startswith("app.broker") or m.endswith((".alpaca_executor", ".runner")))
+print("LOADED", bad)
+"""
+
+
+def test_a_whole_day_in_a_fresh_process_loads_no_order_code_and_uses_no_network(tmp_path):
+    out = run_python(WHOLE_DAY, str(tmp_path / "days"),
+                     DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/own.db")
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split("\n")[:2] == ["done", "LOADED []"], out.stdout
+
+
+def test_its_source_names_nothing_that_trades():
+    folder = Path(rec.__file__).parent
+    assert sorted(p.name for p in folder.glob("*.py")) == ["__init__.py", "record.py", "rule.py"]
+    for p in folder.glob("*.py"):
+        imports = re.findall(r"^\s*(?:from|import)\s+(app[\w.]*)", p.read_text(), re.M)
+        assert set(imports) <= {"app.strategies.qqq_range_edge", "app.tastytrade.streamer",
+                                "app.db.base", "app.db.models", "app.config", "app.services"}, p.name
+        assert "candles" not in re.sub(r'"""[\s\S]*?"""', "", p.read_text())
+
+
+# --- the background task ------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_an_error_ends_the_day_is_logged_once_and_never_leaves_the_task(monkeypatch, tmp_path, caplog):
+    clock = Clock(at(10, 29))
+    reads = []
+
+    async def broken(day):
+        reads.append(day)
+        raise RuntimeError("the database is locked")
+    monkeypatch.setattr(rec.DayRecord.__init__, "__kwdefaults__",
+                        {**rec.DayRecord.__init__.__kwdefaults__, "row": broken})
+    task = asyncio.ensure_future(rec.run(clock=clock, quotes=FakeQuotes(clock), where=tmp_path))
+    while clock.now() < at(17, 0):
+        assert not task.done()
+        await _real_sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert reads == [DAY]
+    assert len([r for r in caplog.records if "nothing more today" in r.getMessage()]) == 1
+    saved = json.loads((tmp_path / "2026-11-23.json").read_text())
+    assert (saved["state"], saved["error"]) == ("error", "RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_a_calendar_fault_is_logged_once_a_day(monkeypatch, tmp_path, caplog):
+    clock = Clock(at(9, 0))
+    monkeypatch.setattr(rec, "session", lambda d: 1 / 0)
+    task = asyncio.ensure_future(rec.run(clock=clock, quotes=FakeQuotes(clock), where=tmp_path))
+    while clock.now() < at(9, 0) + timedelta(days=1, hours=1):
+        assert not task.done()
+        await _real_sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert len([r for r in caplog.records if "nothing more today" in r.getMessage()]) == 2
+
+
+def test_it_follows_the_trading_calendar():
+    friday = datetime(2026, 11, 27, 13, 1, tzinfo=ET)                 # after the half day's close
+    assert rec.next_day(friday)[0] == date(2026, 11, 30)
+    day, opened, closed = rec.next_day(friday - timedelta(hours=3))
+    assert (day, closed.hour) == (date(2026, 11, 27), 13)
+    assert rec.next_day(datetime(2026, 11, 26, 9, 0, tzinfo=ET))[0] == date(2026, 11, 27)   # Thanksgiving
+
+
+def test_the_quote_names_are_the_streams_own():
+    assert rec.quote_name(DAY, "P", 647.0) == ".QQQ261123P647"
+    assert rec.quote_name(DAY, "C", 650.0) == ".QQQ261123C650"
+
+
+def test_only_the_live_service_records():
+    from app import main
+    assert "range-edge-price-record" in {n for n, _ in main._background(True)}
+    assert "range-edge-price-record" not in {n for n, _ in main._background(False)}
+
+
+def test_the_stand_in_day_is_the_one_used_here():
+    assert (qqq_alpaca_day.DAY, SHORT[-8:], LONG[-8:]) == (DAY, "00650000", "00649000")
