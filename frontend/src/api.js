@@ -1,6 +1,11 @@
-import { API_BASE } from "./apiBase.js";
 import { createCachedResource } from "./components/strategyCache.js";
 import { signalUnauthorized } from "./session.js";
+
+// Vite dev server (port 5173) must reach the API on :8000; a production build is
+// served by the backend itself (packaged desktop app), so it's same-origin ("").
+// `import.meta.env.DEV` is statically replaced at build time, so the dev URL is
+// dead-code-eliminated from the bundle.
+const API_BASE = import.meta.env?.DEV ? "http://localhost:8000" : "";
 
 // Shared by Overview and Strategies; any write marks it stale (see strategyCache.js).
 const strategiesCache = createCachedResource(() => request("/api/strategies"));

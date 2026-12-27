@@ -13,8 +13,6 @@
 html:has(.login), body:has(.login) { margin: 0; background: #09090b; }
 .login *, .login *::before { box-sizing: border-box; }
 .login p, .login h1 { margin: 0; }
-.login header a { display: inline-block; color: inherit; border-radius: 4px; }
-.login a:focus-visible { outline: 2px solid var(--l-blue); outline-offset: 6px; }
 .login p { line-height: inherit; }
 .login .brand-logo { display: block; height: 26px; width: auto; }
 .login .brand-logo-mark { fill: var(--l-blue); }
