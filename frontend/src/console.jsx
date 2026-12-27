@@ -6,6 +6,7 @@ import Contain from "./components/Contain.jsx";
 import LoadOperator from "./components/LoadOperator.jsx";
 import SessionGate from "./components/SessionGate.jsx";
 import StaleBuildBanner from "./components/StaleBuildBanner.jsx";
+import { guardRestoredPage } from "./restoredPage.js";
 
 // Discard the retired app credential saved by earlier versions of the console.
 try {
@@ -14,11 +15,7 @@ try {
   // The browser can disable access to local storage.
 }
 
-// Back or Forward can bring this page back exactly as it was left, account figures and all,
-// after a logout. Load it again instead, so the session is checked first.
-window.addEventListener("pageshow", (e) => {
-  if (e.persisted) window.location.reload();
-});
+guardRestoredPage();
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>

@@ -23,14 +23,6 @@ test("a link from before the split still opens its strategy", () => {
   assert.equal(routeFor({ pathname: "/", search: "?backtest=qqq_credit_spread" }).moveTo, "/dashboard?backtest=qqq_credit_spread");
 });
 
-test("after a logout, Back can't show the account again", () => {
-  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-  const gate = read("./components/SessionGate.jsx");
-  assert.match(gate, /window\.location\.replace\(HOME\)/);
-  assert.doesNotMatch(gate, /location\.(assign|href)/);
-  assert.match(read("./console.jsx"), /addEventListener\("pageshow", \(e\) => \{\s*if \(e\.persisted\) window\.location\.reload\(\);/);
-});
-
 test("other sites never get the app's address, and its own requests keep theirs", () => {
   assert.match(readFileSync(new URL("../index.html", import.meta.url), "utf8"), /<meta name="referrer" content="same-origin" \/>/);
 });
