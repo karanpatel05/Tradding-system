@@ -34,6 +34,8 @@ from tests.test_xsp_settlement_trueup import _rows
 NEXT = D + timedelta(days=1)
 # conftest scripts this away in XSP test files; here the real reader must run.
 _REAL_ACTIVITIES = activities.account_activities
+# These days send orders (to the stand-in), so the test process is armed (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
 _OPEN = ("new", "partially_filled")
 REAL_LIMIT = 60.0           # real seconds a stretch of a day may take (they take 1 to 5)
 

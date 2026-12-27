@@ -16,6 +16,8 @@ from tests import alpaca_recording
 from tests.alpaca_recording import SAVE_ENV, Recorder
 
 
+# These tests send orders (to a stand-in), so the test process is armed (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
 KEYS = ("PK-secret", "sk-secret")
 
 
