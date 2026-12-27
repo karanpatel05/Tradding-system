@@ -1,0 +1,348 @@
+"""A bad line in the settings never stops the app: the setting is named (never its value) and
+takes its default, its own strategy opens nothing new, and closes, stops, settlement and Kill
+go on (app/settings_check.py). Every file and value here is made up."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+
+import pytest
+from fastapi.testclient import TestClient
+
+import app.main as main
+from app import settings_check as sc
+from app.broker import account_mode as am
+from app.config import Settings, get_settings
+from app.strategies.iron_fly.params import IronFlyParams
+from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+from tests._subprocess import run_python
+from tests.test_order_arming import alerts, live_service, quiet_startup  # noqa: F401
+
+QQQ, XSP = sc.QQQ, sc.XSP
+FIELDS = Settings.model_fields
+TYPED = [n for n, f in FIELDS.items() if f.annotation is not str and n != "enable_live_orders"]
+FLOATS = [n for n in TYPED if FIELDS[n].annotation is float]
+CHECKED = [*TYPED, "xsp_fly_entry_time", "xsp_fly_mode"]
+SECRET = "zz-made-up-value"
+
+
+def load(tmp_path, content) -> Settings:
+    path = tmp_path / "settings.env"
+    path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    return Settings(_env_file=str(path))
+
+
+def use(monkeypatch, tmp_path, content) -> Settings:
+    """The running app's settings, as if it had started with this file."""
+    new, s = load(tmp_path, content), get_settings()
+    plain = load(tmp_path, "")
+    for n in FIELDS:                       # only what the file changes: a test's own keys stay
+        if n in new.bad_settings() or getattr(new, n) != getattr(plain, n):
+            monkeypatch.setattr(s, n, getattr(new, n))
+    monkeypatch.setattr(s, "_bad", set(new.bad_settings()))
+    monkeypatch.setattr(s, "_bad_lines", new.bad_lines())
+    monkeypatch.setattr(s, "_unreadable", new.unreadable())
+    return s
+
+
+def expected(name):
+    return sc.ASSUMED[name][0] if name in sc.ASSUMED else FIELDS[name].default
+
+
+# --- every setting, every kind of bad line ------------------------------------------------------
+@pytest.mark.parametrize("raw", ["", SECRET, "'"])
+@pytest.mark.parametrize("how", ["file", "environment"])
+def test_an_empty_or_invalid_value_never_stops_the_start(tmp_path, monkeypatch, raw, how):
+    if how == "file" and raw == "'":
+        pytest.skip("an unclosed quote is a line of its own kind (below)")
+    for name in CHECKED:
+        with monkeypatch.context() as m:
+            if how == "environment":
+                m.setenv(name.upper(), raw)
+            s = load(tmp_path, f"{name.upper()}={raw}\nTT_ACCOUNT_NUMBER=kept\n"
+                     if how == "file" else "TT_ACCOUNT_NUMBER=kept\n")
+        assert s.bad_settings() == [name], name
+        assert getattr(s, name) == expected(name), name
+        assert s.tt_account_number == "kept"                       # the other lines still count
+
+
+@pytest.mark.parametrize("line", ["{0}: 5", "{0} 5", "{0}", "{0}:5", "{0}='5", 'export {0} "5'])
+def test_a_line_the_reader_skips_is_noticed(tmp_path, line):
+    for name in CHECKED:
+        s = load(tmp_path, "A=1\n" + line.format(name.upper()) + "\nMAX_STRATEGIES=7\n")
+        assert name in s.bad_settings() and s.bad_lines() == [], (name, line)
+        assert getattr(s, name) == expected(name)
+        assert name == "max_strategies" or s.max_strategies == 7
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf", "NaN"])
+def test_a_number_that_is_not_finite_is_bad(tmp_path, raw):
+    for name in FLOATS:
+        s = load(tmp_path, f"{name.upper()}={raw}\n")
+        assert s.bad_settings() == [name] and math.isfinite(getattr(s, name)), name
+
+
+def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
+    for name, (low, high, open_low) in sc._RANGE.items():
+        step = 1 if FIELDS[name].annotation is not float else 0.001
+        bad = [low - step] + ([low] if open_low else []) + ([high + step] if high < math.inf else [])
+        good = ([] if open_low else [low]) + ([high] if high < math.inf else [])
+        for v in bad:
+            assert load(tmp_path, f"{name.upper()}={v}\n").bad_settings() == [name], (name, v)
+        for v in good:
+            assert load(tmp_path, f"{name.upper()}={v}\n").bad_settings() == [], (name, v)
+
+
+def test_every_strategy_number_has_a_range():
+    numbers = {n for n in TYPED if n.startswith(("qqq_spread_", "xsp_fly_"))
+               and FIELDS[n].annotation is not bool}
+    assert numbers == set(sc._RANGE)
+
+
+def test_the_defaults_are_never_bad(tmp_path):
+    lines = "".join(f"{n.upper()}={f.default}\n" for n, f in FIELDS.items()
+                    if n in CHECKED and f.default is not None)
+    s = load(tmp_path, lines)
+    assert s.bad_settings() == [] and s.bad_lines() == [] and s.unreadable() is None
+    assert load(tmp_path, "").bad_settings() == []
+    assert QqqSpreadParams._from(s).validate() == [] and IronFlyParams._xsp(s).validate() == []
+
+
+def test_a_line_tied_to_no_setting_is_reported_by_number(tmp_path):
+    s = load(tmp_path, f"# a comment\n\nMAX_STRATEGIES=7\n{SECRET} {SECRET}\n: 5\nUNKNOWN=1\n")
+    assert s.bad_lines() == [4, 5] and s.bad_settings() == [] and s.max_strategies == 7
+
+
+def test_a_line_of_a_removed_setting_is_ignored_however_it_looks(tmp_path):
+    s = load(tmp_path, "EMA_FAST: 9\nXOVER_SLOW\nVIX_WAIT_POLL_SECONDS 5\nEMA_SLOW=\n")
+    assert s.bad_lines() == [] and s.bad_settings() == []
+
+
+def test_settings_swallowed_by_a_quote_are_named(tmp_path):
+    s = load(tmp_path, 'TT_ACCOUNT_NUMBER="1\nQQQ_SPREAD_PIN_BAND=0.2\nMAX_STRATEGIES=7"\n')
+    assert s.bad_settings() == ["max_strategies", "qqq_spread_pin_band"]
+
+
+def test_the_process_environment_wins_over_an_unreadable_line(tmp_path, monkeypatch):
+    monkeypatch.setenv("QQQ_SPREAD_PIN_BAND", "0.3")
+    s = load(tmp_path, "QQQ_SPREAD_PIN_BAND: 5\n")
+    assert s.bad_settings() == [] and s.qqq_spread_pin_band == 0.3
+
+
+@pytest.mark.parametrize("line", ["ENABLE_LIVE_ORDERS: false", "ENABLE_LIVE_ORDERS false",
+                                  "ENABLE_LIVE_ORDERS"])
+def test_an_unreadable_leftover_order_switch_blocks_too(tmp_path, line):
+    s = load(tmp_path, line + "\n")
+    assert s.enable_live_orders is False and s.bad_settings() == []
+
+
+# --- what it blocks -------------------------------------------------------------------------------
+def test_each_group_blocks_what_the_plan_says():
+    blocks = {n: sc.owners(n) for n in FIELDS}
+    assert {n for n in TYPED if blocks[n] == ()} == {
+        "sanity_rel_spread", "sanity_abs_spread", "sanity_max_jump_pct",
+        "sanity_jump_window_seconds", "history_cache_enabled", "history_cache_ttl_hours",
+        "max_strategies", "scan_interval_seconds", "asyncio_slow_callback_ms",
+        "trade_stream_shadow", "xover_risk_per_trade_pct", "xover_max_positions",
+        "xover_max_portfolio_risk_pct", "xover_max_daily_loss_pct", "xover_max_trades_per_day"}
+    assert all(blocks[n] == (QQQ,) for n in TYPED if n.startswith("qqq_spread_"))
+    assert all(blocks[n] == (XSP,) for n in CHECKED if n.startswith("xsp_fly_"))
+    for n in ("apca_api_key_id", "apca_api_secret_key", "apca_api_base_url", "database_url",
+              "tt_provider_secret", "tt_refresh_token"):
+        assert blocks[n] == (QQQ, XSP), n
+
+
+@pytest.mark.parametrize("line, blocked", [
+    ("QQQ_SPREAD_MIN_CREDIT=nan", {QQQ}), ("XSP_FLY_WING_WIDTH=", {XSP}),
+    ("XSP_FLY_MODE=live", {XSP}), ("XSP_FLY_ENTRY_TIME=noon", {XSP}),
+    ("MAX_STRATEGIES=", set()), ("APP_NAME=", set()), ("SANITY_REL_SPREAD=x", set()),
+    ("APCA_API_BASE_URL: x", {QQQ, XSP}), ("what is this", {QQQ, XSP}),
+    ("QQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900", {QQQ}),       # in range, but after the sweep
+    ("XSP_FLY_ENTRY_TIME=12:45", {XSP})])                   # after a half day's cutoff
+def test_only_its_own_strategy_is_blocked(tmp_path, monkeypatch, line, blocked):
+    use(monkeypatch, tmp_path, line + "\n")
+    assert {k for k in (QQQ, XSP) if am.entries_block_reason(k)} == blocked
+    assert am.entries_block_reason() is None                          # nothing global
+    text = am.entries_blocked_text()
+    assert bool(text) == bool(blocked)
+    assert len(am.bad_settings_text()) == 1
+
+
+def test_a_failed_morning_check_still_blocks_both(tmp_path, monkeypatch):
+    use(monkeypatch, tmp_path, "QQQ_SPREAD_MIN_CREDIT=nan\n")
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        assert am.entries_block_reason(XSP) == am.entries_block_reason(QQQ) \
+            == am.entries_blocked_text() == "the morning live account check failed: x"
+    finally:
+        am._set_entries_block(None)
+
+
+@pytest.mark.parametrize("live, saved, blocked", [
+    (False, None, True), (True, None, True), (True, {}, True), (True, {QQQ: 1}, False)])
+def test_a_bad_cap_blocks_only_when_its_line_is_used(tmp_path, monkeypatch, live, saved, blocked):
+    use(monkeypatch, tmp_path, "QQQ_SPREAD_MAX_SPREADS=\n")
+    monkeypatch.setattr(am, "is_live", lambda: live)
+    monkeypatch.setattr(am, "_db_caps", saved)
+    assert bool(am.entries_block_reason(QQQ)) is blocked
+    assert am.strategy_cap(QQQ) == (0 if blocked else 1)              # never "no cap"
+
+
+def test_numbers_that_do_not_fit_together_give_way_but_the_switches_stay(tmp_path, monkeypatch):
+    use(monkeypatch, tmp_path, "QQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\nQQQ_SPREAD_PIN_BAND=0.4\n"
+        "QQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
+    p = QqqSpreadParams.from_settings()
+    assert p.validate() == [] and (p.close_deadline_seconds, p.pin_band) == (300, 0.15)
+    assert p.hold_to_expiry is False
+    use(monkeypatch, tmp_path, "XSP_FLY_ENTRY_TIME=12:45\nXSP_FLY_BROKER_STOPS=false\n")
+    p = IronFlyParams.for_xsp()
+    assert p.validate() == [] and p.entry_time.hour == 9 and p.broker_stops is False
+
+
+# --- names, never values --------------------------------------------------------------------------
+@pytest.mark.usefixtures("armed")
+def test_the_status_names_the_settings_and_never_a_value(tmp_path, monkeypatch, caplog):
+    with caplog.at_level(logging.DEBUG):
+        use(monkeypatch, tmp_path, f"QQQ_SPREAD_MIN_CREDIT={SECRET}\nMAX_STRATEGIES={SECRET}\n"
+            f"{SECRET} {SECRET}\nXSP_FLY_WING_WIDTH: {SECRET}\n")
+        out = TestClient(main.app).get("/api/system/status").json()
+    assert out["settings_problems"] == [
+        "MAX_STRATEGIES (default used)", "QQQ_SPREAD_MIN_CREDIT (default used)",
+        "XSP_FLY_WING_WIDTH (default used)", "line 3 (can't be read)"]
+    assert "QQQ_SPREAD_MIN_CREDIT" in out["entries_blocked"]
+    assert "XSP_FLY_WING_WIDTH" in out["entries_blocked"]
+    assert SECRET not in json.dumps(out) + caplog.text
+
+
+def test_with_no_bad_line_the_status_has_nothing_new():
+    out = TestClient(main.app).get("/api/system/status").json()
+    assert "settings_problems" not in out and "entries_blocked" not in out
+
+
+@pytest.mark.parametrize("content, said", [
+    ("", None),
+    (f"QQQ_SPREAD_HOLD_TO_EXPIRY={SECRET}\nXSP_FLY_FLATTEN_ON_DAILY_LOSS=\n",
+     "No new QQQ or XSP entries"),
+    ("MAX_STRATEGIES=\n", "They block no trading")])
+def test_one_alert_at_startup(live_service, quiet_startup, alerts, tmp_path, monkeypatch,  # noqa: F811
+                              content, said):
+    use(monkeypatch, tmp_path, content)
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is True             # it trades: closes, Kill
+    got = [m for k, m in alerts if k == "account_mode_check"]
+    assert len(got) == (said is not None)
+    if said:
+        assert said in got[0] and SECRET not in got[0]
+    if "QQQ" in content:
+        assert "treated as hold to expiry" in got[0] and "treated as on" in got[0]
+        assert "Kill, closes and stops still work" in got[0]
+
+
+# --- a file that can't be read, and the identity settings -----------------------------------------
+@pytest.mark.parametrize("make", ["not utf-8", "no permission"])
+def test_an_unreadable_file_starts_as_an_observer(live_service, quiet_startup, alerts,  # noqa: F811
+                                                  tmp_path, monkeypatch, make):
+    if make == "not utf-8":
+        use(monkeypatch, tmp_path, b"MAX_STRATEGIES=7\nX=\xff\xfe\n")
+    else:
+        path = tmp_path / "settings.env"
+        path.write_text("MAX_STRATEGIES=7\n")
+        path.chmod(0)
+        s = Settings(_env_file=str(path))
+        monkeypatch.setattr(get_settings(), "_unreadable", s.unreadable())
+    assert get_settings().unreadable()
+    with TestClient(main.app) as client:
+        assert client.get("/health").json()["trader"] is False
+        why = client.get("/api/system/status").json()["trader_reason"]
+        assert "the settings file" in why
+        assert client.post("/api/dashboard/kill-switch").status_code == 503
+    ((kind, message),) = alerts
+    assert "the settings file" in message and "Kill doesn't work" in message
+
+
+CHILD = """
+import asyncio, app.main as main
+async def go():
+    async with main.lifespan(main.app):
+        from app.broker import account_mode as am
+        print("STARTED", am.bad_settings_text())
+asyncio.run(go())
+"""
+
+
+@pytest.mark.parametrize("extra, starts", [
+    ({"QQQ_SPREAD_PIN_BAND": "", "XSP_FLY_ENTRY_TIME": "x", "XSP_FLY_MODE": "live",
+      "APP_NAME": "", "SCAN_INTERVAL_SECONDS": "x"}, True),
+    ({"DATABASE_URL": ""}, False), ({"DATABASE_URL": "not a database"}, False)])
+def test_the_whole_app_starts_or_refuses(tmp_path, extra, starts):
+    """In a process of its own, imports included. A bad database address still refuses."""
+    out = run_python(CHILD, **{"DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/child.db", **extra})
+    assert (out.returncode == 0) is starts, out.stdout + out.stderr
+    assert ("STARTED" in out.stdout) is starts
+    if starts:
+        assert all(n in out.stdout for n in extra)
+
+
+@pytest.mark.usefixtures("armed")
+@pytest.mark.parametrize("url", ["", "x", "https://api.alpaca.markets.example"])
+def test_a_bad_broker_address_still_refuses_every_order(monkeypatch, url):
+    from app.broker import alpaca_client as ac
+    s = get_settings()
+    monkeypatch.setattr(s, "apca_api_key_id", "PK")
+    monkeypatch.setattr(s, "apca_api_secret_key", "sk")
+    monkeypatch.setattr(s, "apca_api_base_url", url)
+    with pytest.raises(ac.PaperLockError):
+        ac.trading_base()
+
+
+# --- the workers come back ------------------------------------------------------------------------
+ALL_BAD = "".join(f"{n.upper()}=\n" for n in CHECKED)
+FILES = {
+    "every setting empty": ALL_BAD,
+    "every number not finite": "".join(f"{n.upper()}=nan\n" for n in FLOATS),
+    "every line unreadable": "".join(f"{n.upper()}: 1\n" for n in CHECKED),
+    "numbers that don't fit": "QQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\nXSP_FLY_ENTRY_TIME=12:45\n",
+    "mode live": "XSP_FLY_MODE=live\nQQQ_SPREAD_REPRICE_SECONDS=0\n",
+    "a stray line": "what is this\n",
+}
+
+
+@pytest.mark.parametrize("content", FILES.values(), ids=FILES)
+def test_no_file_keeps_a_worker_from_resuming(tmp_path, monkeypatch, content):
+    from app.strategies import registry
+    from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor
+    use(monkeypatch, tmp_path, content)
+    for key in (QQQ, XSP):
+        strat = registry.get_strategy(key)
+        assert strat.resume_block_reason() is None and strat.params.validate() == []
+        assert am.entries_block_reason(key)
+    assert isinstance(registry.get_strategy(XSP).build_runner().ex, AlpacaFlyExecutor)
+
+
+def test_one_bad_setting_at_a_time_never_keeps_a_worker_from_resuming(tmp_path, monkeypatch):
+    from app.strategies import registry
+    for name in CHECKED:
+        with monkeypatch.context() as m:
+            use(m, tmp_path, f"{name.upper()}=\n")
+            assert all(registry.get_strategy(k).resume_block_reason() is None for k in (QQQ, XSP))
+
+
+# --- the check before a restart -------------------------------------------------------------------
+@pytest.mark.parametrize("content, code, said", [
+    (b"MAX_STRATEGIES=7\n", 0, ["OK"]),
+    (f"QQQ_SPREAD_PIN_BAND={SECRET}\n{SECRET} {SECRET}\n".encode(), 1,
+     ["QQQ_SPREAD_PIN_BAND", "line 2", "No new QQQ entries", "No new XSP entries"]),
+    (b"MAX_STRATEGIES=\n", 1, ["MAX_STRATEGIES", "block no trading"]),
+    (b"ENABLE_LIVE_ORDERS=\n", 1, ["delete the whole line", "No new QQQ or XSP entries"]),
+    (b"A=\xff\n", 1, ["Kill doesn't work"])])
+def test_the_script_names_what_is_wrong(tmp_path, content, code, said):
+    path = tmp_path / "settings.env"
+    path.write_bytes(content)
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE=str(path))
+    assert out.returncode == code, out.stdout + out.stderr
+    assert all(x in out.stdout for x in said), out.stdout
+    assert SECRET not in out.stdout + out.stderr
+    assert path.read_bytes() == content

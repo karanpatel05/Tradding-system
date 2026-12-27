@@ -176,8 +176,8 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return self._entry_guard()
 
     def resume_block_reason(self) -> str | None:
-        """A QQQ worker that was on always resumes (unless its settings are invalid):
-        a refusal here could strand an open spread past 15:55. The runner re-checks
+        """A QQQ worker that was on always resumes (``QqqSpreadParams.from_settings`` always
+        gives usable settings, so only hand-made params can be refused here): a refusal could strand an open spread past 15:55. The runner re-checks
         routing and the daemon's paper copy before each NEW entry, and its exits always
         run."""
         errs = self.params.validate()
