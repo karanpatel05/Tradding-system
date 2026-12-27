@@ -359,20 +359,12 @@ async def test_a_late_close_is_alerted_once_with_an_unknown_price(x):
 
 
 # --- the expiry booking after a partial kill --------------------------------------------
-async def _open_trades() -> int:
-    from sqlalchemy import select
-    from app.db import base
-    from app.db.models import TradeRecord
-    async with base.session_scope() as s:
-        return len((await s.execute(select(TradeRecord.id).where(
-            TradeRecord.status == "open"))).all())
-
-
 @pytest.mark.asyncio
 async def test_a_leg_the_kill_closed_unpriced_is_never_booked_as_half_a_spread(x, monkeypatch):
     """The short was bought back by the kill (no known price on its record), the long
     expired: the long's record closes and leaves the ledger, but the day's P&L is unknown,
     never the long's alone. Nothing stays open to block the app."""
+    from app.routers.system import _open_trade_count
     await _spread(x)
     x.fill = {C664: 0}
     await _kill()
@@ -386,7 +378,7 @@ async def test_a_leg_the_kill_closed_unpriced_is_never_booked_as_half_a_spread(x
     assert row["status"] == "settled" and row["realized_pnl"] is None
     assert "P&L unknown" in row["reason"]
     assert row["data"]["pnl_unknown"] == {"leg": "short", "known": -40.0}
-    assert await _open_trades() == 0 and await ledger.app_net_positions() == {}
+    assert await _open_trade_count() == 0 and await ledger.app_net_positions() == {}
     assert len([m for _, m in x.state["alerts"] if "no exit price" in m]) == 1
 
 

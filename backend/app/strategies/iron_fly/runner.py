@@ -1062,8 +1062,8 @@ class IronFlyRunner:
                 return s
             from app.broker.account_mode import entries_block_reason
             if (block := entries_block_reason()):
-                # Live: the morning account check failed (today's entry only), or a leftover
-                # ENABLE_LIVE_ORDERS line (until it is deleted). The worker keeps running.
+                # Live: the morning account check failed. Today's entry only - the worker
+                # keeps running and trades again once a later check passes.
                 s = await end_day("skipped", f"{block} (no order was sent)")
                 await self._log(f"{d}: entry skipped ({s['reason']})", level="warning")
                 return s

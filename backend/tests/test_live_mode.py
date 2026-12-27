@@ -463,7 +463,7 @@ def test_the_status_route_reports_the_mode_and_health_is_unchanged(monkeypatch):
     from app.routers.system import account_status
     out = account_status()
     assert (out["mode"], out["broker"]) == ("paper", "alpaca-paper") and "live_keys_set" not in out
-    assert out["live_orders_enabled"] is True            # deprecated: the switch is gone
+    assert out["live_orders_enabled"] == get_settings().enable_live_orders
     assert "mode" not in asyncio.run(health())          # ADR-0023: off the public probe
     live(monkeypatch)
     out = account_status()
@@ -1088,6 +1088,7 @@ def test_live_wording_says_alpaca_live(monkeypatch):
     from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
     assert am.account_label() == "Alpaca paper"
+    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     live(monkeypatch, keys=False)
     assert am.account_label() == "Alpaca LIVE"
     assert IronFlyStrategy().execution_label() == "Alpaca LIVE"
@@ -1279,6 +1280,12 @@ def _labels(monkeypatch):
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
     s = get_settings()
     out = {}
+    monkeypatch.setattr(s, "enable_live_orders", False)
+    out["qqq routing off"] = AlpacaSpreadBroker("qqq_credit_spread").routing_block()
+    out["xsp routing off"] = AlpacaPort("xsp_iron_fly").routing_block()
+    out["qqq activation off"] = QqqCreditSpreadStrategy().activation_block_reason()
+    out["qqq label off"] = QqqCreditSpreadStrategy().execution_label()
+    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "apca_api_key_id", "")
     monkeypatch.setattr(s, "apca_api_secret_key", "")
     out["qqq keys"] = AlpacaSpreadBroker("qqq_credit_spread").routing_block()

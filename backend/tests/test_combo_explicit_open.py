@@ -25,6 +25,7 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PK")
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
+    monkeypatch.setattr(s, "enable_live_orders", True)
 
 
 def _legs():
@@ -126,6 +127,10 @@ async def test_any_other_value_is_refused_before_anything(monkeypatch, value):
 async def test_the_gates_still_apply_with_explicit_open(monkeypatch):
     broker = Broker()
     _mock(monkeypatch, broker)
+    monkeypatch.setattr(get_settings(), "enable_live_orders", False)      # routing off
+    out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, position_intent="open")
+    assert out["transmitted"] is False and out.get("paper") is True
+    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
     out = await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0, position_intent="open")
     assert out["transmitted"] is False                                     # paper lock

@@ -72,3 +72,8 @@ export function brokerStatus(status, mode) {
   const ok = status.status === "ok";
   return { tone: ok ? "live" : "down", text: `${brokerLabel(statusMode)} · ${ok ? "ok" : "not connected"}` };
 }
+
+// Order routing (ENABLE_LIVE_ORDERS) from a status payload: true, false, or null when
+// unknown (no field). Unknown is shown as unknown, never as "off".
+export const liveOrdersOf = (status) =>
+  typeof status?.live_orders_enabled === "boolean" ? status.live_orders_enabled : null;

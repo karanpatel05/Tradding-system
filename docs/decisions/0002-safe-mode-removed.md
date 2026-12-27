@@ -1,6 +1,6 @@
 # ADR-0002: App-wide SAFE_MODE removed
 
-> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (2026-12-26):
+> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
 > the order-routing switch is being removed, so Kill becomes the only global stop.
 
 Status: Accepted · Date: 2026-11-30 · Source: commit c1d121a (pushed directly to `main`)

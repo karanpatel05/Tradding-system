@@ -61,7 +61,7 @@ _lock = threading.Lock()
 # A settings line is KEY=value on ONE line: keys are env-var names, values a plain token
 # (OAuth secrets/tokens are base64url/JWT-like; routing is true/false). Anything else,
 # notably \r or any control character, could split into a second line that dotenv
-# reads (e.g. "tok\rAPCA_API_KEY_ID=x"), so it is refused.
+# reads (e.g. "tok\rENABLE_LIVE_ORDERS=true"), so it is refused.
 _KEY = re.compile(r"[A-Z][A-Z0-9_]*")
 _VALUE = re.compile(r"[A-Za-z0-9._~+/=:-]*")
 

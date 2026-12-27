@@ -36,6 +36,7 @@ def keys(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PKMADEUPMADEUPMADEUP")
     monkeypatch.setattr(s, "apca_api_secret_key", "madeupmadeupmadeup")
     monkeypatch.setattr(s, "apca_api_base_url", f"https://{HOST}")
+    monkeypatch.setattr(s, "enable_live_orders", True)
 
 
 @pytest.fixture
@@ -975,7 +976,7 @@ def test_a_subprocess_starts_unarmed(tmp_path, monkeypatch, how, drop):
     """A child can't write, even when the test that starts it is playing the live service and
     the trader lock is free."""
     monkeypatch.setenv("TS_LIVE_SERVICE", "1")
-    out = run_python(CHILD, how, drop=drop,
+    out = run_python(CHILD, how, drop=drop, ENABLE_LIVE_ORDERS="true",
                      DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/child.db",
                      APCA_API_KEY_ID="PKMADEUPMADEUPMADEUP", APCA_API_SECRET_KEY="madeup")
     assert "REFUSED this process can't send orders" in out.stdout, out.stdout + out.stderr

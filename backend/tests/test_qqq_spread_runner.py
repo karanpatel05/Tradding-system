@@ -313,15 +313,15 @@ async def test_late_start_records_missed_and_sends_nothing():
 
 
 @pytest.mark.asyncio
-async def test_a_broker_that_cannot_route_skips_without_orders():
+async def test_routing_off_skips_without_orders():
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = FakeFeed(clock, day_bars())
-    broker = FakeBroker(feed, routing="Alpaca LIVE keys are not configured")
+    broker = FakeBroker(feed, routing="order routing is off (ENABLE_LIVE_ORDERS)")
     r = make(clock, feed, broker)
     await r.startup()
     await r.step()
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "skipped" and "keys are not configured" in sess["reason"]
+    assert sess["status"] == "skipped" and "order routing is off" in sess["reason"]
     assert broker.submits == []
 
 

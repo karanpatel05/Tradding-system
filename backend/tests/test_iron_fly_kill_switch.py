@@ -94,6 +94,7 @@ async def broker(monkeypatch):
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
+    monkeypatch.setattr(st, "enable_live_orders", True)
     for name, v in (("_IDX_ATTEMPT", 0.05), ("_IDX_GROUP_WAIT", 0.6), ("_IDX_STEP", 0.01),
                     ("_CANCEL_WAIT", 0.05), ("_FLATTEN_WAIT", 0.2), ("_FLATTEN_STEP", 0.01)):
         monkeypatch.setattr(orders, name, v)

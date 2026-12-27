@@ -157,11 +157,14 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return "1m"
 
     def execution_label(self) -> str:
+        from app.config import get_settings
         from app.broker.account_mode import account_label
-        return account_label()
+        acct = account_label()
+        return acct if get_settings().enable_live_orders else f"{acct} (routing off)"
 
     def activation_block_reason(self) -> str | None:
         from app.broker import alpaca_client as ac
+        from app.config import get_settings
         p = self.params
         if (errs := p.validate()):
             return f"Invalid QQQ spread settings: {'; '.join(errs)}."
@@ -169,6 +172,9 @@ class QqqCreditSpreadStrategy(BaseStrategy):
             return why
         from app.broker.account_mode import account_label
         acct = account_label()
+        if not get_settings().enable_live_orders:
+            return (f"Order routing is off: turn on {acct} order routing "
+                    "(ENABLE_LIVE_ORDERS) first - this strategy never runs on simulated fills.")
         if not ac.configured():
             return (f"{acct} keys are not configured (APCA_* in backend/.env)."
                     if acct == "Alpaca paper" else

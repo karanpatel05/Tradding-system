@@ -167,6 +167,9 @@ def _blocked() -> str | None:
     """Why no order may be sent now (the same gates as flatten_all), or None."""
     from app.broker import alpaca_client as ac
     from app.broker import orders
+    from app.config import get_settings
+    if not get_settings().enable_live_orders:
+        return "live orders are off (ENABLE_LIVE_ORDERS)"
     if not ac.configured():
         return "Alpaca is not configured"
     for check in (orders._observer_blocked, orders._paper_lock_blocked):

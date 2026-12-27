@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.auth.manager import session_manager
+from app.config import get_settings
 from app.db.base import session_scope
 from app.db.models import StrategyState
 from app.engine.manager import engine_manager
@@ -417,6 +418,7 @@ async def detail(key: str) -> dict:
         "contracts": st.contracts if st else 1,
         "running": running,
         "broker_connected": session_manager.is_authenticated(),
+        "live_orders_enabled": get_settings().enable_live_orders,
         "last_signal_time": last_signal,
         "last_trade_time": last_trade,
         "external_runner": strat.external_runner,

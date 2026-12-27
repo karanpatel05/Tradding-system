@@ -22,6 +22,7 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PK")
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
+    monkeypatch.setattr(s, "enable_live_orders", True)
     latency.reset()
     yield
     latency.reset()

@@ -269,8 +269,7 @@ European: no assignment and no shares.
 
 ## Dashboard
 
-- **Addresses:** `/` is the landing page (the same page as the public copy in [`Landing PAGE/`](Landing%20PAGE/)), and
-  `/dashboard` is the dashboard. It asks for the password when it's needed, and can be bookmarked.
+- **Addresses:** `/` and `/dashboard` both open the dashboard, or the login first. Either can be bookmarked.
 - **Overview:** the market board, account figures, and strategy activity and health.
 - **Positions:** what's open now, and today's results by strategy. Each shows gross,
   fees and net. Fees are labelled *est.* until Alpaca's actual fees replace them the next

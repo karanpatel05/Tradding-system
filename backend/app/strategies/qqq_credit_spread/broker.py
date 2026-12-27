@@ -1,7 +1,7 @@
 """Alpaca PAPER execution for the QQQ vertical. Tastytrade is never sent an order.
 
 Every order goes through the app's own transmit path (``broker.orders._transmit``):
-armed, keys and host -> durable intent row -> POST with
+ENABLE_LIVE_ORDERS gate -> paper lock -> durable intent row -> POST with
 ``client_order_id = tsys-<ref>``. The paper account is shared, so the strategy only
 counts what its OWN tagged orders filled (``broker.ledger.app_net_positions``).
 
@@ -115,7 +115,10 @@ class AlpacaSpreadBroker:
 
     def routing_block(self) -> str | None:
         """Why no order can reach Alpaca paper right now, or None."""
+        from app.config import get_settings
         from app.broker.account_mode import account_label
+        if not get_settings().enable_live_orders:
+            return f"order routing is off (ENABLE_LIVE_ORDERS) - nothing would reach {account_label()}"
         if not ac.configured():
             return f"{account_label()} keys are not configured"
         try:

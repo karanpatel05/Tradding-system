@@ -36,12 +36,12 @@ for _key in [k for k in os.environ if _is_private(k)]:      # live keys, account
     del os.environ[_key]
 os.environ["APP_ENV_FILE"] = ""
 
-# Tests never see real credentials (environment variables override backend/.env in
-# pydantic-settings); only a test with the ``armed`` fixture can write to a fake Alpaca.
+# Tests never see real credentials and never route orders unless a test opts in
+# (environment variables override backend/.env in pydantic-settings).
 for _key in ("APCA_API_KEY_ID", "APCA_API_SECRET_KEY", "TT_PROVIDER_SECRET",
              "TT_REFRESH_TOKEN"):
     os.environ[_key] = ""
-os.environ.pop("ENABLE_LIVE_ORDERS", None)      # the removed switch's leftover (ADR-0029)
+os.environ["ENABLE_LIVE_ORDERS"] = "false"
 # Test clients address the app as "testserver", "test" or "t"; the Host guard must accept them.
 os.environ["ALLOWED_HOSTS"] = "testserver,test,t"
 # Per-test apps share one scratch DB per run; never let them contend for the single-trader

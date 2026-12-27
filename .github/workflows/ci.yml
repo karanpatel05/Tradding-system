@@ -76,3 +76,20 @@ jobs:
         run: npm run build
       - name: Node tests
         run: node --test 'src/**/*.test.mjs'
+
+  landing-page:
+    name: landing page (tests + private-data check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      # It needs no packages. Nothing here publishes it.
+      - name: Tests
+        run: node --test "Landing PAGE"/*.test.mjs
+      - name: Build, refusing anything private
+        run: node "Landing PAGE/build.mjs"

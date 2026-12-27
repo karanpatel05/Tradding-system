@@ -65,12 +65,13 @@ EOF
 )
 ```
 
-Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. With the keys blank, no order can be sent during setup. There is no order switch: once the keys are in, an active strategy sends orders, so leave every strategy off until step 6 is done.
+Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. The explicit `false` holds order transmission off during setup. The application default is `true` when this setting is absent.
 
 ```bash
 (
   set -C
   cat > backend/.env <<'EOF'
+ENABLE_LIVE_ORDERS=false
 APCA_API_BASE_URL=https://paper-api.alpaca.markets
 APCA_API_KEY_ID=
 APCA_API_SECRET_KEY=
@@ -192,7 +193,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://trade.example.com/health
 curl --fail --show-error --user operator https://trade.example.com/health
 ```
 
-The first command should print **401**. The second prompts for your dashboard password and should return JSON with **`"status":"ok"`**. Open the same hostname in your browser and sign in as `operator`. The dashboard should load with trusted HTTPS. Provider cards can show disconnected while keys are blank.
+The first command should print **401**. The second prompts for your dashboard password and should return JSON with **`"status":"ok"`**, **`"broker":"alpaca-paper"`**, and **`"live_orders_enabled":false`**. Open the same hostname in your browser and sign in as `operator`. The dashboard should load with trusted HTTPS and show **Simulated** routing. Provider cards can show disconnected while keys are blank.
 
 If the certificate check fails, verify DNS, firewall ports 80/443, and the public Caddyfile mount. A `502` means Caddy is reachable but the backend is unavailable. On the Droplet, use `docker compose logs --tail=100 caddy backend postgres` to find the failing service.
 
@@ -207,9 +208,9 @@ docker compose up -d --no-deps --force-recreate backend
 
 Open **Connections → Test connection** on each provider card. A healthy `/health` response checks the application process. The two connection tests check your actual provider credentials.
 
-**Moving from an existing Mac installation?** The new PostgreSQL database starts empty. Your local SQLite journal, strategy allocations, open-session records, and broker ownership ledger require a separate migration if you need continuity. Before you enter the Alpaca keys, resolve any open orders or positions with the existing runner, then stop the Mac strategy workers and any external QQQ paper runner that shares this account. The cloud instance cannot detect a process on your Mac.
+**Moving from an existing Mac installation?** The new PostgreSQL database starts empty. Your local SQLite journal, strategy allocations, open-session records, and broker ownership ledger require a separate migration if you need continuity. Before enabling paper routing, resolve any open orders or positions with the existing runner, then stop the Mac strategy workers and any external QQQ paper runner that shares this account. The cloud instance cannot detect a process on your Mac.
 
-Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to send paper orders, configure and activate the desired strategy in **Strategies**: it sends orders from then on. To stop new trades, turn the strategy off or set its cap to 0. This project routes orders only to Alpaca paper. Tastytrade supplies data.
+Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to transmit paper orders, use the routing switch in **Connections**, then configure and activate the desired strategy in **Strategies**. This project routes orders only to Alpaca paper. Tastytrade supplies data.
 
 ## 7. Daily backtest refreshes (the `refresher` service)
 

@@ -1,6 +1,6 @@
 # ADR-0008: Only the live service writes the real `.env` and `trading.db`
 
-> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (2026-12-26):
+> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
 > it finishes phase 2b, for `trading-live.db` as well as `trading.db`.
 
 Status: **Accepted** for phases 1 and 2a. They merged as #61 (7cf4e69) and #62 (7314c3f) and

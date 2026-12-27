@@ -14,7 +14,6 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The backend package root (…/backend). Persistence paths are anchored here so the
@@ -107,19 +106,14 @@ class Settings(BaseSettings):
     # How often (seconds) each active strategy worker re-scans the universe.
     scan_interval_seconds: int = 60
 
-    # --- Leftover of the removed order-routing switch (ADR-0029, for one release) ---
-    # Orders always go to the configured Alpaca account; only the armed live service sends
-    # them. A line still found here that isn't a clear "true" blocks NEW entries only, with
-    # an alert (account_mode.leftover_switch_off, the one reader). PR D removes it.
+    # --- Order routing (SAFETY GATE) ---
+    # Master switch for transmitting orders to the Alpaca PAPER account. Default True
+    # (the user's choice: "default should be alpaca paper mode"), so a restart or a lost
+    # .env line can't silently leave strategies unable to trade. Routing is still refused
+    # unless BOTH paper keys are set AND the host is the paper host (orders._paper_lock_
+    # blocked); live (real-money) Alpaca is locked in code (broker/alpaca_client). False
+    # = simulated fills, nothing sent. Tastytrade is market data only, never orders.
     enable_live_orders: bool = True
-
-    @field_validator("enable_live_orders", mode="before")
-    @classmethod
-    def _leftover_never_stops_the_start(cls, value) -> bool:
-        """An emptied or mistyped line must not fail the settings: the service would not
-        start, and Kill, closes and stops would be gone with it."""
-        return value is True or str(value).strip().lower() in ("1", "true", "t", "yes", "y", "on")
-
     # Log every event-loop callback that runs longer than this many milliseconds
     # (asyncio debug mode's slow-callback warning), so a stalled request shows what held
     # the loop. 0 = off. Debug mode adds some overhead; turn it on to investigate.
@@ -152,7 +146,7 @@ class Settings(BaseSettings):
     # settlement with the 1.5x ask stop and never closes a stop with a market order. (The
     # SPY iron fly was removed from the app, ADR-0013.) ---
     # "alpaca_paper" (the only trading mode): REAL orders and fills on the Alpaca paper
-    # account through the app's tagged order path; only the armed live service sends them.
+    # account through the app's tagged order path; activation needs ENABLE_LIVE_ORDERS on.
     # "live" is refused. There is no simulated mode.
     xsp_fly_mode: str = "alpaca_paper"
     xsp_fly_entry_time: str = "09:45"            # ET

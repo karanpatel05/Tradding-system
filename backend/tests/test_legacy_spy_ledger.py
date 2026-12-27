@@ -35,6 +35,8 @@ async def broker(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
+    settings = get_settings()
+    monkeypatch.setattr(settings, "enable_live_orders", True)
     monkeypatch.setattr(ac, "configured", lambda: True)
     monkeypatch.setattr(ac, "base_url", lambda: "https://paper-api.alpaca.markets")
     state = {"orders": [{"id": "entry", "client_order_id": "tsys-entry", "symbol": CALL,

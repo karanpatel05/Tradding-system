@@ -75,7 +75,7 @@ class _U(FakeBroker):
             pass                                       # the first submit: lost below
         elif opening and kw.get("ref") == "r1":
             if self.resend == "blocked":
-                return {"transmitted": False, "detail": "blocked: keys are not configured"}
+                return {"transmitted": False, "detail": "blocked: order routing is off"}
             return {"transmitted": False, "http_status": 429, "detail": "rate limited"}
         if opening and self.lose and not self.lost_done:
             self.lost_done = True

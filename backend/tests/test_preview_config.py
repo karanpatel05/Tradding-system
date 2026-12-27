@@ -3,8 +3,7 @@
 2026-12-02/03: a Claude-app preview of the "backend" config ran from the main checkout
 with the real backend/.env and trading.db next to the live service. It placed its own
 QQQ order on the shared paper account and overwrote the live session row (#42). The
-preview now overrides the database and the Alpaca keys on its command line, and since
-ADR-0029 only the armed live service can send an order at all.
+preview now overrides the database, order routing and Alpaca keys on its command line.
 
 The app still reads backend/.env for every setting the command line doesn't override,
 so these tests build the app's real Settings from the preview's environment on top of
@@ -22,12 +21,13 @@ REPO = Path(__file__).resolve().parents[2]
 LAUNCH = REPO / ".claude" / "launch.json"
 
 # Every variable that decides whether the preview can trade or which DB it writes.
-GUARDED = ("DATABASE_URL", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY")
+GUARDED = ("DATABASE_URL", "ENABLE_LIVE_ORDERS", "APCA_API_KEY_ID", "APCA_API_SECRET_KEY")
 
 LIVE_LOOKING_ENV = """\
 APCA_API_KEY_ID=PKLIVELOOKINGKEY000
 APCA_API_SECRET_KEY=livelookingsecret000
 APCA_API_BASE_URL=https://paper-api.alpaca.markets
+ENABLE_LIVE_ORDERS=true
 DATABASE_URL=sqlite+aiosqlite:///{repo}/backend/trading.db
 """
 
@@ -63,6 +63,7 @@ def test_the_preview_overrides_every_guarded_setting_on_its_command_line():
     missing = [k for k in GUARDED if k not in env]
     assert not missing, f"preview does not override {missing}: backend/.env would supply them"
     assert env["APCA_API_KEY_ID"] == "" and env["APCA_API_SECRET_KEY"] == ""
+    assert env["ENABLE_LIVE_ORDERS"].strip().lower() in ("false", "0", "no", "off")
 
 
 def test_the_preview_database_is_a_scratch_file_never_trading_db():
@@ -86,6 +87,7 @@ def test_settings_built_from_the_preview_env_cannot_trade_even_with_a_live_env_f
         monkeypatch.setenv(key, value)
     s = Settings(_env_file=str(env_file))
     assert s.apca_api_key_id == "" and s.apca_api_secret_key == ""
+    assert s.enable_live_orders is False
     assert "trading.db" not in s.database_url
 
 
@@ -101,6 +103,7 @@ def test_without_the_override_the_live_env_file_would_win(tmp_path, monkeypatch,
             monkeypatch.setenv(key, value)
     s = Settings(_env_file=str(env_file))
     leaked = {"DATABASE_URL": "trading.db" in s.database_url,
+              "ENABLE_LIVE_ORDERS": s.enable_live_orders is True,
               "APCA_API_KEY_ID": s.apca_api_key_id == "PKLIVELOOKINGKEY000",
               "APCA_API_SECRET_KEY": s.apca_api_secret_key == "livelookingsecret000"}
     assert leaked[dropped]

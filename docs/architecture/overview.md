@@ -108,7 +108,7 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 | Package | Responsibility |
 | --- | --- |
 | `main.py` | App factory, middleware order, router mounting, lifespan (startup and background tasks), `/health`. |
-| `config.py` | Pydantic settings, read from the file that `settings_file.env_path()` names (default `backend/.env`; `APP_ENV_FILE` overrides it from the process environment): `APCA_*`, Tastytrade OAuth, `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. The default database is `backend/dev.db`; the live service passes `trading.db` explicitly. |
+| `config.py` | Pydantic settings, read from the file that `settings_file.env_path()` names (default `backend/.env`; `APP_ENV_FILE` overrides it from the process environment): `APCA_*`, Tastytrade OAuth, `ENABLE_LIVE_ORDERS` (default **true**, meaning paper), `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. The default database is `backend/dev.db`; the live service passes `trading.db` explicitly. |
 | `settings_file.py` | The only writer of the settings file (ADR-0008). It saves only in a process started with `TS_LIVE_SERVICE=1` that is not an observer, and returns 409 otherwise. The write is atomic onto the symlink's real target, with an in-place fallback for the hosted single-file bind mount. |
 | `auth/` | `host_guard.py` (DNS-rebinding guard); `routes.py` (Tastytrade connection status, credentials writer). There is no user login: see ADR-0001. |
 | `broker/` | `alpaca_client.py`: HTTP client with the paper lock and the `tsys-` tag. `orders.py`: every order path and `flatten_all`. `ledger.py`: app-owned positions. `account.py`: views. `status.py`: Tastytrade readiness. |
@@ -150,10 +150,11 @@ Every order from every strategy goes through `broker/orders.py` and ends in `_tr
 strategy executor
   (iron_fly/alpaca_executor.py, qqq_credit_spread/broker.py)
    -> quantity check
-   -> trader-lock check (#42): refuse in observer mode
+   -> trader-lock check (#42): refuse in observer mode, simulated fills included
+   -> ENABLE_LIVE_ORDERS gate
+        OFF: no order is sent; simulated or refused
    -> paper lock: alpaca_client.trading_base()
         refuses any host other than paper-api.alpaca.markets, and refuses when keys are missing
-        refuses unless this process is the armed live service (ADR-0029)
         (trading_base() also raises in observer mode, as a backstop)
    -> order_store.record_intent: a durable row, written before the request
    -> POST /v2/orders with client_order_id = "tsys-<ref>"
@@ -457,13 +458,11 @@ Operational rules, which are team rules rather than code:
   close + 61 min and the backtests publish from close + 60 min.
 - No live interaction at all in 09:45–09:50 ET (the XSP entry).
 - After a restart, check `/health`:
+  - `live_orders_enabled` is unchanged;
   - `"trader": true`. `false` means the live server came up as a read-only observer and
     places no orders; an alert also fires (#57);
   - `"settings_writable": true`. `false` means the launcher didn't set
-    `TS_LIVE_SERVICE`. Settings saves are then refused, and the process can't send orders.
-  - `/api/system/status` has no `entries_blocked`. A leftover `ENABLE_LIVE_ORDERS=false`
-    (the removed order-routing switch, ADR-0029) shows there: it blocks new entries, never
-    Kill, closes or stops, until the line is removed and the service restarted.
+    `TS_LIVE_SERVICE`. Settings saves are then refused, but trading continues.
 - The installed plist (branch, host) can differ from the repo defaults. SYSTEM
   MAINTAINENCE checks the installed state; this document describes the scripts.
 
@@ -471,7 +470,7 @@ Operational rules, which are team rules rather than code:
 
 - Tests run only from a git worktree with its own `backend/.env`, or none.
   `tests/__init__.py` refuses a symlinked `.env` and the main checkout's `.env`. It
-  also blanks the credentials, no test process may send orders, and an autouse fixture redirects
+  also blanks the credentials and turns routing off, and an autouse fixture redirects
   the settings writers (PR #16).
 - **Start new work from `origin/main`, never from local `main`.** The main checkout's
   local `main` is stale and has diverged from GitHub. Fetch first, then create the
@@ -486,13 +485,13 @@ Operational rules, which are team rules rather than code:
 - **Never start a backend preview from the main checkout.** Never point a dev or
   preview backend at the real `backend/.env` or `trading.db`. Since #42 the
   `.claude/launch.json` "backend" preview uses a scratch DB (`backend/_preview.db`),
-  and blank Alpaca keys, and it can't send orders (ADR-0029). Since ADR-0008 it loads
+  `ENABLE_LIVE_ORDERS=false` and blank Alpaca keys. Since ADR-0008 it loads
   `backend/.env.preview` (git-ignored; missing means no Tastytrade data) instead of
   the real `.env`, and it can't save settings. The tracked config only works from the
   main checkout: it uses the checkout's `.venv/bin/python` and an absolute
   `FRONTEND_DIST`. So don't use it.
   Run a backend only from your own worktree, with your own launch command, a private
-  `.env` copy and a scratch DB.
+  `.env` copy, a scratch DB and routing off.
 - Changes reach main only by PR (ADR-0007).
 
 ## 11. Data stores

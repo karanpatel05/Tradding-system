@@ -72,8 +72,9 @@ def _free(path: str) -> bool:
 
 @pytest.fixture
 def routing_on(monkeypatch):
-    """Fake keys; any Alpaca request fails the test."""
+    """Order routing fully enabled with fake keys; any Alpaca request fails the test."""
     s = get_settings()
+    monkeypatch.setattr(s, "enable_live_orders", True)
     monkeypatch.setattr(s, "apca_api_key_id", "PKTEST")
     monkeypatch.setattr(s, "apca_api_secret_key", "sec")
 
@@ -162,6 +163,10 @@ async def test_observer_refuses_every_order_path(lock_on, routing_on):
             await orders.flatten_all()
         with pytest.raises(ac.TraderLockError):
             ac.trading_base()
+        # Simulated (routing off) fills are refused too: an observer does nothing.
+        get_settings().enable_live_orders = False
+        out = await orders.submit_equity_order("SPY", "enter_long", 1)
+        assert out["transmitted"] is False and out["detail"] == detail
     finally:
         trader_lock.release()
         os.close(holder)

@@ -1,6 +1,11 @@
-import { API_BASE } from "./apiBase.js";
 import { createCachedResource } from "./components/strategyCache.js";
 import { signalUnauthorized } from "./session.js";
+
+// Vite dev server (port 5173) must reach the API on :8000; a production build is
+// served by the backend itself (packaged desktop app), so it's same-origin ("").
+// `import.meta.env.DEV` is statically replaced at build time, so the dev URL is
+// dead-code-eliminated from the bundle.
+const API_BASE = import.meta.env?.DEV ? "http://localhost:8000" : "";
 
 // Shared by Overview and Strategies; any write marks it stale (see strategyCache.js).
 const strategiesCache = createCachedResource(() => request("/api/strategies"));
@@ -56,12 +61,32 @@ export const api = {
   // Read-only API status (credentials live in backend/.env; never sent from the UI).
   ttStatus: (probe) => request(`/api/auth/tastytrade${probe ? "?probe=1" : ""}`),
   alpacaStatus: (probe) => request(`/api/auth/alpaca${probe ? "?probe=1" : ""}`),
+  health: () => request("/health"),
   // App login (ADR-0023): the session is an HttpOnly cookie the page never reads.
   session: () => request("/api/session"),
   login: (password) => request("/api/session/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => request("/api/session/logout", { method: "POST" }),
   // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
   systemStatus: () => request("/api/system/status"),
+  // Order routing (ENABLE_LIVE_ORDERS) state: GET /api/system/status carries
+  // live_orders_enabled; older servers only have it on /health (which ADR-0023 trims).
+  // Only a server without the route (404, before #175) falls back to /health; any other
+  // failure (a 401 for an expired login, a 500) is thrown, and the caller shows unknown.
+  orderRouting: async () => {
+    try {
+      return await request("/api/system/status");
+    } catch (e) {
+      if (e?.status !== 404) throw e;
+    }
+    return request("/health");
+  },
+  // Master ENABLE_LIVE_ORDERS gate. Confirmation UX lives in the frontend;
+  // the endpoint takes a plain boolean.
+  setLiveOrders: (enabled) =>
+    request("/api/system/live-orders", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    }),
 
   // Research backtests side by side (the Backtests tab). Read-only.
   strategyComparison: () => request("/api/research/strategy-comparison"),
