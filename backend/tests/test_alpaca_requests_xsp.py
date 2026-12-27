@@ -16,10 +16,12 @@ from time import monotonic
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.broker import activities, ledger
 from app.broker import orders as ord_mod
 from app.config import Settings, get_settings
+from app.db import base
 from app.strategies.iron_fly import store
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, AlpacaPort
 from app.strategies.iron_fly.params import IronFlyParams
@@ -27,7 +29,7 @@ from app.strategies.iron_fly.runner import IronFlyRunner
 from tests.alpaca_recording import Recorder, pin, pin_order_layer
 from tests.fly_fakes import FakeAlpaca, occ_for
 from tests.test_fly_recenter import _bodies_of, steps
-from tests.test_iron_fly_sim import FakeFeed, SimClock, _clean, at, flat, ramp
+from tests.test_iron_fly_sim import FakeFeed, SimClock, at, flat, ramp
 from tests.test_xsp_fly_sim import D, KEY
 from tests.test_xsp_settlement_trueup import _rows
 
@@ -41,12 +43,15 @@ REAL_LIMIT = 60.0           # real seconds a stretch of a day may take (they tak
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def _db():
-    from app.db.base import init_db
-    await init_db()
-    await _clean()
+async def _db(monkeypatch, tmp_path):
+    """Each day has its own empty database. Kill re-checks every open trade record it
+    finds, so one left by another test would change what it reads at Alpaca."""
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/day.db")
+    monkeypatch.setattr(base, "engine", engine)
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    await base.init_db()
     yield
-    await _clean()
+    await engine.dispose()
 
 
 class AlpacaServer(FakeAlpaca):
