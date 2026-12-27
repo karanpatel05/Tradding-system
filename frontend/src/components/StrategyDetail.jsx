@@ -412,7 +412,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
       {summary && !isOptions(summary) && (
         <p className="strat-caption">
           Each trade is sized into whole shares from this allocation and the per-trade risk %, capped by allocation ÷ entry price. Orders go to
-          the {brokerLabel(mode)} account only when <code>ENABLE_LIVE_ORDERS</code> is set server-side, otherwise they are simulated in the app.
+          the {brokerLabel(mode)} account.
         </p>
       )}
     </section>

@@ -2,8 +2,7 @@
 
 * refused while the external daemon's own Alpaca paper copy (--alpaca-paper) is on, or
   when its command line cannot be read (same paper account; fail closed);
-* refused while order routing (ENABLE_LIVE_ORDERS) is off - it never runs on simulated
-  fills - or without Alpaca keys;
+* refused without Alpaca keys;
 * a blocked strategy is never auto-resumed at boot, and its persisted active status
   resets on seed.
 
@@ -28,8 +27,6 @@ KEY = "qqq_credit_spread"
 @pytest.fixture
 def routing_on(monkeypatch):
     from app.broker import alpaca_client as ac
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
     monkeypatch.setattr(ac, "configured", lambda: True)
 
 
@@ -83,21 +80,14 @@ def test_daemon_not_running_is_fine(tmp_path, routing_on):
     assert s.activation_block_reason() is None
 
 
-def test_refused_while_order_routing_is_off(tmp_path, monkeypatch):
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    s = _strategy(tmp_path)
-    assert "Order routing is off" in s.activation_block_reason()
-
-
 @pytest.mark.asyncio
 async def test_activate_endpoint_refuses_with_409_when_blocked(monkeypatch):
-    from app.config import get_settings
+    from app.broker import alpaca_client as ac
     from app.db.base import init_db
     from app.engine.manager import engine_manager
     from app.routers.strategies import activate
 
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+    monkeypatch.setattr(ac, "configured", lambda: False)
     await init_db()
     await registry.seed_strategy_state()
     with pytest.raises(HTTPException) as exc:
@@ -109,18 +99,18 @@ async def test_activate_endpoint_refuses_with_409_when_blocked(monkeypatch):
 @pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_worker_that_was_on_resumes_even_when_activation_is_blocked(monkeypatch):
-    """A transient refusal at boot (routing not yet read, ps unreadable, model briefly
+    """A transient refusal at boot (keys not yet read, ps unreadable, model briefly
     missing) must never switch off a worker that may be holding a spread: it resumes,
     and its runner gates only NEW entries."""
     import asyncio
 
-    from app.config import get_settings
+    from app.broker import alpaca_client as ac
     from app.db.base import init_db, session_scope
     from app.db.models import StrategyState
     from app.engine.manager import engine_manager
     from app.main import _resume_active_workers
 
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+    monkeypatch.setattr(ac, "configured", lambda: False)
     strat = registry.get_strategy(KEY)
     assert strat.activation_block_reason()           # blocked for a NEW activation
     started = asyncio.Event()

@@ -579,7 +579,6 @@ async def test_alpaca_refusal_of_an_xsp_stop_maps_to_rejected_not_unknown(monkey
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(st, "enable_live_orders", True)
     posts = []
 
     async def request(method, path, **kw):
