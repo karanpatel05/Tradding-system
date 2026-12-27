@@ -24,6 +24,13 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger("trading.account_mode")
 
+
+class Passing(str):
+    """A reason from the startup check that can clear by itself (no network, a timeout, a
+    busy Alpaca or database): startup retries it (``engine.startup_retry``). A plain ``str``
+    is a real refusal. The kind travels with the value, never read back from its words."""
+
+
 ENV = "ALPACA_ACCOUNT_MODE"
 PAPER, LIVE = "paper", "live"
 HOSTS = {PAPER: "paper-api.alpaca.markets", LIVE: "api.alpaca.markets"}
@@ -352,12 +359,18 @@ async def startup_check(engine) -> str | None:
     else the reason it must not (the caller makes the process an observer and alerts).
     Paper: only the database stamp (identical behaviour otherwise). Live: the mode, the
     keys, the base URL cross-check, GET /v2/account on the live host, options trading
-    approval, and the stamp. The reason never contains a key."""
+    approval, and the stamp. The reason never contains a key; a ``Passing`` one may clear
+    by itself."""
     try:
         return await _checks(engine)
     except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
         logger.exception("Account mode check crashed")
-        return f"the account mode check failed ({type(exc).__name__})"
+        return Passing(f"the account mode check failed ({type(exc).__name__})")
+
+
+# sqlite results that a retry can't fix: no permission, corrupt, read-only, can't open, not
+# a database. Anything else unreadable (busy, locked, a disk hiccup) is retried.
+_DB_BROKEN = {3, 8, 11, 14, 23, 26}
 
 
 async def _checks(engine) -> str | None:
@@ -376,7 +389,9 @@ async def _checks(engine) -> str | None:
     try:
         return await db_stamp_problem(engine)
     except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
-        return f"the database mode stamp could not be read ({type(exc).__name__})"
+        why = f"the database mode stamp could not be read ({type(exc).__name__})"
+        code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
+        return why if code is not None and code & 0xFF in _DB_BROKEN else Passing(why)
 
 
 async def password_is_set() -> bool:
@@ -410,6 +425,8 @@ async def _live_checks() -> str | None:
     if not (key_id and secret):
         return (f"live mode needs {LIVE_KEY_ID} and {LIVE_SECRET} (backend/{LIVE_FILE}, "
                 f"created by the user, or the process environment)")
+    if not all(32 < ord(c) < 127 for c in key_id + secret):
+        return "live keys: they contain characters that can't be part of a key"
     s = get_settings()
     if "apca_api_base_url" in s.model_fields_set and not is_expected_url(
             s.apca_api_base_url.strip().rstrip("/").removesuffix("/v2")):
@@ -431,13 +448,20 @@ async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
     """GET /v2/account on the live host (with ``auth`` headers, or the cached keys) and the
     account rules: (reason, account). The reason never contains a key."""
     from app.broker import alpaca_client as ac
-    acct: dict = {}
     try:
-        acct = await ac.request("GET", "/v2/account", auth=auth) or {}
+        acct = await ac.request("GET", "/v2/account", auth=auth)
     except Exception as exc:  # noqa: BLE001
         status = getattr(exc, "status", None)
-        return (f"GET /v2/account on the live host failed ({type(exc).__name__}"
-                f"{f' {status}' if status else ''}): wrong keys for the live account?"), acct
+        why = (f"GET /v2/account on the live host failed ({type(exc).__name__}"
+               f"{f' {status}' if status else ''})")
+        if isinstance(exc, ac.PaperLockError):
+            return why, {}                       # our own address check: a setup problem
+        if status in (401, 403) and exc.from_alpaca:
+            return f"{why}: wrong keys for the live account?", {}
+        return Passing(why), {}
+    if not isinstance(acct, dict) or not acct.keys() & {"status", "account_number"}:
+        return Passing("GET /v2/account on the live host returned something other than an "
+                       "Alpaca account"), {}
     if str(acct.get("status") or "").upper() != "ACTIVE":
         return f"the live account is not active (status {acct.get('status')})", acct
     if str(acct.get("account_number") or "").upper().startswith("PA"):
