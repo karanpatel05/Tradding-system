@@ -65,13 +65,12 @@ EOF
 )
 ```
 
-Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. The explicit `false` holds order transmission off during setup. The application default is `true` when this setting is absent.
+Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. With the keys blank, no order can be sent during setup.
 
 ```bash
 (
   set -C
   cat > backend/.env <<'EOF'
-ENABLE_LIVE_ORDERS=false
 APCA_API_BASE_URL=https://paper-api.alpaca.markets
 APCA_API_KEY_ID=
 APCA_API_SECRET_KEY=
@@ -193,7 +192,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://trade.example.com/health
 curl --fail --show-error --user operator https://trade.example.com/health
 ```
 
-The first command should print **401**. The second prompts for your dashboard password and should return JSON with **`"status":"ok"`**, **`"broker":"alpaca-paper"`**, and **`"live_orders_enabled":false`**. Open the same hostname in your browser and sign in as `operator`. The dashboard should load with trusted HTTPS and show **Simulated** routing. Provider cards can show disconnected while keys are blank.
+The first command should print **401**. The second prompts for your dashboard password and should return JSON with **`"status":"ok"`**. Open the same hostname in your browser and sign in as `operator`. The dashboard should load with trusted HTTPS. Provider cards can show disconnected while keys are blank.
 
 If the certificate check fails, verify DNS, firewall ports 80/443, and the public Caddyfile mount. A `502` means Caddy is reachable but the backend is unavailable. On the Droplet, use `docker compose logs --tail=100 caddy backend postgres` to find the failing service.
 

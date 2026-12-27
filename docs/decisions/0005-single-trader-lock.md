@@ -1,6 +1,6 @@
 # ADR-0005: Only one backend per database may trade (single-trader lock)
 
-> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (approved 2026-12-26, not built):
+> **Changed by [ADR-0029](0029-remove-order-routing-switch.md)** (2026-12-26):
 > holding the lock is no longer enough to trade; the process must also be armed.
 
 Status: Accepted (PR #42, merged 2026-12-03 as 1245b95)

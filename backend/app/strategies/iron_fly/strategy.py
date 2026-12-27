@@ -269,7 +269,7 @@ class IronFlyStrategy(BaseStrategy):
 
     def resume_block_reason(self) -> str | None:
         """A fly worker that was on always resumes at boot unless its settings are
-        invalid: a refusal (routing off, keys missing) must never strand an open fly.
+        invalid: a refusal (keys missing) must never strand an open fly.
         Its orders still go through the gated path, so nothing is sent while routing
         is off; a rejected stop close alerts."""
         errs = self.params.validate()

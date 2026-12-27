@@ -1,6 +1,7 @@
 # ADR-0029: Remove the order-routing switch; only the armed live service may send orders
 
-Status: **Approved** by the user (2026-12-26, via the PM); not built. · Source: the user's
+Status: **Approved** by the user (2026-12-26, via the PM). Everything up to A2 is live
+since 2026-12-26; B and C are built and ship together; D follows. · Source: the user's
 request to remove the order-routing switch completely · Plan: BACKEND · Code read at `main`
 50d5aaa.
 
