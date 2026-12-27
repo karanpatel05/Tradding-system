@@ -1005,7 +1005,6 @@ class QqqSpreadRunner:
         now, plan = self.clock.now(), self.plan(sess["session_date"])
         if plan is not None and now.date() != plan.day:
             now = plan.entry           # an earlier day's entry (R12): never dated today
-        ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px, now)
         # Fill accounting for later passes (E14, I8): how many known fills this booking
         # accounts for, and the spreads booked WITHOUT their own fill price (a lot at
         # ``net``), re-priced once their fills are read.
@@ -1018,18 +1017,19 @@ class QqqSpreadRunner:
                                   if qty > priced else [])
         data["entry_used"] = {f["id"]: {k: f.get(k) for k in ("n", "px", "legs")}
                               for f in data.get("entry_late_fills") or []}
-        if known > qty:
-            await self._alert(f"QQQ entry: {known} spread(s) filled but the account holds "
-                              f"{qty} - the other {known - qty} were closed outside the "
-                              f"runner; their P&L is not booked - check the account")
-        data.update(trade_ids=ids, entry_quantity=qty, open_qty=qty, filled_credit=round(net, 4),
+        data.update(entry_quantity=qty, open_qty=qty, filled_credit=round(net, 4),
                     # "limit" when Alpaca gave no fill price and the limit stands in.
                     filled_credit_source="fill" if work.get("fill_price") is not None
                     else "limit",
                     entry_time=now.isoformat())
         self._book_fill_fees(data, qty)
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
-        await self.store.save(sess)
+        if not await self.store.open_legs_and_save(sess, s, l, qty, short_px, long_px, now):
+            return
+        if known > qty:
+            await self._alert(f"QQQ entry: {known} spread(s) filled but the account holds "
+                              f"{qty} - the other {known - qty} were closed outside the "
+                              f"runner; their P&L is not booked - check the account")
         await self._log(f"QQQ entry FILLED: {qty} x {s}/{l} @ {net:.2f} credit ({_acct()})",
                         category="trade", data={"order": work})
 

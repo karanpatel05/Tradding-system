@@ -10,10 +10,12 @@ from datetime import datetime
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from app.db import base
-from app.db.models import TradeRecord
+from app.db.models import QqqSpreadSession, TradeRecord
 from app.routers import dashboard
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
@@ -154,6 +156,58 @@ async def test_an_order_of_someone_else_in_the_list_is_never_booked(monkeypatch,
     next(iter(day.alpaca.orders.values()))["client_order_id"] = "by-hand-1"
     await day.next_morning()
     assert (await day.session())["status"] == "expiry_pending"
+
+
+
+# --- the records and the day's row are one write --------------------------------------------------
+@pytest.mark.parametrize("back", ["10:31", "next 08:00"])
+@pytest.mark.parametrize("breaks", ["between the two records", "after both records",
+                                    "before the day's row"])
+async def test_a_crash_while_recording_leaves_nothing_and_the_next_start_records_once(
+        monkeypatch, tmp_path, back, breaks):
+    """Nothing half-written: not a leg without its pair, not records without their day."""
+    class Crash(BaseException):
+        pass
+    day = await _interrupted(monkeypatch, tmp_path)
+    real, calls = AsyncSession.flush, []
+
+    def on_flush(session, *_):
+        """Runs inside every flush, the one of a commit included."""
+        if breaks.startswith("before") and any(
+                isinstance(x, QqqSpreadSession) and x.status == "open" for x in session.dirty):
+            raise Crash
+
+    async def flush(self, *a, **k):
+        opening = any(isinstance(x, TradeRecord) for x in self.new)
+        await real(self, *a, **k)
+        calls.append(1) if opening else None
+        if opening and len(calls) == {"b": 1, "a": 2}[breaks[0]] and not breaks.startswith("before"):
+            raise Crash
+    event.listen(Session, "before_flush", on_flush)
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(AsyncSession, "flush", flush)
+            with pytest.raises(Crash):
+                await _back_at(day, back)
+    finally:
+        event.remove(Session, "before_flush", on_flush)
+    assert await _legs() == [] and (await day.session())["status"] == "entering"
+    _new_worker(day)
+    await (day.runner.startup() if back.startswith("next") else day.until(16, 25))
+    assert [(t.side, t.quantity) for t in await _legs()] == [("sell", 1), ("buy", 1)]
+    day.alpaca.expire("max_loss")
+    await day.next_morning()
+    assert (await day.session())["realized_pnl"] == pytest.approx(-67.08)
+
+
+async def test_a_second_pass_on_a_stale_copy_opens_no_second_records(monkeypatch, tmp_path):
+    day = await _interrupted(monkeypatch, tmp_path)
+    stale = await day.session()                                   # still "entering"
+    await _back_at(day, "10:31")
+    await day.runner._reconcile_entry(stale)
+    assert len(await _legs()) == 2
+    s = await day.session()
+    assert s["data"]["trade_ids"] == stale["data"]["trade_ids"] and s["status"] == "expiry_pending"
 
 
 # --- hold to expiry off, with more than 1 spread -------------------------------------------------
