@@ -318,7 +318,8 @@ async def open_day(monkeypatch, tmp_path, *, plan=("fill",), qty=1,
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 
     clock = Clock(PLAN.entry - timedelta(minutes=2))
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/day.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/day.db",
+                                 connect_args=base.connect_args("sqlite"))
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
