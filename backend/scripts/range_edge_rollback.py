@@ -1,4 +1,4 @@
-"""May the app go back to a version that doesn't have the QQQ range-edge strategy? (ADR-0032)
+"""May the app go back to an older version, as far as QQQ range-edge is concerned? (ADR-0032)
 
     cd backend && python -m scripts.range_edge_rollback /path/to/trading-live.db --target COMMIT
 
@@ -8,11 +8,12 @@ code from git. It can't write, asks neither the app nor Alpaca, and loads no par
 it answers when the running version is broken. Whatever it can't read or doesn't recognise is a
 refusal.
 
-No version without the strategy holds, closes or books its spreads. How well one still counts
-its past days depends on the target: from part 2b on, the bookkeeping reads range-edge's rows
-(``MARK`` in its ledger). An older one would count a sale of its delivered shares but not their
-delivery, and would take its expired spreads for open ones. A target that can't be read is
-treated as older."""
+The target's own code says which of three kinds it is (``MANAGES``, ``COUNTS``):
+* it manages range-edge itself: allowed, whatever is held or switched on;
+* from part 2b on: its bookkeeping reads range-edge's past days, but it doesn't hold, close or
+  book its spreads, even when the strategy is in it and refuses to be switched on;
+* before that, or when it can't be read: it would also count a sale of range-edge's delivered
+  shares but not their delivery, and take its expired spreads for open ones."""
 from __future__ import annotations
 
 import argparse
@@ -25,9 +26,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KEY, MAIN = "qqq_range_edge", "qqq_credit_spread"
-# The line part 2b puts in the ledger, with a test that it is true. QQQ_KEYS alone isn't a sign:
-# it comes with part 2a, before anything counts with it.
-MARK, LEDGER = "COUNTS_RANGE_EDGE_DAYS = True", "backend/app/broker/ledger.py"
+# (file, line): one line of code in the target version, each with a test there that it is true.
+# Nothing else is a sign: QQQ_KEYS comes with part 2a, before anything counts with it, and the
+# strategy's file is there long before it can look after a spread.
+COUNTS = "backend/app/broker/ledger.py", "COUNTS_RANGE_EDGE_DAYS = True"                    # part 2b
+MANAGES = "backend/app/strategies/qqq_range_edge/strategy.py", "MANAGES_RANGE_EDGE = True"  # phase 5
 OFF = {"idle", "stopped"}                                   # StrategyState.status
 NOTHING_SENT = {"pending", "skipped", "missed", "failed"}
 BOOKED = {"closed", "settled"}
@@ -151,27 +154,41 @@ def read(path: Path) -> tuple[str | None, list[tuple], list[tuple]]:
         db.close()
 
 
-def target_counts(commit: str | None, repo: Path) -> tuple[bool, str]:
-    """Whether the target version's bookkeeping knows range-edge's days, and that in words."""
+def _says(commit: str, repo: Path, file: str, line: str) -> bool:
+    """Whether the target's ``file`` has this line of code. Raises when git can't show it."""
+    code = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{file}"], capture_output=True, text=True,
+                          timeout=20, check=True).stdout
+    return line in (ln.split("#")[0].rstrip() for ln in code.splitlines())
+
+
+def target_kind(commit: str | None, repo: Path) -> tuple[str, str]:
+    """"manages", "counts" or "older", and that in words."""
     if not commit:
-        return False, "no target version was given, so it is treated as one from before part 2b"
-    try:
-        # A commit's name only, so that nothing here can be read as an option or another path.
-        if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._/-]*", commit):
-            raise ValueError
-        code = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{LEDGER}"], capture_output=True, text=True,
-                              timeout=20, check=True).stdout
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False, f"the target version ({commit}) can't be read, so it is treated as one from before part 2b"
-    counts = MARK in (line.split("#")[0].strip() for line in code.splitlines())
-    return counts, (f"the target version ({commit}) still counts range-edge's past days" if counts else
-                    f"the target version ({commit}) is from before part 2b: its bookkeeping doesn't know range-edge")
+        return "older", "no target version was given, so it is treated as one from before part 2b"
+    errors = (OSError, ValueError, subprocess.SubprocessError)
+    # A commit's name only, so that nothing here can be read as an option or another path.
+    if re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._/-]*", commit):
+        try:
+            if _says(commit, repo, *MANAGES):
+                return "manages", f"the target version ({commit}) manages range-edge itself"
+        except errors:
+            pass                            # no such file there: a version without the strategy
+        try:
+            if _says(commit, repo, *COUNTS):
+                return "counts", f"the target version ({commit}) still counts range-edge's past days"
+            return "older", (f"the target version ({commit}) is from before part 2b: its bookkeeping doesn't know "
+                             "range-edge")
+        except errors:
+            pass
+    return "older", f"the target version ({commit}) can't be read, so it is treated as one from before part 2b"
 
 
 def check(path: Path, commit: str | None = None, repo: Path = Path(__file__).resolve().parents[2]) -> Verdict:
-    counts, target = target_counts(commit, repo)
+    kind, target = target_kind(commit, repo)
+    if kind == "manages":                   # the database doesn't matter then, not even whether it can be read
+        return Verdict(target=target, checked="it looks after whatever range-edge holds, and can have it switched on")
     try:
-        v = decide(*read(path), counts=counts)
+        v = decide(*read(path), counts=kind == "counts")
     except Exception as exc:  # noqa: BLE001 - whatever it is, the answer is no
         v = Verdict()
         v.refuse(f"the database can't be read ({type(exc).__name__}: {exc})", CANT_READ)
@@ -180,7 +197,7 @@ def check(path: Path, commit: str | None = None, repo: Path = Path(__file__).res
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="May the app go back to a version without the QQQ range-edge strategy?")
+    ap = argparse.ArgumentParser(description="May the app go back to an older version, as far as QQQ range-edge is concerned?")
     ap.add_argument("database", type=Path, help="the database file the app uses, e.g. .../trading-live.db")
     ap.add_argument("--target", metavar="COMMIT", help="the version to go back to; without it, the oldest is assumed")
     a = ap.parse_args(argv)

@@ -210,42 +210,67 @@ def test_it_knows_every_status_main_can_save():
 
 # --- the target version -------------------------------------------------------------------
 
+LEDGER, COUNTS = R.COUNTS
+STRATEGY, MANAGES = R.MANAGES
+
+
 @pytest.fixture(scope="module")
 def repo(tmp_path_factory):
-    """A made-up repository: "old", then "keys" (part 2a only), then "new" (part 2b)."""
+    """A made-up repository, one tag for each kind of version."""
     folder = tmp_path_factory.mktemp("repo")
-    (folder / R.LEDGER).parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
 
     def git(*args):
         subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
                        check=True, capture_output=True)
-    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
-    for name, code in (("old", "x = 1\n"), ("keys", f"from app.keys import QQQ_KEYS  # soon: {R.MARK}\n"),
-                       ("off", "COUNTS_RANGE_EDGE_DAYS = False\n"), ("new", f"{R.MARK}   # tested\n")):
-        (folder / R.LEDGER).write_text(code)
+
+    def version(tag, ledger, strategy=None):
+        for file, code in ((LEDGER, ledger), (STRATEGY, strategy)):
+            if code is not None:
+                (folder / file).parent.mkdir(parents=True, exist_ok=True)
+                (folder / file).write_text(code)
         git("add", "-A")
-        git("commit", "-q", "-m", name)
-        git("tag", name)
+        git("commit", "-q", "--allow-empty", "-m", tag)
+        git("tag", tag)
+    version("old", "x = 1\n")
+    version("first", "x = 1\n", 'WHY = "Not finished"\n')                       # Monday's: there, can't trade
+    version("keys", f"from app.keys import QQQ_KEYS  # soon: {COUNTS}\n")        # part 2a
+    version("off", "COUNTS_RANGE_EDGE_DAYS = False\n")
+    version("inside", f"def f():\n    {COUNTS}\n")                               # a local name says nothing
+    version("part2b", f"{COUNTS}   # tested\n", f"# {MANAGES}: phase 5\n")       # and 3b: still refuses
+    version("phase5", f"{COUNTS}\n", f"{MANAGES}\n")
     return folder
 
 
-@pytest.mark.parametrize("commit, counts, words", [
-    ("new", True, "still counts"), ("old", False, "before part 2b"), ("keys", False, "before part 2b"),
-    ("off", False, "before part 2b"), (None, False, "no target version"), ("nosuch", False, "can't be read"),
-    ("--output=x", False, "can't be read"), ("new:other", False, "can't be read"), ("", False, "no target version")])
-def test_the_target_is_older_unless_its_ledger_says_otherwise(repo, commit, counts, words):
-    got, said = R.target_counts(commit, repo)
-    assert got is counts and words in said
+@pytest.mark.parametrize("commit, kind, words", [
+    ("phase5", "manages", "manages range-edge itself"), ("part2b", "counts", "still counts"),
+    ("old", "older", "before part 2b"), ("first", "older", "before part 2b"), ("keys", "older", "before part 2b"),
+    ("off", "older", "before part 2b"), ("inside", "older", "before part 2b"),
+    (None, "older", "no target version"), ("", "older", "no target version"), ("nosuch", "older", "can't be read"),
+    ("--output=x", "older", "can't be read"), ("phase5:other", "older", "can't be read")])
+def test_the_target_is_older_unless_its_own_code_says_otherwise(repo, commit, kind, words):
+    got, said = R.target_kind(commit, repo)
+    assert got == kind and words in said
 
 
 def test_without_git_the_target_is_older(repo, monkeypatch):
     monkeypatch.setenv("PATH", "")
-    assert R.target_counts("new", repo)[0] is False
+    assert R.target_kind("phase5", repo)[0] == "older"
 
 
 def test_the_target_decides_about_shares_long_since_sold(database, repo):
     path, write = database
     add_day(write, R.KEY, "settled", expiry(shares=100), 5.0)
     assert not R.check(path, "old", repo).allowed and not R.check(path, None, repo).allowed
-    v = R.check(path, "new", repo)
+    v = R.check(path, "part2b", repo)
     assert v.allowed and "still counts" in v.text() and not v.warnings
+
+
+def test_only_a_version_that_manages_it_may_take_over_an_open_spread(database, repo, tmp_path):
+    path, write = database
+    add_day(write, R.KEY, "open", {"entry_working": True}, None)
+    for commit in ("old", "first", "keys", "part2b", "nosuch", None):
+        assert not R.check(path, commit, repo).allowed, commit
+    v = R.check(path, "phase5", repo)
+    assert v.allowed and v.text().startswith("ALLOWED\n") and "manages range-edge itself" in v.text()
+    assert R.check(tmp_path / "unreadable.db", "phase5", repo).allowed        # it would change nothing
