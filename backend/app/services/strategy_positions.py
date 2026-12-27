@@ -359,10 +359,22 @@ async def holdings(strat, today: date) -> dict:
             realized = (round(realized + prior_stock_pnl, 2)
                         if realized is not None and prior_stock_pnl is not None else None)
 
-    unpriced_exit = any(p["realized_pnl"] is None and not p.get("outcome") and k not in included_in_session_total
+    from app.services.unpriced import is_unpriced, position_of, unknown_positions
+    async with session_scope() as db:       # the day's legs, also those closed on another day
+        legs = (await db.scalars(select(TradeRecord).where(
+            TradeRecord.strategy_key == strat.key, TradeRecord.status == "closed"))).all()
+    unknown = unknown_positions(legs)
+    for t in legs:
+        if is_unpriced(t) and t.id in closed:
+            closed[t.id].update(price_unknown=True, exit_price=None, realized_pnl=None)
+    # Positions with an unpriced leg among today's exits (a leg may have closed earlier).
+    left = {position_of(t) for t in legs if t.id in closed} & unknown
+    left |= {p for p in unknown if p == (strat.key, today)}
+    unpriced_exit = bool(left) or any(p["realized_pnl"] is None and not p.get("outcome") and k not in included_in_session_total
                         for k, p in closed.items())
     return {**snapshot, "positions": list(open_legs.values()) if open_legs is not None else None,
-            "closed_positions": list(closed.values()), "realized_pnl": None if unpriced_exit else realized}
+            "closed_positions": list(closed.values()), "unpriced_count": len(left),
+            "realized_pnl": None if unpriced_exit else realized}
 
 
 def tracked(strategies) -> list:

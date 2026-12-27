@@ -281,8 +281,9 @@ def _settlement(legs: list[dict], evidence: dict) -> tuple[dict[str, float], dic
 
 
 def _no_price(leg: str) -> str:
-    return (f"the {leg} leg was closed with no exit price on record (the kill switch). Check "
-            f"its fill at Alpaca, and for an assignment or delivery, and book the day by hand")
+    return (f"the {leg} leg was closed with no exit price on record (the kill switch). The app "
+            f"books it from Alpaca's fills as soon as they can be read; check Alpaca for an "
+            f"assignment or delivery")
 
 
 async def _alert_once(sess: dict, issue: str, key: str | None = None) -> None:
@@ -353,7 +354,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         prices, stock = _settlement(legs, evidence) if legs else ({}, None)
     except Ambiguous as exc:
         leg = _unpriced(records)
-        await _alert_once(sess, f"{exc}; {_no_price(leg)}" if leg else str(exc))
+        await _alert_once(sess, f"{exc}; {_no_price(leg)}" if leg else str(exc), key=str(exc))
         return sess
 
     closes, gross, premium, fees, fill_fees = [], 0.0, 0.0, 0.0, 0.0
@@ -462,7 +463,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     if booked:
         await _journal(f"QQQ spread {day}: {result['reason']}")
         if unpriced:
-            await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}")
+            await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
             msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
                    f"{XSP_BUYING_POWER_NOTE}")
@@ -997,8 +998,8 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
     except Exception:  # noqa: BLE001
         logger.exception("QQQ kill share close pass failed")
     try:        # legs a kill left open whose close filled since (BACKEND; after the bookings above)
-        from app.engine.kill_records import close_flat_records
-        await close_flat_records()
+        from app.engine.kill_records import recheck
+        await recheck()
     except Exception:  # noqa: BLE001
         logger.exception("Kill records re-check failed")
     try:

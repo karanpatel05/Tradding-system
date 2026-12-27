@@ -65,6 +65,11 @@ async def x(broker, monkeypatch):  # noqa: F811
     monkeypatch.setattr(ledger, "request", ex.request)
     monkeypatch.setattr("app.broker.orders._CANCEL_WAIT", 0)
     _clock(monkeypatch, AT_1400)
+
+    async def not_yet():
+        return 0
+    # These tests are about the records; the prices are in test_kill_prices.py.
+    monkeypatch.setattr("app.engine.kill_prices.book_kill_prices", not_yet)
     from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
     strat = QqqCreditSpreadStrategy()
     monkeypatch.setattr(kf, "_hooks", lambda: [strat])       # the real K1 hook (conftest: none)
@@ -253,7 +258,7 @@ async def test_the_recheck_only_touches_a_stopped_strategy(x, status):
     """A strategy that isn't stopped books its own close, at its price."""
     from app.engine.kill_records import close_flat_records
     await _flat_behind_the_records(x, status)
-    assert await close_flat_records() == (2 if status == "stopped" else 0)
+    assert len(await close_flat_records()) == (2 if status == "stopped" else 0)
 
 
 @pytest.mark.asyncio
@@ -264,7 +269,7 @@ async def test_the_recheck_leaves_a_running_worker_alone(x):
     task = asyncio.ensure_future(asyncio.sleep(60))
     engine_manager._tasks[KEY] = task
     try:
-        assert await close_flat_records() == 0
+        assert len(await close_flat_records()) == 0
     finally:
         engine_manager._tasks.pop(KEY, None)
         task.cancel()
@@ -280,7 +285,7 @@ async def test_the_recheck_leaves_the_strategys_own_unbooked_close(x, field, val
     sess = await _flat_behind_the_records(x, "stopped")
     sess["data"][field] = value
     await store.save(sess)
-    assert await close_flat_records() == 0
+    assert len(await close_flat_records()) == 0
 
 
 @pytest.mark.asyncio
@@ -288,7 +293,7 @@ async def test_the_recheck_keeps_everything_when_alpaca_cant_be_read(x):
     from app.engine.kill_records import close_flat_records
     await _flat_behind_the_records(x, "stopped")
     x.mode = "down"
-    assert await close_flat_records() == 0
+    assert len(await close_flat_records()) == 0
     assert await _records() == {C663: OPEN, C664: OPEN}
 
 
@@ -326,25 +331,25 @@ async def test_a_history_without_the_entry_never_closes_a_record_at_the_recheck(
     x.state["orders"].clear()
     x.state["orders"].update({o["id"]: o for o in history})
     ledger._history.clear()                              # a fresh process's first read
-    assert await close_flat_records() == 0
+    assert len(await close_flat_records()) == 0
     assert await _records() == {C663: OPEN, C664: OPEN}
     x.state["orders"].clear()
     x.state["orders"].update(full)
     ledger._history.clear()
-    assert await close_flat_records() == 2
+    assert len(await close_flat_records()) == 2
 
 
 @pytest.mark.asyncio
 async def test_a_late_close_is_alerted_once_with_an_unknown_price(x):
-    from app.engine.kill_records import close_flat_records
+    from app.engine.kill_records import recheck
     await _spread(x)
     x.fill = {C663: 0, C664: 0}
     await _kill()
     x.land("k1", 1)
     x.land("k2", 1)
     x.state["alerts"].clear()
-    assert await close_flat_records() == 2
-    assert await close_flat_records() == 0
+    assert await recheck() == 2
+    assert await recheck() == 0
     await asyncio.gather(*list(kf._bg))
     msgs = [m for _, m in x.state["alerts"]]
     assert len(msgs) == 1 and "price unknown" in msgs[0]
@@ -627,9 +632,9 @@ async def test_a_killed_day_is_still_rechecked_after_the_strategy_starts_again(x
         (await db.get(StrategyState, KEY)).status = "scanning"
     x.land("k1", 1)
     x.land("k2", 1)
-    assert await close_flat_records() == 0
+    assert len(await close_flat_records()) == 0
     _clock(monkeypatch, AFTER_DEC2)
-    assert await close_flat_records() == 2 and await _statuses() == BOTH_CLOSED
+    assert len(await close_flat_records()) == 2 and await _statuses() == BOTH_CLOSED
 
 
 # --- assigned shares after a kill (CODE REVIEWER: tracked, alerted, covered by a later kill)

@@ -220,8 +220,8 @@ async def second_pass(delay: float | None = None) -> list[str]:
         logger.exception("Kill follow-up (second pass) could not run")
         problems, failures = {}, {"kill_followup": "the follow-up could not run"}
     try:        # after the hooks: they book a strategy's own close at its price first
-        from app.engine.kill_records import close_flat_records
-        await close_flat_records()
+        from app.engine.kill_records import recheck
+        await recheck()
     except Exception:  # noqa: BLE001 - the five-minute expiry pass retries
         logger.exception("Kill follow-up: the trade-record re-check failed")
     from app.engine.kill_exposure import check_and_alert
