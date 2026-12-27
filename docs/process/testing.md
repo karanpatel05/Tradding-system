@@ -24,7 +24,7 @@ How the backend job is set up:
   one appears.
 - **Scratch DB.** `DATABASE_URL` points to a throwaway sqlite file in the runner
   workspace. `tests/__init__.py` refuses to start without a `DATABASE_URL`, or with one
-  that names `trading.db`.
+  that names `trading.db` or `trading-live.db`.
 - **UTC clock.** The runner's clock is UTC, with no `TZ` override. The suite passes on UTC
   and on the production Mac's Central time.
 - **Caches.** pip and npm are cached, keyed on the requirements files and
@@ -42,7 +42,7 @@ Run tests from a **git worktree**, never from the main checkout
 (Alpaca keys, order routing) and the real databases (`backend/trading.db`, `trading-live.db`). The guards in
 `backend/tests/__init__.py` and `backend/tests/_env_guard.py` refuse to run if any of
 these hold:
-- `DATABASE_URL` is unset or names `trading.db`;
+- `DATABASE_URL` is unset or names `trading.db` or `trading-live.db`;
 - `backend/.env` is a **symlink** (2026-11-24: a test run through a symlinked `.env`
   switched order routing off for the live server);
 - `backend/.env` sits in the main checkout (where `.git` is a directory).
@@ -203,10 +203,10 @@ Known risks that no test pins yet, because the fix or the check hasn't been done
    own DXLink stream. Whether Tastytrade limits that per grant is unknown. The manual
    check below was inconclusive on 2026-12-04, and the rerun is **on hold until the
    user decides**.
-2. **The restart-window gap for `trading.db`** (ADR-0008 phase 2b, approved and staged,
-   not built). A manual run from the main checkout while the live service is down
-   still takes the trader lock and can trade. Phase 2b makes any process without
-   `TS_LIVE_SERVICE=1` an observer on `trading.db`. QA pins it when it lands.
+2. **Closed (ADR-0029, A2): the restart-window gap for the real databases.** A process
+   without `TS_LIVE_SERVICE=1` stops before it opens `trading.db` or `trading-live.db`, and
+   it could not send an order anyway (A1). Pinned in `tests/test_real_db.py` and
+   `tests/test_order_arming.py`.
 
 ### Manual check: concurrent Tastytrade sessions (ADR-0009 item 5)
 

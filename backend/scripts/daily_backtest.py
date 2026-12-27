@@ -11,6 +11,7 @@ from time import sleep
 
 import httpx
 
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from app.broker import alpaca_client
 from app.strategies.iron_fly.calendar import ET
 

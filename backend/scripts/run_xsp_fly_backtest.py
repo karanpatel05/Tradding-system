@@ -33,7 +33,7 @@ os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
 _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
-from scripts.real_db import real_database  # noqa: E402
+from app.real_db import real_database  # noqa: E402
 
 if _real := real_database(os.environ["DATABASE_URL"]):  # pragma: no cover - belt and braces
     sys.exit(f"refusing to run against {_real}")

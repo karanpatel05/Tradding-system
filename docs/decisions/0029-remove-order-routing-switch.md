@@ -75,6 +75,7 @@ The two real databases are `trading.db` and `trading-live.db`. A process without
   and lower case. `file:` addresses are read the same way. A SQLite address that can't be parsed
   counts as real. In-memory and empty addresses don't, and a relative path is resolved from the
   current folder.
+  A hard link under another name is not recognised.
 - **The effect on previews:** a copy named `trading.db` is refused too, so copies need another
   name.
 - **Tests use the same check,** and still refuse to run with no address set. Today their guard looks
