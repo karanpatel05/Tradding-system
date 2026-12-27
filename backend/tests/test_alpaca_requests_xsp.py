@@ -46,7 +46,8 @@ REAL_LIMIT = 60.0           # real seconds a stretch of a day may take (they tak
 async def _db(monkeypatch, tmp_path):
     """Each day has its own empty database. Kill re-checks every open trade record it
     finds, so one left by another test would change what it reads at Alpaca."""
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/day.db")
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/day.db",
+                                 connect_args=base.connect_args("sqlite"))
     monkeypatch.setattr(base, "engine", engine)
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
