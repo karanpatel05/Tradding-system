@@ -131,6 +131,10 @@ async def kill_switch() -> dict:
         logger.exception("Kill switch: marking the strategies stopped failed")
         stopped = None
         await _stop_mark_failed()
+    danger: list[str] = []
+    if not report.fully_flat:           # before anything slow: a short left without its long
+        from app.engine.kill_exposure import check_and_alert
+        danger = await check_and_alert()
     # Workers are awaited-to-cancellation inside kill_all, so no live worker can
     # re-open a trade here. Close the ledger so the dashboard (which reads open
     # TradeRecords) actually goes flat — broker flatten alone leaves paper-mode
@@ -177,6 +181,7 @@ async def kill_switch() -> dict:
     except Exception:  # noqa: BLE001 - never break the kill switch
         logger.exception("Kill follow-up failed to run")
         followup = kill_followup.could_not_run()
+    followup = [(line, True) for line in danger] + followup
     # Out of hours the delivered-share close waits for the open (ADR-0022, the PM's 12-18
     # decision): run it just after the open; the five-minute expiry pass runs it too.
     try:

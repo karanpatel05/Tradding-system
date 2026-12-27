@@ -185,6 +185,11 @@ Key rules:
   2. cancel the app's own orders;
   3. close the app's own net quantities with tagged orders, capped at the account's position.
 
+  QQQ legs go out as separate market orders, shorts first, without waiting for a fill
+  (XSP's longs are held until the shorts are bought back). So a kill can leave a QQQ short
+  without its long: a known risk the user accepted on 2026-12-26. `engine/kill_exposure.py`
+  alerts it at once (`kill_naked_short`) and again about a minute later.
+
   It is idempotent and reports partial failure (`fully_flat`). It never uses Alpaca's bulk
   DELETE. When `kill_all` returns (workers cancelled and the flatten run), and before the
   ledger reads, it ends any saved entry wait (`dashboard._end_entry_waits`, ADR-0017), so
