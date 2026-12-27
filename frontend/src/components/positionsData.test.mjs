@@ -67,6 +67,8 @@ test("Alpaca unreadable: the page says its positions are only the app's records"
   assert.match(brokerWarning([], null, "error"), /^Alpaca can't be read right now\. Positions here/);
   // Loading, read fine, or a server with no orders route: no alarm.
   for (const [p, o] of [[undefined, undefined], [[], []], [[{ symbol: "QQQ" }], null]]) assert.equal(brokerWarning(p, null, o), null);
+  // Read fine, but a position is left out: the server's own sentence, with or without rows.
+  for (const p of [[], [{ symbol: "SPY" }]]) assert.equal(brokerWarning(p, "Not shown, because they differ.", []), "Not shown, because they differ.");
 });
 
 test("a strategy without complete figures is counted, not silently left out of the totals", () => {
