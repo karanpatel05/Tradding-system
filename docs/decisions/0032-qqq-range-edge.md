@@ -121,9 +121,13 @@ Going back is refused in these cases:
 counts their contracts as still open, for good. It reports a mismatch at every start, and its Emergency stop still closes
 today's positions but **never reports flat**. The warning names the days and says to check Alpaca after every Emergency stop.
 
-SYSTEM MAINTAINENCE enforces this before every rollback, with a small read-only command from phase 3 that answers
-"allowed" or "refused" and why. It reads the database, not the app, because a broken version may not answer. If it can't
-read it, that is a refusal.
+**Allowed, whatever range-edge holds: to a version that manages it,** which is phase 5 or later. The first version in the app
+and phase 3b have the strategy but refuse to switch it on, so they count as versions without it.
+
+SYSTEM MAINTAINENCE enforces this before every rollback, with a small read-only command from phase 3a. It is given the
+target version, reads from the code there what it can do, and answers "allowed", "allowed with a warning" or "refused" and
+why. It reads the database, not the app, because a broken version may not answer. If it can't read the database, that is a
+refusal, except when the target manages range-edge: then nothing in the database could change the answer.
 
 ## Consequences
 
