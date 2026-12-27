@@ -375,7 +375,7 @@ def test_one_bad_setting_at_a_time_never_keeps_a_worker_from_resuming(tmp_path, 
 
 # --- the check before a restart -------------------------------------------------------------------
 @pytest.mark.parametrize("content, code, said", [
-    (b"MAX_STRATEGIES=7\n", 0, ["OK"]),
+    (b"MAX_STRATEGIES=7\n", 0, ["OK", "settings.env", "Settings lines read: 1"]),
     (f"QQQ_SPREAD_PIN_BAND={SECRET}\n{SECRET} {SECRET}\n".encode(), 1,
      ["QQQ_SPREAD_PIN_BAND", "line 2", "No new QQQ entries", "No new XSP entries"]),
     (b"MAX_STRATEGIES=\n", 1, ["MAX_STRATEGIES", "block no trading"]),
@@ -395,7 +395,7 @@ def test_the_script_names_what_is_wrong(tmp_path, content, code, said):
 
 @pytest.mark.parametrize("where", ["app.settings_check.read_file", "app.config.get_settings",
                                    "app.broker.account_mode.bad_settings_text"])
-@pytest.mark.parametrize("error", ["ValueError", "SystemExit"])
+@pytest.mark.parametrize("error", ["ValueError", "SystemExit", "BaseException"])
 def test_the_script_never_prints_an_errors_text(tmp_path, where, error):
     path = tmp_path / "settings.env"
     path.write_text(f"TT_REFRESH_TOKEN={SECRET}\n")
@@ -421,3 +421,36 @@ def test_no_line_of_any_kind_reaches_the_scripts_output(tmp_path):
                      APP_ENV_FILE=str(path))
     assert out.returncode in (1, 2), out.stdout
     assert SECRET not in out.stdout + out.stderr and "Traceback" not in out.stderr
+
+
+@pytest.mark.parametrize("case", ["missing", "empty name", "dead link", "folder"])
+def test_the_script_never_says_ok_about_a_file_it_did_not_read(tmp_path, case):
+    path = tmp_path / "settings.env"
+    if case == "dead link":
+        path.symlink_to(tmp_path / "gone.env")
+    if case == "folder":
+        path.mkdir()
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE="" if case == "empty name" else str(path))
+    assert out.returncode == 2 and "NO SETTINGS FILE FOUND" in out.stdout, out.stdout
+    assert "OK" not in out.stdout
+
+
+def test_the_script_without_app_env_file_looks_for_the_apps_own(tmp_path):
+    """APP_ENV_FILE unset: backend/.env, here made to point at a folder without one."""
+    out = run_python("import os, pathlib, runpy, sys\nos.environ.pop('APP_ENV_FILE')\n"
+                     f"import app.settings_file as f\nf.BACKEND_DIR = pathlib.Path({str(tmp_path)!r})\n"
+                     "sys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n")
+    assert out.returncode == 2 and str(tmp_path) in out.stdout, out.stdout + out.stderr
+
+
+def test_the_script_follows_a_link_to_the_real_file(tmp_path):
+    (tmp_path / "real.env").write_text("# c\nMAX_STRATEGIES=7\nTT_ACCOUNT_NUMBER=\n")
+    (tmp_path / "link.env").symlink_to(tmp_path / "real.env")
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE=str(tmp_path / "link.env"))
+    assert out.returncode == 0, out.stdout
+    assert "real.env" in out.stdout and "Settings lines read: 2" in out.stdout

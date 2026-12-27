@@ -2,9 +2,13 @@
 
     python -m scripts.check_settings            # backend/.env, or APP_ENV_FILE
 
-Prints setting names and line numbers, never a value. Changes nothing, opens no database and
-sends nothing. Exit code: 0 when every line can be used, 1 when
-not, 2 when the check itself failed."""
+Run it with the live service's own file: a fresh checkout has no backend/.env of its own. It
+prints which file it read and how many settings lines that has; check both. Otherwise only
+setting names and line numbers, never a value. Changes nothing, opens no database and sends
+nothing. A DATABASE_URL line is not checked: the script uses an address of its own, and the live
+launcher exports the service's.
+
+Exit code: 0 when every line can be used, 1 when not, 2 when nothing was checked."""
 from __future__ import annotations
 
 import sys
@@ -15,7 +19,7 @@ def main() -> int:
     quote a line of the file."""
     try:
         return _check()
-    except (Exception, SystemExit) as exc:  # noqa: BLE001
+    except BaseException as exc:  # noqa: BLE001 - a library's panic is not an Exception
         print(f"THE CHECK FAILED ({type(exc).__name__}). Nothing is known about the file.")
         return 2
 
@@ -24,11 +28,19 @@ def _check() -> int:
     import scripts._unused_db  # noqa: F401  (first: this script opens no database)
     from app.broker import account_mode
     from app.config import get_settings
+    from app.settings_file import env_path
+    path = env_path()
+    if path is None or not path.is_file():
+        where = "APP_ENV_FILE is empty" if path is None else f"looked for {path.resolve()}"
+        print(f"NO SETTINGS FILE FOUND ({where}). Nothing was checked.")
+        return 2
     s = get_settings()
+    print(f"File: {path.resolve()}")
     if (why := s.unreadable()):
         print(f"NOT USABLE: {why}. The app would start as a read-only observer: nothing trades "
               f"and Kill doesn't work.")
         return 1
+    print(f"Settings lines read: {_lines_read(path)}")
     bad = account_mode.bad_settings_text()
     if not s.enable_live_orders:
         bad.append("ENABLE_LIVE_ORDERS (removed switch: delete the whole line)")
@@ -44,6 +56,13 @@ def _check() -> int:
     else:
         print(blocked if blocked else "They block no trading.")
     return 1
+
+
+def _lines_read(path) -> int:
+    import io
+    from dotenv.parser import parse_stream
+    text = path.read_bytes().decode("utf-8")
+    return sum(1 for b in parse_stream(io.StringIO(text)) if b.key and b.value is not None)
 
 
 if __name__ == "__main__":
