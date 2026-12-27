@@ -12,7 +12,7 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 MADE_UP = {"APCA_API_KEY_ID": "", "APCA_API_SECRET_KEY": "", "TT_PROVIDER_SECRET": "",
-           "TT_REFRESH_TOKEN": "", "APP_ENV_FILE": "", "ENABLE_LIVE_ORDERS": "false"}
+           "TT_REFRESH_TOKEN": "", "APP_ENV_FILE": ""}
 
 
 # Loaded from its file: importing the ``tests`` package would change the child's environment.

@@ -90,15 +90,15 @@ On Dec 3 a Claude-app preview of the tracked `.claude/launch.json` "backend" con
 - **2026-11-24:** routing was found **off** after a restart. A test had flipped it through `PUT /api/system/live-orders` and rewrote the real `backend/.env` through a symlinked worktree file.
 - **2026-07-15:** fixture rows landed in `trading.db` and force-closed a live paper position.
 
-- [ ] New code that writes settings goes through `_ENV_PATH` in `auth/routes.py` and `routers/system.py`, which the autouse fixture in `tests/conftest.py` redirects. A new writer needs the same redirect.
-- [ ] Nothing weakens `tests/__init__.py` or `tests/_env_guard.py`: not the DATABASE_URL refusal, the symlink or main-checkout check, credential blanking, or `ENABLE_LIVE_ORDERS=false`.
-- [ ] Tests that opt in to routing or credentials do it with `monkeypatch`, not by changing the environment for the whole process.
+- [ ] New code that writes settings goes through `app/settings_file.py`, the one writer (ADR-0008). Tests opt in with the `settings_writer` fixture.
+- [ ] Nothing weakens `tests/__init__.py` or `tests/_env_guard.py`: not the DATABASE_URL refusal, the symlink or main-checkout check, or credential blanking.
+- [ ] Tests that opt in to sending orders use the `armed` fixture, and to credentials `monkeypatch`, not by changing the environment for the whole process.
 - [ ] No test or script opens a hard-coded DB path.
 
-## 7. Paper lock and routing gate
+## 7. Paper lock and the order gate
 
 - [ ] Every Alpaca write goes through `broker/alpaca_client.py:trading_base()` and `is_paper_url`, which allow exactly `https://paper-api.alpaca.markets`. No direct `httpx` call to a trading host.
-- [ ] Routing still refuses when the paper keys are missing (#16). `ENABLE_LIVE_ORDERS=false` still means simulated fills, and paths that must never be simulated refuse outright.
+- [ ] Routing still refuses when the paper keys are missing (#16). Only the armed live service can send an order (ADR-0029), and nothing is ever simulated.
 - [ ] Nothing adds a live-money path to the app. **The real-money daemon `com.karan.spreadlive` is out of scope: no PR touches it, its plist or its config.**
 - [ ] XSP's app stop close rests at the **fresh mid, never a market order** (ADR-0011 final rule, #103), after cancel-confirming the broker stop. Kill switch, daily-loss and pre-close flattens stay **immediate and marketable**.
 
@@ -128,4 +128,4 @@ Don't flag these:
 - SAFE_MODE removal;
 - SPY removed from the app (ADR-0013; past days stay visible in the journal and calendar);
 - QQQ trading in-app on Alpaca paper, while the separate daemon routes real orders to Alpaca live;
-- `ENABLE_LIVE_ORDERS` defaulting to on (still paper-only, #16).
+- no order-routing switch: use each strategy's On/Off, a cap of 0, or Kill (ADR-0029).

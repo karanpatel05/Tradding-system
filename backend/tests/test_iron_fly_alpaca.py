@@ -428,7 +428,7 @@ async def test_app_net_positions_drops_expired_options(monkeypatch):
 
 
 # --- activation gating ------------------------------------------------------------
-def test_alpaca_mode_activation_requires_order_routing(monkeypatch):
+def test_alpaca_mode_activation_requires_keys_and_the_right_host(monkeypatch):
     from app.config import get_settings
     from app.strategies.iron_fly import XspIronFlyStrategy
     from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor as AFE
@@ -438,9 +438,9 @@ def test_alpaca_mode_activation_requires_order_routing(monkeypatch):
     monkeypatch.setattr(s, "apca_api_secret_key", "s")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     strat = XspIronFlyStrategy(IronFlyParams(ticker="XSP", mode="alpaca_paper"))
-    monkeypatch.setattr(s, "enable_live_orders", False)
-    assert "ENABLE_LIVE_ORDERS" in strat.activation_block_reason()
-    monkeypatch.setattr(s, "enable_live_orders", True)
+    monkeypatch.setattr(s, "apca_api_key_id", "")
+    assert "keys are not configured" in strat.activation_block_reason()
+    monkeypatch.setattr(s, "apca_api_key_id", "k")
     assert strat.activation_block_reason() is None
     assert isinstance(strat.build_runner().ex, AFE)
     assert strat.execution_label() == "Alpaca paper"
@@ -547,7 +547,6 @@ def routing_on(monkeypatch):
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(st, "enable_live_orders", True)
     sent = []
 
     async def fake_transmit(body, ref, what):
@@ -618,7 +617,7 @@ async def test_port_sends_the_fly_through_submit_combo_order_with_a_negative_cre
 
 
 @pytest.mark.asyncio
-async def test_single_leg_helper_submits_a_limit_close_only_when_routing_is_enabled(routing_on, monkeypatch):
+async def test_single_leg_helper_submits_a_limit_close(routing_on):
     from app.broker import orders
     out = await orders.submit_option_order("SPY261124C00715000", "BUY", 1, limit_price=3.456,
                                            position_intent="buy_to_close",
@@ -628,12 +627,6 @@ async def test_single_leg_helper_submits_a_limit_close_only_when_routing_is_enab
     assert (b["symbol"], b["side"], b["type"], b["limit_price"], b["time_in_force"],
             b["position_intent"]) == ("SPY261124C00715000", "buy", "limit", "3.46", "day",
                                       "buy_to_close")
-
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    off = await orders.submit_option_order("SPY261124C00715000", "BUY", 1, limit_price=3.5,
-                                           position_intent="buy_to_close")
-    assert not off["transmitted"] and "ENABLE_LIVE_ORDERS" in off["detail"]
 
 
 # --- BACKEND review round 2 -------------------------------------------------------
@@ -812,11 +805,11 @@ async def test_engine_recovery_mid_entry_counts_session_fills_not_trade_records(
     assert await recovery.run_recovery() is True
 
 
-def test_resume_ignores_routing_but_not_invalid_settings(monkeypatch):
-    from app.config import get_settings
+def test_resume_ignores_missing_keys_but_not_invalid_settings(monkeypatch):
+    from app.broker import alpaca_client as ac
     from app.strategies.iron_fly import XspIronFlyStrategy
     from app.strategies.iron_fly.params import IronFlyParams
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+    monkeypatch.setattr(ac, "configured", lambda: False)
     s = XspIronFlyStrategy(IronFlyParams())
     assert s.activation_block_reason() and s.resume_block_reason() is None
     assert XspIronFlyStrategy(IronFlyParams(mode="sim")).resume_block_reason()
