@@ -34,6 +34,9 @@ class BaseStrategy(ABC):
     #: True when the strategy executes outside this app (shown, never run here).
     external_runner: bool = False
     archived: bool = False
+    #: True for a strategy only the user may give money to (ADR-0032): with nothing saved its
+    #: cap is 0 and its share of the fund is 0%, and it takes no part in the equal split.
+    off_by_default: bool = False
     #: Set when the app's equity backtester does not apply to this strategy; the
     #: backtest routes then return this note instead of running it.
     backtest_note: str | None = None

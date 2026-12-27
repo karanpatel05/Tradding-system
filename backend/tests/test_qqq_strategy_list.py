@@ -1,0 +1,336 @@
+"""ADR-0032, phase 2a: the app's QQQ spreads in one list, off by default, and the limit for
+all of them together. Today's list holds only main, so main's and XSP's caps, shares and sizes
+must be what they were. The second spread here exists only in these tests."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from datetime import date, datetime
+from itertools import product
+from pathlib import Path
+
+import pytest
+from sqlalchemy import delete, select
+
+from app import main as app_main
+from app import qqq_keys
+from app.auth import session as auth
+from app.broker import account_mode as am
+from app.config import get_settings
+from app.db.base import init_db, session_scope
+from app.db.models import (FundAllocation, FundSnapshot, QqqSpreadSession, SettingsAudit, StrategyCap,
+                           StrategyState)
+from app.services import fund_allocation as fa
+from app.services import journal, qqq_pair, strategy_caps
+from app.strategies import registry
+from app.strategies.base import ComingSoonStrategy
+from tests._subprocess import run_python
+from tests.test_live_caps import _fast_scrypt, alerts, client, live, put  # noqa: F401  (fixtures)
+
+XSP, QQQ, EDGE, BOTH = "xsp_iron_fly", "qqq_credit_spread", "qqq_made_up", qqq_keys.QQQ_BOTH
+TODAY = date(2026, 12, 21)
+BEFORE = json.loads((Path(__file__).parent / "fixtures" / "caps_shares_sizes.json").read_text())
+
+
+async def _wipe():
+    async with session_scope() as db:
+        for model in (StrategyCap, SettingsAudit, FundAllocation, FundSnapshot):
+            await db.execute(delete(model))
+        await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.session_date == TODAY))
+        await db.execute(delete(StrategyState).where(StrategyState.key == EDGE))
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    asyncio.run(init_db())
+    asyncio.run(_wipe())
+    monkeypatch.setattr("app.services.strategy_summary.today_et", lambda *a: TODAY)
+    monkeypatch.setattr(strategy_caps, "_today_et", lambda: TODAY)
+    before = am.db_caps()
+    yield
+    am.set_db_caps(before)
+    asyncio.run(_wipe())
+
+
+@pytest.fixture
+def edge(monkeypatch):
+    """A second QQQ spread, off by default, in every place that reads the list."""
+    made = ComingSoonStrategy(key=EDGE, name="Made-up spread")
+    made.ready = made.off_by_default = True
+    monkeypatch.setitem(registry._STRATEGIES, EDGE, made)
+    monkeypatch.setattr(qqq_keys, "QQQ_KEYS", (QQQ, EDGE))
+    monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, EDGE))
+    monkeypatch.setitem(fa.UNIT_CAPITAL, EDGE, 1000.0)
+    monkeypatch.setitem(fa.UNIT_LABEL, EDGE, "spread")
+    monkeypatch.setitem(strategy_caps.UNIT, EDGE, ("spread", "spreads"))
+    monkeypatch.setattr(app_main, "_CAP_PATH", re.compile(r"/api/strategies/\w+/cap"))
+
+
+def day(key, status, **data):
+    async def add():
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(
+                QqqSpreadSession.strategy_key == key, QqqSpreadSession.session_date == TODAY))
+            db.add(QqqSpreadSession(strategy_key=key, session_date=TODAY, status=status, data=data))
+    asyncio.run(add())
+
+
+def state(key, status):
+    async def add():
+        async with session_scope() as db:
+            await db.execute(delete(StrategyState).where(StrategyState.key == key))
+            db.add(StrategyState(key=key, name=key, status=status))
+    asyncio.run(add())
+
+
+# --- today's answers don't move ----------------------------------------------------------------
+CAPS = {"none saved": {}, "0 and 1": {XSP: 0, QQQ: 1}, "4 and 10": {XSP: 4, QQQ: 10},
+        "only xsp": {XSP: 2}, "not read": None}
+ENV = {"no env": (None, None), "env 2 and 3": (2, 3), "env 0 and 1": (0, 1)}
+SHARES = {"none saved": {}, "0 and 100": {XSP: 0.0, QQQ: 100.0}, "60 and 40": {XSP: 60.0, QQQ: 40.0},
+          "only qqq": {QQQ: 100.0}}
+
+
+@pytest.fixture(params=["only main", "with a second spread"])
+def either(request):
+    if request.param != "only main":
+        request.getfixturevalue("edge")
+
+
+def test_mains_and_xsps_caps_are_what_they_were(monkeypatch, either):
+    """The answers were written down with the code before this change."""
+    s, now = get_settings(), {}
+    for mode, (cn, caps), (en, env) in product((True, False), CAPS.items(), ENV.items()):
+        monkeypatch.setattr(am, "is_live", lambda mode=mode: mode)
+        monkeypatch.setattr(s, "xsp_fly_max_flies", env[0])
+        monkeypatch.setattr(s, "qqq_spread_max_spreads", env[1])
+        am.set_db_caps(caps)
+        now[f"{'live' if mode else 'paper'} | {cn} | {en}"] = [
+            am.strategy_cap(XSP), am.strategy_cap(QQQ), am.capped(XSP, 7), am.capped(QQQ, 7)]
+    assert now == BEFORE["caps"] and len(now) == 30
+
+
+@pytest.mark.parametrize("name", SHARES)
+def test_mains_and_xsps_shares_and_sizes_are_what_they_were(monkeypatch, either, name):
+    monkeypatch.setattr(am, "is_live", lambda: True)
+    monkeypatch.setattr(get_settings(), "xsp_fly_max_flies", None)
+    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
+
+    async def go():
+        async with session_scope() as db:
+            for k, v in SHARES[name].items():
+                db.add(FundAllocation(strategy_key=k, percent=v))
+        percents, saved = await fa.get_percents()
+        others = [k for k in percents if k != EDGE]
+        assert [percents[XSP], percents[QQQ], saved, others] == BEFORE["shares"][name]
+        assert percents.get(EDGE, 0.0) == 0.0
+        for equity, cn in product((800.0, 12345.67, 54321.0), ("none saved", "0 and 1", "4 and 10")):
+            async def read(equity=equity):
+                return equity
+
+            async def refresh(cn=cn):
+                am.set_db_caps(CAPS[cn])
+            monkeypatch.setattr(fa, "read_equity", read)
+            monkeypatch.setattr(strategy_caps, "refresh", refresh)
+            async with session_scope() as db:
+                await db.execute(delete(FundSnapshot))
+            got = []
+            for k in (XSP, QQQ):
+                f = await fa.fund_sizing(k, TODAY)
+                got += [f.fund, f.position, f.percent]
+            assert got == BEFORE["sizes"][f"{name} | {equity:g} | {cn}"]
+            if EDGE in percents:
+                assert (await fa.fund_sizing(EDGE, TODAY)).position == 0
+    asyncio.run(go())
+
+
+# --- off by default, and unknown -------------------------------------------------------------------
+@pytest.mark.parametrize("is_live", [True, False])
+def test_off_by_default_has_no_cap_and_no_share_until_the_user_saves_them(monkeypatch, edge, is_live):
+    monkeypatch.setattr(am, "is_live", lambda: is_live)
+    for caps in ({}, {XSP: 4, QQQ: 10}, None):
+        am.set_db_caps(caps)
+        assert am.strategy_cap(EDGE) == 0 and am.capped(EDGE, 5) == 0
+    am.set_db_caps({EDGE: 2})
+    assert am.strategy_cap(EDGE) == (2 if is_live else 0)          # paper ignores the table
+
+
+@pytest.mark.parametrize("is_live", [True, False])
+def test_a_key_that_isnt_listed_has_cap_0_not_no_cap(monkeypatch, is_live):
+    monkeypatch.setattr(am, "is_live", lambda: is_live)
+    am.set_db_caps({EDGE: 5, BOTH: 5})
+    assert am.strategy_cap(EDGE) == 0 == am.strategy_cap("") == am.strategy_cap(BOTH)
+    monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, EDGE))         # listed, but no such strategy
+    am.set_db_caps({})
+    assert am.strategy_cap(EDGE) == 0
+
+
+def test_no_strategy_of_today_is_off_by_default():
+    assert not any(s.off_by_default for s in registry.list_strategies())
+    assert qqq_keys.QQQ_KEYS == (QQQ,)
+
+
+# --- one list ---------------------------------------------------------------------------------------
+READS_THE_LIST = """
+import sys
+from app import qqq_keys
+print("ALONE", sorted(m for m in sys.modules if m.startswith("app")))
+qqq_keys.QQQ_KEYS = ("qqq_credit_spread", "made_up")
+from app.auth import session as auth
+from app.broker import account_mode as am
+from app.main import _CAP_PATH
+from app.services import fee_display, fund_allocation as fa, strategy_caps as sc, strategy_positions as sp
+assert am.CAP_KEYS == ("xsp_iron_fly", "qqq_credit_spread", "made_up")
+assert {"made_up", "qqq_both"} <= auth.MONITOR_KEYS and "made_up" in sp.QQQ_KEYS
+assert "made_up" in fee_display.FEES_BOOKED_AT_CLOSE
+assert fa.UNIT_CAPITAL["made_up"] == 1000 and fa.UNIT_LABEL["made_up"] == "spread"
+assert sc.UNIT["made_up"] == sc.UNIT["qqq_both"] == ("spread", "spreads")
+for key, ok in (("made_up", 1), ("qqq_both", 1), ("xsp_iron_fly", 1), ("other", 0), ("made_up/x", 0)):
+    assert bool(_CAP_PATH.fullmatch(f"/api/strategies/{key}/cap")) == bool(ok), key
+print("OK")
+"""
+
+
+def test_one_more_key_reaches_every_reader_and_the_list_loads_nothing(tmp_path):
+    out = run_python(READS_THE_LIST, DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/own.db")
+    assert "ALONE ['app', 'app.qqq_keys']" in out.stdout and "OK" in out.stdout, out.stderr[-1500:]
+
+
+# Files that still name main by its key. Each has a reason; the list may only get shorter.
+STILL_NAMES_MAIN = {
+    # Emergency stop, booking and recovery: phase 2b
+    "broker/ledger.py", "engine/recovery.py", "engine/kill_share_close.py", "engine/kill_prices.py",
+    "routers/dashboard.py", "strategies/qqq_credit_spread/expiry.py",
+    # main itself: its own settings, name, page and Backtests entry
+    "qqq_keys.py", "broker/account_mode.py", "services/strategy_caps.py", "routers/qqq_spread.py",
+    "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
+    "strategies/qqq_credit_spread/runner.py",          # phase 3b
+}
+
+
+def test_no_other_file_names_main_as_the_qqq_strategy():
+    root = Path(am.__file__).resolve().parents[1]
+    named = {str(f.relative_to(root)) for f in root.rglob("*.py")
+             if re.search(r"""["']qqq_credit_spread["']""", f.read_text())}
+    assert named == STILL_NAMES_MAIN
+
+
+# --- the limit for both ------------------------------------------------------------------------------
+def test_with_only_main_there_is_no_limit_for_both(client):       # noqa: F811
+    assert client.get(f"/api/strategies/{QQQ}/cap").json()["pair"] is None
+    assert "pair" not in client.get(f"/api/strategies/{XSP}/cap").json()
+    assert client.get(f"/api/strategies/{BOTH}/cap").status_code == 404
+    assert put(client, BOTH, 3, None).status_code == 404
+
+
+def test_the_limit_follows_main_until_it_is_saved(client, alerts, edge):          # noqa: F811
+    assert put(client, QQQ, 3, 1).status_code == 200
+    first = client.get(f"/api/strategies/{BOTH}/cap").json()
+    assert (first["cap"], first["source"], first["fund_units"], first["unit"]) == (
+        None, "main", None, "spreads per day")
+    assert (first["pair"]["limit"], first["pair"]["follows_main"], first["pair"]["known"]) == (3, True, True)
+    assert put(client, BOTH, 3, 3).status_code == 409              # what it follows isn't its own cap
+    saved = put(client, BOTH, 3, None)                             # main's number, but now its own
+    assert saved.status_code == 200 and saved.json()["cap"] == 3 and saved.json()["source"] == "saved"
+    assert put(client, QQQ, 1, 3).status_code == 200
+    for key in (QQQ, EDGE, BOTH):
+        pair = client.get(f"/api/strategies/{key}/cap").json()["pair"]
+        assert (pair["key"], pair["limit"], pair["follows_main"]) == (BOTH, 3, False)
+    again = put(client, BOTH, 4, None)
+    assert again.status_code == 409 and again.json()["cap"] == 3
+    hist = client.get(f"/api/strategies/{BOTH}/cap/history").json()
+    assert [(h["old"], h["new"]) for h in hist] == [(None, 3)]
+    assert any("Both QQQ spreads' cap none → 3 a day" in m for _, m, _ in alerts)
+
+
+def test_the_limit_never_changes_a_strategys_own_cap(client, alerts, edge):       # noqa: F811
+    put(client, BOTH, 0, None)
+    assert am.strategy_cap(QQQ) == 1 and am.strategy_cap(XSP) == 1 and am.strategy_cap(EDGE) == 0
+
+
+def test_the_second_spread_starts_at_0_and_is_saved_like_any_cap(client, alerts, edge):   # noqa: F811
+    first = client.get(f"/api/strategies/{EDGE}/cap").json()
+    assert (first["cap"], first["source"]) == (0, "default")
+    assert put(client, EDGE, 2, 0).json()["cap"] == 2 and am.strategy_cap(EDGE) == 2
+
+
+def test_the_limit_applies_until_the_second_spread_has_sized(monkeypatch, client, edge):   # noqa: F811
+    monkeypatch.setattr(am, "_sized", {})
+    am.note_entry_sized(QQQ, TODAY)
+    assert client.get(f"/api/strategies/{BOTH}/cap").json()["applies"] == "today's entry"
+    am.note_entry_sized(EDGE, TODAY)
+    assert client.get(f"/api/strategies/{BOTH}/cap").json()["applies"] == "next entry"
+
+
+def pair(monkeypatch, caps, units=None, is_live=True):
+    monkeypatch.setattr(am, "is_live", lambda: is_live)
+
+    async def fund(key, d):
+        return (units or {}).get(key)
+    monkeypatch.setattr(fa, "fund_units", fund)
+    return asyncio.run(qqq_pair.pair(caps))
+
+
+def numbers(p):
+    return p["limit"], p["used_by_main"], p["room"], p["max_loss_today"]
+
+
+def test_the_pairs_numbers_through_a_day(monkeypatch, edge):
+    caps, units = {QQQ: 2, EDGE: 3, BOTH: 4}, {QQQ: 5, EDGE: 5}
+    # before the entry, the second one off: main can lose both spreads' whole width
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 200)
+    state(EDGE, "scanning")                                    # on: the room left, not its cap of 3
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 400)
+    day(QQQ, "entering", sized_qty=2, entry_quantity=1, filled_credit=0.30, entry_working=True)
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 370)         # 70 + 100 + 200
+    day(QQQ, "open", sized_qty=2, entry_quantity=2, filled_credit=0.30)
+    day(EDGE, "open", sized_qty=1, entry_quantity=1, filled_credit=0.05)
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 235)         # 140 + 95
+    state(EDGE, "stopped")                                     # switched off, still held
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 235)
+    day(QQQ, "skipped", sized_qty=2)
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 0, 4, 95)
+
+
+def test_main_alone_can_use_up_the_limit_but_is_never_reduced(monkeypatch, edge):
+    state(EDGE, "scanning")
+    p = pair(monkeypatch, {QQQ: 3, EDGE: 3, BOTH: 2}, {QQQ: 9, EDGE: 9})
+    assert numbers(p) == (2, 3, 0, 300)
+
+
+def test_what_isnt_known_is_null_never_0(monkeypatch, edge):
+    p = pair(monkeypatch, None)                                              # caps not readable
+    assert p == {"key": BOTH, "known": False, "limit": None, "follows_main": None,
+                 "used_by_main": None, "room": None, "max_loss_today": None}
+    p = pair(monkeypatch, {QQQ: 2}, {})                                      # no size to be had
+    assert numbers(p) == (2, None, None, None) and p["known"]
+    day(QQQ, "open", sized_qty=1, entry_quantity=1)                          # filled, price unknown
+    assert numbers(pair(monkeypatch, {QQQ: 2}, {})) == (2, 1, 1, None)
+
+    async def broken(key, d):
+        raise OSError("made up")
+    monkeypatch.setattr(qqq_pair, "_today", broken)
+    assert numbers(pair(monkeypatch, {QQQ: 2}, {})) == (2, None, None, None)
+
+
+def test_paper_has_no_saved_limit(monkeypatch, edge):
+    monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
+    p = pair(monkeypatch, {BOTH: 3}, {QQQ: 4}, is_live=False)
+    assert p["known"] and p["follows_main"] and numbers(p)[:3] == (None, 4, None)
+
+
+# --- the Journal ------------------------------------------------------------------------------------
+def test_two_held_spreads_each_show_their_own_provisional_loss(edge):
+    async def go():
+        async with session_scope() as db:
+            for key, pnl in ((QQQ, -75.08), (EDGE, -96.04)):
+                db.add(QqqSpreadSession(strategy_key=key, session_date=TODAY, status="expiry_pending",
+                                        realized_pnl=pnl, data={"provisional_pnl": {"pnl": pnl}}))
+        (cal,), detail = await journal.get_calendar(TODAY, TODAY), await journal.get_day_detail(TODAY)
+        return cal, detail
+    for view in asyncio.run(go()):
+        assert (view["realized_pnl"], view["provisional_pnl"], view["pnl_status"]) == (
+            -171.12, -171.12, "provisional")
+        rows = {r["key"]: (r["pnl"], r["provisional_pnl"], r["status"]) for r in view["by_strategy"]}
+        assert rows == {QQQ: (-75.08, -75.08, "provisional"), EDGE: (-96.04, -96.04, "provisional")}

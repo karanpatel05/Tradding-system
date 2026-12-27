@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
 from app.db.models import FundAllocation, FundSnapshot
+from app.qqq_keys import QQQ_KEYS
 from app.services.strategy_positions import tracked
 from app.strategies.registry import list_strategies
 
@@ -25,8 +26,8 @@ MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
 # XSP: $3,000 per fly (the user, 2026-12-22; was $5,000).
-UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, "qqq_credit_spread": 1000.0}
-UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", "qqq_credit_spread": "spread"}
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, **{k: 1000.0 for k in QQQ_KEYS}}
+UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", **{k: "spread" for k in QQQ_KEYS}}
 
 
 class AllocationError(ValueError):
@@ -90,14 +91,16 @@ def default_percents(keys: list[str]) -> dict[str, float]:
 
 async def get_percents() -> tuple[dict[str, float], bool]:
     """(percent per listed strategy, saved?). Nothing saved for any listed key: the even
-    default split. Otherwise the saved values; a listed key with no saved row (a newly
+    default split, with 0% for a strategy that is off by default. Otherwise the saved values; a listed key with no saved row (a newly
     listed strategy) gets 0%, so a saved table that totalled 100% still does."""
     keys = listed_keys()
     async with session_scope() as db:
         rows = {r.strategy_key: r.percent
                 for r in (await db.execute(select(FundAllocation))).scalars()}
     if not any(k in rows for k in keys):
-        return default_percents(keys), False
+        from app.broker.account_mode import off_by_default
+        split = default_percents([k for k in keys if not off_by_default(k)])
+        return {k: split.get(k, 0.0) for k in keys}, False
     return {k: round(float(rows.get(k, 0.0)), 2) for k in keys}, True
 
 
