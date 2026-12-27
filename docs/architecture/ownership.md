@@ -97,7 +97,7 @@ The rows that extend the PM's base list were confirmed by the user on 2026-12-03
 | `.claude/launch.json` | SYSTEM MAINTAINENCE | Hotspot: a preview pointed at the real `.env` / DB trades (see #42). |
 | `.gitignore` | SYSTEM MAINTAINENCE | |
 | `Landing PAGE/**` | FRONTEND | The landing page, with made-up data only. It stands alone: the app doesn't use it. It isn't published; publishing it, or changing it once it's published, needs the user's OK. |
-| `.github/workflows/site.yml` (planned) | FRONTEND | Would publish the public copy. SYSTEM MAINTAINENCE reviews every change. |
+| `.github/workflows/site.yml` | FRONTEND | Publishes the landing page, by hand only. SYSTEM MAINTAINENCE reviews every change. |
 | `docs/architecture/**`, `docs/decisions/**` | ARCHITECT | |
 | `docs/superpowers/specs/**`, `plans/**` | Author of each spec | New non-trivial specs get ARCHITECT review before build. |
 | `README.md` | Shared, see below | Each section belongs to the owner of what it describes. |

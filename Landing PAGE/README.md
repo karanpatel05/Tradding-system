@@ -22,5 +22,5 @@ The folder's name has a space, so put it in quotes in a terminal and in scripts.
   must read the page before it is published.**
 - **Log in:** the page doesn't know the dashboard's address, so it says "Private dashboard". Its owner can save the
   address in their own browser.
-- **Publishing:** nothing publishes it, and GitHub Pages is off. The workflow comes in its own PR, and will publish
-  only when someone starts it by hand on `main` and types `publish`. That needs the owner's OK.
+- **Publishing:** merging never publishes. Someone runs the "Public page" workflow on `main` and types `publish`.
+  GitHub Pages is off until the owner turns it on, and publishing needs the owner's OK each time.
