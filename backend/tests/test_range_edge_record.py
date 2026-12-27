@@ -15,6 +15,7 @@ from app.strategies.qqq_range_edge import record as rec
 from tests import qqq_alpaca_day
 from tests._subprocess import run_python
 from tests.qqq_alpaca_day import LONG, SHORT, open_day
+from tests.test_tt_streamer import _FakeDx
 
 ET = rec.ET
 DAY = date(2026, 11, 23)
@@ -249,6 +250,9 @@ class Stream:
     def __init__(self, how):
         self.how, self.calls = how, []
 
+    async def _ensure(self):
+        return True
+
     async def _ask(self, what, symbol):
         self.calls.append((what, symbol))
         if self.how == "fails":
@@ -394,6 +398,7 @@ async def test_a_subscribe_that_fails_after_the_entry_never_touches_main(monkeyp
 
 @pytest.mark.asyncio
 async def test_a_subscription_that_hangs_is_given_up_and_never_holds_a_sample(monkeypatch):
+    assert rec.SUBSCRIBE_LIMIT <= 3                              # others' new contracts wait behind it
     stream = Stream("hangs")
     monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
     monkeypatch.setattr(rec, "SUBSCRIBE_LIMIT", 0.05)
@@ -406,6 +411,44 @@ async def test_a_subscription_that_hangs_is_given_up_and_never_holds_a_sample(mo
     await _real_sleep(0.1)
     assert q._task.done() and q._task.exception() is None
     await q.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_connect_is_waited_for_and_never_leaves_a_second_connection(monkeypatch):
+    """Given up while connecting, the app's stream would connect twice, and quotes on the
+    first connection would later freeze without a word."""
+    from app.tastytrade import streamer as st_mod
+    made = []
+
+    class SlowSdk(_FakeDx):
+        def __init__(self, session):
+            super().__init__()
+            made.append(self)
+
+        async def __aenter__(self):
+            await _real_sleep(0.2)
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+    async def session():
+        return object()
+    monkeypatch.setattr(st_mod, "DXLinkStreamer", SlowSdk)
+    monkeypatch.setattr(st_mod, "get_tt_session", session)
+    monkeypatch.setattr(rec, "SUBSCRIBE_LIMIT", 0.05)
+    st = st_mod.TTStreamer()
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: st))
+    q = rec.Quotes()
+    try:
+        q.want(["a"])
+        await _real_sleep(0.1)
+        await st.quote("main", timeout=0.0)                  # someone else, while it connects
+        await q._task
+        assert len(made) == 1 and st._subscribed["Quote"] == {"main", "a"}
+    finally:
+        await q.close()
+        await st.teardown()
 
 
 # --- it can't trade -------------------------------------------------------------------------------
@@ -422,6 +465,7 @@ class Clock:
     async def sleep(self, s):
         t[0] += timedelta(seconds=s); await asyncio.sleep(0)
 class Stream:
+    async def _ensure(self): return True
     async def quote(self, s, timeout=0): pass
     async def trade_price(self, s, timeout=0): pass
     def cached_quote(self, s): return {"bid": .1, "ask": .12}, __import__("time").time()

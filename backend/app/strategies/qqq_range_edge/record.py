@@ -37,7 +37,8 @@ FOLDER = "range_edge"                       # under the app's data folder
 START_DELAY = timedelta(seconds=3)          # after 10:30: the main spread reads and writes first
 ENTRY_WINDOW = timedelta(minutes=2)         # quotes until 10:32:00
 CLOSE_CHECK = timedelta(minutes=15)         # 15:45, when Alpaca may start closing
-SUBSCRIBE_LIMIT = 10.0                      # seconds
+CLOSE_LEAD = timedelta(seconds=10)          # subscribed again this long before it
+SUBSCRIBE_LIMIT = 3.0                       # seconds: any new contract for anyone waits behind it
 SUBSCRIBE_EVERY = 5.0                       # seconds: asked again after a dropped connection
 MAX_QUOTE_AGE = 30.0                        # seconds; as the main spread
 NEAR = 0.005                                # Alpaca's "within about 0.5%" of the short strike
@@ -72,13 +73,16 @@ class Quotes:
                                          name="range-edge-subscribe")
 
     async def _subscribe(self, symbols: list[str]) -> None:
-        async def ask():
-            st = self._stream()
+        async def ask(st):
             await st.trade_price("QQQ", timeout=0.0)
             for s in symbols:
                 await st.quote(s, timeout=0.0)
         try:
-            await asyncio.wait_for(ask(), SUBSCRIBE_LIMIT)
+            st = self._stream()
+            # Connecting has the stream's own limit. Giving up during it would leave that
+            # connection behind while the next reader opens a second one.
+            if await st._ensure():
+                await asyncio.wait_for(ask(st), SUBSCRIBE_LIMIT)
         except Exception as exc:  # noqa: BLE001 - no quote is a missing sample, not a fault
             logger.debug("range-edge record: subscribe failed (%s)", type(exc).__name__)
 
@@ -246,7 +250,7 @@ class DayRecord:
 
         check = self.closed - CLOSE_CHECK
         if "before_close" not in self.rec and self.clock.now() < self.closed:
-            await self._until(check - timedelta(seconds=SUBSCRIBE_LIMIT))
+            await self._until(check - CLOSE_LEAD)
             self.quotes.want(wanted)
             await self._until(check)
             px = self.quotes.price()
