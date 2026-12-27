@@ -78,7 +78,8 @@ A small read-only task records range-edge's strikes and quotes each trading day,
 user sees real prices before deciding.
 
 - It has no order code and makes no request to Alpaca. A test checks both.
-- It starts after main has sent its first order, or main's day is over, and asks for no candles.
+- It touches the quote stream only after main's entry has finished, or main's day is over, and asks for no candles. On a
+  day when main is still filling at 10:31, there is no price to compare.
 - It compares the credit it could have taken with the price the backtest uses. **2 cents or less on average is good;
   more than 3 is a reason not to switch it on.** This needs at least 10 trading days. They can show the price, not
   whether the strategy makes money.
