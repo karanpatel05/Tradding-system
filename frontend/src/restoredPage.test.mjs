@@ -82,8 +82,8 @@ test("no reload loop, but a reload that was stopped can be tried again", () => {
 
 test("the dashboard's page uses it, and a logout leaves no account page to go back to", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-  assert.match(read("./console.jsx"), /^guardRestoredPage\(\);$/m);
+  assert.match(read("./main.jsx"), /^guardRestoredPage\(\);$/m);
   const gate = read("./components/SessionGate.jsx");
-  assert.match(gate, /window\.location\.replace\(HOME\)/);
+  assert.match(gate, /window\.location\.replace\("\/"\)/);
   assert.doesNotMatch(gate, /location\.(assign|href)/);
 });

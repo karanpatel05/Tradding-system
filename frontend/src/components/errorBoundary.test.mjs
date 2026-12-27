@@ -29,9 +29,9 @@ test("each part of the app is contained, and Kill is outside the tabs", () => {
 
 test("the bars outside the dashboard can't blank it, or bring it in before login", () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
-  assert.match(read("../console.jsx"), /<Contain name="[^"]+"><StaleBuildBanner \/><\/Contain>/);
+  assert.match(read("../main.jsx"), /<Contain name="[^"]+"><StaleBuildBanner \/><\/Contain>/);
   assert.match(read("./SessionGate.jsx"), /<Contain name="[^"]+"><NoPasswordBanner \/><\/Contain>/);
-  const files = firstLoad("src/main.js", "src/console.jsx");
+  const files = firstLoad("src/main.jsx");
   assert.ok(files.includes("src/components/Contain.jsx"));
   assert.deepEqual(files.filter((f) => /KillSwitch|ErrorBoundary/.test(f)), []);
 });

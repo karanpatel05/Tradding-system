@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "./build.mjs";
 import { problems, textProblems } from "./check.mjs";
 import { fill } from "./content.mjs";
+import { serve } from "./open.mjs";
 import { dashboardAddress } from "./src/panel.js";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
@@ -82,6 +83,33 @@ test("Log in opens only a plain http(s) address", () => {
 });
 
 const flows = join(repo, ".github/workflows");
+
+test("the page stands alone: nothing here comes from the app", () => {
+  const here = join(repo, "Landing PAGE");
+  for (const file of readdirSync(here).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))) {
+    const code = readFileSync(join(here, file), "utf8");
+    for (const [, from] of code.matchAll(/^import [^"]*"([^"]+)"/gm)) assert.match(from, /^(node:|\.\/)/, `${file}: ${from}`);
+  }
+});
+
+test("opening it on this computer: the page and its files, and nothing outside its folder", async () => {
+  const temp = mkdtempSync(join(tmpdir(), "site-"));
+  const server = serve(build(join(temp, "dist")));
+  try {
+    writeFileSync(join(temp, "secret.txt"), "no");
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const at = `http://127.0.0.1:${server.address().port}`;
+    const home = await fetch(at + "/");
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /Automated trading that checks first/);
+    for (const path of ["/style.css", "/panel.js", "/fonts/geist-latin.woff2"]) assert.equal((await fetch(at + path)).status, 200, path);
+    for (const path of ["/%2e%2e/secret.txt", "/..%2fsecret.txt", "/fonts", "/nothing", "/%00", "/%zz"]) assert.equal((await fetch(at + path)).status, 404, path);
+    assert.equal((await fetch(at + "/", { method: "POST" })).status, 405);
+  } finally {
+    server.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
 
 test("no workflow can publish the page on a merge", () => {
   for (const file of readdirSync(flows)) {

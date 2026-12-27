@@ -3,7 +3,6 @@
 // alone (login.css), because the dashboard's aren't loaded yet.
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
-import { HOME } from "../route.js";
 import { MARKS, newYorkTime, placeOnLine } from "../nyClock.js";
 import { loginErrorText, loginWait, NO_PASSWORD_TEXT, waitText } from "../session.js";
 import BrandLogo from "./BrandLogo.jsx";
@@ -26,7 +25,7 @@ function Frame({ hollow = false, children }) {
   const here = placeOnLine(minutes) + "%";
   return (
     <div className="login">
-      <header><a href={HOME} aria-label="KESHA Capitals, home"><BrandLogo /></a></header>
+      <header><BrandLogo /></header>
       <main>
         <div className="login-clock">
           <p className="login-time">{time}<span>{" "}{period}</span></p>

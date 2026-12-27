@@ -9,7 +9,7 @@ incident has no such test, it goes in the catalog as **unpinned** until one is a
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request, on every push to `main`, and by
-hand (`workflow_dispatch`). It has two jobs. Team rule: both must be green before a
+hand (`workflow_dispatch`). It has three jobs. Team rule: all must be green before a
 PR merges. GitHub only enforces this once branch protection on `main` requires these
 checks (only the repo owner can turn that on):
 
@@ -17,6 +17,7 @@ checks (only the repo owner can turn that on):
 |---|---|---|
 | `backend (pytest)` | Python 3.14, `pip install -r backend/requirements-dev.txt`, then the full `pytest` suite | ~4–5 min |
 | `frontend (build + node tests)` | Node 26, `npm ci`, `vite build`, `node --test 'src/**/*.test.mjs'` | ~1 min |
+| `landing page (tests + private-data check)` | Node 26, no packages: the tests in `Landing PAGE/`, then its build | seconds |
 
 How the backend job is set up:
 - **No secrets.** The workflow reads none. `APCA_*` and `TT_*` are blank, and
