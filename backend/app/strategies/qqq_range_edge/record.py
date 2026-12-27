@@ -74,9 +74,12 @@ class Quotes:
 
     async def _subscribe(self, symbols: list[str]) -> None:
         async def ask(st):
-            await st.trade_price("QQQ", timeout=0.0)
-            for s in symbols:
-                await st.quote(s, timeout=0.0)
+            # A subscribe that fails drops the connection. Stop there: the next call would
+            # connect again inside the limit. The next want() does it outside.
+            for read, s in [(st.trade_price, "QQQ"), *((st.quote, s) for s in symbols)]:
+                if not st._alive():
+                    return
+                await read(s, timeout=0.0)
         try:
             st = self._stream()
             # Connecting has the stream's own limit. Giving up during it would leave that

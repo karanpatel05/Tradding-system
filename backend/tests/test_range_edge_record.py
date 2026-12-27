@@ -253,6 +253,9 @@ class Stream:
     async def _ensure(self):
         return True
 
+    def _alive(self):
+        return True
+
     async def _ask(self, what, symbol):
         self.calls.append((what, symbol))
         if self.how == "fails":
@@ -414,11 +417,13 @@ async def test_a_subscription_that_hangs_is_given_up_and_never_holds_a_sample(mo
 
 
 @pytest.mark.asyncio
-async def test_a_slow_connect_is_waited_for_and_never_leaves_a_second_connection(monkeypatch):
+@pytest.mark.parametrize("first_subscribe_fails", [False, True])
+async def test_a_slow_connect_never_leaves_a_second_connection(monkeypatch, first_subscribe_fails):
     """Given up while connecting, the app's stream would connect twice, and quotes on the
-    first connection would later freeze without a word."""
+    first connection would later freeze without a word. The same for the connect again after
+    a subscribe that failed: that one is left to the next try, outside the limit."""
     from app.tastytrade import streamer as st_mod
-    made = []
+    made, still_open = [], []
 
     class SlowSdk(_FakeDx):
         def __init__(self, session):
@@ -427,10 +432,16 @@ async def test_a_slow_connect_is_waited_for_and_never_leaves_a_second_connection
 
         async def __aenter__(self):
             await _real_sleep(0.2)
+            still_open.append(self)
             return self
 
         async def __aexit__(self, *exc):
-            return None
+            still_open.remove(self)
+
+        async def subscribe(self, cls, symbols):
+            if first_subscribe_fails and self is made[0]:
+                raise RuntimeError("socket closed")
+            await super().subscribe(cls, symbols)
 
     async def session():
         return object()
@@ -443,12 +454,20 @@ async def test_a_slow_connect_is_waited_for_and_never_leaves_a_second_connection
     try:
         q.want(["a"])
         await _real_sleep(0.1)
-        await st.quote("main", timeout=0.0)                  # someone else, while it connects
+        if not first_subscribe_fails:
+            await st.quote("main", timeout=0.0)              # someone else, while it connects
         await q._task
-        assert len(made) == 1 and st._subscribed["Quote"] == {"main", "a"}
+        await st.quote("main", timeout=0.0)                  # the next reader
+        await _real_sleep(0.3)                               # a connect left behind would be up
+        assert len(still_open) == 1 and len(made) == 1 + first_subscribe_fails
+        q._next = 0.0
+        q.want(["a"])                                        # its own next try
+        await q._task
+        assert len(still_open) == 1 and st._subscribed["Quote"] == {"main", "a"}
     finally:
         await q.close()
         await st.teardown()
+    assert not still_open
 
 
 # --- it can't trade -------------------------------------------------------------------------------
@@ -466,6 +485,7 @@ class Clock:
         t[0] += timedelta(seconds=s); await asyncio.sleep(0)
 class Stream:
     async def _ensure(self): return True
+    def _alive(self): return True
     async def quote(self, s, timeout=0): pass
     async def trade_price(self, s, timeout=0): pass
     def cached_quote(self, s): return {"bid": .1, "ask": .12}, __import__("time").time()
