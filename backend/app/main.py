@@ -73,7 +73,10 @@ async def lifespan(app: FastAPI):
             why = await startup_retry.wait_for_check(
                 lambda: account_mode.startup_check(db_engine))
         except (startup_retry.StartupStopped, asyncio.CancelledError):
-            await alpaca_client.aclose()
+            try:
+                await alpaca_client.aclose()
+            except Exception:  # noqa: BLE001 - the lock must still be released
+                logger.warning("Closing the Alpaca HTTP client failed", exc_info=True)
             trader_lock.release()               # the next process can take over at once
             raise
         except Exception as exc:  # noqa: BLE001 - never a crash loop: refuse and say why

@@ -58,21 +58,28 @@ def _raises(exc):
     lambda r: httpx.Response(200, json=[]),
     lambda r: httpx.Response(200, json={}),
     lambda r: httpx.Response(200),
+    lambda r: httpx.Response(200, json={"status": "error"}),
+    lambda r: httpx.Response(408, json={"message": "timeout"}),
 ], ids=["connect", "timeout", "429", "500", "503", "401-portal", "403-proxy", "302",
-        "200-portal", "200-list", "200-empty-object", "200-empty"])
+        "200-portal", "200-list", "200-empty-object", "200-empty", "200-other-json", "408"])
 async def test_a_passing_failure_is_marked_for_retry(monkeypatch, tmp_path, answer):
     why = await _check(monkeypatch, tmp_path, answer)
     assert isinstance(why, am.Passing) and "wrong keys" not in why
+    assert not isinstance(why, am.Brief)                     # waited for without limit
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer, words", [
     (lambda r: httpx.Response(401, json={"message": "unauthorized."}), "wrong keys"),
     (lambda r: httpx.Response(403, json={"code": 40310000, "message": "forbidden."}), "wrong keys"),
+    (lambda r: httpx.Response(403, json={"code": 40310000, "message": ""}), "wrong keys"),
+    (lambda r: httpx.Response(400, json={"message": "bad"}), "Alpaca refused the request"),
+    (lambda r: httpx.Response(404, json={"message": "gone"}), "Alpaca refused the request"),
+    (lambda r: httpx.Response(422, json={"code": 1}), "Alpaca refused the request"),
     (lambda r: httpx.Response(200, json={**GOOD, "status": "ACCOUNT_CLOSED"}), "not active"),
     (lambda r: httpx.Response(200, json={**GOOD, "account_number": "PA1234"}), "paper account"),
     (lambda r: httpx.Response(200, json={**GOOD, "options_trading_level": 1}), "level is 1"),
-], ids=["401", "403", "closed", "paper", "level"])
+], ids=["401", "403", "403-no-text", "400", "404", "422", "closed", "paper", "level"])
 async def test_a_clear_answer_from_alpaca_is_a_refusal(monkeypatch, tmp_path, answer, words):
     why = await _check(monkeypatch, tmp_path, answer)
     assert words in why and not isinstance(why, am.Passing)
@@ -106,12 +113,36 @@ async def test_a_busy_database_is_retried_and_a_broken_one_refused(monkeypatch, 
     busy = await am.startup_check(engine)
     holder.close()
     await engine.dispose()
-    assert "could not be read" in busy and isinstance(busy, am.Passing)
+    assert "could not be read" in busy and isinstance(busy, am.Brief)
     (tmp_path / "bad.db").write_text("this is not a database, " * 100)
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/bad.db")
     broken = await am.startup_check(engine)
     await engine.dispose()
     assert "could not be read" in broken and not isinstance(broken, am.Passing)
+    # Readable, but its table isn't the app's: it never clears either.
+    other = sqlite3.connect(tmp_path / "other.db")
+    other.execute("CREATE TABLE app_meta (something TEXT)")
+    other.commit()
+    other.close()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/other.db")
+    wrong = await am.startup_check(engine)
+    await engine.dispose()
+    assert "could not be read" in wrong and not isinstance(wrong, am.Passing)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_and_an_account_being_updated_are_retried_only_briefly(monkeypatch, tmp_path):
+    def crash(req):
+        raise KeyError("a bug of ours")
+    assert isinstance(await _check(monkeypatch, tmp_path, crash), am.Brief)
+    updating = lambda r: httpx.Response(200, json={**GOOD, "status": "ACCOUNT_UPDATED"})  # noqa: E731
+    am.reset()
+    assert isinstance(await _check(monkeypatch, tmp_path, updating), am.Brief)
+
+    async def boom(engine):
+        raise RuntimeError("a bug of ours")
+    monkeypatch.setattr(am, "_checks", boom)
+    assert isinstance(await am.startup_check(None), am.Brief)
 
 
 # --- the wait ------------------------------------------------------------------------
@@ -150,6 +181,33 @@ async def test_a_long_outage_then_a_good_check_starts_with_one_alert(clock):
     assert clock["t"] >= 3 * 3600
     assert clock["slept"][:6] == [5, 10, 20, 40, 60, 60] and max(clock["slept"]) == 60
     assert len(clock["alerts"]) == 1 and "no network" in clock["alerts"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_fault_that_is_not_the_network_is_refused_after_three_minutes(clock):
+    """The dashboard then answers and says why, as before the retry existed."""
+    async def check():
+        return am.Brief("the database is locked")
+    why = await sr.wait_for_check(check)
+    assert not isinstance(why, am.Passing) and why.startswith("the database is locked; still so")
+    assert 180 <= clock["t"] <= 240 and clock["alerts"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_brief_fault_that_clears_starts_normally(clock):
+    async def check():
+        return None if clock["t"] >= 100 else am.Brief("the database is locked")
+    assert await sr.wait_for_check(check) is None
+
+
+@pytest.mark.asyncio
+async def test_a_long_outage_does_not_use_up_the_brief_faults_time(clock):
+    """Hours without the network, then a database locked for a minute: still starts."""
+    async def check():
+        if clock["t"] < 7200:
+            return am.Passing("no network")
+        return am.Brief("the database is locked") if clock["t"] < 7260 else None
+    assert await sr.wait_for_check(check) is None
 
 
 @pytest.mark.asyncio
@@ -225,6 +283,41 @@ async def test_a_signal_that_came_before_the_wait_still_counts(monkeypatch):
             await asyncio.wait_for(sr.wait_for_check(check), 5)
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+@pytest.mark.asyncio
+async def test_the_lock_is_released_even_if_closing_alpaca_fails(monkeypatch):
+    from app import main
+    from app.engine import trader_lock
+    released = []
+
+    async def stopped(check):
+        released.clear()                                # taking the lock resets it first
+        raise sr.StartupStopped("stopped while waiting to start")
+
+    async def boom():
+        raise RuntimeError("close failed")
+    monkeypatch.setattr(sr, "wait_for_check", stopped)
+    monkeypatch.setattr(ac, "aclose", boom)
+    monkeypatch.setattr(trader_lock, "release", lambda: released.append(1))
+    with pytest.raises(sr.StartupStopped):
+        async with main.lifespan(main.app):
+            pass
+    assert released == [1]
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_alert_says_a_restart_is_needed_and_kill_does_not_work(monkeypatch):
+    from app.engine import trader_lock
+    sent = []
+
+    async def send_alert(kind, message, data=None):
+        sent.append(message)
+    monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
+    monkeypatch.setattr(trader_lock, "force_observer", lambda reason: None)
+    await am.refuse_trading("the database is locked; still so after 3 minutes of retries")
+    assert "still so after 3 minutes" in sent[0]
+    assert "Kill doesn't work until the service is restarted" in sent[0]
 
 
 # --- a real process, a real signal ---------------------------------------------------

@@ -22,6 +22,8 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 logger = logging.getLogger("trading.account_mode")
 
 
@@ -29,6 +31,12 @@ class Passing(str):
     """A reason from the startup check that can clear by itself (no network, a timeout, a
     busy Alpaca or database): startup retries it (``engine.startup_retry``). A plain ``str``
     is a real refusal. The kind travels with the value, never read back from its words."""
+
+
+class Brief(Passing):
+    """A passing reason that isn't the network (a locked database, a crash in the check, an
+    account Alpaca is updating): retried for a few minutes, then refused, so a fault that
+    never clears ends with a readable dashboard and its reason, not a dark service."""
 
 
 ENV = "ALPACA_ACCOUNT_MODE"
@@ -365,12 +373,12 @@ async def startup_check(engine) -> str | None:
         return await _checks(engine)
     except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
         logger.exception("Account mode check crashed")
-        return Passing(f"the account mode check failed ({type(exc).__name__})")
+        return Brief(f"the account mode check failed ({type(exc).__name__})")
 
 
-# sqlite results that a retry can't fix: no permission, corrupt, read-only, can't open, not
-# a database. Anything else unreadable (busy, locked, a disk hiccup) is retried.
-_DB_BROKEN = {3, 8, 11, 14, 23, 26}
+# sqlite results that can clear by themselves: busy, locked, a disk error, a full disk.
+# Anything else (no permission, corrupt, a wrong table, not a database) is refused.
+_DB_PASSING = {5, 6, 10, 13}
 
 
 async def _checks(engine) -> str | None:
@@ -391,7 +399,7 @@ async def _checks(engine) -> str | None:
     except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
         why = f"the database mode stamp could not be read ({type(exc).__name__})"
         code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
-        return why if code is not None and code & 0xFF in _DB_BROKEN else Passing(why)
+        return Brief(why) if code is not None and code & 0xFF in _DB_PASSING else why
 
 
 async def password_is_set() -> bool:
@@ -456,12 +464,20 @@ async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
                f"{f' {status}' if status else ''})")
         if isinstance(exc, ac.PaperLockError):
             return why, {}                       # our own address check: a setup problem
-        if status in (401, 403) and exc.from_alpaca:
-            return f"{why}: wrong keys for the live account?", {}
-        return Passing(why), {}
-    if not isinstance(acct, dict) or not acct.keys() & {"status", "account_number"}:
+        if status and 400 <= status < 500 and status not in (408, 429) and exc.from_alpaca:
+            return (f"{why}: wrong keys for the live account?" if status in (401, 403)
+                    else f"{why}: Alpaca refused the request"), {}
+        # The network, a busy Alpaca, or a reply that isn't Alpaca's (a login page isn't
+        # JSON: ValueError). Anything else is a fault of ours.
+        if isinstance(exc, (ac.AlpacaError, httpx.HTTPError, OSError, ValueError)):
+            return Passing(why), {}
+        logger.exception("The live account check crashed")
+        return Brief(why), {}
+    if not isinstance(acct, dict) or not acct.get("account_number"):
         return Passing("GET /v2/account on the live host returned something other than an "
                        "Alpaca account"), {}
+    if str(acct.get("status") or "").upper() == "ACCOUNT_UPDATED":
+        return Brief("Alpaca is updating the live account (status ACCOUNT_UPDATED)"), acct
     if str(acct.get("status") or "").upper() != "ACTIVE":
         return f"the live account is not active (status {acct.get('status')})", acct
     if str(acct.get("account_number") or "").upper().startswith("PA"):
@@ -578,7 +594,9 @@ async def refuse_trading(reason: str) -> None:
         import asyncio
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
-            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}",
+            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
+            f"Nothing trades and Kill doesn't work until the service is restarted, which is "
+            f"needed once the cause is gone. Close anything still open in Alpaca's own app.",
             {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop this
         logger.exception("Account mode alert failed")
