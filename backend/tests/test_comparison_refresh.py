@@ -540,3 +540,68 @@ def test_without_a_calendar_nothing_runs(monkeypatch):
     monkeypatch.setattr(job, "regular_session_close", lambda d: None)
     with pytest.raises(RuntimeError, match="calendar"):
         job.last_session(date(2026, 12, 23))
+
+
+# --- the last step: QQQ range-edge's price record -----------------------------------------
+
+@pytest.fixture
+def evening(monkeypatch):
+    """main() with the comparison and range-edge's report replaced; what happened, in order."""
+    import sys
+    import types
+
+    class Evening:
+        done, stop_at, fault = True, None, None
+    e = Evening()
+    e.log = []
+
+    def update(alpaca, folder, through):
+        e.log.append(("range-edge", folder.name, through.isoformat()))
+        if e.fault:
+            raise e.fault
+        return "range-edge record: 1 days, 1 updated"
+    report = types.ModuleType("scripts.range_edge_report")
+    report.update = update
+    monkeypatch.setitem(sys.modules, "scripts.range_edge_report", report)
+    import scripts
+    monkeypatch.setattr(scripts, "range_edge_report", report, raising=False)
+    monkeypatch.setattr(job, "refresh", lambda day, **kw: e.log.append(("comparison", day.isoformat())) or e.done)
+    monkeypatch.setattr(job, "run_on_schedule", lambda work, scheduled: work(date(2026, 12, 27), e.stop_at))
+    monkeypatch.setenv(account_mode.ENV, "paper")
+    e.sys = sys
+    return e
+
+
+def test_range_edge_comes_after_the_comparison_with_the_last_session(evening, capsys):
+    assert job.main([]) == 0
+    assert evening.log == [("comparison", "2026-12-27"), ("range-edge", "range_edge", "2026-12-24")]
+    assert "1 updated" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("done, code", [(True, 0), (False, 1)])
+def test_its_failure_never_changes_the_jobs_result(evening, capsys, done, code):
+    evening.done, evening.fault = done, httpx.ConnectError("https://secret.example/?key=abc")
+    assert job.main([]) == code and len(evening.log) == 2
+    said = capsys.readouterr()
+    assert "ConnectError" in said.err and "secret" not in said.out + said.err
+
+
+def test_a_missing_or_broken_report_file_is_only_logged(evening, monkeypatch, capsys):
+    import scripts
+    monkeypatch.delattr(scripts, "range_edge_report")
+    monkeypatch.setitem(evening.sys.modules, "scripts.range_edge_report", None)      # import fails
+    assert job.main([]) == 0
+    assert "range-edge's record wasn't updated" in capsys.readouterr().err
+    assert [name for name, *_ in evening.log] == ["comparison"]
+
+
+@pytest.mark.parametrize("args", [["--check"], ["--accept", "qqq_1w"]])
+def test_a_check_or_an_accept_leaves_range_edge_alone(evening, args):
+    job.main(args)
+    assert [name for name, *_ in evening.log] == ["comparison"]
+
+
+def test_range_edge_waits_when_the_quiet_window_has_begun(evening):
+    evening.stop_at = datetime(2020, 1, 2, 8, 30, tzinfo=ET)
+    job.main([])
+    assert [name for name, *_ in evening.log] == ["comparison"]

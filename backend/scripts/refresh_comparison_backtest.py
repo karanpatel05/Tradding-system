@@ -19,6 +19,8 @@ checked seed, and this job only ever ADDS to it:
   * the seed's own results are fingerprinted. If they change by any other way than
     ``--accept``, the job refuses to run;
   * each strategy stands alone: one that fails keeps its last good day.
+Last, it finishes QQQ range-edge's price record (scripts/range_edge_report.py). That step
+can't change this job's result.
 
     python -m scripts.refresh_comparison_backtest --check          # work it out, write nothing
     python -m scripts.refresh_comparison_backtest                  # catch up now
@@ -518,6 +520,18 @@ def install_seed(source: Path) -> int:
     return 0
 
 
+def finish_range_edge(alpaca, through: date) -> None:
+    """Add the backtest's prices to QQQ range-edge's record (ADR-0032). Whatever goes wrong,
+    even in loading that file, is logged and forgotten: the comparison is already published,
+    and the next run fills in what is missing."""
+    try:
+        from scripts import range_edge_report
+        print(range_edge_report.update(alpaca, xsp_data.DATA_ROOT / "range_edge", last_session(through)), flush=True)
+    except Exception as exc:  # noqa: BLE001
+        # The type only: a request's text can hold the address and the reply.
+        print(f"WARNING: range-edge's record wasn't updated ({type(exc).__name__})", file=sys.stderr, flush=True)
+
+
 def set_note(key: str, text: str) -> int:
     """Change the note under one strategy's name. It shows at the next publish; no result
     changes. The text is checked like the rest of the snapshot (no file paths). Whether it
@@ -605,8 +619,12 @@ def main(argv: list[str] | None = None) -> int:
         print("Refusing to run: this job uses the paper keys only.", file=sys.stderr)
         return 1
     with httpx.Client(base_url=DATA_URL, headers=alpaca_client.headers(), timeout=45) as alpaca:
-        ok = run_on_schedule(lambda day, stop_at: refresh(day, alpaca=alpaca, check=a.check, accept=a.accept,
-                                                          stop_at=stop_at), scheduled=a.scheduled)
+        def work(day: date, stop_at: datetime | None) -> bool:
+            done = refresh(day, alpaca=alpaca, check=a.check, accept=a.accept, stop_at=stop_at)
+            if not (a.check or a.accept) and (stop_at is None or datetime.now(ET) < stop_at):
+                finish_range_edge(alpaca, day)
+            return done
+        ok = run_on_schedule(work, scheduled=a.scheduled)
     return 0 if ok else 1
 
 
