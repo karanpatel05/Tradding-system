@@ -13,7 +13,6 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
 from app.auth.gate import APP_SESSION_COOKIE, is_authenticated
-from app.config import get_settings
 from app.engine.manager import engine_manager
 from app.services.alpaca_status import alpaca_ready_cached
 from app.services.chart_data import ChartDataError, parse_symbols
@@ -91,10 +90,7 @@ async def _strategies_snapshot() -> list[dict]:
 
 
 async def _strategy_positions_snapshot() -> list[dict]:
-    """Positions the strategies are *tracking* (open TradeRecords). These exist in
-    both paper and live mode — so the dashboard reflects an open trade even when no
-    real broker order was sent (ENABLE_LIVE_ORDERS off)."""
-    paper = not get_settings().enable_live_orders
+    """Positions the strategies are *tracking* (open TradeRecords)."""
     async with session_scope() as session:
         rows = (await session.execute(
             select(TradeRecord).where(TradeRecord.status == "open")
@@ -105,7 +101,7 @@ async def _strategy_positions_snapshot() -> list[dict]:
         "side": "long" if t.side == "buy" else "short",
         "entry_price": t.entry_price,
         "strategy_key": t.strategy_key,
-        "source": "paper" if paper else "strategy",
+        "source": "strategy",
     } for t in rows]
 
 

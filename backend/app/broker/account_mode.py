@@ -519,10 +519,42 @@ def _today_et():
     return datetime.now(market.ET).date()
 
 
+LEFTOVER_REASON = ("the settings still say ENABLE_LIVE_ORDERS=false, from the removed "
+                   "order-routing switch: new entries are blocked until that line is removed "
+                   "and the service restarted")
+
+
+def leftover_switch_off() -> bool:
+    """ADR-0029, for one release: a "false" left behind by the removed switch. Whoever wrote
+    it wanted no orders, so the armed service opens nothing new. Nothing clears it but the
+    line's removal and a restart: not the 09:15 pass, not a new day."""
+    from app.config import get_settings
+    from app.engine import order_arming
+    return order_arming.is_armed() and not get_settings().enable_live_orders
+
+
+async def alert_leftover_switch() -> None:
+    """Once at startup. Never raises."""
+    if not leftover_switch_off():
+        return
+    import asyncio
+    logger.error("NEW ENTRIES BLOCKED: %s", LEFTOVER_REASON)
+    try:
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"New entries are blocked: {LEFTOVER_REASON}. Kill, closes "
+            f"and stops still work.", {"mode": mode()}), timeout=10)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Leftover switch alert failed")
+
+
 def entries_block_reason() -> str | None:
-    """Why the morning re-check stopped NEW entries today (live), else None. Bound to the
-    day it was set (a holiday or a missed pass never carries it over). Never blocks Kill,
-    flatten, stops or protective closes: those keep working."""
+    """Why NEW entries are stopped, else None: the leftover of the removed switch, or today's
+    failed morning re-check (live). The latter is bound to the day it was set (a holiday or a
+    missed pass never carries it over). Never blocks Kill, flatten, stops or protective
+    closes: those keep working."""
+    if leftover_switch_off():
+        return LEFTOVER_REASON
     if _entries_block is None:
         return None
     reason, day = _entries_block

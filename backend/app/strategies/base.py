@@ -72,9 +72,6 @@ class BaseStrategy(ABC):
         """Where this strategy's orders go, for the Strategies screen."""
         if self.external_runner:
             return "External runner"
-        from app.config import get_settings
-        if not get_settings().enable_live_orders:
-            return "Simulated"
         from app.broker import alpaca_client as ac
         from app.broker.account_mode import account_label
         label = account_label()                  # "Alpaca paper" / "Alpaca LIVE"

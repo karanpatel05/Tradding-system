@@ -8,9 +8,9 @@ REST-authoritative.
 
 * **Paper lock:** the URL is derived only from ``alpaca_client.trading_base()``, so a
   non-paper base (or observer mode) refuses to connect, exactly as REST writes refuse.
-* **Trader only, live orders only:** started inside ``_trader_services()``; each connect
-  attempt needs ``TRADE_STREAM_SHADOW`` on (off by default), ENABLE_LIVE_ORDERS on and
-  keys set. Cancelled before the trader lock is released.
+* **Trader only:** started inside ``_trader_services()`` of an armed process; each connect
+  attempt needs ``TRADE_STREAM_SHADOW`` on (off by default) and keys set. Cancelled
+  before the trader lock is released.
 * **Only the app's events:** ``tsys-`` client ids, plus Alpaca's own broker-origin
   orders (the #52 expiration liquidations) on a contract the app holds. The held set is
   seeded from the ledger (``app_net_positions``) at every connect and reconnect and
@@ -259,7 +259,7 @@ class TradeStream:
     def _ready(self) -> bool:
         from app.config import get_settings
         s = get_settings()
-        return bool(s.enable_live_orders and s.trade_stream_shadow and ac.configured())
+        return bool(s.trade_stream_shadow and ac.configured())
 
     async def run(self) -> None:
         """Connect, listen and log until cancelled. Never raises except on cancel."""
