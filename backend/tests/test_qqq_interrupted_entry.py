@@ -113,6 +113,24 @@ async def test_emergency_stop_sells_the_delivered_shares(monkeypatch, tmp_path, 
     assert s["realized_pnl"] == pytest.approx(held * (CREDIT + 100 - FEES), abs=0.011)
 
 
+@pytest.mark.parametrize("qty, closed", [(2, 1), (3, 2), (10, 6)])
+@pytest.mark.parametrize("ending", ["worthless", "between"])
+async def test_a_day_alpaca_partly_closed_is_never_booked_wrong_the_next_day(monkeypatch, tmp_path,
+                                                                             qty, closed, ending):
+    """More filled than is still held, and nothing recorded: the app can't say which spread is
+    which. The day stays a visible error with an alert, never a wrong figure."""
+    day = await _interrupted(monkeypatch, tmp_path, qty=qty)
+    day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 15, 46, tzinfo=L.ET)
+    day.alpaca.liquidate(0.90, 0.40, qty=closed)
+    await _back_at(day, "next 08:00")
+    day.alpaca.expire(ending)
+    await day.next_morning()
+    s = await day.session()
+    assert s["status"] == "error" and s["reason"].startswith("legs still held after expiry day")
+    assert s["realized_pnl"] is None and await _legs() == []
+    assert [a for a in day.alerts if "still shows legs at Alpaca after its expiry day" in a]
+
+
 async def test_two_interrupted_orders_are_both_booked(monkeypatch, tmp_path):
     """The first order fills 1 of 3, its replacement 1 more; then the app stops."""
     day = await open_day(monkeypatch, tmp_path, plan=(1, 1, "rest"), qty=3)
@@ -257,6 +275,42 @@ async def test_a_refused_entry_order_is_alerted_at_once(monkeypatch, tmp_path, p
     assert (at - sent[-1]).total_seconds() < 5
     assert "refused" in message and "insufficient options buying power" in message and says in message
     assert "9Z8Y7X6W5" not in message and "12.34" not in message
+
+
+@pytest.mark.parametrize("filled, says", [(0, "No spread was opened"), (1, "1 of 3 spread(s) filled")])
+async def test_an_order_accepted_and_then_rejected_is_alerted_too(monkeypatch, tmp_path, filled, says):
+    day = await open_day(monkeypatch, tmp_path, plan=(filled or "rest",), qty=3 if filled else 1)
+    post = day.alpaca._post
+
+    def accept_then_reject(req):
+        reply = post(req)
+        for o in day.alpaca.orders.values():
+            day.alpaca._cancel(o, "rejected")
+        return reply
+    monkeypatch.setattr(day.alpaca, "_post", accept_then_reject)
+    await day.until(11, 0)
+    (told,) = [a for a in day.alerts if "refused" in a]
+    assert says in told and (await day.session())["status"] == ("open" if filled else "skipped")
+
+
+async def test_a_refusal_after_the_part_was_closed_does_not_say_held(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path, plan=(1, "fill"), qty=3)
+    quotes, post, sent = day.feed.quotes, day.alpaca._post, []
+
+    async def a_cent_lower(occs, expiry, max_age=30):
+        return {o: dict(quotes[o], bid=0.79) if o == SHORT and sent else dict(quotes[o]) for o in occs}
+
+    def refuse_the_second(req):
+        sent.append(1)
+        if len(sent) == 2:
+            day.alpaca.liquidate(0.90, 0.40, qty=1)
+            return httpx.Response(403, json={"message": "no"})
+        return post(req)
+    monkeypatch.setattr(day.feed, "option_quotes", a_cent_lower)
+    monkeypatch.setattr(day.alpaca, "_post", refuse_the_second)
+    await day.until(11, 0)
+    (told,) = [a for a in day.alerts if "refused" in a]
+    assert (await day.session())["status"] == "closed" and "held" not in told
 
 
 async def test_an_entry_that_only_runs_out_of_time_has_no_refusal_alert(monkeypatch, tmp_path):

@@ -900,13 +900,14 @@ class QqqSpreadRunner:
             await self._end_parts(sess, qty)
         else:
             await self._settle_entry(sess, work)
-        if work.get("status") in ("rejected", "rejected_on_reprice"):
+        if work.get("status") in ("rejected", "rejected_on_reprice", "order_rejected"):
             done = int(work.get("filled") or 0)
+            held = sess["status"] == "open"             # it may be closed again already
             # Words only: Alpaca's text can carry amounts or ids of the account.
             why = re.sub(r"\S*\d\S*", "…", str(work.get("detail") or "no reason given"))
             await self._alert(f"QQQ entry order refused: {why}. "
-                              + (f"{done} of {qty} spread(s) filled and are held; the rest is "
-                                 f"not tried again today" if done else
+                              + (f"{done} of {qty} spread(s) filled{' and are held' if held else ''}; "
+                                 f"the rest is not tried again today" if done else
                                  "No spread was opened and the entry is not tried again today"))
 
     def _improve_first(self, first: dict) -> dict:
@@ -1593,9 +1594,11 @@ class QqqSpreadRunner:
         work = self._entry_work(data, eo.get("status") or "interrupted",
                                 eo.get("detail") or "unresolved at the close")
         if min(sq, lq) >= 1:
-            # A stale row is recorded only from fills read at Alpaca, never at a guessed
-            # price; without them the caller's "legs still held" error is all there is.
-            if not stale or work["priced"] >= min(sq, lq):
+            # A stale row is recorded only when the fills read at Alpaca are exactly what is
+            # held: never at a guessed price, and never when Alpaca has closed part of it (the
+            # booking would take the held spreads for the closed ones). Otherwise the caller's
+            # "legs still held" error stands.
+            if not stale or work["filled"] == work["priced"] == sq == lq:
                 await self._settle_entry(sess, work)
             return
         if data.get("unsettled"):
