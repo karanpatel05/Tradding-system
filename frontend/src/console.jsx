@@ -13,6 +13,12 @@ try {
   // The browser can disable access to local storage.
 }
 
+// Back or Forward can bring this page back exactly as it was left, account figures and all,
+// after a logout. Load it again instead, so the session is checked first.
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) window.location.reload();
+});
+
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <StaleBuildBanner />

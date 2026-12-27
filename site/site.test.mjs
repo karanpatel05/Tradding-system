@@ -41,6 +41,11 @@ test("the check catches what must never be published", () => {
       assert.ok(textProblems("a.css", ` ${text} `).some((p) => p.includes(what)), `${what}: ${text}`);
     }
   }
+  // In the words on the page. Styles and drawings are full of harmless numbers.
+  for (const [what, text] of [["an amount in a currency", "USD 1,234.56"], ["a large number", "Balance 48,213.55"], ["a percentage", "+12.4%"], ["a percentage", "up 7 %"], ["something like an account id", "PA1AAAA0BBBB"], ["a long number", "123456789"], ["an amount in a currency", "500 dollars"]]) {
+    assert.ok(textProblems("index.html", `<p>${text}</p>`).some((p) => p.includes(what)), text);
+    assert.ok(textProblems("index.html", `<svg aria-label="${text}"></svg>`).some((p) => p.includes(what)), "in a label: " + text);
+  }
   assert.ok(textProblems("a.js", "fetch('/x')").length, "a network call");
   assert.ok(textProblems("index.html", "<p onclick=x>").length, "an inline script and no content policy");
   assert.deepEqual(textProblems("a.css", "a { color: #0a1a21; } /* 9:30 am, $0.31 */"), []);
