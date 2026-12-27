@@ -548,23 +548,52 @@ async def alert_leftover_switch() -> None:
         logger.exception("Leftover switch alert failed")
 
 
-def _settings_block(key: str) -> str | None:
-    """The bad settings (app.settings_check) that keep this strategy from opening anything."""
+def settings_problems() -> list[dict]:
+    """Every settings line the app can't use (app.settings_check), for the dashboard, the alert
+    and the entry blocks. Names and line numbers, never a value. Always the same keys:
+    ``setting`` (or None), ``line`` (only for a line tied to no setting), ``used`` (what the app
+    does instead, or None), ``text`` (a sentence, only when numbers don't fit together) and
+    ``blocks`` (whose new entries: "QQQ", "XSP", both, or none)."""
     from app import settings_check as sc
     from app.config import get_settings
     s = get_settings()
     saved = db_caps()
-    bad = [sc.text(n) for n in s.bad_settings() if key in sc.owners(n)
-           # A cap saved on the dashboard replaces the line, so the line isn't used.
-           and not (n in sc.CAPS and is_live() and saved is not None and key in saved)]
-    if (lines := s.bad_lines()):
-        bad.append(f"line {', '.join(map(str, lines))} of the settings file (can't be read)")
-    if not _numbers_fit(key):
-        bad.append(f"the {_LABEL[key]} numbers don't fit together (defaults used for all of them)")
-    if not bad:
+
+    def item(blocks, **kw):
+        return {"setting": None, "line": None, "used": None, "text": None, **kw,
+                "blocks": [_LABEL[k] for k in _LABEL if k in blocks]}
+    out = []
+    for n in s.bad_settings():
+        blocks = sc.owners(n)
+        if n in sc.CAPS and is_live() and saved is not None and sc.CAPS[n] in saved:
+            blocks = ()                     # the cap saved on the dashboard replaces the line
+        out.append(item(blocks, setting=n.upper(), used=sc.used(n)))
+    out += [item(tuple(_LABEL), line=n) for n in s.bad_lines()]
+    out += [item((k,), used="defaults used", text=f"the {_LABEL[k]} numbers don't fit together")
+            for k in _LABEL if not _numbers_fit(k)]
+    return out
+
+
+def _problem_text(p: dict) -> str:
+    if p["line"] is not None:
+        return f"line {p['line']} (can't be read)"
+    return f"{p['setting'] or p['text']} ({p['used']})"
+
+
+def _settings_block(key: str) -> str | None:
+    """The bad settings that keep this strategy from opening anything."""
+    label = _LABEL[key]
+    if not (bad := [_problem_text(p) for p in settings_problems() if label in p["blocks"]]):
         return None
-    return (f"bad settings: {'; '.join(bad)}. No new {_LABEL[key]} entries until that is fixed "
+    return (f"bad settings: {'; '.join(bad)}. No new {label} entries until that is fixed "
             f"and the service restarted through SYSTEM MAINTAINENCE")
+
+
+def entries_blocked_by_settings() -> list[str]:
+    """Whose entries are blocked by bad settings alone; [] while another reason blocks both."""
+    if entries_block_reason() is not None:
+        return []
+    return [label for k, label in _LABEL.items() if _settings_block(k)]
 
 
 _LABEL = {"qqq_credit_spread": "QQQ", "xsp_iron_fly": "XSP"}
@@ -586,12 +615,8 @@ def entries_blocked_text() -> str | None:
 
 
 def bad_settings_text() -> list[str]:
-    """Every bad setting by name (never a value), also those that block nothing."""
-    from app import settings_check as sc
-    from app.config import get_settings
-    s = get_settings()
-    return [*map(sc.text, s.bad_settings()), *(f"line {n} (can't be read)" for n in s.bad_lines()),
-            *(f"{_LABEL[k]} numbers don't fit together" for k in _LABEL if not _numbers_fit(k))]
+    """``settings_problems`` in words."""
+    return [_problem_text(p) for p in settings_problems()]
 
 
 async def alert_bad_settings() -> None:

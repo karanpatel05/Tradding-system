@@ -427,8 +427,8 @@ unclosed quote).
   bad cap line then blocks nothing. Settings no strategy trades on are named and block nothing.
 - **Open positions:** the worker always resumes. Closes, stops, settlement and Kill go on. XSP is
   always managed with the Alpaca executor, whatever `XSP_FLY_MODE` says.
-- **Where it shows:** one alert at startup, `entries_blocked` and `settings_problems` in
-  `/api/system/status`. Names and line numbers only, never a value.
+- **Where it shows:** one alert at startup, and in `/api/system/status`: `entries_blocked`,
+  `entries_blocked_by_settings` and `settings_problems` (what is used instead, and what it blocks). Names and line numbers only, never a value.
 - **Still a refusal:** a bad database address stops the start, and bad keys or a bad broker address
   refuse orders, as before. A file that can't be read at all (not UTF-8, no permission) starts the
   app as an observer: there is no login or key without it, and Kill does not work.

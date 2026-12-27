@@ -52,7 +52,9 @@ def account_status() -> dict:
            **settings_file.health()}           # settings_writable (+ settings_reason)
     if (block := account_mode.entries_blocked_text()):
         out["entries_blocked"] = block
-    if (bad := account_mode.bad_settings_text()):
+        if (by := account_mode.entries_blocked_by_settings()):
+            out["entries_blocked_by_settings"] = by     # ["QQQ"], ["XSP"] or both
+    if (bad := account_mode.settings_problems()):
         out["settings_problems"] = bad         # names only, also those that block nothing
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()

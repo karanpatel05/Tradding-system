@@ -218,16 +218,50 @@ def test_the_status_names_the_settings_and_never_a_value(tmp_path, monkeypatch, 
         use(monkeypatch, tmp_path, f"QQQ_SPREAD_MIN_CREDIT={SECRET}\nMAX_STRATEGIES={SECRET}\n"
             f"{SECRET} {SECRET}\nXSP_FLY_WING_WIDTH: {SECRET}\n")
         out = TestClient(main.app).get("/api/system/status").json()
+    row = {"setting": None, "line": None, "used": None, "text": None}
     assert out["settings_problems"] == [
-        "MAX_STRATEGIES (default used)", "QQQ_SPREAD_MIN_CREDIT (default used)",
-        "XSP_FLY_WING_WIDTH (default used)", "line 3 (can't be read)"]
+        {**row, "setting": "MAX_STRATEGIES", "used": "default used", "blocks": []},
+        {**row, "setting": "QQQ_SPREAD_MIN_CREDIT", "used": "default used", "blocks": ["QQQ"]},
+        {**row, "setting": "XSP_FLY_WING_WIDTH", "used": "default used", "blocks": ["XSP"]},
+        {**row, "line": 3, "blocks": ["QQQ", "XSP"]}]
+    assert out["entries_blocked_by_settings"] == ["QQQ", "XSP"]
     assert "QQQ_SPREAD_MIN_CREDIT" in out["entries_blocked"]
     assert "XSP_FLY_WING_WIDTH" in out["entries_blocked"]
     assert SECRET not in json.dumps(out) + caplog.text
 
 
+def test_the_dashboard_can_tell_what_each_problem_does(tmp_path, monkeypatch):
+    monkeypatch.delenv("TT_REFRESH_TOKEN")           # the test run's own blank one would win
+    use(monkeypatch, tmp_path, "XSP_FLY_FLATTEN_ON_DAILY_LOSS=\nTT_REFRESH_TOKEN: x\n"
+        "QQQ_SPREAD_MAX_SPREADS=\nQQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\n")
+    monkeypatch.setattr(am, "is_live", lambda: True)
+    monkeypatch.setattr(am, "_db_caps", {QQQ: 1})
+    got = {p["setting"] or p["text"]: (p["used"], p["blocks"]) for p in am.settings_problems()}
+    assert got == {
+        "QQQ_SPREAD_MAX_SPREADS": ("treated as 0", []),         # the saved cap is used
+        "TT_REFRESH_TOKEN": ("line ignored", ["QQQ", "XSP"]),
+        "XSP_FLY_FLATTEN_ON_DAILY_LOSS": ("treated as on", ["XSP"]),
+        "the QQQ numbers don't fit together": ("defaults used", ["QQQ"])}
+
+
+def test_a_failed_morning_check_is_never_called_a_settings_block(tmp_path, monkeypatch):
+    use(monkeypatch, tmp_path, "QQQ_SPREAD_MIN_CREDIT=nan\n")
+    assert am.entries_blocked_by_settings() == ["QQQ"]
+    am._set_entries_block("the morning live account check failed: x")
+    try:
+        assert am.entries_blocked_by_settings() == []
+    finally:
+        am._set_entries_block(None)
+
+
+def test_every_settings_kind_is_known():
+    assert {n for n in FIELDS if sc._IS_TEXT.fullmatch(n)} \
+        == {n for n, f in FIELDS.items() if f.annotation is str}
+
+
 def test_with_no_bad_line_the_status_has_nothing_new():
     out = TestClient(main.app).get("/api/system/status").json()
+    assert "entries_blocked_by_settings" not in out
     assert "settings_problems" not in out and "entries_blocked" not in out
 
 

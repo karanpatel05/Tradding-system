@@ -32,6 +32,12 @@ _NAMED_ONLY = re.compile(
     r"scan_interval_seconds|asyncio_slow_callback_ms|trade_stream_shadow|app_name|environment|"
     r"app_secret_key|allowed_hosts|cors_origins|market_archive_symbols|frontend_dist|"
     r"tt_account_number|qqq_spread_live_dir|xsp_fly_stop_trigger|xsp_fly_settlement_trueup_since")
+# Text settings: never replaced, a line that can't be read is only skipped.
+_IS_TEXT = re.compile(r"tt_\w+|apca_\w+|database_url|environment|app_secret_key|allowed_hosts|"
+                      r"cors_origins|history_cache_dir|market_archive_symbols|frontend_dist|"
+                      r"watchlist|ema_\w+|xover_\w+_et|xover_\w+_interval|qqq_spread_live_dir|"
+                      r"xsp_fly_mode|xsp_fly_entry_time|xsp_fly_stop_trigger|"
+                      r"xsp_fly_settlement_trueup_since|app_name")
 # Settings removed on 2026-12-27: a line left for one of them is ignored, however it looks.
 _RETIRED = re.compile(r"EMA_\w+|XOVER_\w+|VIX_WAIT_POLL_SECONDS")
 
@@ -137,8 +143,13 @@ def owners(name: str) -> tuple[str, ...]:
     return (QQQ, XSP)                       # keys, broker address, database, data login
 
 
-def text(name: str) -> str:
-    return f"{name.upper()} ({ASSUMED[name][1] if name in ASSUMED else 'default used'})"
+def used(name: str) -> str:
+    """What the app does instead of the bad line, in words."""
+    if name in ASSUMED:
+        return ASSUMED[name][1]
+    if name in _TEXT or not _IS_TEXT.fullmatch(name):
+        return "default used"
+    return "line ignored"
 
 
 # --- the file's lines ------------------------------------------------------------------------
