@@ -67,6 +67,19 @@ def test_an_empty_or_invalid_value_never_stops_the_start(tmp_path, monkeypatch, 
         assert s.tt_account_number == "kept"                       # the other lines still count
 
 
+@pytest.mark.parametrize("form", ["{0}=", "{0}: x"])
+def test_the_values_that_protect_a_position_are_these(tmp_path, form):
+    """Written out: a bad line never turns a protection off, nor a cap into "no cap"."""
+    s = load(tmp_path, "".join(form.format(n.upper()) + "\n" for n in CHECKED))
+    assert s.xsp_fly_flatten_on_daily_loss is True              # its default is off
+    assert s.qqq_spread_hold_to_expiry is True
+    assert (s.qqq_spread_max_spreads, s.xsp_fly_max_flies) == (0, 0)
+    p = IronFlyParams.for_xsp(s)
+    assert (p.broker_stops, p.flatten_on_daily_loss, p.mode) == (True, True, "alpaca_paper")
+    assert (p.stop_mult, p.broker_stop_offset, p.max_daily_loss_per_contract) == (1.5, 0.10, 1000.0)
+    assert p.fees_per_contract == 0.61                          # not the dataclass's 1.00
+
+
 @pytest.mark.parametrize("line", ["{0}: 5", "{0} 5", "{0}", "{0}:5", "{0}='5", 'export {0} "5'])
 def test_a_line_the_reader_skips_is_noticed(tmp_path, line):
     for name in CHECKED:
