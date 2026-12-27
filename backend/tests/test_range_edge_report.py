@@ -66,7 +66,7 @@ def test_update_adds_the_backtests_price_and_the_summary(tmp_path):
     assert a.asked == ["2026-11-23", "2026-11-24"]
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": 0.06, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 2, "no_credit_days": 0, "shortfall": 0.025, "last_day": "2026-11-24"}
+        "format": 1, "recorded": 2, "days": 2, "no_credit_days": 0, "shortfall": 0.025, "last_day": "2026-11-24"}
     after = files(tmp_path)
     assert {k: after[k] for k in before} == before                 # the app's files are only read
     assert set(after) - set(before) == {"trades.json", "summary.json"}        # nothing half-written
@@ -125,7 +125,7 @@ def test_a_leg_with_no_trade_in_the_1030_minute_is_asked_for_a_week_and_then_lef
         assert len(a.asked) == asks, through
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": None, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 0, "no_credit_days": 0, "shortfall": None, "last_day": None}
+        "format": 1, "recorded": 1, "days": 0, "no_credit_days": 0, "shortfall": None, "last_day": None}
 
 
 def test_no_folder_or_no_days_is_quiet(tmp_path):
@@ -214,7 +214,7 @@ def test_a_day_with_no_credit_to_take_is_counted_and_shown_never_dropped(tmp_pat
     put(tmp_path, day(natural=0.05), day("2026-11-24", natural=none), day("2026-11-25", usable=False))
     rep.update(Alpaca().client, tmp_path, THROUGH)
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
+        "format": 1, "recorded": 3, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
     assert "1.0c over 1 of 3 recorded days" in text and "    1  no credit to take" in text

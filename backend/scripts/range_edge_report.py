@@ -27,7 +27,7 @@ MIN_CREDIT, MIN_DAYS = 0.02, 10
 MOMENT = ("10:30:45", "10:31:00")       # see same_moment
 ASK_AGAIN = timedelta(days=7)           # a day without a trade at 10:30 is asked for this long
 TRADES, SUMMARY = "trades.json", "summary.json"
-SAVED = ("days", "no_credit_days", "shortfall", "last_day")      # the dashboard's fields
+SAVED = ("recorded", "days", "no_credit_days", "shortfall", "last_day")   # the dashboard's fields
 
 
 # --- files ---------------------------------------------------------------------------------
