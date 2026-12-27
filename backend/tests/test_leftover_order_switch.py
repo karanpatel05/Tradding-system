@@ -34,7 +34,8 @@ def test_without_the_line_nothing_is_blocked():
 @pytest.mark.parametrize("value, on", [
     ("true", True), ("True", True), ("1", True), (" yes ", True), ("on", True),
     ("false", False), ("0", False), ("off", False), (" false ", False), ("", False),
-    ("flase", False), ("true false", False), ("2", False)])
+    ("   ", False), ("FALSE", False), ("TRUE", True), ("flase", False), ("true false", False),
+    ("2", False)])
 def test_no_leftover_line_stops_the_start_and_only_a_clear_true_passes(tmp_path, monkeypatch,
                                                                        value, on, how):
     env = tmp_path / "settings.env"
@@ -222,7 +223,8 @@ def test_the_live_service_alerts_once_at_startup(live_service, quiet_startup, al
         assert not trader_lock.is_observer()
         got = [m for k, m in alerts if k == "account_mode_check"]
         assert len(got) == sent
-        assert all("ENABLE_LIVE_ORDERS" in m and "Kill, closes and stops still work" in m
+        assert all("Delete the whole line, then restart through SYSTEM MAINTAINENCE" in m
+                   and "Kill, closes and stops still work" in m
                    for m in got)
 
 

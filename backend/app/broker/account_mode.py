@@ -520,8 +520,8 @@ def _today_et():
 
 
 LEFTOVER_REASON = ("the settings still have an ENABLE_LIVE_ORDERS line that isn't \"true\", from "
-                   "the removed order-routing switch: new entries are blocked until the whole "
-                   "line is deleted and the service restarted")
+                   "the removed order-routing switch: new entries are blocked. Delete the "
+                   "whole line, then restart through SYSTEM MAINTAINENCE")
 
 
 def leftover_switch_off() -> bool:
