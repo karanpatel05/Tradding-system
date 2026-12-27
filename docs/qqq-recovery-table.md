@@ -238,9 +238,10 @@ still means that nothing is booked. With 1 spread there is never a part, and not
 | a re-price | cancel, confirm, send only the rest, then book what filled meanwhile |
 | 15:00, Pause | the rest is cancelled, the part is held |
 | crash or restart | `U` is cancelled, a late fill is added, the rest is never sent again |
-| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices. An order it can't confirm cancelled, or a fill without a price, is reported and alerted |
+| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices. An order it can't confirm cancelled, or a fill without a price, is reported and alerted. What the first pass can't read is added by the pass a minute later, also to records the kill has closed but not priced yet |
 | the ledger is behind, unreadable or slow (3 s), or the save fails | nothing is booked now and the orders go on; tried again after 2, 4, 8, 15 and then every 30 s |
-| the two legs differ | not recorded as whole spreads; the entry's end alerts and books the smaller number |
+| the two legs differ | not recorded as whole spreads while the rest works; the entry's end books what the entry orders filled, and alerts the difference |
+| an order fills once more after its cancel was confirmed | the entry's end reads its orders again and adds the fill; an alert if more is held than wanted |
 
 - **One count.** `entry_late_fills` (each order's cumulative fill) is the only list that counts.
   `entry_order` keeps the entry's own history; a fill in both counts once.
@@ -248,7 +249,10 @@ still means that nothing is booked. With 1 spread there is never a part, and not
   the worker's copy back to what is stored.
 - **On the row:** `entry_target`, `entry_working`; the reason reads "sold 3 of 10 @ 0.33 credit,
   still filling". The API gives `entry_held`, `entry_wanted`, `entry_filling` in today's session.
-- **An older version** reads such a day as E14: it cancels the rest and holds the part.
+- **An older version** reads such a day as E14: it cancels the rest and holds the part. Only fix 1's
+  version also books it the next morning; `5a5ba6a` and `313fde2` can't, so go back to fix 1 at most.
+- **Prices of the legs** can come after the net price. They are taken when they come; until then the short
+  leg stands at the net credit and the long leg at 0, so the day's credit is always right.
 
 **Coming back after a stop** (from CODE REVIEWER's review of fix 1):
 - Alpaca closed part of an unrecorded day: what filled is opened, then Alpaca's part is booked at its
@@ -256,4 +260,5 @@ still means that nothing is booked. With 1 spread there is never a part, and not
 - A close found on a later day is booked on the day it happened.
 - An entry order that can't be read after the close is read again: for half an hour the same day, every
   5 minutes for an earlier day. Until then nothing is recorded at a guessed price.
-- An earlier day with recorded parts: its last orders are settled first, then the day.
+- Back only after the close, the same day or later, with recorded parts: its last orders are settled first, then
+  the day is classified.

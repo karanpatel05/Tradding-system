@@ -183,19 +183,30 @@ async def open_legs_and_save(sess: dict, short_occ: str, long_occ: str, qty: int
     return True
 
 
+class LegsNotOpen(Exception):
+    """A leg record can't take an entry fill any more: it is gone, or its exit is booked."""
+
+
 async def _change_legs_in(s, trade_ids: dict, change: tuple) -> None:
-    """One change of the day's two OPEN leg records, inside the transaction ``s``:
+    """One change of BOTH of the day's leg records, inside the transaction ``s``. A record the
+    kill closed without a price still counts: its price is booked only once the record holds
+    everything the kill closed. Any other record that isn't open raises ``LegsNotOpen``.
 
     ``("set", n, short px, long px)``: they hold ``n`` contracts at these average prices.
     ``("add", n, short px, long px)``: a later fill of the entry; ``n`` more, blended in.
     ``("reprice", n, old, new)``: ``n`` of them were booked at ``old`` ({"sell": px, "buy":
     px}: the limit, or another order's average) and their own prices are now known."""
     kind, n, a, b = change
-    for side, tid in (trade_ids or {}).items():
-        tr = await s.get(TradeRecord, tid)
-        held = float(tr.quantity or 0) if tr is not None else 0.0
-        if tr is None or tr.status != "open" or n <= 0:
-            continue
+    if n <= 0:
+        return
+    legs = {side: await s.get(TradeRecord, tid) for side, tid in (trade_ids or {}).items()}
+    if set(legs) != {"sell", "buy"} or any(
+            tr is None or not (tr.status == "open" or (tr.status == "closed"
+                                                       and tr.exit_price is None))
+            for tr in legs.values()):
+        raise LegsNotOpen(f"leg records {trade_ids}")
+    for side, tr in legs.items():
+        held = float(tr.quantity or 0)
         if kind == "reprice":
             if held > 0 and side in a and side in b:
                 tr.entry_price = round((tr.entry_price or 0) + n * (b[side] - a[side]) / held, 4)
@@ -212,7 +223,8 @@ async def change_legs_and_save(sess: dict, changes: list[tuple], expected_open: 
     """Apply ``changes`` to the day's leg records and write its row in ONE transaction, so a
     crash can never count a fill twice or lose it. ``expected_open``: the open quantity the
     copy was changed from. A stored row that says otherwise was changed by someone else:
-    nothing is written, ``sess`` becomes the stored row, and False is returned."""
+    nothing is written, ``sess`` becomes the stored row, and False is returned. Records that
+    can't take a change raise ``LegsNotOpen``, and nothing is written either."""
     async with session_scope() as s:
         row = await s.get(QqqSpreadSession, sess["id"])
         stored = int((row.data or {}).get("open_qty") or 0)

@@ -492,6 +492,138 @@ async def test_back_only_the_next_day_with_a_part_recorded(monkeypatch, tmp_path
     assert s["realized_pnl"] == pytest.approx(want, abs=0.06)
 
 
+@pytest.mark.parametrize("late", [0, 2])
+@pytest.mark.parametrize("back", ["16:01", "16:20"])
+async def test_back_after_the_close_the_same_day(monkeypatch, tmp_path, back, late):
+    """3 recorded; ``late`` more filled while the app was down; it is back only after the bell,
+    and Alpaca can't read its orders at first. It waits for them only when more is held than it
+    knows: never a guessed price, and never a wait for nothing."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    with monkeypatch.context() as m:
+        async def dead(*a, **k):
+            raise Crash
+        m.setattr(day.runner.broker, "cancel_confirmed", dead)
+        await _stop(worker)
+    second = list(day.alpaca.orders.values())[1]
+    if late:
+        day.alpaca.fill(second["id"], late, {SHORT: 0.71, LONG: 0.40})
+    day.alpaca._cancel(second, "canceled")
+    hh, mm = map(int, back.split(":"))
+    day.clock.t = day.start.replace(hour=hh, minute=mm)
+    _new_worker(day)
+    real, tries = day.runner.broker.cancel_confirmed, []
+
+    async def unreadable_twice(oid, *a, **k):
+        tries.append(oid)
+        return None if len(tries) <= 2 else await real(oid, *a, **k)
+    monkeypatch.setattr(day.runner.broker, "cancel_confirmed", unreadable_twice)
+    await day.until(16, 25)
+    s = await day.session()
+    assert s["status"] == "expiry_pending" and s["data"]["entry_working"] is False
+    assert tries == ["alp-1", "alp-2"] * (2 if late else 1) and len(day.alpaca.orders) == 2
+    assert "still filling" not in s["reason"]
+    assert await _check_books(day) == 3 + late
+    assert len([a for a in day.alerts if "unresolved after the close" in a]) == (0 if late else 1)
+    await _booked_next_morning(day)
+
+
+@pytest.mark.parametrize("comes", [True, False])
+async def test_leg_prices_that_come_after_the_net_price(monkeypatch, tmp_path, comes):
+    """The first order shows its net price first; its legs' prices only once it is cancelled, or
+    never. The credit is right either way."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 5)
+    real = day.runner.broker.get_order
+
+    async def no_leg_prices(oid):
+        o = await real(oid)
+        if oid == "alp-1" and not (comes and o["status"] == "canceled"):
+            for leg in o["legs"]:
+                leg["filled_avg_price"] = None
+        return o
+    monkeypatch.setattr(day.runner.broker, "get_order", no_leg_prices)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    day.alpaca.fill("alp-2", 2, {SHORT: 0.71, LONG: 0.40})
+    await worker
+    assert await _check_books(day) == 5
+    legs = await _records()                              # 3 @ 0.73/0.40 and 2 @ 0.71/0.40
+    assert (legs["sell"][1], legs["buy"][1]) == ((0.722, 0.40) if comes else (0.482, 0.16))
+    await _booked_next_morning(day)
+
+
+async def test_a_later_read_with_the_legs_prices_is_taken():
+    def read(legs):
+        return {"id": "a", "filled_qty": "3", "filled_avg_price": "-0.33",
+                "legs": [{"symbol": x, "filled_avg_price": p} for x, p in legs]}
+    data = {}
+    QqqSpreadRunner._note_fill(data, read([(SHORT, None), (LONG, None)]))
+    assert data["entry_late_fills"][0]["legs"] == {}
+    QqqSpreadRunner._note_fill(data, read([(SHORT, "0.73"), (LONG, "0.40")]))
+    assert data["entry_late_fills"] == [{"id": "a", "n": 3, "px": 0.33,
+                                         "legs": {SHORT: 0.73, LONG: 0.40}}]
+    QqqSpreadRunner._note_fill(data, read([(SHORT, None), (LONG, None)]))     # never lost again
+    assert data["entry_late_fills"][0]["legs"] == {SHORT: 0.73, LONG: 0.40}
+    data = {"entry_late_fills": [{"id": "a", "n": 3, "px": 0.33, "legs": {}}]}
+    QqqSpreadRunner._note_work_fills(data, {"filled_by": {"a": 3}, "filled_px": {
+        "a": {"net": 0.33, "legs": {SHORT: 0.73, LONG: 0.40}}}})
+    assert data["entry_late_fills"][0]["legs"] == {SHORT: 0.73, LONG: 0.40}
+
+
+async def test_an_order_fills_once_more_after_its_cancel_was_confirmed(monkeypatch, tmp_path):
+    """3 + 7 of 10, and the first order gets one more at the end: 11 are held, and said so."""
+    day = await _day(monkeypatch, tmp_path, (3, "fill"), 10)
+    real = day.runner.broker.leg_quantities
+
+    async def one_more(s, l):
+        if len(day.alpaca.orders) == 2 and day.alpaca.orders["alp-1"]["filled_qty"] == "3":
+            day.alpaca.fill("alp-1", 1, {SHORT: 0.73, LONG: 0.40})
+            day.alpaca._cancel(day.alpaca.orders["alp-1"], "canceled")
+        return await real(s, l)
+    monkeypatch.setattr(day.runner.broker, "leg_quantities", one_more)
+    await day.until(16, 6)
+    assert await _check_books(day) == 11
+    assert [a for a in day.alerts if "11 spreads are held, more than the 10 wanted" in a]
+    await _booked_next_morning(day)
+
+
+async def test_the_last_booking_fails_with_nothing_new_to_add(monkeypatch, tmp_path):
+    """The day must not say "still filling" until the close."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    real, failed = store.change_legs_and_save, []
+
+    async def fails_once(sess, *a, **k):
+        if not failed:
+            failed.append(1)
+            raise OSError("disk full")
+        return await real(sess, *a, **k)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    monkeypatch.setattr(store, "change_legs_and_save", fails_once)
+    with pytest.raises(OSError):                             # the worker's loop goes on after it
+        await worker
+    assert (await day.session())["data"]["entry_working"] is True
+    await day.until(15, 2)
+    s = await day.session()
+    assert failed and s["reason"] == "sold 3 of 10 @ 0.33 credit" and not s["data"]["entry_working"]
+    await day.until(16, 6)
+    assert await _check_books(day) == 3
+
+
+async def test_a_full_entry_is_not_shown_as_a_part_once_alpaca_closed_some():
+    from app.strategies.qqq_credit_spread.strategy import _entry_fields
+    full = {"entry_target": 10, "entry_quantity": 10, "open_qty": 6, "entry_working": False}
+    assert _entry_fields(full, "open") == {}
+    assert _entry_fields({**full, "entry_quantity": 5, "open_qty": 2}, "open") == {
+        "entry_held": 2, "entry_wanted": 10, "entry_filling": False}
+
+
 # --- Emergency stop ---------------------------------------------------------------------------
 async def _kill(day, worker) -> dict:
     await _stop(worker)                                       # as the kill stops it
@@ -608,3 +740,61 @@ async def test_the_replacement_goes_out_before_a_part_is_booked(monkeypatch, tmp
     await _wait(day, worker, 30)
     assert await _check_books(day) == 3
     await _stop(worker)
+
+
+@pytest.mark.parametrize("late", [0, 2])
+@pytest.mark.parametrize("fault", ["working_orders", "get_order"])
+async def test_emergency_stop_that_reads_the_entry_only_a_minute_later(monkeypatch, tmp_path, fault,
+                                                                       late):
+    """The kill's first pass can't read the entry's orders, and ``late`` more had filled: by the
+    second pass the kill has closed the records. They still take the fill, so the day is priced."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest", "fill"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    if late:
+        day.alpaca.fill("alp-2", late, {SHORT: 0.71, LONG: 0.40})
+    await _stop(worker)
+    from app.db.models import StrategyState
+    from app.strategies.qqq_credit_spread.broker import AlpacaSpreadBroker
+    async with base.session_scope() as db:
+        (await db.get(StrategyState, day.runner.key)).status = "stopped"
+    with monkeypatch.context() as m:
+        async def down(self, *a, **k):
+            if fault == "get_order":
+                return None
+            raise httpx.ConnectError("no")
+        m.setattr(AlpacaSpreadBroker, fault, down)
+        out = await dashboard.kill_switch()
+    assert out["fully_flat"] and out["followup"]
+    await kill_followup.second_pass(0)
+    await kill_records.recheck()
+    n, s, legs = 3 + late, await day.session(), await _records()
+    assert {side: (v[0], v[2], v[3]) for side, v in legs.items()} == {
+        "sell": (n, "closed", 0.5), "buy": (n, "closed", 0.5)}
+    assert s["status"] == "closed" and s["reason"].startswith("closed by the kill switch")
+    assert s["realized_pnl"] == pytest.approx(3 * 33 + late * 31 - 4 * n * FEE, abs=0.06)
+    assert s["data"]["entry_working"] is False
+
+
+async def test_a_late_fill_never_changes_a_record_whose_exit_is_booked(monkeypatch, tmp_path):
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    await _stop(worker)
+    async with base.session_scope() as db:
+        leg = (await db.execute(select(TradeRecord).where(TradeRecord.side == "buy"))).scalar_one()
+        leg.status, leg.exit_price = "closed", 0.20
+    s = await day.session()
+    s["data"]["unsettled"] = []
+    s["data"]["entry_late_fills"].append({"id": "alp-2", "n": 2, "px": 0.31,
+                                          "legs": {SHORT: 0.71, LONG: 0.40}})
+    await store.save(s)
+    for _ in range(2):
+        await day.runner._fold_entry(await day.session(), 5)
+    s, legs = await day.session(), await _records()
+    assert (legs["sell"][0], legs["buy"][0], s["data"]["open_qty"]) == (3, 3, 3)
+    assert len([a for a in day.alerts if "not in the booked position" in a]) == 1

@@ -610,7 +610,8 @@ def _entry_fields(data: dict, status: str) -> dict:
     other day, so for every day with one spread."""
     held, wanted = int(data.get("open_qty") or 0), int(data.get("entry_target") or 0)
     working = bool(data.get("entry_working"))
-    if status != "open" or not wanted or not (working or held < wanted):
+    filled = int(data.get("entry_quantity") or 0)      # Alpaca may have closed some since
+    if status != "open" or not wanted or not (working or filled < wanted):
         return {}
     return {"entry_held": held, "entry_wanted": wanted, "entry_filling": working}
 
