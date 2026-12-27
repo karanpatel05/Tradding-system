@@ -65,7 +65,7 @@ EOF
 )
 ```
 
-Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. With the keys blank, no order can be sent during setup.
+Create `backend/.env` as a regular file **before** starting Compose. The app reads and writes this file. With the keys blank, no order can be sent during setup. There is no order switch: once the keys are in, an active strategy sends orders, so leave every strategy off until step 6 is done.
 
 ```bash
 (
@@ -207,9 +207,9 @@ docker compose up -d --no-deps --force-recreate backend
 
 Open **Connections → Test connection** on each provider card. A healthy `/health` response checks the application process. The two connection tests check your actual provider credentials.
 
-**Moving from an existing Mac installation?** The new PostgreSQL database starts empty. Your local SQLite journal, strategy allocations, open-session records, and broker ownership ledger require a separate migration if you need continuity. Before enabling paper routing, resolve any open orders or positions with the existing runner, then stop the Mac strategy workers and any external QQQ paper runner that shares this account. The cloud instance cannot detect a process on your Mac.
+**Moving from an existing Mac installation?** The new PostgreSQL database starts empty. Your local SQLite journal, strategy allocations, open-session records, and broker ownership ledger require a separate migration if you need continuity. Before you enter the Alpaca keys, resolve any open orders or positions with the existing runner, then stop the Mac strategy workers and any external QQQ paper runner that shares this account. The cloud instance cannot detect a process on your Mac.
 
-Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to transmit paper orders, use the routing switch in **Connections**, then configure and activate the desired strategy in **Strategies**. This project routes orders only to Alpaca paper. Tastytrade supplies data.
+Keep **one backend container and one Uvicorn worker**. The backend starts and resumes strategy workers in-process. When you intend to send paper orders, configure and activate the desired strategy in **Strategies**: it sends orders from then on. To stop new trades, turn the strategy off or set its cap to 0. This project routes orders only to Alpaca paper. Tastytrade supplies data.
 
 ## 7. Daily backtest refreshes (the `refresher` service)
 

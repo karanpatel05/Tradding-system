@@ -15,8 +15,8 @@
 # LAN mode uses plain HTTP. Anyone who can reach it can view account data and operate
 # the trading controls. Use the Docker stack's Caddy TLS + Basic Auth for remote access.
 #
-# Settings come only from backend/.env: an env var in this plist would override that file,
-# so don't add one.
+# Settings come from backend/.env (live keys from backend/.env.live): an env var in this
+# plist would override those files, so don't add one.
 #
 # NOTE: don't also run `./scripts/run_web.sh` manually while the agent is active —
 # they'd both want port 8765. The agent becomes the single managing process.
