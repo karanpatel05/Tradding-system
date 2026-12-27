@@ -108,9 +108,14 @@ def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
 @pytest.mark.parametrize("line, bad", [
     # A wait of 0 never enters: the wake-up always comes a few ms late.
     ("XSP_FLY_ENTRY_GRACE_SECONDS=0", True), ("XSP_FLY_ENTRY_GRACE_SECONDS=5", False),
-    ("QQQ_SPREAD_GRACE_MINUTES=0", True), ("QQQ_SPREAD_GRACE_MINUTES=1", False),
-    ("QQQ_SPREAD_MIN_CREDIT=-0.01", True), ("QQQ_SPREAD_MIN_CREDIT=1.01", True),
-    ("QQQ_SPREAD_REPRICE_SECONDS=0", True), ("QQQ_SPREAD_REPRICE_SECONDS=301", True),
+    # QQQ's grace must outlast a re-price, or the fund read eats the entry window.
+    ("QQQ_SPREAD_GRACE_MINUTES=1", True), ("QQQ_SPREAD_GRACE_MINUTES=2", False),
+    ("QQQ_SPREAD_GRACE_MINUTES=271", True),
+    ("QQQ_SPREAD_REPRICE_SECONDS=0", True), ("QQQ_SPREAD_REPRICE_SECONDS=60", False),
+    ("QQQ_SPREAD_REPRICE_SECONDS=61", True),
+    # A credit that rounds to nothing would offer the full risk for free.
+    ("QQQ_SPREAD_MIN_CREDIT=0", True), ("QQQ_SPREAD_MIN_CREDIT=0.004", True),
+    ("QQQ_SPREAD_MIN_CREDIT=0.01", False), ("QQQ_SPREAD_MIN_CREDIT=1.01", True),
     ("QQQ_SPREAD_PIN_BAND=-0.1", True), ("QQQ_SPREAD_MAX_SPREADS=-1", True),
     ("QQQ_SPREAD_MAX_SPREADS=0", False), ("XSP_FLY_FEES_PER_CONTRACT=-1", True),
     ("XSP_FLY_MAX_QUOTE_AGE=0", True), ("XSP_FLY_MAX_LEG_SPREAD=0", True),

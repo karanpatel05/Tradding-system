@@ -47,9 +47,12 @@ _INF = math.inf
 _RANGE: dict[str, tuple[float, float, bool]] = {
     "qqq_spread_max_spreads": (0, _INF, False),
     "qqq_spread_max_contracts": (0, _INF, False),
-    "qqq_spread_min_credit": (0, 1, False),                  # the spread is $1 wide
-    "qqq_spread_reprice_seconds": (1, 300, False),
-    "qqq_spread_grace_minutes": (1, 330, False),             # 0 never enters: a wake-up is late
+    # The spread is $1 wide, and 0 would offer that risk for no credit at all.
+    "qqq_spread_min_credit": (0.01, 1, False),
+    # Together: the grace always outlasts a re-price, so waiting for the fund can't eat the whole
+    # entry window. Also how often a held spread is checked for a pin.
+    "qqq_spread_reprice_seconds": (1, 60, False),
+    "qqq_spread_grace_minutes": (2, 270, False),             # 10:30 to 15:00, when entries end
     "qqq_spread_final_close_seconds": (0, 3599, True),
     "qqq_spread_close_deadline_seconds": (0, 3599, True),
     "qqq_spread_improve_cents": (0, 2, False),

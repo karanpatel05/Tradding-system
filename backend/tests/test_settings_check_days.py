@@ -8,6 +8,7 @@ import asyncio
 import pytest
 
 from app.broker import account_mode as am
+from app.broker import ledger
 from app.config import get_settings
 from app.strategies.iron_fly.alpaca_executor import AlpacaFlyExecutor, AlpacaPort
 from app.strategies.iron_fly.params import IronFlyParams
@@ -18,6 +19,7 @@ from tests import test_alpaca_requests_xsp as xsp
 from tests.qqq_alpaca_day import open_day
 from tests.test_alpaca_requests_xsp import _db  # noqa: F401  (fixture: XSP's own database)
 from tests.test_iron_fly_sim import at, flat, ramp
+from tests.test_qqq_alpaca_recordings import _entry_order_working
 from tests.test_settings_check import FILES, use
 
 pytestmark = pytest.mark.usefixtures("armed")
@@ -190,32 +192,92 @@ def _qqq_restart(day, monkeypatch, tmp_path, content) -> None:
         alert_fn=quiet, log_fn=quiet)
 
 
-async def _qqq_held(tmp_path, content, ending):
+async def _qqq_day(tmp_path, content, until_restart, finish, *, qty=1, plan=("fill",),
+                   hold=True):
+    """One day with a restart in it: how it ended, and every order sent after the restart."""
     with pytest.MonkeyPatch.context() as m:
         folder = tmp_path / ("good" if content is GOOD else "bad")
         folder.mkdir()
-        day = await open_day(m, folder)
-        await day.until(11, 0)
-        assert (await day.session())["status"] == "open"
+        ledger.reset_history_cache()                       # nothing from the other day
+        day = await open_day(m, folder, qty=qty, plan=plan, hold=hold)
+        await until_restart(day)
         start = len(day.rec.entries)
+        m.setattr(get_settings(), "qqq_spread_max_contracts", qty)
+        m.setattr(get_settings(), "qqq_spread_hold_to_expiry", hold)
         _qqq_restart(day, m, folder, content)
-        await day.until(16, 6)
-        day.alpaca.expire(ending)
-        await day.next_morning()
+        await finish(day)
         s = await day.session()
-        sent = [e["request"] for e in day.rec.entries[start:]
+        sent = [(e["request"]["method"], {k: v for k, v in (e["request"]["body"] or {}).items()
+                                          if k != "client_order_id"})
+                for e in day.rec.entries[start:]
                 if e.get("request", {}).get("method") not in (None, "GET")]
         return s["status"], s["realized_pnl"], sent
 
 
+def _at(*t):
+    async def until(day):
+        await day.until(*t)
+        assert (await day.session())["status"] == "open"
+    return until
+
+
+def _expires(ending):
+    async def finish(day):
+        await day.until(16, 6)
+        day.alpaca.expire(ending)
+        await day.next_morning()
+    return finish
+
+
+async def _same_as_good(tmp_path, content, *args, **kw):
+    good = await _qqq_day(tmp_path, GOOD, *args, **kw)
+    assert await _qqq_day(tmp_path, content, *args, **kw) == good
+    return good
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name, ending", [
-    *((n, "max_loss") for n in FILES), ("every setting empty", "worthless"),
-    ("every setting empty", "between")])
-async def test_an_open_spread_is_held_and_booked_after_a_restart(tmp_path, name, ending):
-    good = await _qqq_held(tmp_path, GOOD, ending)
-    assert await _qqq_held(tmp_path, FILES[name], ending) == good
+@pytest.mark.parametrize("name, ending, restart", [
+    *((n, "max_loss", (11, 0)) for n in FILES), ("every setting empty", "worthless", (11, 0)),
+    ("every setting empty", "between", (11, 0)), ("every setting empty", "max_loss", (15, 44)),
+    ("every setting empty", "max_loss", (15, 59, 30)), ("every setting empty", "max_loss", (16, 2))])
+async def test_an_open_spread_is_held_and_booked_after_a_restart(tmp_path, name, ending, restart):
+    good = await _same_as_good(tmp_path, FILES[name], _at(*restart), _expires(ending))
     assert good[0] != "open"
+
+
+@pytest.mark.asyncio
+async def test_the_1550_close_is_still_sent_with_hold_off_and_numbers_that_clash(tmp_path):
+    async def to_the_bell(day):
+        await day.until(16, 6)
+    status, _, sent = await _same_as_good(
+        tmp_path, "QQQ_SPREAD_HOLD_TO_EXPIRY=false\nQQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\n",
+        _at(11, 0), to_the_bell, hold=False)
+    assert status == "closed" and sent and _opens([b for m, b in sent if m == "POST"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_partly_filled_entry_keeps_its_part_and_never_sends_the_rest(tmp_path):
+    """1 of 3 filled when the app restarts."""
+    async def finish(day):
+        await day.until(11, 30)
+        s = await day.session()
+        assert s["status"] == "open" and s["data"]["open_qty"] == 1
+        assert not [o for o in day.alpaca.orders.values()
+                    if o["status"] in ("new", "accepted", "partially_filled")]
+        await _expires("max_loss")(day)
+    _, _, sent = await _qqq_day(tmp_path, FILES["every setting empty"], _entry_order_working,
+                                finish, qty=3, plan=(1, "fill", "fill"))
+    assert [m for m, _ in sent] == ["DELETE"]
+
+
+@pytest.mark.asyncio
+async def test_bad_xsp_lines_never_block_qqq(monkeypatch, tmp_path):
+    ledger.reset_history_cache()
+    day = await open_day(monkeypatch, tmp_path)
+    use(monkeypatch, tmp_path, "XSP_FLY_WING_WIDTH=\nXSP_FLY_MODE=live\nXSP_FLY_ENTRY_TIME=noon\n")
+    assert am.entries_block_reason(xsp.KEY) and not am.entries_block_reason("qqq_credit_spread")
+    await day.until(11, 0)
+    assert (await day.session())["status"] == "open" and len(day.alpaca.orders) == 1
 
 
 @pytest.mark.asyncio
