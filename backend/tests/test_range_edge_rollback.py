@@ -15,6 +15,10 @@ from scripts import range_edge_rollback as R
 TODAY = "2027-01-20"
 
 
+def decide(status, days, trades, counts=False):
+    return R.decide(status, days, trades, counts=counts)
+
+
 def expiry(shares=0, **more):
     leg = {"symbol": "QQQ270120P00498000", "action": "SELL", "quantity": 1}
     return {"expiry": {"status": "confirmed", "shares": shares, "legs": {"short": leg}, **more}}
@@ -26,7 +30,7 @@ def day(status="settled", data=None, pnl: float | None = 12.0, on=TODAY):
 
 @pytest.mark.parametrize("status", [None, "idle", "stopped"])
 def test_off_and_never_used_is_allowed(status):
-    v = R.decide(status, [], [])
+    v = decide(status, [], [])
     assert v.allowed and not v.warnings and not v.steps and v.text().startswith("ALLOWED")
 
 
@@ -34,37 +38,40 @@ def test_off_and_never_used_is_allowed(status):
     [day("skipped", pnl=None)], [day("missed", pnl=None)], [day("failed", pnl=None)], [day("pending", pnl=None)],
     [day("closed")], [day("settled", pnl=0.0)]])
 def test_days_that_are_over_and_booked_are_allowed(days):
-    assert R.decide("idle", days, [("QQQ270120P00498000", "closed")]).allowed
+    assert decide("idle", days, [("QQQ270120P00498000", "closed")]).allowed
 
 
+@pytest.mark.parametrize("counts", [False, True])
 @pytest.mark.parametrize("status", ["scanning", "active", "exiting", "newword", ""])
-def test_switched_on_is_refused(status):
-    v = R.decide(status, [], [])
+def test_switched_on_is_refused(status, counts):
+    v = decide(status, [], [], counts)
     assert not v.allowed and v.steps == [R.SWITCH_OFF] and "switched on" in v.reasons[0]
 
 
-@pytest.mark.parametrize("status", ["entering", "open", "closing", "expiry_pending", "error"])
-def test_a_day_that_holds_something_is_refused(status):
-    v = R.decide("idle", [day(status)], [])
-    assert not v.allowed and v.steps == [R.LET_IT_FINISH] and TODAY in v.reasons[0]
+@pytest.mark.parametrize("counts", [False, True])
+@pytest.mark.parametrize("status", ["entering", "open", "closing", "expiry_pending", "error", "shares_open"])
+def test_a_day_that_holds_something_is_refused(status, counts):
+    v = decide("idle", [day(status)], [], counts)
+    assert not v.allowed and v.steps[0] == R.LET_IT_FINISH and TODAY in v.reasons[0]
     assert "close it by hand in Alpaca's own app" in v.text()
 
 
 @pytest.mark.parametrize("mark", R.UNFINISHED)
 @pytest.mark.parametrize("status", ["pending", "closed", "settled", "skipped"])
 def test_an_order_whose_end_isnt_known_is_refused_whatever_the_day_says(mark, status):
-    v = R.decide("idle", [day(status, {mark: [{"id": "a"}]})], [])
+    v = decide("idle", [day(status, {mark: [{"id": "a"}]})], [])
     assert not v.allowed and v.steps == [R.LET_IT_FINISH]
 
 
 def test_an_open_trade_record_is_refused():
-    v = R.decide("idle", [day()], [("QQQ270120P00498000", "open"), ("QQQ270120P00497000", "closed")])
+    v = decide("idle", [day()], [("QQQ270120P00498000", "open"), ("QQQ270120P00497000", "closed")])
     assert not v.allowed and "1 open trade record" in v.reasons[0]
 
 
+@pytest.mark.parametrize("counts", [False, True])
 @pytest.mark.parametrize("status", ["closed", "settled"])
-def test_a_day_without_a_booked_result_is_refused(status):
-    v = R.decide("idle", [day(status, pnl=None)], [])
+def test_a_day_without_a_booked_result_is_refused(status, counts):
+    v = decide("idle", [day(status, pnl=None)], [], counts)
     assert not v.allowed and v.steps == [R.BOOK_IT]
 
 
@@ -73,27 +80,33 @@ def test_a_day_without_a_booked_result_is_refused(status):
     ([day("shares_open", expiry(shares=100), None)], []), ([day("settled", expiry(stock_trade_id=7))], []),
     ([day("settled", expiry(stock_fills=[{"quantity": 100}]))], []), ([day()], [("QQQ", "closed")])])
 def test_delivered_shares_are_refused_for_good_even_when_booked(days, trades):
-    v = R.decide("idle", days, trades)
+    v = decide("idle", days, trades)
     assert not v.allowed and R.FORWARD in v.steps and "shares delivered" in " ".join(v.reasons)
+    later = decide("idle", days, trades, counts=True)          # from part 2b on, only what is still held matters
+    assert later.allowed is (days[0][1] != "shares_open") and R.FORWARD not in later.steps
 
 
 def test_a_state_or_a_row_it_doesnt_know_is_refused():
-    v = R.decide("idle", [day("newword")], [])
+    v = decide("idle", [day("newword")], [])
     assert not v.allowed and "doesn't know" in v.reasons[0]
     for raw in ("{half", "[1]", '"text"', '{"expiry": {"shares": "many"}}', '{"expiry": [1]}'):
-        v = R.decide("idle", [(TODAY, "settled", raw, 1.0)], [])
+        v = decide("idle", [(TODAY, "settled", raw, 1.0)], [])
         assert not v.allowed and v.steps == [R.CANT_READ], raw
 
 
-def test_an_ordinary_expiry_is_allowed_with_a_warning():
-    """An older version's ledger retires expired contracts only with main's rows."""
-    v = R.decide("idle", [day("settled", expiry(), on=f"2027-01-{d}") for d in (20, 21, 22, 25)], [])
-    assert v.allowed and "on 4 days" in v.warnings[0] and "and 1 more" in v.warnings[0]
-    assert "Know this first" in v.text() and "nothing needs closing" in v.text()
+def test_an_ordinary_expiry_is_allowed_with_a_warning_before_part_2b():
+    days = [day("settled", expiry(), on=f"2027-01-{d}") for d in (20, 21, 22, 25)]
+    v = decide("idle", days, [])
+    said = v.text()
+    assert v.allowed and said.startswith("ALLOWED WITH A WARNING")
+    assert "on 4 days (2027-01-20, 2027-01-21, 2027-01-22 and 1 more)" in said and "nothing needs closing" in said
+    assert "at every start" in said and "never report that everything is flat: check Alpaca after every press" in said
+    later = decide("idle", days, [], counts=True)
+    assert later.allowed and later.text().startswith("ALLOWED\n") and not later.warnings
 
 
 def test_every_reason_is_said_and_each_step_once():
-    v = R.decide("active", [day("open"), day("settled", expiry(shares=100), None, on="2027-01-19")],
+    v = decide("active", [day("open"), day("settled", expiry(shares=100), None, on="2027-01-19")],
                  [("QQQ270120P00498000", "open")])
     assert len(v.reasons) == 5 and v.steps == [R.SWITCH_OFF, R.LET_IT_FINISH, R.BOOK_IT, R.FORWARD]
     assert v.text().startswith("REFUSED") and "What to do next:" in v.text()
@@ -193,3 +206,46 @@ def test_it_uses_no_part_of_the_app():
 def test_it_knows_every_status_main_can_save():
     from app.strategies.qqq_range_edge import entry_rules
     assert entry_rules._SENT | entry_rules._NOT_SENT | {"pending"} == R.HOLDING | R.BOOKED | R.NOTHING_SENT
+
+
+# --- the target version -------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def repo(tmp_path_factory):
+    """A made-up repository: "old", then "keys" (part 2a only), then "new" (part 2b)."""
+    folder = tmp_path_factory.mktemp("repo")
+    (folder / R.LEDGER).parent.mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    for name, code in (("old", "x = 1\n"), ("keys", f"from app.keys import QQQ_KEYS  # soon: {R.MARK}\n"),
+                       ("off", "COUNTS_RANGE_EDGE_DAYS = False\n"), ("new", f"{R.MARK}   # tested\n")):
+        (folder / R.LEDGER).write_text(code)
+        git("add", "-A")
+        git("commit", "-q", "-m", name)
+        git("tag", name)
+    return folder
+
+
+@pytest.mark.parametrize("commit, counts, words", [
+    ("new", True, "still counts"), ("old", False, "before part 2b"), ("keys", False, "before part 2b"),
+    ("off", False, "before part 2b"), (None, False, "no target version"), ("nosuch", False, "can't be read"),
+    ("--output=x", False, "can't be read"), ("new:other", False, "can't be read"), ("", False, "no target version")])
+def test_the_target_is_older_unless_its_ledger_says_otherwise(repo, commit, counts, words):
+    got, said = R.target_counts(commit, repo)
+    assert got is counts and words in said
+
+
+def test_without_git_the_target_is_older(repo, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    assert R.target_counts("new", repo)[0] is False
+
+
+def test_the_target_decides_about_shares_long_since_sold(database, repo):
+    path, write = database
+    add_day(write, R.KEY, "settled", expiry(shares=100), 5.0)
+    assert not R.check(path, "old", repo).allowed and not R.check(path, None, repo).allowed
+    v = R.check(path, "new", repo)
+    assert v.allowed and "still counts" in v.text() and not v.warnings
