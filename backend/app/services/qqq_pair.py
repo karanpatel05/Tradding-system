@@ -1,6 +1,7 @@
-"""The limit for all QQQ spreads together (ADR-0032 section 3), for display and for the size
-of the ones after main. It never reduces main. Saved like a cap, under ``QQQ_BOTH``; never
-saved, it follows main's cap. Read-only: nothing here sizes or sends an order."""
+"""The limit for all QQQ spreads together (ADR-0032 section 3), as the dashboard shows it. It
+never reduces main. Saved like a cap, under ``QQQ_BOTH``; never saved, it follows main's cap.
+
+Display only. What can't be read is None here, so nothing may size an order from it."""
 from __future__ import annotations
 
 import logging
@@ -94,8 +95,8 @@ async def pair(rows: dict[str, int] | None) -> dict | None:
         losses = [_largest_loss(row, used)]
         for key in others:
             row = await _today(key, day)
-            if row is None and not await _switched_on(key):
-                continue
+            if (row is None or row[0] == "pending") and not await _switched_on(key):
+                continue                          # off, and nothing sent
             units = await _units(key, day, rows, row)
             if units is not None and room is not None and (row is None or row[0] == "pending"):
                 units = min(units, room)

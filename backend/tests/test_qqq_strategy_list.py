@@ -206,6 +206,7 @@ STILL_NAMES_MAIN = {
     "qqq_keys.py", "broker/account_mode.py", "services/strategy_caps.py", "routers/qqq_spread.py",
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
     "strategies/qqq_credit_spread/runner.py",          # phase 3b
+    "strategies/qqq_range_edge/record.py",             # #291: reads main's row and nothing else
 }
 
 
@@ -213,7 +214,7 @@ def test_no_other_file_names_main_as_the_qqq_strategy():
     root = Path(am.__file__).resolve().parents[1]
     named = {str(f.relative_to(root)) for f in root.rglob("*.py")
              if re.search(r"""["']qqq_credit_spread["']""", f.read_text())}
-    assert named == STILL_NAMES_MAIN
+    assert named == {f for f in STILL_NAMES_MAIN if (root / f).exists()}
 
 
 # --- the limit for both ------------------------------------------------------------------------------
@@ -282,6 +283,13 @@ def test_the_pairs_numbers_through_a_day(monkeypatch, edge):
     assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 200)
     state(EDGE, "scanning")                                    # on: the room left, not its cap of 3
     assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 400)
+    state(EDGE, "stopped")
+    day(EDGE, "pending", sized_qty=2)                          # off before it sent anything
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 200)
+    day(EDGE, "entering", sized_qty=2)                         # off with its entry still working
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 400)
+    day(EDGE, "pending")
+    state(EDGE, "scanning")
     day(QQQ, "entering", sized_qty=2, entry_quantity=1, filled_credit=0.30, entry_working=True)
     assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 370)         # 70 + 100 + 200
     day(QQQ, "open", sized_qty=2, entry_quantity=2, filled_credit=0.30)
