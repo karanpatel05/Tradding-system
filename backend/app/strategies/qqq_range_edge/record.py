@@ -268,6 +268,11 @@ class DayRecord:
                 "near": None if px is None or px["age"] > MAX_QUOTE_AGE else abs(px["price"] - s.short) <= NEAR * px["price"]}
             await self._save()
 
+        elif "before_close" not in self.rec:
+            entering = (self.rec.get("main_was_entering")
+                        and self.rec["main_finished"] > check.strftime("%H:%M:%S"))
+            self.rec.setdefault("no_check", "entering" if entering else "not running")
+
         if self.clock.now() < self.closed:
             await self._until(self.closed)
             px = self.quotes.price()

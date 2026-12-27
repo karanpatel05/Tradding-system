@@ -248,8 +248,23 @@ async def test_a_half_day_main_may_enter_until_1250(tmp_path, finished, first_as
     await d.run()
     assert (q.first_ask is None) if first_ask is None else on(*first_ask) <= q.first_ask < on(12, 45)
     assert ("before_close" in d.rec) is checked and d.rec["state"] == "done" and "expiry" in d.rec
+    assert d.rec.get("no_check") == (None if checked else "entering")
     if finished is None:
         assert on(12, 50) <= seen[-1] < on(12, 51)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_after_the_check_says_why_it_is_missing(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(10, 29))
+    path = tmp_path / "2026-11-23.json"
+    path.write_text(json.dumps({**{k: v for k, v in day.items() if k not in ("before_close", "expiry")},
+                                "state": "started"}))
+    again, q = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(15, 50))
+    assert "no_check" not in day and again["no_check"] == "not running"
+    assert "before_close" not in again and again["expiry"] and q.first_ask is None
+    path.unlink()                                    # the app's first start that day
+    late, _ = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(15, 50))
+    assert late["no_check"] == "not running"
 
 
 @pytest.mark.asyncio

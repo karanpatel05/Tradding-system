@@ -237,6 +237,9 @@ def report(days: list[dict], trades: dict) -> str:
               f"Credit of at least 2 cents: {s['enough_credit']} of {s['priced']} days with a quote at 10:31 "
               f"(the aim: 9 in 10)",
               f"Moved out: {s['moved']} days",
+              "Days without the check before the close: "
+              f"{sum(d.get('no_check') == 'entering' for d in days)} main spread still entering, "
+              f"{sum(d.get('no_check') == 'not running' for d in days)} app not running then",
               verdict(s)]
     errors = [d["day"] for d in days if d.get("state") == "error"]
     return "\n".join(lines + ([f"Ended early by an error: {', '.join(errors)}"] if errors else []))
