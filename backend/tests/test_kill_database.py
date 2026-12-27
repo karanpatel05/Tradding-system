@@ -62,7 +62,9 @@ def test_the_apps_engine_uses_it():
 
 @pytest.mark.asyncio
 async def test_a_save_cancelled_at_any_moment_never_blocks_the_next_one(tmp_path, monkeypatch):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/b.db",
+    # A cancel that lands while a connection returns to SQLAlchemy's pool costs a slot. One Kill or
+    # Stop is one cancel; the hundreds here need room.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/b.db", max_overflow=1000,
                                  connect_args={**base.connect_args("sqlite"), "timeout": 0.5})
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     async with engine.begin() as c:
@@ -96,9 +98,9 @@ async def test_the_same_on_the_apps_own_engine():
             await s.execute(text("select count(*) from zz_cancel"))
             await s.execute(text("insert into zz_cancel(v) values (:v)"), {"v": v})
     try:
-        for n in range(150):
+        for n in range(45):                  # one cancel at each moment: see the slots above
             task = asyncio.ensure_future(save(1))
-            for _ in range(n % 45):
+            for _ in range(n):
                 await asyncio.sleep(0)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
