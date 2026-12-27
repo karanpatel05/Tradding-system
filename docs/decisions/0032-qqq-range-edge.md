@@ -82,7 +82,7 @@ each with a review, the full suite, a rehearsal and the user's OK.
 
 | # | What | Who | Size | Trading path? |
 | --- | --- | --- | --- | --- |
-| 1 | The strike rule as a pure function, and the price record | QQQ LIVE; checked by Strategy section | Small | No |
+| 1 | The strike rule as a pure function, and the price record | XSP strategy, reviewed by QQQ LIVE; the rule checked by Strategy section | Small | No |
 | 2 | Every place that names main's key works for a list of QQQ strategies, with only main in it. Emergency stop included | BACKEND | Medium | **Yes** |
 | 3 | The strategy itself, switched off, with the switch refusing | QQQ LIVE; caps and shares by BACKEND | Medium | **Yes** |
 | 4 | The card, the limit for both, Journal, Calendar and chart | FRONTEND | Medium | No |
