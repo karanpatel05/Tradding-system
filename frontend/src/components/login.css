@@ -13,6 +13,7 @@
 html:has(.login), body:has(.login) { margin: 0; background: #09090b; }
 .login *, .login *::before { box-sizing: border-box; }
 .login p, .login h1 { margin: 0; }
+.login p { line-height: inherit; }
 .login .brand-logo { display: block; height: 26px; width: auto; }
 .login .brand-logo-mark { fill: var(--l-blue); }
 .login main {
@@ -55,8 +56,8 @@ html:has(.login), body:has(.login) { margin: 0; background: #09090b; }
 
 .login.login-waiting { align-items: center; justify-content: center; padding: 0; color: var(--l-dim); }
 
-/* The app's own banners wait for its styles. */
-body:has(.login-waiting) .banner:not(.stale-build) { display: none; }
+/* The app's own banners wait for its styles, and for the app. */
+body:has(.login) .banner:not(.stale-build) { display: none; }
 
 /* The "newer version" bar, before the dashboard's own styles are here. */
 body:has(.login) .stale-build { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; padding: 10px 20px; border: 0; background: #211b10; color: #e5b85c; font: 14px/1.4 "Geist", sans-serif; }
