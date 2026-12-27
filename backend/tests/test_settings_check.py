@@ -105,6 +105,20 @@ def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
             assert load(tmp_path, f"{name.upper()}={v}\n").bad_settings() == [], (name, v)
 
 
+@pytest.mark.parametrize("line, bad", [
+    # A wait of 0 never enters: the wake-up always comes a few ms late.
+    ("XSP_FLY_ENTRY_GRACE_SECONDS=0", True), ("XSP_FLY_ENTRY_GRACE_SECONDS=5", False),
+    ("QQQ_SPREAD_GRACE_MINUTES=0", True), ("QQQ_SPREAD_GRACE_MINUTES=1", False),
+    ("QQQ_SPREAD_MIN_CREDIT=-0.01", True), ("QQQ_SPREAD_MIN_CREDIT=1.01", True),
+    ("QQQ_SPREAD_REPRICE_SECONDS=0", True), ("QQQ_SPREAD_REPRICE_SECONDS=301", True),
+    ("QQQ_SPREAD_PIN_BAND=-0.1", True), ("QQQ_SPREAD_MAX_SPREADS=-1", True),
+    ("QQQ_SPREAD_MAX_SPREADS=0", False), ("XSP_FLY_FEES_PER_CONTRACT=-1", True),
+    ("XSP_FLY_MAX_QUOTE_AGE=0", True), ("XSP_FLY_MAX_LEG_SPREAD=0", True),
+    ("XSP_FLY_BROKER_STOP_OFFSET=-0.1", True), ("XSP_FLY_MAX_DAILY_LOSS_PER_CONTRACT=0", True)])
+def test_the_limits_that_matter_most_written_out(tmp_path, line, bad):
+    assert bool(load(tmp_path, line + "\n").bad_settings()) is bad
+
+
 def test_every_strategy_number_has_a_range():
     numbers = {n for n in TYPED if n.startswith(("qqq_spread_", "xsp_fly_"))
                and FIELDS[n].annotation is not bool}
