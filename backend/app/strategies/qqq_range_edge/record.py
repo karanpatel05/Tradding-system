@@ -261,7 +261,7 @@ class DayRecord:
                     "qqq": px, "edge": cost_at_expiry(right, s.short, px["price"]),
                     "own_strikes": cost_at_expiry(right, s.own_short, px["price"]),
                     "main": cost_at_expiry(right, main_short, px["price"])}
-        # No "expiry": QQQ's price at the close wasn't seen (a restart). The report fills it.
+        # Without "expiry", QQQ's price at the close wasn't seen (a restart, or no fresh trade).
         self.rec["state"] = "done"
         await self._save()
 
