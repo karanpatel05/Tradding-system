@@ -24,7 +24,8 @@ def day(d="2026-11-23", natural=0.04, usable=True, at="10:30:58", distance=3, mo
 
 
 class Alpaca:
-    """Alpaca's option bars: 10:29 and 10:30; 10:30 is the backtest's."""
+    """Alpaca's option bars, 10:29 to 10:31; 10:30 is the backtest's. ``silent``: contracts
+    that traded before and after that minute, but not in it."""
 
     def __init__(self, bad=None, silent=(), price=PRICE):
         self.asked, self.bad, self.silent, self.price = [], bad or {}, silent, price
@@ -43,8 +44,9 @@ class Alpaca:
             return httpx.Response(bad)
         utc = f"{start:%Y-%m-%d}T15:"
         return httpx.Response(200, json={"next_page_token": None, "bars": {
-            s: [{"t": utc + "29:00Z", "c": 9.0}, {"t": utc + "30:00Z", "c": self.price[s[-6:-3]]}]
-            for s in q["symbols"].split(",") if s[-6:-3] not in self.silent}})
+            s: [{"t": utc + "29:00Z", "c": 0.10}, {"t": utc + "31:00Z", "c": 0.05},
+                *([] if s[-6:-3] in self.silent else [{"t": utc + "30:00Z", "c": self.price[s[-6:-3]]}])]
+            for s in q["symbols"].split(",")}})
 
 
 def put(folder, *days):
@@ -115,7 +117,7 @@ def test_prices_that_do_not_fit_together_are_no_price(tmp_path, short, credit):
     assert rep.trade_credits(a.client, day()) == {"edge": credit, "main": 0.23}
 
 
-def test_a_leg_that_never_traded_is_asked_for_a_week_and_then_left(tmp_path):
+def test_a_leg_with_no_trade_in_the_1030_minute_is_asked_for_a_week_and_then_left(tmp_path):
     put(tmp_path, day())
     for through, asks in ((date(2026, 11, 23), 1), (date(2026, 11, 30), 1), (date(2026, 12, 1), 0)):
         a = Alpaca(silent=("646",))
@@ -187,14 +189,14 @@ def test_the_gap_is_taken_when_the_backtests_price_was_made(tmp_path):
 def test_without_a_quote_near_1031_the_day_is_missing_for_the_gap(quotes, natural):
     r = rep.row(with_entry(*(quote(*q) for q in quotes)), TRADED)
     assert r["natural"] == natural and (r["shortfall"] is None) is (natural is None)
-    assert r["no_credit"] is False and r["first_shortfall"] is not None
+    assert (r["why"] == rep.NO_QUOTE) is (natural is None) and r["first_shortfall"] is not None
 
 
 def test_no_credit_is_judged_at_that_moment_too():
     first_none = rep.row(with_entry(quote("10:30:05", -0.02), quote("10:31:00", 0.03)), TRADED)
-    assert first_none["no_credit"] is False and first_none["shortfall"] == 0.03
+    assert first_none["why"] == rep.COMPARED and first_none["shortfall"] == 0.03
     then_none = rep.row(with_entry(quote("10:30:05", 0.05), quote("10:31:00", 0.0)), TRADED)
-    assert then_none["no_credit"] is True and then_none["shortfall"] is None
+    assert then_none["why"] == rep.NO_CREDIT and then_none["shortfall"] is None
 
 
 @pytest.mark.parametrize("none", [0.0, -0.03])
@@ -207,7 +209,7 @@ def test_a_day_with_no_credit_to_take_is_counted_and_shown_never_dropped(tmp_pat
         "format": 1, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
-    assert "1.0c over 1 days, and 1 days with no credit to take" in text
+    assert "1.0c over 1 of 3 recorded days" in text and "    1  no credit to take" in text
     assert "at least 2 cents: 1 of 2 days with a quote at 10:31" in text          # it counts against that aim
     assert rep.row(day(natural=0.01), TRADED)["shortfall"] == 0.05       # one cent is a credit
 
@@ -227,11 +229,26 @@ def test_the_printed_report_counts_every_kind_of_day(tmp_path, capsys):
     rep.update(Alpaca().client, tmp_path, THROUGH)
     assert rep.main([str(tmp_path)]) == 0
     text = capsys.readouterr().out
-    assert "Days with a signal: 3   without: 1" in text
-    assert "Average shortfall: 3.5c over 2 days, and 0 days with no credit to take" in text
+    assert "Average shortfall: 3.5c over 2 of 4 recorded days. Not in the average:" in text
     assert "Credit of at least 2 cents: 1 of 2 days with a quote at 10:31" in text and "Moved out: 1 days" in text
-    assert "Recorded, but without entry prices: 1 days" in text
+    assert "    1  no entry record" in text and "    1  no signal from the main spread" in text
     assert "Ended early by an error: 2026-11-27" in text
+
+
+def test_every_recorded_day_is_counted_exactly_once(tmp_path, capsys):
+    """Compared, or left out for one reason: together they are all the recorded days."""
+    put(tmp_path, day(), day("2026-11-24", natural=-0.01), day("2026-11-25", at="10:30:06"),
+        {**day("2026-11-27"), "entry": []}, {"day": "2026-11-30", "state": "no signal"},
+        day("2026-12-01"), day("2026-12-02"))
+    trades = {"2026-11-23": {"edge": 0.06, "main": 0.23}, "2026-11-24": {"edge": None, "main": None},
+              "2026-11-25": {"edge": 0.06, "main": 0.23}, "2026-11-27": {"edge": 0.06, "main": 0.23},
+              "2026-12-01": {"edge": None, "main": 0.23}}            # 12-02: not looked up yet
+    (tmp_path / "trades.json").write_text(json.dumps(trades))
+    rep.main([str(tmp_path)])
+    text = capsys.readouterr().out
+    assert "over 1 of 7 recorded days" in text
+    counts = {line[7:]: int(line[:7]) for line in text.splitlines() if line[7:] in rep.REASONS}
+    assert counts == dict.fromkeys(rep.REASONS, 1) and 1 + sum(counts.values()) == 7
 
 
 def test_an_empty_folder_says_so(tmp_path, capsys):

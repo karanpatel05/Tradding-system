@@ -20,7 +20,7 @@ import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from scripts.comparison_rules import ET, MINUTE, _nearest, occ
+from scripts.comparison_rules import ET, MINUTE, occ
 
 GOOD, STOP = 0.02, 0.03                 # dollars: the average shortfall's two marks
 MIN_CREDIT, MIN_DAYS = 0.02, 10
@@ -68,8 +68,9 @@ def _pairs(day: dict) -> dict[str, tuple[float, float]]:
 
 def trade_credits(alpaca, day: dict) -> dict[str, float | None]:
     """The backtest's 10:30 credit (comparison_rules._spread) for range-edge's strikes and the
-    main spread's; None when a leg didn't trade, or the two prices don't fit together (the
-    research leaves such a day out too)."""
+    main spread's. None when a leg didn't trade in the 10:30 minute itself (the backtest then
+    takes a neighbouring minute, which isn't the same moment as the live quote), or when the
+    two prices don't fit together (the research leaves such a day out too)."""
     from scripts.daily_backtest import historical_bars
     d = date.fromisoformat(day["day"])
     entry = datetime.combine(d, time(10, 30), ET)
@@ -79,12 +80,12 @@ def trade_credits(alpaca, day: dict) -> dict[str, float | None]:
         alpaca, "/v1beta1/options/bars", symbols=",".join(sorted({n for p in names.values() for n in p})),
         timeframe="1Min", start=(entry - 2 * MINUTE).isoformat(), end=(entry + 2 * MINUTE).isoformat(),
         limit=10000, sort="asc")
-    bars = {s: [{"t": datetime.fromisoformat(b["t"].replace("Z", "+00:00")), "c": b["c"]}
-                for b in rows] for s, rows in got.items()}
+    last = {s: b["c"] for s, rows in got.items() for b in rows
+            if datetime.fromisoformat(b["t"].replace("Z", "+00:00")) == entry}
     out = {}
     for who, pair in names.items():
-        sold, bought = (_nearest(bars.get(s, []), entry, 90) for s in pair)
-        credit = round(sold["c"] - bought["c"], 2) if sold and bought else None
+        sold, bought = (last.get(s) for s in pair)
+        credit = None if sold is None or bought is None else round(sold - bought, 2)
         out[who] = credit if credit is not None and 0 <= credit < 1 else None      # $1 wide
     return out
 
@@ -106,22 +107,36 @@ def same_moment(day: dict, who: str) -> float | None:
 def row(day: dict, trades: dict) -> dict:
     """One recorded day with a signal, in numbers. A natural credit of zero or less is a true
     answer, not a missing one: the spread couldn't have been sold. Such a day has no
-    shortfall and is counted on its own (``no_credit``), always beside the average."""
+    shortfall and is counted on its own, always beside the average. ``why``: the one reason
+    it is or isn't in the average."""
     s, traded = day["strikes"], trades.get(day["day"]) or {}
 
     def shortfall(who, have):
         back = traded.get(who)
         return None if have is None or have <= 0 or back is None else round(back - have, 2)
     edge = same_moment(day, "edge")
+    gap = shortfall("edge", edge)
+    why = (NO_ENTRY if not day.get("entry") else NO_QUOTE if edge is None
+           else NO_CREDIT if edge <= 0 else COMPARED if gap is not None
+           else NO_TRADE if day["day"] in trades else NOT_YET)
     first = (_usable(day, "edge", "00", "99") or [None])[0]
     return {"day": day["day"], "right": day["right"], "short": s["short"], "long": s["long"],
             "distance": s["distance"], "moved": s["moved"], "natural": edge,
-            "no_credit": edge is not None and edge <= 0,
-            "no_entry": not day.get("entry"),
+            "why": why,
             "by_1031": bool(_usable(day, "edge", "00", MOMENT[1])),
-            "backtest": traded.get("edge"), "shortfall": shortfall("edge", edge),
+            "backtest": traded.get("edge"), "shortfall": gap,
             "first_shortfall": shortfall("edge", first),        # beside it; never for the marks
             "main_shortfall": shortfall("main", same_moment(day, "main"))}
+
+
+COMPARED = "compared"
+NO_ENTRY = "no entry record"
+NO_QUOTE = "no usable quote by 10:31"
+NO_CREDIT = "no credit to take"
+NO_TRADE = "no 10:30 trade"
+NOT_YET = "price not looked up yet"
+NO_SIGNAL = "no signal from the main spread"
+REASONS = (NO_CREDIT, NO_QUOTE, NO_TRADE, NO_ENTRY, NOT_YET, NO_SIGNAL)
 
 
 def _average(values: list[float]) -> float | None:
@@ -129,17 +144,16 @@ def _average(values: list[float]) -> float | None:
 
 
 def summary(rows: list[dict]) -> dict:
-    compared = [r for r in rows if r["shortfall"] is not None]
+    compared = [r for r in rows if r["why"] == COMPARED]
     return {"recorded": len(rows), "days": len(compared),
             "shortfall": _average([r["shortfall"] for r in compared]),
-            "no_credit_days": sum(r["no_credit"] for r in rows),
-            "last_day": max((r["day"] for r in rows if r["no_credit"] or r["shortfall"] is not None),
+            "no_credit_days": sum(r["why"] == NO_CREDIT for r in rows),
+            "last_day": max((r["day"] for r in rows if r["why"] in (COMPARED, NO_CREDIT)),
                             default=None),            # the newest day in either count
             "first_shortfall": _average([r["first_shortfall"] for r in rows
                                          if r["first_shortfall"] is not None]),
             "main_shortfall": _average([r["main_shortfall"] for r in rows
                                         if r["main_shortfall"] is not None]),
-            "no_entry": sum(r["no_entry"] for r in rows),
             "usable_by_1031": sum(r["by_1031"] for r in rows),
             "priced": sum(r["natural"] is not None for r in rows),
             "enough_credit": sum(r["natural"] is not None and r["natural"] >= MIN_CREDIT for r in rows),
@@ -205,16 +219,16 @@ def report(days: list[dict], trades: dict) -> str:
         lines.append(f"{r['day']}  {r['right']} {r['short']:g}/{r['long']:g}  {r['distance']:>4}  "
                      f"{r['moved']:>5}  {_cents(r['natural']):>7}  {_cents(r['backtest']):>8}  "
                      f"{_cents(r['shortfall']):>9}  {_cents(r['first_shortfall']):>6}  "
-                     f"{_cents(r['main_shortfall']):>6}")
+                     f"{_cents(r['main_shortfall']):>6}"
+                     + ("" if r["why"] == COMPARED else f"  {r['why']}"))
     s = summary(rows)
-    lines += ["", f"Days with a signal: {s['recorded']}   without: {len(days) - len(rows)}",
-              f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} days, and "
-              f"{s['no_credit_days']} days with no credit to take (not in the average)",
+    left_out = [r["why"] for r in rows] + [NO_SIGNAL] * (len(days) - len(rows))
+    lines += ["", f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} of {len(days)} "
+              f"recorded days. Not in the average:",
+              *(f"  {left_out.count(why):>3}  {why}" for why in REASONS),
               f"The main spread's average shortfall: {_cents(s['main_shortfall'])}",
               f"Only to compare, at the first quote after 10:30: {_cents(s['first_shortfall'])} "
               f"(includes a minute of QQQ's own move)",
-              f"Recorded, but without entry prices: {s['no_entry']} days (the main spread's first "
-              f"order came after 10:32, or the app restarted)",
               f"Usable quotes by 10:31: {s['usable_by_1031']} of {s['recorded']} days",
               f"Credit of at least 2 cents: {s['enough_credit']} of {s['priced']} days with a quote at 10:31 "
               f"(the aim: 9 in 10)",
