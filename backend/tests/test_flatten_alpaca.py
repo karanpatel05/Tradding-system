@@ -1,6 +1,6 @@
 """Kill-switch flatten on the SHARED Alpaca paper account: only app-owned (`tsys-`) orders
 are cancelled and only the app's own quantity is closed (capped at the account position),
-never via bulk endpoints; gate OFF transmits nothing; the paper lock refuses before any
+never via bulk endpoints; the paper lock refuses before any
 request; a close that hasn't filled is reported as not flat. Also pins close_open_trades
 (the kill switch's TradeRecord ledger step). All HTTP goes through httpx.MockTransport."""
 import inspect
@@ -27,16 +27,11 @@ def _cfg(monkeypatch):
     monkeypatch.setattr(s, "apca_api_key_id", "PK")
     monkeypatch.setattr(s, "apca_api_secret_key", "sk")
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(s, "enable_live_orders", False)
 
     monkeypatch.setattr(ord_mod, "_CANCEL_STEP", 0.0)
     monkeypatch.setattr(ord_mod, "_CANCEL_WAIT", 0.0)
     monkeypatch.setattr(ord_mod, "_FLATTEN_STEP", 0.0)
     monkeypatch.setattr(ord_mod, "_FLATTEN_WAIT", 0.0)
-
-
-def _gate_on(monkeypatch):
-    monkeypatch.setattr(get_settings(), "enable_live_orders", True)
 
 
 def _filled(oid, coid, sym, side, qty):
@@ -113,7 +108,6 @@ def _bomb_handler(req):
 @pytest.mark.asyncio
 async def test_flatten_closes_only_app_qty_when_manual_shares_share_symbol(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10),
                        _filled("m1", "manual-1", "AAPL", "buy", 50)],
                positions=[_pos("AAPL", 60)])
@@ -130,7 +124,6 @@ async def test_flatten_closes_only_app_qty_when_manual_shares_share_symbol(monke
 @pytest.mark.asyncio
 async def test_flatten_caps_close_at_account_position(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     # app ledger says +10 but the account only holds 4 (someone sold 6 by hand)
     b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10)],
                positions=[_pos("AAPL", 4)])
@@ -144,7 +137,6 @@ async def test_flatten_caps_close_at_account_position(monkeypatch):
 @pytest.mark.asyncio
 async def test_flatten_account_position_differs_sends_nothing_for_symbol(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10)],
                positions=[_pos("AAPL", -5)])
     _mock(monkeypatch, b)
@@ -157,7 +149,6 @@ async def test_flatten_account_position_differs_sends_nothing_for_symbol(monkeyp
 @pytest.mark.asyncio
 async def test_flatten_closes_short_option_with_buy_to_close(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     occ = "QQQ280807C00725000"
     b = Broker(orders=[_filled("o1", "tsys-o1", occ, "sell", 2)],
                positions=[_pos(occ, -3, "us_option")])
@@ -174,7 +165,6 @@ async def test_flatten_closes_short_option_with_buy_to_close(monkeypatch):
 async def test_flatten_closes_short_legs_before_long_legs(monkeypatch):
     """A vertical: buy back the short leg before selling the long one."""
     await init_db()
-    _gate_on(monkeypatch)
     long_leg, short_leg = "QQQ280807C00700000", "QQQ280807C00725000"
     b = Broker(orders=[_filled("o1", "tsys-o1", long_leg, "buy", 1),
                        _filled("o2", "tsys-o2", short_leg, "sell", 1)],
@@ -188,7 +178,6 @@ async def test_flatten_closes_short_legs_before_long_legs(monkeypatch):
 @pytest.mark.asyncio
 async def test_flatten_never_calls_bulk_endpoints(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_resting("r1", "tsys-r1", "MSFT"),
                        _resting("r2", "manual-2", "MSFT"),
                        _filled("e1", "tsys-e1", "AAPL", "buy", 10)],
@@ -204,7 +193,6 @@ async def test_flatten_never_calls_bulk_endpoints(monkeypatch):
 @pytest.mark.asyncio
 async def test_flatten_cancels_only_app_orders(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_resting("tsys-1-id", "tsys-1", "MSFT"),
                        _resting("manual-id", "manual", "MSFT")])
     _mock(monkeypatch, b)
@@ -218,7 +206,6 @@ async def test_flatten_cancels_bracket_legs_without_reporting_oco_sibling(monkey
     """A filled bracket's two resting legs are OCO: cancelling one cancels the other, so
     the sibling's DELETE 422 must not be reported as a failure once both are gone."""
     await init_db()
-    _gate_on(monkeypatch)
     legs = [{"id": "tp", "client_order_id": "gen-tp", "symbol": "AAPL", "side": "sell",
              "type": "limit", "status": "new"},
             {"id": "sl", "client_order_id": "gen-sl", "symbol": "AAPL", "side": "sell",
@@ -242,7 +229,6 @@ async def test_flatten_cancels_bracket_legs_without_reporting_oco_sibling(monkey
 @pytest.mark.asyncio
 async def test_flatten_reports_order_still_open_after_cancel(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_resting("stuck", "tsys-stuck", "MSFT")])
 
     def refuse(req):
@@ -270,7 +256,6 @@ async def test_flatten_holds_close_while_app_exit_leg_still_live(monkeypatch):
     """A resting app stop-sell that won't cancel could still fire; closing too would sell
     10 of the user's manual shares on the shared account. Hold the close."""
     await init_db()
-    _gate_on(monkeypatch)
     sl = {"id": "sl", "client_order_id": "gen-sl", "symbol": "AAPL", "side": "sell",
           "type": "stop", "qty": "10", "filled_qty": "0", "status": "held"}
     parent = {**_filled("par", "tsys-par", "AAPL", "buy", 10), "order_class": "bracket",
@@ -287,7 +272,6 @@ async def test_flatten_holds_close_while_app_exit_leg_still_live(monkeypatch):
 @pytest.mark.asyncio
 async def test_flatten_holds_all_closes_when_open_order_lookup_fails(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     from app.broker import ledger
 
     async def boom():
@@ -305,7 +289,6 @@ async def test_flatten_holds_all_closes_when_open_order_lookup_fails(monkeypatch
 @pytest.mark.asyncio
 async def test_flatten_holds_all_closes_when_post_cancel_check_fails(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
 
     async def boom(symbol=None):
         raise ac.AlpacaError(500, "orders down")
@@ -322,7 +305,6 @@ async def test_flatten_holds_all_closes_when_post_cancel_check_fails(monkeypatch
 @pytest.mark.asyncio
 async def test_flatten_lingering_order_does_not_block_unrelated_symbol(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_resting("stuck", "tsys-stuck", "MSFT"),
                        _filled("e1", "tsys-e1", "AAPL", "buy", 10)],
                positions=[_pos("AAPL", 10)])
@@ -334,19 +316,8 @@ async def test_flatten_lingering_order_does_not_block_unrelated_symbol(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_flatten_gate_off_with_app_positions_raises_and_sends_nothing(monkeypatch):
-    b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10),
-                       _resting("r1", "tsys-r1", "MSFT")],
-               positions=[_pos("AAPL", 10)])
-    _mock(monkeypatch, b)
-    with pytest.raises(RuntimeError) as ei:
-        await ord_mod.flatten_all()
-    assert "AAPL" in str(ei.value)
-    assert b.writes() == []
-
-
-@pytest.mark.asyncio
-async def test_flatten_gate_off_no_app_positions(monkeypatch):
+async def test_flatten_leaves_positions_the_app_does_not_own(monkeypatch):
+    await init_db()
     b = Broker(orders=[_filled("m1", "manual-1", "AAPL", "buy", 50)],
                positions=[_pos("AAPL", 50)])
     _mock(monkeypatch, b)
@@ -361,15 +332,13 @@ async def test_flatten_broker_read_failure_is_not_reported_flat(monkeypatch):
     with pytest.raises(RuntimeError) as off:                # gate OFF
         await ord_mod.flatten_all()
     assert "could not read the Alpaca broker" in str(off.value)
-    _gate_on(monkeypatch)
     with pytest.raises(RuntimeError) as on:                 # gate ON
         await ord_mod.flatten_all()
     assert "could not read the Alpaca broker" in str(on.value)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gate", [False, True])
-async def test_flatten_alpaca_not_configured_is_flat_without_requests(monkeypatch, gate):
+async def test_flatten_alpaca_not_configured_is_flat_without_requests(monkeypatch):
     """No Alpaca keys and no transmitted open trade -> nothing to flatten."""
     await init_db()
     async with session_scope() as s:
@@ -379,7 +348,6 @@ async def test_flatten_alpaca_not_configured_is_flat_without_requests(monkeypatc
                           quantity=3, entry_price=10.0, status="open", transmitted=False))
     monkeypatch.setattr(get_settings(), "apca_api_key_id", "")
     monkeypatch.setattr(get_settings(), "apca_api_secret_key", "")
-    monkeypatch.setattr(get_settings(), "enable_live_orders", gate)
     _mock(monkeypatch, _bomb_handler)
     try:
         assert await ord_mod.flatten_all() == "No open positions."
@@ -411,7 +379,6 @@ async def test_flatten_not_configured_with_transmitted_open_trade_is_not_flat(mo
 @pytest.mark.asyncio
 async def test_flatten_reports_not_flat_when_fill_pending(monkeypatch):
     await init_db()
-    _gate_on(monkeypatch)
     b = Broker(orders=[_filled("e1", "tsys-e1", "AAPL", "buy", 10)],
                positions=[_pos("AAPL", 10)], fill_on_post=False)
     _mock(monkeypatch, b)
@@ -423,7 +390,6 @@ async def test_flatten_reports_not_flat_when_fill_pending(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_flatten_paper_lock(monkeypatch):
-    _gate_on(monkeypatch)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://api.alpaca.markets")
     _mock(monkeypatch, _bomb_handler)
     with pytest.raises(RuntimeError) as ei:

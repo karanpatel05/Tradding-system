@@ -38,7 +38,6 @@ async def broker(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
     await base.init_db()
     settings = get_settings()
-    monkeypatch.setattr(settings, "enable_live_orders", True)
     monkeypatch.setattr(settings, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(ac, "configured", lambda: True)
     monkeypatch.setattr(orders, "_FLATTEN_WAIT", 0)

@@ -809,7 +809,6 @@ def test_registered_alpaca_only_and_refused_live(monkeypatch):
     monkeypatch.setattr(st, "apca_api_key_id", "k")
     monkeypatch.setattr(st, "apca_api_secret_key", "x")
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
-    monkeypatch.setattr(st, "enable_live_orders", True)
     assert registry.get_strategy("spy_iron_fly") is None   # SPY removed (ADR-0013)
     s = registry.get_strategy("xsp_iron_fly")
     assert isinstance(s, XspIronFlyStrategy) and s.ready and not s.external_runner

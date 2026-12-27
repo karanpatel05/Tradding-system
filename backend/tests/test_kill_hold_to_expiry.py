@@ -60,17 +60,6 @@ async def test_kill_after_the_bell_defers_when_alpaca_already_dropped_the_legs(
 
 
 @pytest.mark.asyncio
-async def test_routing_off_kill_after_the_bell_reports_the_held_legs(broker, monkeypatch):  # noqa: F811
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
-    _at(monkeypatch, AT_1602)
-    await open_at_the_close(broker)
-    broker["positions"] = list(LISTED)
-    msg = await orders.flatten_all()
-    assert orders.CLASSIFYING in msg and msg.endswith("No open positions.")
-
-
-@pytest.mark.asyncio
 async def test_an_unbooked_leg_after_the_expiry_window_still_fails_closed(
         broker, monkeypatch):  # noqa: F811
     _at(monkeypatch, PAST_0930)
@@ -601,10 +590,8 @@ async def test_the_account_holding_less_of_an_expired_leg_fails_closed(broker, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("acct, deferred", [("-1", True), ("-2", True), ("0", False), ("1", False)])
-async def test_routing_off_defers_only_what_the_account_holds(broker, monkeypatch, acct, deferred):  # noqa: F811
-    """M04/M33/M35: routing off, the same rule as live (account >= app, same side)."""
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "enable_live_orders", False)
+async def test_kill_defers_only_what_the_account_holds(broker, monkeypatch, acct, deferred):  # noqa: F811
+    """M04/M33/M35: account >= app, same side."""
     _at(monkeypatch, datetime(2026, 12, 3, 1, tzinfo=timezone.utc))          # 20:00 ET
     broker["orders"]["x"] = _mleg("x", C663, C664, 0.8, 0.4)
     side = "short" if acct.startswith("-") else "long"
@@ -615,8 +602,9 @@ async def test_routing_off_defers_only_what_the_account_holds(broker, monkeypatc
         msg = await orders.flatten_all()
         assert f"{C663} x-1" in msg or f"{C663} x1" in msg
     else:
-        with pytest.raises(RuntimeError, match="not flat"):
+        with pytest.raises(RuntimeError, match="Flatten incomplete"):
             await orders.flatten_all()
+    assert broker["writes"] == []
 
 
 @pytest.mark.asyncio
@@ -629,7 +617,7 @@ async def test_out_of_hours_share_close_reports_queued_or_rejected(monkeypatch, 
     """Should-fix 4: the kill report says what happened to the share close."""
     import httpx
     from app.db.base import init_db
-    from tests.test_flatten_alpaca import Broker, _filled, _gate_on, _mock, _pos
+    from tests.test_flatten_alpaca import Broker, _filled, _mock, _pos
     from app.broker import alpaca_client as ac_mod
     from app.config import get_settings
     await init_db()
@@ -640,7 +628,6 @@ async def test_out_of_hours_share_close_reports_queued_or_rejected(monkeypatch, 
     monkeypatch.setattr(ac_mod, "configured", lambda: True)
     for k in ("_CANCEL_STEP", "_CANCEL_WAIT", "_FLATTEN_STEP", "_FLATTEN_WAIT"):
         monkeypatch.setattr(orders, k, 0.0)
-    _gate_on(monkeypatch)
 
     class Held(Broker):
         def __call__(self, req):

@@ -129,8 +129,6 @@ class AlpacaPort:
                 reason=intent, submit_before=deadline,
                 order_type=body.get("type", "limit"),
                 stop_price=float(body["stop_price"]) if "stop_price" in body else None)
-        if out.get("paper"):        # the gate turned off between checks: nothing was sent
-            out = {**out, "transmitted": False}
         return out
 
     async def find_by_ref(self, ref: str) -> tuple[str, dict | None]:
