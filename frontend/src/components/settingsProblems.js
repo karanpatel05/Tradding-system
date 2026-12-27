@@ -12,7 +12,7 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 function instead(used) {
   if (!used) return "";
   if (used === "default used") return ", so the app uses its default";
-  if (used === "defaults used") return ", so the app uses its defaults for all of them";
+  if (used === "defaults used") return ", so the app uses its defaults for them";
   if (used === "line ignored") return ", so the app ignores the line";
   if (/^treated as /.test(used)) return `, so it's ${used}`;
   return ` (${used})`;
@@ -51,7 +51,7 @@ export function settingsRow(status) {
     key: "settings", label: "Settings", tone: "warn",
     text: lines.length === 1 ? "1 problem" : `${lines.length} problems`,
     lines,
-    fix: `Fix ${lines.length === 1 ? "the line" : "these lines"} in the settings file, then restart through SYSTEM MAINTAINENCE.${blocking ? killNote(status.trader) : ""}`,
+    fix: `Fix ${lines.length === 1 && !problems.some((p) => p?.text) ? "the line" : "these lines"} in the settings file, then restart through SYSTEM MAINTAINENCE.${blocking ? killNote(status.trader) : ""}`,
   };
 }
 
