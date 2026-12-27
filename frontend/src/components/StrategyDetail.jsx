@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import BacktestResults from "./backtests/BacktestResults.jsx";
@@ -19,6 +19,7 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import { BOTH_KEY, RANGE_EDGE_KEY, movedText, pairView, priceRecordText } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
 import { basisText } from "./strategySwitch.js";
@@ -181,6 +182,9 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
 
+      {movedText(detail.session) && <p className="muted small">Today: {movedText(detail.session)}</p>}
+      {!detail.running && priceRecordText(detail.price_record) && <p className="muted small">{priceRecordText(detail.price_record)}</p>}
+
       {!ready ? (
         <section className="card sd-soon">
           <h2>Coming soon</h2>
@@ -331,6 +335,10 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
+  // The limit shared by both QQQ spreads comes with each one's own cap; saving either re-reads the other.
+  const [pair, setPair] = useState(null);
+  const [capSaves, setCapSaves] = useState({ own: 0, both: 0 });
+  const onCapView = useCallback((v) => setPair(v?.pair ?? null), []);
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
@@ -351,7 +359,11 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
               <p>{basisText(fund.basis) || "\u2014"}</p>
             </div>
           </div>
-          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} focus={focusCap} />
+          <CapEditor key={`own-${capSaves.both}`} keyName={keyName} name={summary?.name || detail.name} focus={focusCap && !capSaves.both}
+            onView={onCapView} onSaved={() => { setCapSaves((n) => ({ ...n, own: n.own + 1 })); onCapSaved?.(); }} />
+          {pair && <CapEditor key={`both-${capSaves.own}`} keyName={BOTH_KEY} both
+            onSaved={() => { setCapSaves((n) => ({ ...n, both: n.both + 1 })); onCapSaved?.(); }} />}
+          {pairView(pair)?.noRoom && keyName === RANGE_EDGE_KEY && <p className="re-warn small">{pairView(pair).noRoom}</p>}
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab

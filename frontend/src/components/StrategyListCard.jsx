@@ -4,12 +4,14 @@ import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from 
 import { basisText } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
+import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
+import { RANGE_EDGE_KEY } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+export default function StrategyListCard({ s, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
   const f = fundSizing(s);
   const r = recordFigures(record);
   const cap = f ? capLine(f.cap, f.unit) : null;
@@ -26,6 +28,7 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
             : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
+      {s.controls?.state === "blocked" && s.controls.blocked_reason && <p className="sr-blocked">{s.controls.blocked_reason}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
         {f ? (
@@ -47,6 +50,7 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
           {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
         </div>
       </dl>
+      {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} reload={reload} />}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}

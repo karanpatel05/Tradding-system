@@ -19,7 +19,9 @@ test("each part of the app is contained, and Kill is outside the tabs", () => {
     assert.ok(tabs.includes(`<${name}`), `${name} is inside the tab boundary`);
   }
   assert.ok(!tabs.includes("KillSwitch"));
-  assert.match(app, /<KillBoundary><KillSwitch \/><\/KillBoundary>/);
+  assert.match(app, /<KillBoundary><KillSwitch note=\{<QqqStopNote \/>\} \/><\/KillBoundary>/);
+  // Its note is contained on its own, so it can't take Emergency stop down with it.
+  assert.match(readFileSync(new URL("./KillSwitch.jsx", import.meta.url), "utf8"), /<Contain name="[^"]+">\{note\}<\/Contain>/);
   assert.match(app, /return <AppBoundary><Shell \/><\/AppBoundary>;/);
   // Everything else drawn beside Kill.
   for (const name of ["ModeBadge", "ConnectionBanner", "StrategyNotices", "SystemDot", "ChartFullscreen"]) {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Contain from "./Contain.jsx";
 import { api } from "../api.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { realMoneyWarning } from "./accountMode.js";
@@ -8,7 +9,7 @@ import { flattenText, killSummary, nothingSent } from "./killReport.js";
 // positions. Shows the structured report so the user sees whether exposure
 // actually reached zero (fully_flat) and whether the follow-up (K1) found anything
 // left to resolve — not just "done".
-export default function KillSwitch() {
+export default function KillSwitch({ note = null }) {
   const mode = useAccountMode();
   const warning = realMoneyWarning(mode, "close every app position at market");
   const [busy, setBusy] = useState(false);
@@ -42,6 +43,7 @@ export default function KillSwitch() {
       ) : (
         <div className="kill-confirm">
           <span>Stop all strategies and flatten app-owned positions?</span>
+          <Contain name="The note on Emergency stop">{note}</Contain>
           {warning && <span className="real-money">{warning}</span>}
           <button className="btn danger" onClick={fire} disabled={busy}>
             {busy ? "Killing…" : warning ? "Confirm (real money)" : "Confirm"}

@@ -6,6 +6,7 @@ import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
+import QqqStopNote from "./components/QqqStopNote.jsx";
 import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import BacktestsTab from "./components/BacktestsTab.jsx";
@@ -247,7 +248,7 @@ function Shell() {
                 </button>
               )}
               {chartOpen && <PartBoundary name="Full screen"><ChartFullscreen /></PartBoundary>}
-              <KillBoundary><KillSwitch /></KillBoundary>
+              <KillBoundary><KillSwitch note={<QqqStopNote />} /></KillBoundary>
               <LogoutButton />
             </div>
           </header>
@@ -292,7 +293,6 @@ function Shell() {
                 onFocusHandled={() => setStrategyFocus(null)}
                 onOpenAllocation={() => setTab("Allocation")}
                 onOpenPositions={() => setTab("Positions")}
-                onOpenBacktests={() => setTab("Backtests")}
               />
             )}
             {tab === "Allocation" && <AllocationTab />}

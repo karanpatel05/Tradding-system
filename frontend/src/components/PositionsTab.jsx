@@ -2,6 +2,7 @@
 // Today only (one home per figure): month/year are on Overview, rules and history on
 // Strategies. Broker stops come from today's session (/sessions); today's orders from
 // /api/orders/today once the server has it.
+import { movedText } from "./rangeEdge.js";
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useAccountFigures } from "../hooks/useAccountFigures.js";
@@ -131,6 +132,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
         </p>}
+        {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
         <FeesLine data={data} />
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />

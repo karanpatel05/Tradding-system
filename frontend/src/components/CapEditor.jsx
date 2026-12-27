@@ -6,6 +6,7 @@
 // field or a double-click on Save can't confirm unread. History lists the last changes.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
+import { pairView } from "./rangeEdge.js";
 import { appliesText, capErrorText, capText, confirmText, parseCap, serverTime } from "./capEdit.js";
 
 const whenEt = (iso) =>
@@ -17,7 +18,9 @@ const whenEt = (iso) =>
 
 const SOURCE = { saved: "Set here", environment: "From the server's settings", default: "Default" };
 
-export default function CapEditor({ keyName, name, onSaved, focus = false }) {
+// `both`: the limit for both QQQ spreads (qqq_both). With none saved its cap is null and it
+// follows the main spread's; `pair` then has the limit in force. `onView` gets each answer.
+export default function CapEditor({ keyName, name, onSaved, focus = false, both = false, onView }) {
   const [view, setView] = useState(null);
   const [hidden, setHidden] = useState(false);
   const [history, setHistory] = useState(null);
@@ -41,6 +44,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
       api.cap(keyName).then(
         (v) => {
           setView(v);
+          onView?.(v);
           return v;
         },
         (e) => {
@@ -50,7 +54,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
           return null;
         },
       ),
-    [keyName],
+    [keyName, onView],
   );
 
   useEffect(() => {
@@ -82,6 +86,10 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
 
   if (hidden) return null;
   const mode = view?.mode;
+  const title = both ? "Both QQQ spreads" : "Daily cap";
+  const pair = both ? pairView(view?.pair) : null;
+  // A value in the history or the confirm: null means it followed the main spread.
+  const valueText = (v, unit) => (both && v == null ? "the main spread's limit" : capText(v, unit));
   const parsed = parseCap(input);
   const changed = parsed.value != null && view && parsed.value !== view.cap;
 
@@ -95,7 +103,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
       if (!fresh) return;
       if (fresh.mode !== "live") return;
       if (parsed.value === fresh.cap) {
-        setNotice(`The cap is already ${capText(fresh.cap, fresh.unit)}.`);
+        setNotice(`The ${both ? "limit" : "cap"} is already ${capText(fresh.cap, fresh.unit)}.`);
         return;
       }
       setPending({ from: fresh.cap, to: parsed.value, applies: fresh.applies, unit: fresh.unit });
@@ -112,8 +120,9 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
       const next = await api.setCap(keyName, pending.to, pending.from);
       setPending(null);
       setView(next);
+      onView?.(next);
       setInput("");
-      setNotice(["Saved", appliesText(next.applies)].filter(Boolean).join(". "));
+      setNotice(["Saved", both && pending.from == null ? "It no longer follows the main spread's limit" : null, appliesText(next.applies)].filter(Boolean).join(". "));
       loadHistory();
       onSaved?.();
     } catch (err) {
@@ -127,11 +136,13 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
   };
 
   return (
-    <div className="sd-cap" aria-label="Daily cap" ref={box}>
+    <div className="sd-cap" aria-label={title} ref={box}>
       <div className="sd-size-figure">
-        <span>Daily cap</span>
-        <b>{view ? capText(view.cap, view.unit) : "…"}</b>
-        {view && (
+        <span>{title}</span>
+        <b>{!view ? "…" : both ? pair?.limit || "Unknown" : capText(view.cap, view.unit)}</b>
+        {pair && <p>{[pair.follows, pair.loss].filter(Boolean).join(". ")}.</p>}
+        {both && view?.cap != null && <p>No longer follows the main spread&apos;s limit. It can be changed, not removed.</p>}
+        {view && (!both || view.updated_at) && (
           <p>
             {SOURCE[view.source] || "—"}
             {view.updated_at ? ` · ${whenEt(view.updated_at)}` : ""}
@@ -139,7 +150,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
           </p>
         )}
       </div>
-      {view && mode === "live" && (
+      {view && mode === "live" && (!both || view.pair?.known === true) && (
         <form
           className="sd-size-form"
           onSubmit={(e) => {
@@ -147,13 +158,13 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
             openConfirm();
           }}
         >
-          <label htmlFor={`sd-cap-${keyName}`}>New cap (whole number, 0 stops new entries)</label>
+          <label htmlFor={`sd-cap-${keyName}`}>{both ? "New limit for both" : "New cap"} (whole number, 0 stops new entries)</label>
           <div className="sd-size-input">
             <input
               id={`sd-cap-${keyName}`}
               type="text"
               inputMode="numeric"
-              placeholder={String(view.cap)}
+              placeholder={String(view.cap ?? view.pair?.limit ?? "")}
               value={input}
               disabled={busy}
               onChange={(e) => {
@@ -163,13 +174,13 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
               }}
             />
             <button type="submit" className={"btn" + (changed && !pending ? " primary" : "")} disabled={busy || !changed || Boolean(pending)}>
-              {busy && !pending ? "Checking…" : "Save cap"}
+              {busy && !pending ? "Checking…" : both ? "Save limit" : "Save cap"}
             </button>
           </div>
           {input !== "" && parsed.error && <span className="small muted">{parsed.error}</span>}
           {pending && (
             <div className="real-money" role="alert">
-              {confirmText({ name, cap: pending.from, next: pending.to, unit: pending.unit, applies: pending.applies }).map((l) => (
+              {confirmText({ name, cap: pending.from, next: pending.to, unit: pending.unit, applies: pending.applies, both }).map((l) => (
                 <span key={l} className="sd-cap-line">{l}</span>
               ))}
               <span className="sd-cap-actions">
@@ -183,21 +194,21 @@ export default function CapEditor({ keyName, name, onSaved, focus = false }) {
         </form>
       )}
       {view && mode === "paper" && (
-        <p className="strat-caption">The cap is edited here in live mode only; in paper it comes from the server's settings.</p>
+        <p className="strat-caption">{both ? "This limit is edited here in live mode only." : "The cap is edited here in live mode only; in paper it comes from the server's settings."}</p>
       )}
       {view && mode !== "live" && mode !== "paper" && (
-        <p className="strat-caption">The cap can't be edited while the account mode is unclear.</p>
+        <p className="strat-caption">{both ? "This limit" : "The cap"} can't be edited while the account mode is unclear.</p>
       )}
       {notice && <p className="small muted" role="status">{notice}</p>}
       {error && <p className="banner error" role="alert">{error}</p>}
       {history?.length > 0 && (
         <details className="sd-cap-history">
-          <summary>Cap history</summary>
+          <summary>{both ? "Limit history" : "Cap history"}</summary>
           <ul>
             {history.map((h, i) => (
               <li key={`${h.at}-${i}`}>
                 <span>{whenEt(h.at)}</span>
-                <span>{capText(h.old, view?.unit)} → {capText(h.new, view?.unit)}</span>
+                <span>{valueText(h.old, view?.unit)} → {valueText(h.new, view?.unit)}</span>
               </li>
             ))}
           </ul>

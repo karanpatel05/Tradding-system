@@ -27,9 +27,11 @@ export function appliesText(applies) {
 }
 
 // What the confirm step says before a real-money cap change.
-export function confirmText({ name, cap, next, unit, applies }) {
+export function confirmText({ name, cap, next, unit, applies, both = false }) {
   const lines = [
-    `Change ${name || "this strategy"}'s cap from ${capText(cap, unit)} to ${capText(next, unit)}?`,
+    !both ? `Change ${name || "this strategy"}'s cap from ${capText(cap, unit)} to ${capText(next, unit)}?`
+      : cap == null ? `Set the limit for both QQQ spreads together to ${capText(next, unit)}? It then stops following the main spread's limit, and can be changed but not removed.`
+      : `Change the limit for both QQQ spreads together from ${capText(cap, unit)} to ${capText(next, unit)}?`,
     "Open positions and entries already sent stay as they are; lowering it closes nothing.",
   ];
   const when = appliesText(applies);
