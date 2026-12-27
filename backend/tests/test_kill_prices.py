@@ -294,6 +294,63 @@ async def test_alpaca_took_one_spread_and_the_kill_two(p, monkeypatch, booked):
 
 
 @pytest.mark.asyncio
+async def test_fees_add_up_across_alpacas_part_and_the_kills(p, monkeypatch):
+    """3 spreads, one liquidated by Alpaca and booked, two closed by the kill: the day, its
+    legs and its fee figure agree to the cent."""
+    _clock(monkeypatch, AT_1550)
+    await _booked_sweep(p)
+    sess = await store.get_session(KEY, DEC2)
+    sess["data"]["fees"] = round(float(sess["data"].get("fees") or 0.0) + 0.24, 2)   # the entry
+    await store.save(sess)
+    await _kill()
+    row = await store.get_session(KEY, DEC2)
+    assert row["realized_pnl"] == pytest.approx(sum(t.pnl for t in await _trades()))
+    assert row["realized_pnl"] + row["data"]["fees"] == pytest.approx(100.0)
+    assert row["data"]["fees"] == pytest.approx(3 * 2 * 2 * 0.04)      # 3 x 2 legs x in, out
+
+
+@pytest.mark.asyncio
+async def test_a_start_reading_the_day_meanwhile_never_wipes_the_booked_price(p, monkeypatch):
+    """QQQ LIVE: the next day's Start reads the old day and waits for Alpaca; the price is
+    booked during that wait; the Start then writes its older copy back."""
+    await _hide_prices(monkeypatch)
+    await _day_spread(p)
+    await _kill()
+    _clock(monkeypatch, AFTER_DEC2)
+    r = QqqCreditSpreadStrategy().build_runner()
+    real = r.broker.broker_expiration_fills
+
+    async def slow(symbols):
+        assert await REAL() == 1
+        return await real(symbols)
+    monkeypatch.setattr(r.broker, "broker_expiration_fills", slow)
+    old, = await store.unresolved_before(KEY, AFTER_DEC2.date())
+    await r._resolve_stale(old)
+    row = await store.get_session(KEY, DEC2)
+    assert (row["status"], row["realized_pnl"], row["data"]["fees"]) == ("closed", 39.84, 0.16)
+    row["reason"] = "a later save of a fresh copy still works"
+    await store.save(row)
+    assert (await store.get_session(KEY, DEC2))["reason"] == row["reason"]
+
+
+@pytest.mark.asyncio
+async def test_a_stale_copy_never_books_a_close_over_the_kills_prices(p, monkeypatch):
+    """The same race through the runner's other writer, close_legs_and_save."""
+    await _hide_prices(monkeypatch)
+    await _day_spread(p)
+    await _kill()
+    stale = await store.get_session(KEY, DEC2)
+    _clock(monkeypatch, AFTER_DEC2)
+    assert await REAL() == 1
+    before = await _legs(), await store.get_session(KEY, DEC2)
+    booked = await store.close_legs_and_save(
+        stale, stale["data"]["trade_ids"], {"sell": 0.1, "buy": 0.1}, AFTER_DEC2,
+        lambda amount: stale.update(status="closed", realized_pnl=amount))
+    assert booked is None
+    assert (await _legs(), await store.get_session(KEY, DEC2)) == before
+
+
+@pytest.mark.asyncio
 async def test_fills_that_dont_add_up_stay_unknown_and_alert_once(p, monkeypatch):
     """The kill closed 2 of 3, the last one expired: no exact price for the record."""
     await _day_spread(p, qty=3)
