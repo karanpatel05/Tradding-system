@@ -67,6 +67,7 @@ def test_the_mode_never_comes_from_the_settings_file(monkeypatch):
     assert am.mode() == "paper"
 
 
+@pytest.mark.usefixtures("armed")
 def test_unset_is_paper_exactly_as_before(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
@@ -78,6 +79,7 @@ def test_unset_is_paper_exactly_as_before(monkeypatch):
     assert am.strategy_cap("xsp_iron_fly") is None and am.strategy_cap("qqq_credit_spread") is None
 
 
+@pytest.mark.usefixtures("armed")
 def test_live_derives_the_live_host_for_reads_and_writes(monkeypatch):
     live(monkeypatch)
     monkeypatch.setattr(get_settings(), "apca_api_base_url", "https://paper-api.alpaca.markets")
@@ -97,6 +99,7 @@ def test_an_invalid_mode_refuses_every_write(monkeypatch):
         ac.trading_base()
 
 
+@pytest.mark.usefixtures("armed")
 def test_the_trade_stream_url_follows_the_mode(monkeypatch):
     from app.broker import trade_stream
     live(monkeypatch)
@@ -513,6 +516,7 @@ def test_live_with_both_key_sets_uses_the_live_keys(monkeypatch):
     assert ac.headers() == {"APCA-API-KEY-ID": KEY_ID, "APCA-API-SECRET-KEY": SECRET}
 
 
+@pytest.mark.usefixtures("armed")
 def test_paper_with_no_base_url_uses_the_default_paper_host(monkeypatch):
     s = get_settings()
     monkeypatch.setattr(s, "__pydantic_fields_set__", set(s.model_fields_set) - {"apca_api_base_url"})
@@ -681,6 +685,7 @@ def test_force_observer_releases_the_lock_and_has_its_own_reason(tmp_path, monke
         trader_lock.release()
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
     """Retried with backoff; a lasting failure sets the entries block (one alert); Kill and
@@ -802,8 +807,11 @@ def light_startup(monkeypatch):
 
 def test_the_lifespan_runs_the_check_stamps_and_arms_the_recheck(monkeypatch, light_startup):
     from fastapi.testclient import TestClient
+    from app.engine import trader_lock
     main = light_startup
     calls = []
+    monkeypatch.setenv("TS_LIVE_SERVICE", "1")            # only an armed process re-checks
+    monkeypatch.delenv(trader_lock.OPT_OUT_ENV, raising=False)
 
     async def check(engine):
         calls.append("check")

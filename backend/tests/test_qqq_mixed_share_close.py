@@ -15,6 +15,9 @@ from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 from tests.test_qqq_share_liquidation import (alerts, assert_unbooked, flat, liq,  # noqa: F401
                                               untagged)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 async def a_pass(at=KILL_AT):
     await expiry.reconcile_pending_qqq_expiries(now=at)

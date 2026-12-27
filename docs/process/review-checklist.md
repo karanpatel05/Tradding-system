@@ -19,14 +19,16 @@ Check what the PR claims yourself. Don't take the description's word for it.
    `tests/__init__.py` refuses to run when `.env` is a symlink or is the main checkout's own file (#16).
 3. Run the backend suite against a scratch DB:
    `cd backend && DATABASE_URL=sqlite+aiosqlite:///./_t_review.db python -m pytest -q`.
-   - The guard refuses an empty URL or any URL containing `trading.db`.
+   - The guard refuses an empty URL and any URL that points at `trading.db` or `trading-live.db` (any letter case, or through a link).
    - Report the pass and fail counts. Don't summarize them as "tests pass".
 4. Build the frontend: `npm --prefix frontend ci && npm --prefix frontend run build`.
    - `package.json` has no test script today. If a PR adds one, run it too.
    - Don't report frontend tests that don't exist.
 5. Don't start the app against real data:
    - no `preview_start "backend"`, no restarts, no live API writes;
-   - if you need to see it run, use `--lifespan off` and a copy of the DB.
+   - if you need to see it run, use `--lifespan off` and a copy of the DB **under another
+     name**: a process that isn't the live service refuses any file called `trading.db` or
+     `trading-live.db` (ADR-0029).
 6. Remove the worktree when you're done.
 
 ## 1. Quotes: stub, stale and one-sided (#17)

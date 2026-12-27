@@ -11,7 +11,9 @@ from app.services import strategy_summary as ss
 
 
 def _t(exit_utc, pnl, status="closed", key="strategy_x"):
-    return SimpleNamespace(strategy_key=key, status=status, pnl=pnl, exit_time=exit_utc)
+    return SimpleNamespace(id=id(exit_utc), strategy_key=key, status=status, pnl=pnl,
+                           exit_time=exit_utc, entry_time=exit_utc, exit_price=1.0,
+                           transmitted=True)
 
 
 def test_et_date_uses_new_york_calendar():

@@ -22,6 +22,8 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 logger = logging.getLogger("trading.account_mode")
 
 
@@ -29,6 +31,12 @@ class Passing(str):
     """A reason from the startup check that can clear by itself (no network, a timeout, a
     busy Alpaca or database): startup retries it (``engine.startup_retry``). A plain ``str``
     is a real refusal. The kind travels with the value, never read back from its words."""
+
+
+class Brief(Passing):
+    """A passing reason that isn't the network (a locked database, a crash in the check, an
+    account Alpaca is updating): retried for a few minutes, then refused, so a fault that
+    never clears ends with a readable dashboard and its reason, not a dark service."""
 
 
 ENV = "ALPACA_ACCOUNT_MODE"
@@ -354,6 +362,21 @@ async def stamp_db(engine) -> None:
 
 
 # --- the startup check ----------------------------------------------------------------------
+_startup_passed = False
+
+
+def record_startup_result(why: str | None) -> None:
+    """main.py's startup records how its own check ended; ``order_arming.arm`` reads it.
+    Nothing else calls this: the 09:15 re-check runs the same check and must neither arm a
+    process nor take a running one's pass away."""
+    global _startup_passed
+    _startup_passed = why is None
+
+
+def startup_check_passed() -> bool:
+    return _startup_passed
+
+
 async def startup_check(engine) -> str | None:
     """Before the trader starts (and each morning in live mode): None if it may trade,
     else the reason it must not (the caller makes the process an observer and alerts).
@@ -365,12 +388,12 @@ async def startup_check(engine) -> str | None:
         return await _checks(engine)
     except Exception as exc:  # noqa: BLE001 - a crash in the check is a refusal, never "trade"
         logger.exception("Account mode check crashed")
-        return Passing(f"the account mode check failed ({type(exc).__name__})")
+        return Brief(f"the account mode check failed ({type(exc).__name__})")
 
 
-# sqlite results that a retry can't fix: no permission, corrupt, read-only, can't open, not
-# a database. Anything else unreadable (busy, locked, a disk hiccup) is retried.
-_DB_BROKEN = {3, 8, 11, 14, 23, 26}
+# sqlite results that can clear by themselves: busy, locked, a disk error, a full disk.
+# Anything else (no permission, corrupt, a wrong table, not a database) is refused.
+_DB_PASSING = {5, 6, 10, 13}
 
 
 async def _checks(engine) -> str | None:
@@ -391,7 +414,7 @@ async def _checks(engine) -> str | None:
     except Exception as exc:  # noqa: BLE001 - an unreadable stamp must not be guessed
         why = f"the database mode stamp could not be read ({type(exc).__name__})"
         code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
-        return why if code is not None and code & 0xFF in _DB_BROKEN else Passing(why)
+        return Brief(why) if code is not None and code & 0xFF in _DB_PASSING else why
 
 
 async def password_is_set() -> bool:
@@ -456,12 +479,20 @@ async def _account_problem(auth: dict | None) -> tuple[str | None, dict]:
                f"{f' {status}' if status else ''})")
         if isinstance(exc, ac.PaperLockError):
             return why, {}                       # our own address check: a setup problem
-        if status in (401, 403) and exc.from_alpaca:
-            return f"{why}: wrong keys for the live account?", {}
-        return Passing(why), {}
-    if not isinstance(acct, dict) or not acct.keys() & {"status", "account_number"}:
+        if status and 400 <= status < 500 and status not in (408, 429) and exc.from_alpaca:
+            return (f"{why}: wrong keys for the live account?" if status in (401, 403)
+                    else f"{why}: Alpaca refused the request"), {}
+        # The network, a busy Alpaca, or a reply that isn't Alpaca's (a login page isn't
+        # JSON: ValueError). Anything else is a fault of ours.
+        if isinstance(exc, (ac.AlpacaError, httpx.HTTPError, OSError, ValueError)):
+            return Passing(why), {}
+        logger.exception("The live account check crashed")
+        return Brief(why), {}
+    if not isinstance(acct, dict) or not acct.get("account_number"):
         return Passing("GET /v2/account on the live host returned something other than an "
                        "Alpaca account"), {}
+    if str(acct.get("status") or "").upper() == "ACCOUNT_UPDATED":
+        return Brief("Alpaca is updating the live account (status ACCOUNT_UPDATED)"), acct
     if str(acct.get("status") or "").upper() != "ACTIVE":
         return f"the live account is not active (status {acct.get('status')})", acct
     if str(acct.get("account_number") or "").upper().startswith("PA"):
@@ -569,6 +600,45 @@ async def daily_recheck(now_fn=None, sleep=None) -> None:
                 logger.exception("Account mode alert failed")
 
 
+async def unfinished_text() -> str:
+    """" Not managed meanwhile: ..." naming every trading day still in flight, for the alert
+    of a live service that can't trade. Only the live service says it (a backend started by
+    hand can't know who manages them). Never raises: the alert goes out either way."""
+    import asyncio
+
+    from app import settings_file
+    if not settings_file.is_live_service():
+        return ""
+    try:
+        days = await asyncio.wait_for(_unfinished_days(), timeout=5)
+    except Exception:  # noqa: BLE001 - e.g. a database this version hasn't migrated yet
+        logger.exception("Unfinished trading days could not be read")
+        return " The list of unfinished trading days could not be read: check Alpaca."
+    return f" Not managed meanwhile: {', '.join(days)}." if days else ""
+
+
+async def _unfinished_days() -> list[str]:
+    from sqlalchemy import select
+
+    from app.db.base import session_scope
+    from app.db.models import IronFlySession, QqqSpreadSession, TradeRecord
+    from app.services.strategy_summary import et_date
+    live = ("entering", "open", "closing", "expiry_pending", "shares_open")
+    out = []
+    async with session_scope() as db:
+        # An "error" day is unfinished while a leg of it is still open: its expiry is booked.
+        legs = {(t.strategy_key, et_date(t.entry_time)) for t in (await db.execute(
+            select(TradeRecord).where(TradeRecord.status == "open",
+                                      TradeRecord.transmitted.is_(True)))).scalars()}
+        for model in (QqqSpreadSession, IronFlySession):
+            rows = (await db.execute(select(model.strategy_key, model.session_date, model.status)
+                                     .where(model.status.in_((*live, "error")))
+                                     .order_by(model.session_date))).all()
+            out += [f"{key} {day} ({status})" for key, day, status in rows
+                    if status != "error" or (key, day) in legs]
+    return out
+
+
 async def refuse_trading(reason: str) -> None:
     """Make this process an observer (every write refused) and alert once."""
     from app.engine import trader_lock
@@ -578,7 +648,10 @@ async def refuse_trading(reason: str) -> None:
         import asyncio
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
-            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}",
+            "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
+            f"Nothing trades and Kill doesn't work until the service is restarted, which is "
+            f"needed once the cause is gone. Close anything still open in Alpaca's own app."
+            f"{await unfinished_text()}",
             {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop this
         logger.exception("Account mode alert failed")

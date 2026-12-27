@@ -14,6 +14,10 @@ from pathlib import Path
 
 
 def env_problem(backend: Path) -> str | None:
+    live = backend / ".env.live"
+    if live.exists() or live.is_symlink():
+        return (f"{live} holds the live account's keys. Never copy it into a checkout that "
+                "runs tests.")
     env = backend / ".env"
     if env.is_symlink():
         return (f"{env} is a symlink (to {env.resolve()}); tests could read or overwrite "

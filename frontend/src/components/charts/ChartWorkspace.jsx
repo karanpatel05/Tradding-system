@@ -148,15 +148,15 @@ function BottomPanel({positions, positionsNote, quotes, account, accountError, a
       {t==="Positions" && positions?.length ? <span>{positions.length}</span> : null}{t==="Alerts" && activeAlerts ? <span>{activeAlerts}</span> : null}</button>)}
       <span className="cx-tabs-note">{tab==="Alerts" ? "Notify only · checked while this chart is open" : brokerLabel(mode)}</span></div>
     {tab==="Positions" && (positionsMessage(positions, positionsNote)
-      ? <p className={(positions===null ? "cx-warn" : "cx-muted")+" cx-pad"}>{positionsMessage(positions, positionsNote)}</p>
-      : <table className="cx-table"><thead><tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Avg price</th><th>Last</th><th>P&amp;L</th></tr></thead>
+      ? <p className={(positions===null || positionsNote ? "cx-warn" : "cx-muted")+" cx-pad"}>{positionsMessage(positions, positionsNote)}</p>
+      : <>{positionsNote && <p className="cx-warn cx-pad">{positionsNote}</p>}<table className="cx-table"><thead><tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Avg price</th><th>Last</th><th>P&amp;L</th></tr></thead>
         <tbody>{positions.map(p=>{
           const qty=Number(p.quantity), avg=Number(p.average_open_price);
           const stock=!/option/i.test(p.instrument_type||"");
           const last=stock && quotes.live && !quotes.stale ? quotes.quotes[p.symbol]?.price : null;
           const pnl=last!=null && avg ? (last-avg)*qty : null;
           return <tr key={p.symbol+p.account}><td><b>{p.symbol}</b></td><td className={qty>=0?"up":"down"}>{qty>=0?"Long":"Short"}</td><td>{fmt(Math.abs(qty),0)}</td><td>{fmt(avg)}</td><td>{fmt(last)}</td><td className={tone(pnl)}>{pnl==null?"—":(pnl>=0?"+":"")+usd(pnl)}</td></tr>;
-        })}</tbody></table>)}
+        })}</tbody></table></>)}
     {tab==="Account" && <div className="cx-account">{accountError && !account ? <p className="cx-muted">Account unavailable: {accountError}</p> : <>
         <div><span>Net liquidation</span><b>{usd(account?.net_liquidation)}</b></div>
         <div><span>Buying power</span><b>{usd(account?.buying_power)}</b></div>

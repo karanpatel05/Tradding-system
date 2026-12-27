@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { firstLoad } from "../firstLoad.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const app = readFileSync(new URL("../App.jsx", import.meta.url), "utf8");
@@ -24,6 +25,15 @@ test("each part of the app is contained, and Kill is outside the tabs", () => {
   for (const name of ["ModeBadge", "ConnectionBanner", "StrategyNotices", "SystemDot", "ChartFullscreen"]) {
     for (const [, before] of app.matchAll(new RegExp(`(.{0,60})<${name}[ /]`, "g"))) assert.match(before, /<PartBoundary name="[^"]+">$/, name);
   }
+});
+
+test("the bars outside the dashboard can't blank it, or bring it in before login", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  assert.match(read("../console.jsx"), /<Contain name="[^"]+"><StaleBuildBanner \/><\/Contain>/);
+  assert.match(read("./SessionGate.jsx"), /<Contain name="[^"]+"><NoPasswordBanner \/><\/Contain>/);
+  const files = firstLoad("src/main.js", "src/console.jsx");
+  assert.ok(files.includes("src/components/Contain.jsx"));
+  assert.deepEqual(files.filter((f) => /KillSwitch|ErrorBoundary/.test(f)), []);
 });
 
 test("what is shown after a crash", async (t) => {

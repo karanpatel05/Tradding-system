@@ -205,12 +205,13 @@ async def close_open_trades(reason: str = "kill_switch", *,
     marketable-limit close didn't fill); None = the broker couldn't be read, so every
     transmitted guarded option leg stays open.
 
-    A transmitted PHYSICALLY settled option leg whose last session is over
-    (``ledger.option_past_close``: a QQQ spread held to expiry, from its close on) that the
-    app ledger still holds (``ledger_held``; None = unknown, keep it) also stays OPEN: the kill switch
-    sent nothing for it, and the expiry reconciler books it from the broker's
-    activities, which needs the open leg records (ADR-0022). A leg the kill closed in
-    full just before the close (no longer in the ledger) is closed as before.
+    A transmitted PHYSICALLY settled option leg (QQQ) that the app ledger still holds or
+    has an order working for (``ledger_held``; None = unknown, keep it) also stays OPEN, at
+    any time of day: its close was refused, hasn't filled, or was never sent (past the
+    close, ADR-0022), so Alpaca may still hold it. A later fill closes the record
+    (``kill_records.close_flat_records``); a leg held to expiry is booked by the expiry
+    reconciler, which needs the open records. A leg the kill closed in full (no longer in
+    the ledger) is closed here as before.
 
     The delivered-share lot of a QQQ ``shares_open`` session (``data.expiry.stock_trade_id``)
     also stays OPEN: the kill switch sells those shares at market (the user's one exception
@@ -229,7 +230,7 @@ async def close_open_trades(reason: str = "kill_switch", *,
         held_lots = {((data or {}).get("expiry") or {}).get("stock_trade_id")
                      for data in (await session.execute(select(QqqSpreadSession.data).where(
                          QqqSpreadSession.status == "shares_open"))).scalars()}
-        from app.broker.ledger import option_expired, option_past_close
+        from app.broker.ledger import option_expired, option_past_close, parse_occ_expiry
         from app.broker.orders import is_guarded_option
         kept = 0
         for tr in rows:
@@ -240,8 +241,10 @@ async def close_open_trades(reason: str = "kill_switch", *,
                 continue
             sym = tr.symbol or ""
             # Physically settled only (option_expired = a cash-settled index leg past its
-            # close, which its own runner books at the settlement value, e.g. XSP).
-            if (tr.transmitted and option_past_close(sym) and not option_expired(sym)
+            # close, which its own runner books at the settlement value, e.g. XSP). The
+            # guarded roots before their close are decided above.
+            if (tr.transmitted and parse_occ_expiry(sym) and not option_expired(sym)
+                    and (option_past_close(sym) or not is_guarded_option(sym))
                     and (ledger_held is None or sym.replace(" ", "") in ledger_held)) \
                     or tr.id in held_lots:
                 kept += 1
@@ -253,8 +256,8 @@ async def close_open_trades(reason: str = "kill_switch", *,
         logger.warning("Kill switch closed %d open trade record(s) [%s]", n, reason)
     if kept:
         logger.error("Kill switch left %d record(s) OPEN: still held at "
-                     "Alpaca, unreadable, past the close awaiting expiry booking, or a delivered "
-                     "QQQ share lot left for its booking [%s]",
+                     "Alpaca, an order still working, unreadable, awaiting expiry booking, or a "
+                     "delivered QQQ share lot left for its booking [%s]",
                      kept, reason)
     return n
 

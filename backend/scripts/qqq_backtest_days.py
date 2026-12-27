@@ -5,6 +5,7 @@ from math import isfinite
 
 import httpx
 
+import scripts._unused_db  # noqa: F401  (first: the app imports below load app.db)
 from app.services.alpaca_option_costs import option_costs
 from app.services.qqq_backtest_report import DAILY_FIELDS as FIELDS
 from app.strategies.qqq_credit_spread.logic import ET, WIDTH, SessionPlan, first_hour_signal

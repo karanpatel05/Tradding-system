@@ -203,8 +203,8 @@ def test_the_open_routes_are_exactly_these():
 
 
 def test_health_returns_only_status_trader_and_settings_writable(client, password):
-    assert client.get("/health").json() == {
-        "status": "ok", "trader": True, "settings_writable": False}
+    assert client.get("/health").json() == {        # a test process can't trade (ADR-0029)
+        "status": "ok", "trader": False, "settings_writable": False}
 
 
 def test_no_loopback_bypass(app, password):

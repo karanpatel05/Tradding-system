@@ -34,6 +34,9 @@ from tests.test_iron_fly_kill_switch import SC, SP, broker  # noqa: F401 - fixtu
 from tests.test_iron_fly_sim import SimClock, at, flat, ramp
 from tests.test_xsp_fly_sim import D, KEY, P, XspFeed, _clean, make
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 REAL_CANCEL_APP_ORDERS = orders._cancel_app_orders     # the kill-switch fixture stubs it
 STOP_TYPES = ("stop", "stop_limit")
 # The fields for_xsp takes from the XSP_FLY_* settings that decide what a session does

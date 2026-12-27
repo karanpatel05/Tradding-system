@@ -44,17 +44,23 @@ export const NO_PASSWORD_TEXT = "No app password is set. Set one on the Mac with
 
 export function loginErrorText(err) {
   if (!err) return null;
-  if (err.status === 401) return "Wrong password";
-  if (err.status === 429) {
-    const s = Number(err.retryAfter);
-    return Number.isFinite(s) && s > 0
-      ? `Too many attempts. Try again in ${Math.ceil(s)} s.`
-      : "Too many attempts. Try again shortly.";
-  }
+  if (err.status === 401) return "Wrong password. Try again.";
+  if (err.status === 429) return waitText(loginWait(err));
   if (err.status === 409) return NO_PASSWORD_TEXT;
   if (err.status === 403) return "This address isn't allowed to log in (origin check).";
+  // No status: the request got no answer at all.
+  if (!err.status) return "Can't reach the app. Check that it's running, then try again.";
   return err.message || "Login failed";
 }
+
+// Whole seconds to wait after a 429, from the server's Retry-After (30 s at most there), or
+// null. Capped, so a wrong header can't keep the login button off.
+export function loginWait(err) {
+  const s = Number(err?.retryAfter);
+  return err?.status === 429 && Number.isFinite(s) && s > 0 ? Math.min(Math.ceil(s), 60) : null;
+}
+export const waitText = (seconds) =>
+  `Too many tries. Try again ${seconds ? `in ${seconds} ${seconds === 1 ? "second" : "seconds"}` : "shortly"}.`;
 
 // Log out, retrying while the server answers 503 (its session store is briefly busy; it
 // keeps the cookie so a retry can finish). A 401 means the session is already gone.

@@ -49,9 +49,14 @@ class TraderLockError(PaperLockError):
     paper lock refuses on this too."""
 
 
+class NotArmedError(PaperLockError):
+    """Raised for any write from a process that isn't armed (ADR-0029): a test, a preview,
+    a script, a backend started by hand. A PaperLockError subclass, as above."""
+
+
 class AlpacaError(Exception):
-    """``from_alpaca``: the error body had Alpaca's own shape (JSON with a ``message``),
-    so it is Alpaca's answer and not, say, a hotel login page's or a proxy's."""
+    """``from_alpaca``: the error body had Alpaca's own shape (JSON with a ``message`` or
+    ``code``), so it is Alpaca's answer and not, say, a hotel login page's or a proxy's."""
 
     def __init__(self, status: int, message: str, *, from_alpaca: bool = False):
         super().__init__(f"Alpaca HTTP {status}: {message}")
@@ -92,9 +97,12 @@ def is_paper_url(url: str) -> bool:
 
 
 def trading_base() -> str:
-    from app.engine import trader_lock
+    """The base URL for a write. The one gate in front of every POST and DELETE."""
+    from app.engine import order_arming, trader_lock
     if trader_lock.is_observer():
         raise TraderLockError(trader_lock.detail())
+    if (why := order_arming.block_reason()) is not None:
+        raise NotArmedError(why)
     base = base_url()
     if not is_expected_url(base):
         from app.broker import account_mode
@@ -183,8 +191,11 @@ async def request(method: str, path: str, *, params: dict | None = None,
     if not 200 <= r.status_code < 300:
         msg, ours = r.text, False
         try:
-            if said := r.json().get("message"):
-                msg, ours = str(said), True
+            body = r.json()
+            # A plain text or list that merely contains the word isn't Alpaca's shape.
+            if isinstance(body, dict):
+                ours = "message" in body or "code" in body
+                msg = str(body.get("message") or r.text)
         except Exception:  # noqa: BLE001 - non-JSON error body
             pass
         raise AlpacaError(r.status_code, msg[:300], from_alpaca=ours)
