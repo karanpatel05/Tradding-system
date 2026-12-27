@@ -192,8 +192,10 @@ async def request(method: str, path: str, *, params: dict | None = None,
         msg, ours = r.text, False
         try:
             body = r.json()
-            ours = "message" in body or "code" in body
-            msg = str(body.get("message") or r.text)
+            # A plain text or list that merely contains the word isn't Alpaca's shape.
+            if isinstance(body, dict):
+                ours = "message" in body or "code" in body
+                msg = str(body.get("message") or r.text)
         except Exception:  # noqa: BLE001 - non-JSON error body
             pass
         raise AlpacaError(r.status_code, msg[:300], from_alpaca=ours)

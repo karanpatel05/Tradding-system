@@ -55,8 +55,11 @@ def _raises(exc):
     lambda r: httpx.Response(200),
     lambda r: httpx.Response(200, json={"status": "error"}),
     lambda r: httpx.Response(408, json={"message": "timeout"}),
+    lambda r: httpx.Response(403, json="error code 403"),
+    lambda r: httpx.Response(403, json=["message", "code"]),
 ], ids=["connect", "timeout", "429", "500", "503", "401-portal", "403-proxy", "302",
-        "200-portal", "200-list", "200-empty-object", "200-empty", "200-other-json", "408"])
+        "200-portal", "200-list", "200-empty-object", "200-empty", "200-other-json", "408",
+        "403-json-text", "403-json-list"])
 async def test_a_passing_failure_is_marked_for_retry(monkeypatch, tmp_path, answer):
     why = await _check(monkeypatch, tmp_path, answer)
     assert isinstance(why, am.Passing) and "wrong keys" not in why
