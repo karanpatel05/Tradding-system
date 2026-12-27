@@ -43,6 +43,8 @@ Status values:
 | [0028](0028-chart-strategy-pnl.md) | Strategy P&L on the Chart (QQQ and XSP windows; same P&L as Positions) | Approved, not built |
 | [0029](0029-remove-order-routing-switch.md) | Remove the order-routing switch; only the armed live service may send orders | Approved, not built |
 | [0030](0030-released-version.md) | The live service runs the released version; only an approved restart changes it | Approved, not built |
+| 0031 (not merged, #265) | IBKR as a second broker | Stopped by the user, 2026-12-26 |
+| [0032](0032-qqq-range-edge.md) | QQQ range-edge: a second QQQ spread that never shares a contract with today's; off by default | Approved to build, switched off; not built |
 
 Template:
 
