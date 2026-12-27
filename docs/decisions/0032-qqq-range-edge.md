@@ -24,9 +24,11 @@ strikes.
 
 - **The distance rule:** range-edge's short strike is always at least **two strikes further out** than main's. If its
   own rule gives less, it uses main's strike plus two. Main never changes.
-- **Main's strikes come from main's saved signal.** Range-edge waits while main's day is pending or entering without
-  one. It works them out itself only when main's day is finished without a signal, or when main has no row a few
-  seconds after its late-start limit.
+- **Main's strikes are used only once they can't change:** when main's day is `entering` or later, or finished. While
+  it is `pending`, range-edge waits, **even if a signal is saved.** After a restart, a pending day works its signal out
+  again and may replace it.
+- Range-edge works main's strikes out itself only when main's day is finished without a signal, or when main has no row
+  a few seconds after its late-start limit.
 - **A second lock:** before its first order of the day, range-edge reads the account. If a position or an order exists
   on either of its contracts, or the read fails, it sends nothing, tries again until 15:00 and alerts.
 
@@ -37,8 +39,9 @@ one worker for both (it rewrites the code that trades real money).
 
 ### 2. Off by default
 
-- After any release it is **off, with a cap of 0 and 0% of the money.** Today's code would give a new strategy a cap
-  of 1 when none is saved, and an equal share when no shares are saved. Range-edge's fallback is 0 for both, always.
+- After any release it is **off, with a cap of 0 and 0% of the money.** Today's code would give a new strategy
+  a cap of 1 when none is saved, **no cap at all if its key isn't listed,** and an equal share when no shares are saved.
+  Range-edge's fallback is 0 for both, always, and a key that isn't listed gets 0.
 - It stays off after every restart, upgrade or rollback until the user switches it on.
 - **While it is off** its worker doesn't run. It can't send an order, reserve money or make a request to Alpaca.
 - **The switch refuses, and says why, until all of these are in the running version:** a day interrupted during the
@@ -51,9 +54,12 @@ one worker for both (it rewrites the code that trades real money).
 - Range-edge starts when main's entry has finished, or at 10:31:00.
 - **While main's entry isn't finished,** range-edge sends only if the buying power covers its own largest loss and
   main's, for every spread main hasn't recorded as filled. Main frees its money for a moment each time it re-prices.
+  If the buying power can't be read, it doesn't send.
+- **While an XSP entry isn't finished,** range-edge waits, for the same reason.
 - It reads its orders half as often as main, and slows down after any "too many requests" reply in the app.
 - **A limit for both together** can be saved on the dashboard. Range-edge gets what main's size leaves of it. It never
-  reduces main. With none saved, main's own cap is used.
+  reduces main. With none saved, main's own cap is used, so range-edge gets nothing on a day when main uses its whole
+  cap. The card says so.
 
 ### 4. Emergency stop
 
@@ -61,8 +67,10 @@ one worker for both (it rewrites the code that trades real money).
 - Today it sells delivered shares and books prices only for main's key. That is fixed for every QQQ strategy before
   range-edge can be switched on.
 - Switching one off stops its new entries. An open spread is still managed and held to expiry.
-- At most one of the two can end between its strikes. If both ever show delivered shares for the same day, the app
-  books neither and alerts.
+- **Delivered shares follow the contract.** At most one of the two can end between its strikes. Both can still deliver
+  shares on one day, for example if Alpaca buys back only the short leg of each. Each delivery names its contract, so
+  each lot is booked to its owner. The app refuses, and alerts, only if the totals don't match the account or the two
+  lots have opposite directions.
 
 ### 5. A record of real prices, without orders
 
@@ -90,8 +98,17 @@ each with a review, the full suite, a rehearsal and the user's OK.
 
 After phase 5 it is finished and switched off.
 
-**Rollback:** never to a version that doesn't know range-edge while it holds a spread or shares, or has an unbooked
-day. That version wouldn't manage them.
+**Rollback.** Going back to a version from before phase 2 or 3 is refused in any of these cases:
+
+- range-edge holds a spread or shares, or has a day that isn't booked. The older version wouldn't manage them;
+- range-edge has **ever** had shares delivered, even on a day long since booked. The older version would count their sale
+  but not their delivery. Its QQQ share count would be wrong for good, and its Emergency stop could leave main's shares
+  unsold;
+- range-edge is switched on. The saved "on" would start it again at the next upgrade, so the user switches it off first.
+
+SYSTEM MAINTAINENCE enforces this before every rollback, with a small read-only command from phase 3 that answers
+"allowed" or "refused" and why. It reads the database, not the app, because a broken version may not answer. If it can't
+read it, that is a refusal.
 
 ## Consequences
 
