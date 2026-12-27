@@ -26,6 +26,9 @@ from tests.test_iron_fly_sim import (D, P, PRE, FakeFeed, SimClock, assert_booke
 from tests import fly_fakes
 from tests.fly_fakes import FakeAlpaca, stub_expiry
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 ET = ZoneInfo("America/New_York")
 KEY = "xsp_iron_fly"
 PA = replace(P, mode="alpaca_paper")

@@ -200,6 +200,7 @@ def test_allocated_capital_sums_only_dollar_budgets_of_running_strategies(client
 
 
 # --- controls ----------------------------------------------------------------------
+@pytest.mark.usefixtures("armed")
 def test_paused_and_managing_exits_stay_distinct(client, monkeypatch):
     strat = get_strategy(XSP)
     monkeypatch.setattr(strat, "activation_block_reason", lambda: None)
@@ -219,6 +220,7 @@ def test_paused_and_managing_exits_stay_distinct(client, monkeypatch):
     assert refused.json()["detail"] == exiting["controls"]["blocked_reason"] == "Finishing the existing XSP session"
 
 
+@pytest.mark.usefixtures("armed")
 def test_blocked_and_coming_soon_controls_carry_their_reasons(client, monkeypatch):
     strat = get_strategy(QQQ)
     monkeypatch.setattr(strat, "activation_block_reason", lambda: "Order routing is off")

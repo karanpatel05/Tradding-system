@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loginErrorText, needsLogin, onUnauthorized, sessionCloseReason, sessionStateOf, signalUnauthorized, WS_BAD_ORIGIN, WS_NO_SESSION } from "./session.js";
+import { loginErrorText, loginWait, needsLogin, onUnauthorized, sessionCloseReason, sessionStateOf, signalUnauthorized, WS_BAD_ORIGIN, WS_NO_SESSION } from "./session.js";
 
 test("the session state decides the login screen and the no-password banner", () => {
   // Password set, not logged in: login screen.
@@ -22,13 +22,18 @@ test("the session state decides the login screen and the no-password banner", ()
 });
 
 test("login errors: wrong password, rate limit with Retry-After, origin, other", () => {
-  assert.equal(loginErrorText({ status: 401 }), "Wrong password");
-  assert.equal(loginErrorText({ status: 429, retryAfter: 4.2 }), "Too many attempts. Try again in 5 s.");
-  assert.equal(loginErrorText({ status: 429, retryAfter: NaN }), "Too many attempts. Try again shortly.");
+  assert.equal(loginErrorText({ status: 401 }), "Wrong password. Try again.");
+  assert.equal(loginErrorText({ status: 429, retryAfter: 4.2 }), "Too many tries. Try again in 5 seconds.");
+  assert.equal(loginErrorText({ status: 429, retryAfter: NaN }), "Too many tries. Try again shortly.");
   assert.match(loginErrorText({ status: 403 }), /origin/);
   assert.match(loginErrorText({ status: 409 }), /set_password/);
   assert.equal(loginErrorText({ status: 500, message: "Server error" }), "Server error");
+  assert.match(loginErrorText(new TypeError("Failed to fetch")), /^Can't reach the app/);
   assert.equal(loginErrorText(null), null);
+  assert.equal(loginWait({ status: 429, retryAfter: 0.4 }), 1);
+  assert.equal(loginErrorText({ status: 429, retryAfter: 0.4 }), "Too many tries. Try again in 1 second.");
+  assert.equal(loginWait({ status: 429, retryAfter: 99999 }), 60, "a wrong header can't lock the form");
+  assert.equal(loginWait({ status: 401, retryAfter: 5 }), null);
 });
 
 test("socket close codes 4401/4403 mean login/origin; others reconnect", () => {

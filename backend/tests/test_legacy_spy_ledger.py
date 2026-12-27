@@ -19,6 +19,9 @@ from app.engine import recovery
 from app.engine.reconciliation import fetch_snapshot
 from app.strategies.iron_fly import store
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 KEY = "spy_iron_fly"
 DAY = date(2020, 11, 30)
 CLOSE = datetime(2020, 11, 30, 21, tzinfo=timezone.utc)

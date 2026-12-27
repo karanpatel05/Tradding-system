@@ -26,7 +26,7 @@ from datetime import datetime
 import httpx
 
 from app.broker import alpaca_client as ac
-from app.broker.alpaca_client import AlpacaError, PaperLockError
+from app.broker.alpaca_client import AlpacaError, NotArmedError, PaperLockError
 from app.config import get_settings
 
 logger = logging.getLogger("trading.broker.orders")
@@ -90,11 +90,32 @@ def _observer_blocked() -> dict | None:
     return None
 
 
+def _unarmed_blocked() -> dict | None:
+    """The blocked dict when this process isn't the armed live service (ADR-0029). Asks the
+    one gate every write passes, ``trading_base``; its other refusals have their own text."""
+    try:
+        ac.trading_base()
+    except NotArmedError as exc:
+        logger.error("Order refused: %s", exc)
+        return _unarmed(exc)
+    except PaperLockError:
+        pass
+    return None
+
+
+def _unarmed(exc: Exception) -> dict:
+    """``unarmed``: nothing is wrong with the order, this process may not send it. A caller
+    that keeps state must leave it to be sent by the live service, not mark it failed."""
+    return {"transmitted": False, "detail": f"blocked: {exc}", "unarmed": True}
+
+
 def _paper_lock_blocked() -> dict | None:
     """The blocked dict when routing can't go to Alpaca paper: another backend holds the
-    trader lock, no paper keys configured (refused before any request), or the
-    configured host is not the paper host."""
+    trader lock, this process isn't armed (ADR-0029), no paper keys configured (refused
+    before any request), or the configured host is not the paper host."""
     if (blocked := _observer_blocked()) is not None:
+        return blocked
+    if (blocked := _unarmed_blocked()) is not None:
         return blocked
     if not ac.configured():
         logger.error("Order refused: %s", _no_keys_detail())
@@ -176,11 +197,14 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     the same `ref` so the client_order_id is identical; a duplicate-id rejection is then
     resolved to the existing order."""
     from app.engine.order_store import mark_perm_id
-    if (blocked := _observer_blocked()) is not None:
+    if (blocked := _observer_blocked() or _unarmed_blocked()) is not None:
         return {**blocked, "ref": ref}
     body = {**body, "client_order_id": ac.tag(ref)}
     try:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
+    except NotArmedError as exc:     # disarmed between the check and the POST (shutdown)
+        logger.error("%s refused: %s (ref %s)", what, exc, ref)
+        return {**_unarmed(exc), "ref": ref}
     except PaperLockError:       # base URL changed between the check and the POST
         logger.error("%s refused by paper lock (ref %s)", what, ref)
         return {"transmitted": False, "detail": _blocked_detail(), "ref": ref}
@@ -990,6 +1014,9 @@ async def flatten_all() -> str:
     if (blocked := _observer_blocked()) is not None:
         # Not flat as far as this process can tell: the trading backend owns the orders.
         raise RuntimeError(f"Flatten incomplete: {blocked['detail']}")
+    if (blocked := _unarmed_blocked()) is not None:
+        # It can't close anything, so it never reports flat, with or without keys.
+        raise RuntimeError(f"Flatten incomplete: nothing was sent, {blocked['detail']}")
     if not ac.configured():
         sent = await transmitted_open_trades()
         if sent:

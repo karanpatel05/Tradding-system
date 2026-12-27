@@ -185,7 +185,7 @@ export default function PositionsTab({ onOpenStrategy }) {
           loading={!live.snapshot && !live.error}
           stops={stops[s.key]}
           risk={risks[s.key]}
-          brokerUnread={Boolean(warning)}
+          brokerUnread={broker.positions === null || orders === "error"}
           onOpenStrategy={onOpenStrategy} />
       ))}
       {orders !== null && (

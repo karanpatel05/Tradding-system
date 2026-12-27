@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import re
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,11 +16,16 @@ from tests import alpaca_recording
 from tests.alpaca_recording import SAVE_ENV, Recorder
 
 
+# These tests send orders (to a stand-in), so the test process is armed (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+KEYS = ("PK-secret", "sk-secret")
+
+
 @pytest.fixture(autouse=True)
 def _cfg(monkeypatch, tmp_path):
     s = get_settings()
-    monkeypatch.setattr(s, "apca_api_key_id", "PK-secret")
-    monkeypatch.setattr(s, "apca_api_secret_key", "sk-secret")
+    monkeypatch.setattr(s, "apca_api_key_id", KEYS[0])
+    monkeypatch.setattr(s, "apca_api_secret_key", KEYS[1])
     monkeypatch.setattr(s, "apca_api_base_url", "https://paper-api.alpaca.markets")
     monkeypatch.setattr(alpaca_recording, "FOLDER", tmp_path)
     monkeypatch.delenv(SAVE_ENV, raising=False)
@@ -32,7 +40,7 @@ def _recorder(monkeypatch, ids="ab") -> Recorder:
         if req.method == "POST":
             return httpx.Response(200, json={"id": f"id-{next(left)}"})
         return httpx.Response(200, json={})
-    rec = Recorder(alpaca)
+    rec = Recorder(alpaca, KEYS)
     rec.install(monkeypatch)
     return rec
 
@@ -85,10 +93,12 @@ async def test_calls_side_by_side_are_written_the_same_whatever_their_timing(mon
         with monkeypatch.context() as m:
             rec.lanes(m, Orders, "close")
             await asyncio.gather(*(Orders.close(l, n) for l, n in zip("CP", turns)))
-        return [e["lane"] for e in rec.entries], rec.render("day")
+        return [e["lane"] for e in rec.entries if "lane" in e], rec.render("day")
     (sent_one, one), (sent_two, two) = await day(1, 9), await day(9, 1)
     assert sent_one != sent_two and one == two
-    bodies = [json.loads(x)["body"] for x in one.splitlines()[1:]]
+    rows = [json.loads(x) for x in one.splitlines()[1:]]
+    assert rows[0] == {"group": 1, "calls": ["C", "P"]} and rows[-1] == {"group_end": 1}
+    bodies = [r["body"] for r in rows[1:-1]]
     assert [(b["leg"], b["i"]) for b in bodies] == [("C", 0), ("C", 1), ("P", 0), ("P", 1)]
 
 
@@ -111,6 +121,11 @@ async def test_one_group_after_another_keeps_its_order(monkeypatch):
     shorts_first = await day(["short C", "short P"], ["long C", "long P"])
     assert shorts_first == await day(["short P", "short C"], ["long P", "long C"])
     assert shorts_first != await day(["long C", "long P"], ["short C", "short P"])
+    # Sent as one group: with these names the requests alone sort into the same order.
+    p_first = await day(["1 short", "2 short"], ["3 long", "4 long"])
+    merged = await day(["1 short", "2 short", "3 long", "4 long"])
+    only = lambda s: [x for x in s.splitlines() if "method" in x]
+    assert only(p_first) == only(merged) and p_first != merged
 
 
 @pytest.mark.asyncio
@@ -146,27 +161,91 @@ async def test_check_needs_a_saved_file_saves_only_when_asked_and_never_in_ci(mo
 
 @pytest.mark.asyncio
 async def test_only_the_status_pages_own_read_is_left_out(monkeypatch):
-    """It shares its path with the app's balance read, which must be recorded; so must
-    any new code that calls Alpaca with a client of its own."""
+    """The same path through any other client, or alpaca_client's, must be recorded."""
     from app.services import alpaca_status
     monkeypatch.setattr(alpaca_status, "_cache", {"value": None, "at": 0.0})
     rec = _recorder(monkeypatch)
     await alpaca_status.fetch_alpaca_status(force=True)
-    async with httpx.AsyncClient(timeout=1) as other:
-        assert (await other.get("https://example.com/v2/orders")).status_code == 503
-        assert rec.entries == []
-        await other.get("https://paper-api.alpaca.markets/v2/orders")
+    assert rec.entries == []
+    async with httpx.AsyncClient(headers=ac.headers()) as other:
+        await other.get("https://paper-api.alpaca.markets/v2/account")
     await ac.request("GET", "/v2/account")
     direct, account = [json.loads(x) for x in rec.render("day").splitlines()[1:]]
-    assert (direct["path"], direct["client"]) == ("/v2/orders", "direct")
-    assert account["path"] == "/v2/account" and "client" not in account
+    assert direct["path"] == account["path"] == "/v2/account"
+    assert direct["client"] == "direct" and "client" not in account
+    monkeypatch.setenv(SAVE_ENV, "1")
+    rec.check("day")
+
+
+@pytest.mark.asyncio
+async def test_a_request_to_another_host_fails_the_check(monkeypatch):
+    rec = _recorder(monkeypatch)
+    for host in ("example.com", "alpaca.markets.example.com", "notalpaca.markets"):
+        async with httpx.AsyncClient() as other:
+            with contextlib.suppress(AssertionError):           # as the app might
+                await other.get(f"https://{host}/v2/orders")
+    assert len(rec.errors) == 3
+    with pytest.raises(AssertionError, match="not Alpaca: example.com"):
+        rec.check("day")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,value", [("apca_api_key_id", "OTHER"),
+                                        ("apca_api_secret_key", "OTHER")])
+async def test_wrong_or_missing_key_headers_fail_the_check_and_are_never_shown(
+        monkeypatch, name, value):
+    rec = _recorder(monkeypatch)
+    monkeypatch.setattr(get_settings(), name, value)
+    with contextlib.suppress(AssertionError):
+        await ac.request("GET", "/v2/positions")
+    monkeypatch.setattr(ac, "headers", lambda: {})
+    with contextlib.suppress(AssertionError):
+        await ac.request("GET", "/v2/positions")
+    assert len(rec.errors) == 2
+    with pytest.raises(AssertionError, match="key headers") as err:
+        rec.check("day")
+    assert "secret" not in str(err.value) and "OTHER" not in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_a_longer_random_part_shows(monkeypatch):
+    assert await _day(monkeypatch, "a", ["0" * 8]) != await _day(monkeypatch, "a", ["0" * 12])
+
+
+@pytest.mark.asyncio
+async def test_acting_on_the_wrong_order_of_someone_else_shows(monkeypatch):
+    async def day(cancel):
+        async def alpaca(req):
+            return httpx.Response(200, json=[{"id": "x"}, {"id": "y"}]
+                                  if req.url.path == "/v2/orders" else {})
+        rec = Recorder(alpaca, KEYS)
+        rec.install(monkeypatch)
+        await ac.request("GET", "/v2/orders")
+        await ac.request("DELETE", f"/v2/orders/{cancel}")
+        return rec.render("day")
+    assert "<other-order-1>" in await day("x") and "<other-order-2>" in await day("y")
+
+
+def test_the_app_makes_no_web_request_the_recorder_cannot_see():
+    """install() replaces httpx.AsyncClient on the module. A client imported by name, a
+    synchronous one or another library would go round it. (backend/scripts may: they read
+    market data and the calendar, and are no part of a trading day.)"""
+    hidden = re.compile(r"from httpx import|import httpx as|httpx\.(Client|get|post|put|patch|delete|"
+                        r"request|stream)\b|\b(import|from) (requests|aiohttp|urllib3|http\.client)\b|"
+                        r"urllib\.request|urlopen")
+    app = Path(__file__).parents[1] / "app"
+    files = sorted(app.rglob("*.py"))
+    assert len(files) > 100
+    found = [f"{f.relative_to(app)}:{i}: {line.strip()}" for f in files
+             for i, line in enumerate(f.read_text().splitlines(), 1) if hidden.search(line)]
+    assert found == []
 
 
 @pytest.mark.asyncio
 async def test_a_request_whose_reply_is_lost_is_saved(monkeypatch):
     async def alpaca(req):
         raise httpx.ReadTimeout("lost", request=req)
-    rec = Recorder(alpaca)
+    rec = Recorder(alpaca, KEYS)
     rec.install(monkeypatch)
     with pytest.raises(httpx.ReadTimeout):
         await _post("tsys-x-00000000", qty="1")
@@ -194,7 +273,7 @@ async def test_an_error_in_the_stand_in_fails_the_check_even_if_the_app_swallows
         if req.method == "GET":
             raise AssertionError("unknown request")
         raise httpx.ReadTimeout("lost", request=req)
-    rec = Recorder(alpaca)
+    rec = Recorder(alpaca, KEYS)
     rec.install(monkeypatch)
     monkeypatch.setenv(SAVE_ENV, "1")
     with pytest.raises(httpx.ReadTimeout):

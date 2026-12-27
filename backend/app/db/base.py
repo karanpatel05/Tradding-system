@@ -17,8 +17,14 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from app.config import get_settings
+from app.real_db import refusal
 
 settings = get_settings()
+
+# Here, and not in the app's startup, so it also covers ``uvicorn --lifespan off`` and any
+# script. SystemExit: no "except Exception" on the way can carry on without it.
+if _refused := refusal(settings.database_url):
+    raise SystemExit(_refused)
 
 # SQLite needs check_same_thread disabled for async use; Postgres ignores it.
 _connect_args: dict = {}

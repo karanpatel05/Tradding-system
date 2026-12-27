@@ -1,4 +1,4 @@
-"""Test-package guard: REFUSE to run against the live trading.db.
+"""Test-package guard: REFUSE to run against trading.db or trading-live.db.
 
 A standalone module-runner invoked without DATABASE_URL falls through to the
 production default and pollutes real records (it happened on 2026-07-15 —
@@ -8,12 +8,17 @@ Every test entrypoint imports this package, so the guard covers pytest and
 import os
 from pathlib import Path
 
+from app.real_db import real_database
 from tests._env_guard import env_problem
+from tests._net_guard import install as _install_net_guard
+
+# Before anything else is imported: no test reaches another machine (ADR-0029).
+_install_net_guard()
 
 _url = os.environ.get("DATABASE_URL", "")
-if not _url or "trading.db" in _url:
+if not _url or real_database(_url):
     raise RuntimeError(
-        "Refusing to run tests against the live trading.db — set DATABASE_URL to a "
+        f"Refusing to run tests against {real_database(_url) or 'the default database'} — set DATABASE_URL to a "
         "throwaway sqlite file, e.g. DATABASE_URL=sqlite+aiosqlite:///./_t_x.db")
 
 # REFUSE to run next to the real backend/.env (a symlink to it, or the main checkout's).
@@ -25,6 +30,10 @@ if _problem:
 # test that exercises a settings write opts in with monkeypatch (see conftest's
 # ``settings_writer`` fixture).
 os.environ.pop("TS_LIVE_SERVICE", None)
+from tests._subprocess import is_private as _is_private  # noqa: E402
+
+for _key in [k for k in os.environ if _is_private(k)]:      # live keys, account mode, proxies
+    del os.environ[_key]
 os.environ["APP_ENV_FILE"] = ""
 
 # Tests never see real credentials and never route orders unless a test opts in

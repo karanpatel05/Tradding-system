@@ -15,6 +15,9 @@ from tests.test_kill_hold_to_expiry import KILL_AT, kill_order, pin_day
 from tests.test_qqq_expiry import C663, C664, DEC2, KEY, _mleg
 from tests.test_qqq_expiry import broker  # noqa: F401  (fixture)
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 def liq_fill(oid="liq-1", qty=100, price=665.0):
     return {"order_id": oid, "activity_id": None, "quantity": qty, "price": price,

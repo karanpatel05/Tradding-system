@@ -59,9 +59,21 @@ async def create_session(key: str, d: date, status: str = "pending", reason: str
         return None
 
 
+def _misses_kill_booking(row: QqqSpreadSession, sess: dict) -> bool:
+    """The stored day has the kill's real prices booked (``data.kill_close``, written by
+    ``engine.kill_prices``) and this copy was read before that: writing it back would lose
+    the day's P&L and fees for good, as nothing books a priced leg twice."""
+    return bool((row.data or {}).get("kill_close")
+                and not (sess.get("data") or {}).get("kill_close"))
+
+
 async def save(sess: dict) -> None:
     async with session_scope() as s:
         row = await s.get(QqqSpreadSession, sess["id"])
+        if _misses_kill_booking(row, sess):
+            logger.warning("QQQ session %s: not overwriting the kill's booked prices from a "
+                           "stale copy", row.session_date)
+            return
         if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
             # A runner copy read before the expiry booking would wipe the evidence the
             # ledger relies on and leave the closed leg records orphaned.
@@ -295,6 +307,10 @@ async def close_legs_and_save(sess: dict, trade_ids: dict, exit_prices: dict[str
             logger.warning("QQQ session %s: not booking a close over %s from a stale copy",
                            row.session_date, row.status)
             return None
+        if _misses_kill_booking(row, sess):
+            logger.warning("QQQ session %s: not booking a close over the kill's booked prices "
+                           "from a stale copy", row.session_date)
+            return None
         stored_open = int(((row.data or {}).get("open_qty")) or 0)
         if expected_open is not None and stored_open != int(expected_open):
             # The copy's "before" is stale: another path booked this drop already (from its
@@ -397,7 +413,7 @@ async def leg_records(trade_ids: dict) -> dict[str, dict]:
                 out[side] = {"id": tr.id, "symbol": tr.symbol, "side": tr.side,
                              "quantity": tr.quantity, "entry_price": tr.entry_price,
                              "status": tr.status, "strategy_key": tr.strategy_key,
-                             "pnl": tr.pnl}
+                             "pnl": tr.pnl, "exit_price": tr.exit_price}
     return out
 
 
@@ -582,9 +598,12 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
         when = max(_aware(datetime.fromisoformat(f["time"].replace("Z", "+00:00"))) for f in fills)
         lot.status, lot.exit_price, lot.exit_time, lot.pnl = "closed", price, when, share_pnl
         legs = [await db.get(TradeRecord, tid) for tid in (data.get("trade_ids") or {}).values()]
-        if any(t is None or t.status != "closed" or t.pnl is None for t in legs):
+        if any(t is None or t.status != "closed" for t in legs):
             raise ValueError("QQQ leg records are not booked; the share close cannot settle the day")
-        realized = round(sum(t.pnl for t in legs) + share_pnl, 2)
+        # A leg the kill switch closed has no exit price: the shares are sold either way, so
+        # the day settles, with its P&L unknown instead of a sum that leaves that leg out.
+        unknown = any(t.exit_price is None for t in legs)
+        realized = None if unknown else round(sum(t.pnl for t in legs) + share_pnl, 2)
         label = SHARE_CLOSE_SOURCES[source]
         proof["stock_fills"] = [{**f, "source": f.get("source", source)} for f in fills]
         proof["share_close"] = {"source": source, "quantity": qty, "price": price,
@@ -593,6 +612,7 @@ async def book_share_close(sess_id: int, fills: list[dict], source: str,
         row.data = data
         row.realized_pnl = realized
         row.reason = (f"{label}: {qty} @ {price:.2f} (P&L ${share_pnl:+,.2f}); "
-                      f"P&L ${realized:+,.2f}")
+                      + ("the day's P&L is unknown (a leg closed by the kill switch has no "
+                         "price): book it by hand" if unknown else f"P&L ${realized:+,.2f}"))
         await db.flush()
         return _to_dict(row), True

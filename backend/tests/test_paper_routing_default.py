@@ -11,6 +11,9 @@ from app.broker import alpaca_client as ac
 from app.broker import orders
 from app.config import Settings, get_settings
 
+# Orders are placed here: this process may write to (a fake) Alpaca (ADR-0029).
+pytestmark = pytest.mark.usefixtures("armed")
+
 
 def test_routing_defaults_to_alpaca_paper():
     assert Settings.model_fields["enable_live_orders"].default is True

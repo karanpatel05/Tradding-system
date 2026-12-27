@@ -1026,6 +1026,7 @@ async def _db_down(*a, **k):
     raise RuntimeError("database is locked")
 
 
+@pytest.mark.usefixtures("armed")
 @pytest.mark.asyncio
 async def test_the_kill_switch_completes_when_the_hook_and_the_journal_both_fail(monkeypatch):
     """BACKEND blocker: when the DB fails the hook it fails the journal write too. The

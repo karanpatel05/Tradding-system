@@ -96,16 +96,18 @@ def account_status() -> dict:
     in live mode only whether the live keys are set."""
     from app import settings_file
     from app.broker import account_mode
-    from app.engine import trader_lock
+    from app.engine import order_arming
+    from app.release import release
     out = {"mode": account_mode.mode(), "broker": f"alpaca-{account_mode.mode()}",
            "live_orders_enabled": get_settings().enable_live_orders,
-           **trader_lock.health(),             # the reason text lives here, not on /health
+           **order_arming.health(),            # the reason text lives here, not on /health
            **settings_file.health()}           # settings_writable (+ settings_reason)
     if (block := account_mode.entries_block_reason()):
         out["entries_blocked"] = block
     if account_mode.is_live():
         out["live_keys_set"] = account_mode.live_keys_set()
     out["tastytrade"] = _tastytrade_state()
+    out["release"] = release()                 # ADR-0030: {running, recorded, problem}
     return out
 
 
