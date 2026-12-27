@@ -78,8 +78,8 @@ class AlpacaPort:
     async def submit(self, body: dict, intent: str, qty: int) -> dict:
         """Send an order the executor described, through the app's shared order path:
         mleg -> ``orders.submit_combo_order`` (per-leg intents from the app ledger,
-        signed limit), single leg -> ``orders.submit_option_order``. Both apply the routing gate and paper lock,
-        record an intent, and attach the tsys- tag.
+        signed limit), single leg -> ``orders.submit_option_order``. Both check that this
+        process may send orders (keys, host, armed), record an intent, and attach the tsys- tag.
 
         The fly's entry combo (intent ``fly_open``, every leg ``*_to_open``) is sent with
         ``position_intent="open"`` (ADR-0010 step 4b): when the account holds none of the

@@ -30,6 +30,20 @@ def test_without_the_line_nothing_is_blocked():
     assert get_settings().enable_live_orders is True
 
 
+@pytest.mark.parametrize("how", ["file", "environment"])
+@pytest.mark.parametrize("value, on", [
+    ("true", True), ("True", True), ("1", True), (" yes ", True), ("on", True),
+    ("false", False), ("0", False), ("off", False), (" false ", False), ("", False),
+    ("flase", False), ("true false", False), ("2", False)])
+def test_no_leftover_line_stops_the_start_and_only_a_clear_true_passes(tmp_path, monkeypatch,
+                                                                       value, on, how):
+    env = tmp_path / "settings.env"
+    env.write_text(f"ENABLE_LIVE_ORDERS={value}\n" if how == "file" else "")
+    if how == "environment":
+        monkeypatch.setenv("ENABLE_LIVE_ORDERS", value)
+    assert Settings(_env_file=str(env)).enable_live_orders is on
+
+
 @pytest.mark.usefixtures("armed")
 @pytest.mark.parametrize("body", [{"enabled": True}, {"enabled": False}, None])
 def test_the_old_route_answers_410_and_changes_nothing(settings_writer, body):
@@ -45,7 +59,7 @@ def test_the_old_route_answers_410_and_changes_nothing(settings_writer, body):
 def test_the_armed_service_shows_the_block(leftover):
     out = TestClient(main.app).get("/api/system/status").json()
     assert out["live_orders_enabled"] is False
-    assert "ENABLE_LIVE_ORDERS=false" in out["entries_blocked"]
+    assert "ENABLE_LIVE_ORDERS" in out["entries_blocked"]
 
 
 def test_an_unarmed_process_ignores_it(leftover):
@@ -88,7 +102,7 @@ async def test_the_qqq_entry_is_skipped_and_its_worker_keeps_running(leftover):
     r, clock, fake = _runner(fund_fn)
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     sess = await store.get_session(KEY, DAY)
-    assert sess["status"] == "skipped" and "ENABLE_LIVE_ORDERS=false" in sess["reason"]
+    assert sess["status"] == "skipped" and "ENABLE_LIVE_ORDERS" in sess["reason"]
     assert fake.submits == [] and not r._manage_only
 
 
@@ -104,7 +118,7 @@ async def test_the_xsp_entry_is_skipped(leftover):
         runner = make(clock, feed, replace(P, entry_price_basis="mid"), equity=10_000,
                       executor=TestExec(feed, clock))
         s = await runner.run_session(D)
-        assert s["status"] == "skipped" and "ENABLE_LIVE_ORDERS=false" in s["reason"]
+        assert s["status"] == "skipped" and "ENABLE_LIVE_ORDERS" in s["reason"]
     finally:
         await _clean()
 
@@ -137,6 +151,32 @@ async def test_an_xsp_stop_is_sent(leftover, routed, monkeypatch):  # noqa: F811
     ((method, path, body),) = routed
     assert (method, path, body["type"], body["position_intent"]) == (
         "POST", "/v2/orders", "stop_limit", "buy_to_close")
+
+
+@pytest.mark.usefixtures("armed")
+@pytest.mark.asyncio
+async def test_an_xsp_combo_close_and_a_cancel_are_sent(leftover, routed, monkeypatch):  # noqa: F811
+    from app.broker import ledger
+    from app.strategies.iron_fly import store
+    from app.strategies.iron_fly.alpaca_executor import AlpacaPort
+    short, long = "XSP261123C00600000", "XSP261123C00610000"
+
+    async def session(key, day):
+        return {"close_time": datetime.now(timezone.utc) + timedelta(hours=1)}
+
+    async def held(*a, **k):
+        return {short: -1, long: 1}
+    monkeypatch.setattr(store, "get_session", session)
+    monkeypatch.setattr(ledger, "app_net_positions", held)
+    port = AlpacaPort("xsp_iron_fly")
+    out = await port.submit({"order_class": "mleg", "limit_price": "2.50", "legs": [
+        {"symbol": short, "side": "buy", "position_intent": "buy_to_close"},
+        {"symbol": long, "side": "sell", "position_intent": "sell_to_close"}]}, "fly_close", 1)
+    assert out["transmitted"], out
+    await port.cancel("alp-9")
+    writes = [c for c in routed if c[0] != "GET"]
+    assert [(m, p) for m, p, _ in writes] == [("POST", "/v2/orders"), ("DELETE", "/v2/orders/alp-9")]
+    assert {x["position_intent"] for x in writes[0][2]["legs"]} == {"buy_to_close", "sell_to_close"}
 
 
 @pytest.mark.usefixtures("armed")
@@ -182,7 +222,7 @@ def test_the_live_service_alerts_once_at_startup(live_service, quiet_startup, al
         assert not trader_lock.is_observer()
         got = [m for k, m in alerts if k == "account_mode_check"]
         assert len(got) == sent
-        assert all("ENABLE_LIVE_ORDERS=false" in m and "Kill, closes and stops still work" in m
+        assert all("ENABLE_LIVE_ORDERS" in m and "Kill, closes and stops still work" in m
                    for m in got)
 
 

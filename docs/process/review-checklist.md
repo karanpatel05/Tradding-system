@@ -90,9 +90,9 @@ On Dec 3 a Claude-app preview of the tracked `.claude/launch.json` "backend" con
 - **2026-11-24:** routing was found **off** after a restart. A test had flipped it through `PUT /api/system/live-orders` and rewrote the real `backend/.env` through a symlinked worktree file.
 - **2026-07-15:** fixture rows landed in `trading.db` and force-closed a live paper position.
 
-- [ ] New code that writes settings goes through `_ENV_PATH` in `auth/routes.py` and `routers/system.py`, which the autouse fixture in `tests/conftest.py` redirects. A new writer needs the same redirect.
+- [ ] New code that writes settings goes through `app/settings_file.py`, the one writer (ADR-0008). Tests opt in with the `settings_writer` fixture.
 - [ ] Nothing weakens `tests/__init__.py` or `tests/_env_guard.py`: not the DATABASE_URL refusal, the symlink or main-checkout check, or credential blanking.
-- [ ] Tests that opt in to routing or credentials do it with `monkeypatch`, not by changing the environment for the whole process.
+- [ ] Tests that opt in to sending orders use the `armed` fixture, and to credentials `monkeypatch`, not by changing the environment for the whole process.
 - [ ] No test or script opens a hard-coded DB path.
 
 ## 7. Paper lock and the order gate

@@ -190,7 +190,9 @@ clear reason and an alert. Kill, closes and stops keep working.
 - **It is its own block.** The 09:15 block lasts one day and is cleared when that check passes.
 - **Only an armed service applies it,** so tests and previews that still set it aren't affected.
   PR C removes it from those.
-- **To clear it,** remove the line from the settings file and restart.
+- **Anything but a clear "true" counts as `false`:** an emptied or mistyped line must block
+  entries, not stop the service from starting.
+- **To clear it,** delete the whole line from the settings file and restart.
 - **It is visible:** `/api/system/status` shows it under `entries_blocked`, and
   `live_orders_enabled` reads false while it applies.
 - Ignoring it would start real trading for someone who had turned routing off. Making the

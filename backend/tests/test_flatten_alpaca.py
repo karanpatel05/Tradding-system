@@ -329,12 +329,8 @@ async def test_flatten_leaves_positions_the_app_does_not_own(monkeypatch):
 async def test_flatten_broker_read_failure_is_not_reported_flat(monkeypatch):
     """Alpaca configured but unreadable: never claim flat (kill switch fully_flat=False)."""
     _mock(monkeypatch, lambda req: httpx.Response(500, json={"message": "down"}))
-    with pytest.raises(RuntimeError) as off:                # gate OFF
+    with pytest.raises(RuntimeError, match="could not read the Alpaca broker"):
         await ord_mod.flatten_all()
-    assert "could not read the Alpaca broker" in str(off.value)
-    with pytest.raises(RuntimeError) as on:                 # gate ON
-        await ord_mod.flatten_all()
-    assert "could not read the Alpaca broker" in str(on.value)
 
 
 @pytest.mark.asyncio

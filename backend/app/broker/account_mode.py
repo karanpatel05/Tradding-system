@@ -519,14 +519,14 @@ def _today_et():
     return datetime.now(market.ET).date()
 
 
-LEFTOVER_REASON = ("the settings still say ENABLE_LIVE_ORDERS=false, from the removed "
-                   "order-routing switch: new entries are blocked until that line is removed "
-                   "and the service restarted")
+LEFTOVER_REASON = ("the settings still have an ENABLE_LIVE_ORDERS line that isn't \"true\", from "
+                   "the removed order-routing switch: new entries are blocked until the whole "
+                   "line is deleted and the service restarted")
 
 
 def leftover_switch_off() -> bool:
-    """ADR-0029, for one release: a "false" left behind by the removed switch. Whoever wrote
-    it wanted no orders, so the armed service opens nothing new. Nothing clears it but the
+    """ADR-0029, for one release: a "false" (or anything not clearly true) left behind by the
+    removed switch. Whoever wrote it wanted no orders, so the armed service opens nothing new. Nothing clears it but the
     line's removal and a restart: not the 09:15 pass, not a new day."""
     from app.config import get_settings
     from app.engine import order_arming
