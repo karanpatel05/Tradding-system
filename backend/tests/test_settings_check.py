@@ -51,11 +51,9 @@ def expected(name):
 
 
 # --- every setting, every kind of bad line ------------------------------------------------------
-@pytest.mark.parametrize("raw", ["", SECRET, "'"])
-@pytest.mark.parametrize("how", ["file", "environment"])
+@pytest.mark.parametrize("how, raw", [("file", ""), ("file", SECRET), ("environment", ""),
+                                      ("environment", SECRET), ("environment", "'")])
 def test_an_empty_or_invalid_value_never_stops_the_start(tmp_path, monkeypatch, raw, how):
-    if how == "file" and raw == "'":
-        pytest.skip("an unclosed quote is a line of its own kind (below)")
     for name in CHECKED:
         with monkeypatch.context() as m:
             if how == "environment":
