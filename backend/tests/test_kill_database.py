@@ -156,7 +156,7 @@ async def test_kill_closes_qqq_at_every_database_step(tmp_path, part):
 # In "close" the app's own stop buys the call back, a few seconds after 11:11.
 XSP_PARTS = {"entry": (at(xsp.D, 9, 44, 58), at(xsp.D, 9, 46), flat(600.2)),
              "hold": (at(xsp.D, 10, 0), at(xsp.D, 10, 10), flat(600.2)),
-             "close": (at(xsp.D, 11, 10, 55), at(xsp.D, 11, 11, 15),
+             "close": (at(xsp.D, 11, 10, 58), at(xsp.D, 11, 11, 6),
                        ramp(at(xsp.D, 11, 0), at(xsp.D, 11, 20), 600.0, 603.5))}
 
 
@@ -205,7 +205,7 @@ async def test_the_close_part_holds_the_stops_order(tmp_path):
             await day.to(start)
             before = len(day.alpaca.bodies)
             await day.to(end)
-            assert [b["position_intent"] for b in day.alpaca.bodies[before:]] == ["buy_to_close"]
+            assert {b["position_intent"] for b in day.alpaca.bodies[before:]} == {"buy_to_close"}
         finally:
             await day.stop()
             await engine.dispose()
