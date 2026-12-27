@@ -464,10 +464,27 @@ def test_a_bad_note_changes_nothing(world):
     before = job._paths()[0].read_bytes()
     assert job.main(["--set-note", "qqq_re_1w", "see /Users/someone/x.csv"]) == 1
     assert job.main(["--set-note", "nope", "text"]) == 1
+    for text in ("x" * 301, "two\nlines", "a\x1b[31mcolour", "half a character \ud800"):
+        assert job.main(["--set-note", "qqq_re_1w", text]) == 1
     with job._paths()[2].open("a") as other:
         fcntl.flock(other, fcntl.LOCK_EX)
         assert job.main(["--set-note", "qqq_re_1w", "text"]) == 1
     assert job._paths()[0].read_bytes() == before
+
+
+@pytest.mark.parametrize("other", [["--check"], ["--scheduled"], ["--accept", "qqq_1w"]])
+@pytest.mark.parametrize("write", [["--set-note", "qqq_re_1w", "text"], ["--install-seed", "seed.json"]])
+def test_a_command_that_writes_at_once_takes_no_other_option(world, write, other):
+    before = job._paths()[0].read_bytes()
+    with pytest.raises(SystemExit) as stop:
+        job.main([*write, *other])
+    assert stop.value.code == 2 and job._paths()[0].read_bytes() == before
+
+
+def test_a_note_of_the_longest_length_and_an_empty_one_are_fine(world):
+    assert job.main(["--set-note", "qqq_re_1w", "x" * 300]) == 0
+    assert job.main(["--set-note", "qqq_re_1w", ""]) == 0
+    assert world.history()["qqq_re_1w"]["about"]["note"] == ""
 
 
 def test_it_refuses_to_run_with_the_live_account(monkeypatch, capsys):

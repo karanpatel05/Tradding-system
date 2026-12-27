@@ -155,7 +155,8 @@ changed in the research folder reaches the tab only when someone ports it here.
   It writes nothing until `history.json` is put right.
 - **To look without writing:** `--check`.
 - **To change the note under a strategy's name:** `--set-note STRATEGY "TEXT"`. It shows at the
-  next publish, and no result changes.
+  next publish, and no result changes. One line, up to 300 characters, and no account figures:
+  everyone who can open the tab reads it. It writes at once, so it can't be used with `--check`.
 
 To publish by hand instead, on your **Mac** (the next nightly run replaces this with its own
 history, so use it only before the seed is installed):

@@ -55,6 +55,7 @@ PUBLISH_DELAY = timedelta(minutes=90)     # QQQ publishes at close + 60, XSP at 
 QUIET_FROM = time(8, 30)                  # no work from here until the publish time
 XSP_WAIT = timedelta(minutes=30)          # how long to wait for the XSP job's day
 RECENT = 5                                # sessions re-checked, and retried when missing
+NOTE_LIMIT = 300                          # characters in a --set-note text, to fit the tab
 XSP_FLY = "xsp_ironfly"
 DATA_URL = "https://data.alpaca.markets"
 
@@ -519,8 +520,13 @@ def install_seed(source: Path) -> int:
 
 def set_note(key: str, text: str) -> int:
     """Change the note under one strategy's name. It shows at the next publish; no result
-    changes. The text is checked like the rest of the snapshot (no file paths)."""
+    changes. The text is checked like the rest of the snapshot (no file paths). Whether it
+    is fit to be read by everyone who can open the tab is for the person who writes it."""
     history_path, _, lock_path = _paths()
+    text = text.strip()
+    if len(text) > NOTE_LIMIT or not text.isprintable():
+        print(f"Nothing changed: a note is one line of plain text, up to {NOTE_LIMIT} characters.", file=sys.stderr)
+        return 1
     if key not in sc.STRATEGIES or not history_path.exists():
         print("No such strategy, or no history yet; nothing changed.", file=sys.stderr)
         return 1
@@ -532,7 +538,7 @@ def set_note(key: str, text: str) -> int:
             return 1
         history = load_history(history_path)
         about = history["strategies"][key]["about"]
-        old, about["note"] = about["note"], text.strip()
+        old, about["note"] = about["note"], text
         try:
             snapshot_from(history, {}, date.fromisoformat(max(map(checked_through, history["strategies"].values()))))
         except sc.InvalidData as exc:
@@ -586,8 +592,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="work it out and report; write nothing")
     ap.add_argument("--accept", choices=sorted(sc.STRATEGIES), help="take a paused strategy's changed days")
     ap.add_argument("--install-seed", type=Path, metavar="FILE", help="put the first history in place")
-    ap.add_argument("--set-note", nargs=2, metavar=("KEY", "TEXT"), help="change a strategy's note")
+    ap.add_argument("--set-note", nargs=2, metavar=("KEY", "TEXT"), help="change a strategy's note; an empty text removes it. Everyone who can open the tab "
+                         "reads it: no account figures")
     a = ap.parse_args(argv)
+    if (a.set_note or a.install_seed) and (a.check or a.scheduled or a.accept or (a.set_note and a.install_seed)):
+        ap.error("--set-note and --install-seed write at once and can't be combined with another option")
     if a.install_seed:
         return install_seed(a.install_seed)
     if a.set_note:
