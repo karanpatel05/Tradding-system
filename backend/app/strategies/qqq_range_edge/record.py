@@ -9,8 +9,8 @@ It must never slow the main QQQ spread's entry:
   included, and one that waits holds up the main spread's own after a reconnect;
 * it asks for no candles (the app fetches those one at a time) and no option chain. The
   first hour's high and low come from the main spread's saved signal;
-* prices are read from the shared quote cache only. Subscribing runs beside it with a time
-  limit, so a quote that fails or hangs costs a sample here and nothing anywhere else;
+* prices are read from the shared quote cache only. Subscribing runs beside it, so a
+  quote that fails or hangs costs a sample here and nothing anywhere else;
 * an error ends that day's record, logged once. It never reaches the app.
 
 ``scripts/range_edge_report.py`` reads the files."""
@@ -23,6 +23,7 @@ import os
 import time
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
+from datetime import time as time_of_day
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -38,7 +39,8 @@ START_DELAY = timedelta(seconds=3)          # after 10:30: the main spread reads
 ENTRY_WINDOW = timedelta(minutes=2)         # quotes until 10:32:00
 CLOSE_CHECK = timedelta(minutes=15)         # 15:45, when Alpaca may start closing
 CLOSE_LEAD = timedelta(seconds=10)          # subscribed again this long before it
-SUBSCRIBE_LIMIT = 3.0                       # seconds: any new contract for anyone waits behind it
+MAIN_DEADLINE = time_of_day(15, 0)          # the main spread enters until then, and never
+MAIN_LAST = timedelta(minutes=10)           # in the last 10 minutes (12:50 on a half day)
 SUBSCRIBE_EVERY = 5.0                       # seconds: asked again after a dropped connection
 MAX_QUOTE_AGE = 30.0                        # seconds; as the main spread
 NEAR = 0.005                                # Alpaca's "within about 0.5%" of the short strike
@@ -52,16 +54,16 @@ class RealClock:
         await asyncio.sleep(max(0.0, seconds))
 
 
-_connecting: set[asyncio.Task] = set()      # connects under way; one may outlive its day
-
-
 class Quotes:
-    """The app's shared quote stream: subscribe beside, read from the cache."""
+    """The app's shared quote stream: subscribe beside, read from the cache.
+
+    A call on the stream is never given up. Cancelled during a connect, it leaves a second
+    connection behind; cancelled while a channel opens, it leaves every later subscribe
+    waiting without a limit, the main spread's too. The stream and its SDK have limits."""
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._next = 0.0
-        self._closed = False
 
     @staticmethod
     def _stream():
@@ -77,24 +79,13 @@ class Quotes:
                                          name="range-edge-subscribe")
 
     async def _subscribe(self, symbols: list[str]) -> None:
-        async def ask(st):
-            # A subscribe that fails drops the connection. Stop there: the next call would
-            # connect again inside the limit. The next want() does it outside.
-            for read, s in [(st.trade_price, "QQQ"), *((st.quote, s) for s in symbols)]:
-                if not st._alive():
-                    return
-                await read(s, timeout=0.0)
         try:
             st = self._stream()
-            # Connecting has the stream's own limit. Giving up during it would leave that
-            # connection behind while the next reader opens a second one.
-            _connecting.add(me := asyncio.current_task())
-            try:
-                up = await st._ensure()
-            finally:
-                _connecting.discard(me)
-            if up and not self._closed:
-                await asyncio.wait_for(ask(st), SUBSCRIBE_LIMIT)
+            await st._ensure()
+            for read, s in [(st.trade_price, "QQQ"), *((st.quote, s) for s in symbols)]:
+                if not st._alive():          # a failed subscribe dropped it: next try
+                    return
+                await read(s, timeout=0.0)
         except Exception as exc:  # noqa: BLE001 - no quote is a missing sample, not a fault
             logger.debug("range-edge record: subscribe failed (%s)", type(exc).__name__)
 
@@ -111,8 +102,8 @@ class Quotes:
         return None if not px or at is None else {"price": px, "age": round(time.time() - at, 1)}
 
     async def close(self) -> None:
-        self._closed = True
-        if self._task is not None and self._task not in _connecting:    # a connect finishes
+        """Only at shutdown."""
+        if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
 
@@ -149,6 +140,11 @@ def entry_finished(status: str, data: dict) -> bool:
     it still has to confirm: it no longer needs the quote stream to get in."""
     return (status not in ("pending", "entering") and not data.get("entry_working")
             and not data.get("unsettled"))
+
+
+def entry_deadline(closed: datetime) -> datetime:
+    """Until when the main spread may enter (its runner's ``_entry_deadline``)."""
+    return min(datetime.combine(closed.date(), MAIN_DEADLINE, ET), closed - MAIN_LAST)
 
 
 # --- the main spread's row -------------------------------------------------------------------------
@@ -262,14 +258,14 @@ class DayRecord:
             await self._save()
 
         check = self.closed - CLOSE_CHECK
-        if "before_close" not in self.rec and self.clock.now() < self.closed:
+        if "before_close" not in self.rec and self.clock.now() <= check:
             await self._until(check - CLOSE_LEAD)
             self.quotes.want(wanted)
             await self._until(check)
             px = self.quotes.price()
             self.rec["before_close"] = {
                 **sample(), "qqq": px,
-                "near": None if px is None else abs(px["price"] - s.short) <= NEAR * px["price"]}
+                "near": None if px is None or px["age"] > MAX_QUOTE_AGE else abs(px["price"] - s.short) <= NEAR * px["price"]}
             await self._save()
 
         if self.clock.now() < self.closed:
@@ -289,14 +285,15 @@ class DayRecord:
         while True:
             row = await self.row(self.day)
             now = self.clock.now()
-            # Entries end at 15:00, so by the last check only an order whose end was never
-            # confirmed can still be open.
-            over = now >= self.closed - CLOSE_CHECK - timedelta(minutes=1)
+            # Past its deadline, only an order whose end was never confirmed is left. On a
+            # half day that is after the check before the close, which is then left out.
+            over = now >= max(entry_deadline(self.closed),
+                              self.closed - CLOSE_CHECK - timedelta(minutes=1))
             if row is not None and (entry_finished(*row) or over):
                 self.rec["main_status"], data = row
-                self.rec["main_finished"] = now.strftime("%H:%M:%S")
+                self.rec.setdefault("main_finished", now.strftime("%H:%M:%S"))    # the first
                 return data.get("signal")
-            if row is not None:
+            if row is not None and "main_finished" not in self.rec:
                 self.rec["main_was_entering"] = True      # seen, not guessed after a restart
             if row is None and (over or now > self.entry + self.late_limit + START_DELAY):
                 self.rec["main_status"] = None              # it can't start any more today
@@ -319,23 +316,22 @@ async def run(clock=None, quotes=None, where: Path | None = None) -> None:
     clock = clock or RealClock()
     done: date | None = None                 # tried: an error ends that day's record
     logged: date | None = None
-    while True:
-        q = quotes or Quotes()
-        try:
-            found = next_day(clock.now())
-            if found is not None and found[0] != done:
-                day, opened, closed = found
-                while (left := (opened - clock.now()).total_seconds()) > 0:
-                    await clock.sleep(min(left, 300.0))
-                done = day
-                await DayRecord(day, opened, closed, clock=clock, quotes=q,
-                                where=where or folder()).run()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - never into the app
-            if logged != (today := clock.now().date()):
-                logged = today
-                logger.exception("Range-edge price record: nothing more today")
-        finally:
-            await q.close()
-        await clock.sleep(300.0)
+    q = quotes or Quotes()
+    try:
+        while True:
+            try:
+                found = next_day(clock.now())
+                if found is not None and found[0] != done:
+                    day, opened, closed = found
+                    while (left := (opened - clock.now()).total_seconds()) > 0:
+                        await clock.sleep(min(left, 300.0))
+                    done = day
+                    await DayRecord(day, opened, closed, clock=clock, quotes=q,
+                                    where=where or folder()).run()
+            except Exception:  # noqa: BLE001 - never into the app
+                if logged != (today := clock.now().date()):
+                    logged = today
+                    logger.exception("Range-edge price record: nothing more today")
+            await clock.sleep(300.0)
+    finally:                                 # shutdown
+        await q.close()
