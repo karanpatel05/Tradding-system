@@ -84,6 +84,43 @@ def test_one_alert_per_start(monkeypatch, sent):
     assert len(found) == 1 and "Running aaaaaaa, released not known" in found[0]
 
 
+def test_an_observer_start_alerts_too_and_once(monkeypatch, sent):
+    """The live service that may not trade is exactly when someone needs to know."""
+    from app.broker import account_mode
+    from app.engine import trader_lock
+    from app.main import app
+
+    async def refused(engine):
+        return "a made-up refusal"
+    monkeypatch.setattr(account_mode, "startup_check", refused)
+    _set(monkeypatch, A, B)
+    try:
+        with TestClient(app) as client:
+            assert client.get("/health").json()["trader"] is False
+            assert client.get("/api/system/status").json()["release"]["problem"] == "commit_mismatch"
+    finally:
+        trader_lock.release()
+    assert [k for k, _ in sent].count("release_problem") == 1
+    assert "account_mode_check" in [k for k, _ in sent]
+
+
+def test_an_observer_with_the_right_version_stays_quiet(monkeypatch, sent):
+    from app.broker import account_mode
+    from app.engine import trader_lock
+    from app.main import app
+
+    async def refused(engine):
+        return "a made-up refusal"
+    monkeypatch.setattr(account_mode, "startup_check", refused)
+    _set(monkeypatch, A, A)
+    try:
+        with TestClient(app):
+            pass
+    finally:
+        trader_lock.release()
+    assert "release_problem" not in [k for k, _ in sent]
+
+
 def test_a_failing_alert_never_stops_startup(monkeypatch):
     async def boom(*a, **k):
         raise RuntimeError("x")
