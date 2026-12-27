@@ -192,6 +192,14 @@ def test_without_a_quote_near_1031_the_day_is_missing_for_the_gap(quotes, natura
     assert (r["why"] == rep.NO_QUOTE) is (natural is None) and r["first_shortfall"] is not None
 
 
+@pytest.mark.parametrize("extra, why", [
+    ({"main_was_entering": True, "main_finished": "10:31:01"}, rep.STILL_FILLING),
+    ({"main_was_entering": True, "main_finished": "10:31:00"}, rep.NO_ENTRY),
+    ({"main_finished": "11:20:00"}, rep.NO_ENTRY)])            # the app restarted: not main's doing
+def test_a_day_main_was_still_filling_has_its_own_reason(extra, why):
+    assert rep.row({**day(**extra), "entry": []}, TRADED)["why"] == why
+
+
 def test_no_credit_is_judged_at_that_moment_too():
     first_none = rep.row(with_entry(quote("10:30:05", -0.02), quote("10:31:00", 0.03)), TRADED)
     assert first_none["why"] == rep.COMPARED and first_none["shortfall"] == 0.03
@@ -239,16 +247,17 @@ def test_every_recorded_day_is_counted_exactly_once(tmp_path, capsys):
     """Compared, or left out for one reason: together they are all the recorded days."""
     put(tmp_path, day(), day("2026-11-24", natural=-0.01), day("2026-11-25", at="10:30:06"),
         {**day("2026-11-27"), "entry": []}, {"day": "2026-11-30", "state": "no signal"},
-        day("2026-12-01"), day("2026-12-02"))
+        day("2026-12-01"), day("2026-12-02"),
+        day("2026-12-03", at="10:31:30", main_was_entering=True, main_finished="10:31:29"))
     trades = {"2026-11-23": {"edge": 0.06, "main": 0.23}, "2026-11-24": {"edge": None, "main": None},
               "2026-11-25": {"edge": 0.06, "main": 0.23}, "2026-11-27": {"edge": 0.06, "main": 0.23},
               "2026-12-01": {"edge": None, "main": 0.23}}            # 12-02: not looked up yet
     (tmp_path / "trades.json").write_text(json.dumps(trades))
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
-    assert "over 1 of 7 recorded days" in text
+    assert "over 1 of 8 recorded days" in text
     counts = {line[7:]: int(line[:7]) for line in text.splitlines() if line[7:] in rep.REASONS}
-    assert counts == dict.fromkeys(rep.REASONS, 1) and 1 + sum(counts.values()) == 7
+    assert counts == dict.fromkeys(rep.REASONS, 1) and 1 + sum(counts.values()) == 8
 
 
 def test_an_empty_folder_says_so(tmp_path, capsys):

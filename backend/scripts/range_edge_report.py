@@ -116,7 +116,8 @@ def row(day: dict, trades: dict) -> dict:
         return None if have is None or have <= 0 or back is None else round(back - have, 2)
     edge = same_moment(day, "edge")
     gap = shortfall("edge", edge)
-    why = (NO_ENTRY if not day.get("entry") else NO_QUOTE if edge is None
+    why = (STILL_FILLING if day.get("main_was_entering") and day["main_finished"] > MOMENT[1]
+           else NO_ENTRY if not day.get("entry") else NO_QUOTE if edge is None
            else NO_CREDIT if edge <= 0 else COMPARED if gap is not None
            else NO_TRADE if day["day"] in trades else NOT_YET)
     first = (_usable(day, "edge", "00", "99") or [None])[0]
@@ -130,13 +131,14 @@ def row(day: dict, trades: dict) -> dict:
 
 
 COMPARED = "compared"
+STILL_FILLING = "main spread still filling at 10:31"
 NO_ENTRY = "no entry record"
 NO_QUOTE = "no usable quote at 10:31"
 NO_CREDIT = "no credit to take"
 NO_TRADE = "no 10:30 trade"
 NOT_YET = "price not looked up yet"
 NO_SIGNAL = "no signal from the main spread"
-REASONS = (NO_CREDIT, NO_QUOTE, NO_TRADE, NO_ENTRY, NOT_YET, NO_SIGNAL)
+REASONS = (NO_CREDIT, NO_QUOTE, NO_TRADE, STILL_FILLING, NO_ENTRY, NOT_YET, NO_SIGNAL)
 
 
 def _average(values: list[float]) -> float | None:

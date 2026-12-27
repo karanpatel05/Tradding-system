@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.broker import ledger
 from app.strategies.qqq_range_edge import record as rec
 from tests import qqq_alpaca_day
 from tests._subprocess import run_python
@@ -70,6 +71,7 @@ def main_from(clock, *steps):
 
 
 ORDERED = {"signal": SIGNAL, "unsettled": [{"id": "o1", "state": "resting"}]}
+FILLED = {"signal": SIGNAL, "unsettled": []}
 
 
 async def one_day(tmp_path, *steps, start=at(10, 29), quotes=None, clock=None):
@@ -86,12 +88,12 @@ async def one_day(tmp_path, *steps, start=at(10, 29), quotes=None, clock=None):
 @pytest.mark.asyncio
 async def test_a_whole_day(tmp_path):
     day, q = await one_day(tmp_path, (at(10, 30), "pending", {}), (at(10, 30, 5), "entering", ORDERED),
-                           (at(10, 30, 20), "open", {"signal": SIGNAL}))
-    assert day["state"] == "done" and day["main_seen"] == "10:30:05"
+                           (at(10, 30, 20), "open", FILLED))
+    assert day["state"] == "done" and day["main_finished"] == "10:30:20"
     assert day["strikes"] == {"short": 647, "long": 646, "distance": 3, "own_short": 647,
                               "own_long": 646, "moved": 0}
     first, last = day["entry"][0], day["entry"][-1]
-    assert (first["at"], last["at"], len(day["entry"])) == ("10:30:05", "10:31:59", 115)
+    assert (first["at"], last["at"], len(day["entry"])) == ("10:30:20", "10:31:59", 100)
     assert (first["edge"]["natural"], first["edge"]["mid"], first["edge"]["usable"]) == (0.04, 0.055, True)
     assert first["main"]["natural"] == 0.22 and first["edge"]["short"]["bid_size"] == 5
     assert day["before_close"]["at"] == "15:45:00" and day["before_close"]["edge"]["to_close"] == 0.07
@@ -161,42 +163,84 @@ async def test_a_restart_goes_on_with_the_days_file(tmp_path):
 
 # --- the main spread comes first -------------------------------------------------------------------
 @pytest.mark.asyncio
-async def test_it_asks_for_nothing_before_mains_first_order(tmp_path):
+async def test_it_asks_for_nothing_before_mains_entry_is_finished(tmp_path):
     asked = []
     clock = Clock(at(9, 31))
-    inner = main_from(clock, (at(10, 29), "pending", {}), (at(10, 30, 1), "entering", {"signal": SIGNAL}),
-                      (at(10, 30, 40), "entering", ORDERED))
+    inner = main_from(clock, (at(10, 29), "pending", {}), (at(10, 30, 1), "entering", ORDERED),
+                      (at(10, 30, 20), "open", {**FILLED, "entry_working": True}),     # part filled
+                      (at(10, 30, 30), "open", ORDERED),                 # an end not yet confirmed
+                      (at(10, 30, 40), "open", {**FILLED, "entry_working": False}))
 
     async def row(day):
         asked.append(clock.now())
         return await inner(day)
     q = FakeQuotes(clock)
+    read = []
+    real = q.quote
+    q.quote = lambda s: (read.append(clock.now()), real(s))[1]
     await rec.DayRecord(DAY, OPEN, CLOSE, clock=clock, quotes=q, where=tmp_path, row=row,
                         late_limit=timedelta(minutes=10)).run()
     assert asked[0] >= at(10, 30, 3)                 # not even a read while main decides
-    assert q.first_ask >= at(10, 30, 40)             # "entering" alone is not an order
+    assert q.first_ask >= at(10, 30, 40) and read[0] >= at(10, 30, 40)
+
+
+@pytest.mark.parametrize("status, data, finished", [
+    ("pending", {}, False), ("entering", {}, False), ("entering", {"entry_order": {}}, False),
+    ("open", {"entry_working": True}, False), ("open", {"unsettled": [{"id": "x"}]}, False),
+    ("open", {}, True), ("open", {"entry_working": False, "unsettled": []}, True),
+    ("skipped", {}, True), ("closed", {}, True), ("error", {}, True)])
+def test_when_mains_entry_is_finished(status, data, finished):
+    assert rec.entry_finished(status, data) is finished
 
 
 @pytest.mark.asyncio
-async def test_a_first_order_after_1032_leaves_the_entry_empty_and_the_rest_recorded(tmp_path):
-    day, q = await one_day(tmp_path, (at(10, 30), "pending", {}), (at(11, 5), "entering", ORDERED))
-    assert day["entry"] == [] and day["main_seen"] >= "11:05:00"
-    assert day["state"] == "done" and day["expiry"]
+async def test_an_entry_that_ends_after_1032_leaves_the_rest_recorded(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "entering", ORDERED), (at(11, 5), "open", FILLED))
+    assert day["entry"] == [] and day["main_was_entering"] and day["main_finished"] >= "11:05:00"
+    assert day["state"] == "done" and day["strikes"] and day["before_close"] and day["expiry"]
+    assert q.first_ask >= at(11, 5)
 
 
-class SlowClock:
-    """Follows the main day's clock and never moves it."""
+@pytest.mark.asyncio
+async def test_an_order_whose_end_is_never_confirmed_still_leaves_1545_and_expiry(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "open", ORDERED))
+    assert day["entry"] == [] and day["before_close"]["at"] == "15:45:00" and day["expiry"]
+    assert q.first_ask >= at(15, 44)                 # main's entries end at 15:00
 
-    def __init__(self, day):
-        self.day = day
+
+@pytest.mark.asyncio
+async def test_after_a_restart_mains_old_entry_is_not_called_still_filling(tmp_path):
+    day, _ = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(11, 20))
+    assert "main_was_entering" not in day and day["entry"] == []
+
+
+class Beside:
+    """The record's clock beside a main day. It never moves the main day's clock, and the main
+    day only moves on once the record has done everything it had to do by then, so the two
+    really overlap and the outcome doesn't depend on the machine."""
+
+    def __init__(self, day, monkeypatch):
+        self.day, self.until = day, None             # until: what the record is sleeping to
+        real = day.clock.sleep
+
+        async def in_step(seconds):
+            await real(seconds)
+            for _ in range(20000):
+                if self.until is not None and self.until > self.now():
+                    return
+                await _real_sleep(0)
+            raise AssertionError("the record stopped answering")
+        day.clock.sleep = in_step
+        monkeypatch.setattr(asyncio, "sleep", in_step)
 
     def now(self):
         return self.day.clock.now().astimezone(ET)
 
     async def sleep(self, seconds):
-        until = self.now() + timedelta(seconds=seconds)
-        while self.now() < until:
+        self.until = self.now() + timedelta(seconds=seconds)
+        while self.now() < self.until:
             await _real_sleep(0)
+        self.until = None
 
 
 class Stream:
@@ -236,13 +280,13 @@ async def test_mains_recorded_days_are_identical_with_it_running(monkeypatch, tm
     """The real runner, order code and saved requests, with the record's own task beside it."""
     stream = Stream(how)
     monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
-    first_order = []
+    calls_at_each_order = []
     plan = ("rest", "rest", "fill") if name == "qqq_repriced_entry" else ("fill",)
     day = await open_day(monkeypatch, tmp_path, plan=plan)
     quotes, post = day.feed.quotes, day.alpaca._post
 
     def _post(req):
-        first_order.append(len(stream.calls))
+        calls_at_each_order.append(len(stream.calls))
         return post(req)
     monkeypatch.setattr(day.alpaca, "_post", _post)
     if name == "qqq_repriced_entry":
@@ -251,7 +295,7 @@ async def test_mains_recorded_days_are_identical_with_it_running(monkeypatch, tm
             return {o: {**quotes[o], **({"bid": round(0.80 - down, 2), "mid": round(0.82 - down, 2)}
                                         if o == SHORT else {})} for o in occs}
         monkeypatch.setattr(day.feed, "option_quotes", falling)
-    task = asyncio.ensure_future(rec.run(clock=SlowClock(day), where=tmp_path / "out"))
+    task = asyncio.ensure_future(rec.run(clock=Beside(day, monkeypatch), where=tmp_path / "out"))
     try:
         if name == "qqq_repriced_entry":
             await day.until(11, 0)
@@ -275,8 +319,77 @@ async def test_mains_recorded_days_are_identical_with_it_running(monkeypatch, tm
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     day.check(name)
-    assert first_order[0] == 0 and stream.calls                 # it did run, and only after
+    entry = calls_at_each_order[:1 if name != "qqq_repriced_entry" else 3]
+    assert set(entry) == {0} and stream.calls        # nothing until main's entry was over
+    saved = json.loads((tmp_path / "out" / "2026-11-23.json").read_text())
+    assert saved["entry"][0]["at"] < "10:31:00" and saved["entry"][0]["edge"]["usable"] is (how == "works")
     assert {what for what, _ in stream.calls} <= {"quote", "trade"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("armed")
+@pytest.mark.parametrize("how", ["works", "fails", "hangs"])
+async def test_no_call_on_the_stream_while_main_re_prices_for_minutes(monkeypatch, tmp_path, how):
+    """The dangerous time: main needs its quotes, and a failed subscribe would drop them."""
+    stream, posts = Stream(how), []
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+    day = await open_day(monkeypatch, tmp_path, plan=(*("rest",) * 40, "fill"))
+    quotes, post = day.feed.quotes, day.alpaca._post
+
+    async def moving(occs, expiry, max_age=30):
+        """The short's bid moves every 4 seconds, so main cancels and sends again."""
+        odd = int((day.clock.now() - day.start).total_seconds() // 4) % 2 * 0.02
+        return {o: {**quotes[o], **({"bid": 0.80 - odd, "mid": 0.82 - odd} if o == SHORT else {})}
+                for o in occs}
+
+    def _post(req):
+        posts.append((day.clock.now(), len(stream.calls)))
+        return post(req)
+    monkeypatch.setattr(day.feed, "option_quotes", moving)
+    monkeypatch.setattr(day.alpaca, "_post", _post)
+    task = asyncio.ensure_future(rec.run(clock=Beside(day, monkeypatch), where=tmp_path / "out"))
+    try:
+        await day.until(10, 45)
+        for _ in range(300):
+            await _real_sleep(0)
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert len(posts) == 41 and posts[-1][0] - posts[0][0] > timedelta(minutes=2)
+    assert {calls for _, calls in posts} == {0}
+    assert (await day.session())["status"] == "open"
+    saved = json.loads((tmp_path / "out" / "2026-11-23.json").read_text())
+    assert saved["entry"] == [] and saved["main_was_entering"]
+    assert datetime.strptime(saved["main_finished"], "%H:%M:%S").time() >= posts[-1][0].time()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("armed")
+async def test_a_subscribe_that_fails_after_the_entry_never_touches_main(monkeypatch, tmp_path):
+    """The same day with and without a record whose every subscribe fails, to the bell."""
+    async def main_day(folder, beside):
+        folder.mkdir()
+        ledger.reset_history_cache()                 # each day starts as a new process would
+        with monkeypatch.context() as m:
+            stream = Stream("fails")
+            m.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+            m.setattr(rec, "SUBSCRIBE_EVERY", 0.0)
+            day = await open_day(m, folder)
+            task = asyncio.ensure_future(rec.run(clock=Beside(day, m), where=folder / "out")) if beside else None
+            try:
+                await day.until(16, 6)
+            finally:
+                if task is not None:
+                    assert not task.done()
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            row = await day.session()
+            return day.rec.render("day"), row["status"], row["data"]["filled_credit"], day.alerts, len(stream.calls)
+    alone, again = await main_day(tmp_path / "a", False), await main_day(tmp_path / "c", False)
+    assert alone == again                            # the comparison itself is sound
+    beside = await main_day(tmp_path / "b", True)
+    assert alone[:4] == beside[:4] and alone[4] == 0 and beside[4] >= 3
 
 
 @pytest.mark.asyncio

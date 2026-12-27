@@ -3,8 +3,10 @@
 nothing it writes is a trade.
 
 It must never slow the main QQQ spread's entry:
-* it does nothing until the main spread has sent its first order, or its day is over. It
-  learns that from the main spread's saved row, read from START_DELAY after 10:30;
+* until the main spread's entry is finished, or its day is over, it only reads the main
+  spread's saved row, from START_DELAY after 10:30. It makes no call on the shared quote
+  stream: a subscribe that fails there drops the connection, the main spread's quotes
+  included, and one that waits holds up the main spread's own after a reconnect;
 * it asks for no candles (the app fetches those one at a time) and no option chain. The
   first hour's high and low come from the main spread's saved signal;
 * prices are read from the shared quote cache only. Subscribing runs beside it with a time
@@ -125,11 +127,11 @@ def cost_at_expiry(right: str, short: float, price: float) -> float:
     return round(min(max(past, 0.0), rule.STEP), 4)
 
 
-def main_started(status: str, data: dict) -> bool:
-    """The main spread has sent its first order (its runner saves each order it sends at
-    once), or its day is over."""
-    return status not in ("pending", "entering") or bool(
-        data.get("unsettled") or data.get("entry_order"))
+def entry_finished(status: str, data: dict) -> bool:
+    """The main spread isn't waiting to enter, has no entry order working, and none whose end
+    it still has to confirm: it no longer needs the quote stream to get in."""
+    return (status not in ("pending", "entering") and not data.get("entry_working")
+            and not data.get("unsettled"))
 
 
 # --- the main spread's row -------------------------------------------------------------------------
@@ -239,7 +241,7 @@ class DayRecord:
             while self.clock.now() < self.entry + ENTRY_WINDOW:
                 samples.append(sample())
                 await self.clock.sleep(1.0)
-            self.rec["entry"] = samples          # empty when main's first order came after 10:32
+            self.rec["entry"] = samples          # empty when main finished after 10:32
             await self._save()
 
         check = self.closed - CLOSE_CHECK
@@ -266,18 +268,21 @@ class DayRecord:
         await self._save()
 
     async def _main_signal(self) -> dict | None:
-        """The main spread's saved signal, once its first order is out or its day is over."""
+        """The main spread's saved signal, once its entry is finished or its day is over."""
         while True:
             row = await self.row(self.day)
             now = self.clock.now()
-            if row is not None and main_started(*row):
+            # Entries end at 15:00, so by the last check only an order whose end was never
+            # confirmed can still be open.
+            over = now >= self.closed - CLOSE_CHECK - timedelta(minutes=1)
+            if row is not None and (entry_finished(*row) or over):
                 self.rec["main_status"], data = row
-                self.rec.setdefault("main_seen", now.strftime("%H:%M:%S"))
+                self.rec["main_finished"] = now.strftime("%H:%M:%S")
                 return data.get("signal")
-            if row is None and now > self.entry + self.late_limit + START_DELAY:
+            if row is not None:
+                self.rec["main_was_entering"] = True      # seen, not guessed after a restart
+            if row is None and (over or now > self.entry + self.late_limit + START_DELAY):
                 self.rec["main_status"] = None              # it can't start any more today
-                return None
-            if now >= self.closed:
                 return None
             await self.clock.sleep(1.0 if now < self.entry + ENTRY_WINDOW else 15.0)
 
