@@ -6,7 +6,9 @@ production) transparently via ``settings.database_url``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 import sqlite3
 import weakref
 from collections.abc import AsyncIterator
@@ -22,6 +24,7 @@ from app.config import get_settings
 from app.real_db import refusal
 
 settings = get_settings()
+logger = logging.getLogger("trading.db")
 
 # Here, and not in the app's startup, so it also covers ``uvicorn --lifespan off`` and any
 # script. SystemExit: no "except Exception" on the way can carry on without it.
@@ -186,11 +189,25 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 @contextlib.asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
-    """Standalone session context for background workers (no FastAPI request)."""
-    async with SessionLocal() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
+    """Standalone session context for background workers (no FastAPI request).
+
+    A cancel always leaves as a cancel, also when closing the session fails: an error in its
+    place would look like an ordinary one to a worker, which would carry on after Kill or Stop."""
+    cancelled = False
+    try:
+        async with SessionLocal() as session:
+            try:
+                try:
+                    yield session
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+    except Exception:
+        if not cancelled:
             raise
+        logger.exception("Closing the database session after a cancel failed")
+        raise asyncio.CancelledError from None

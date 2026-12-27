@@ -85,6 +85,79 @@ async def test_a_save_cancelled_at_any_moment_never_blocks_the_next_one(tmp_path
     await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_the_same_on_the_apps_own_engine():
+    """Not a test's engine: what the app itself opens, with its own session_scope."""
+    async with base.engine.begin() as c:
+        await c.execute(text("create table if not exists zz_cancel(id integer primary key, v int)"))
+
+    async def save(v):
+        async with base.session_scope() as s:
+            await s.execute(text("select count(*) from zz_cancel"))
+            await s.execute(text("insert into zz_cancel(v) values (:v)"), {"v": v})
+    try:
+        for n in range(150):
+            task = asyncio.ensure_future(save(1))
+            for _ in range(n % 45):
+                await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await save(2)
+    finally:
+        async with base.engine.begin() as c:
+            await c.execute(text("drop table zz_cancel"))
+        await base.engine.dispose()
+
+
+# --- a cancel stays a cancel -----------------------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["close", "rollback and close"])
+@pytest.mark.parametrize("while_", ["reading", "rolling back"])
+async def test_a_cancel_is_never_replaced_by_a_cleanup_error(tmp_path, monkeypatch, broken, while_):
+    """Else a worker takes it for an ordinary error, waits and starts another round after Kill."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/c.db",
+                                 connect_args=base.connect_args("sqlite"))
+    monkeypatch.setattr(base, "SessionLocal", async_sessionmaker(engine, expire_on_commit=False))
+    inside = asyncio.Event()
+    real_close = AsyncSession.close
+
+    async def failing_close(self):
+        await real_close(self)
+        raise RuntimeError("close failed")
+
+    async def rollback(self):
+        if while_ == "rolling back":
+            inside.set()
+            await asyncio.sleep(30)
+        raise RuntimeError("rollback failed")
+    monkeypatch.setattr(AsyncSession, "close", failing_close)
+    if "rollback" in broken or while_ == "rolling back":
+        monkeypatch.setattr(AsyncSession, "rollback", rollback)
+
+    async def work():
+        async with base.session_scope() as s:
+            await s.execute(text("select 1"))
+            if while_ == "rolling back":
+                raise ValueError("an ordinary error first")
+            inside.set()
+            await asyncio.sleep(30)
+    task = asyncio.ensure_future(work())
+    await inside.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_error_still_comes_through_as_it_is():
+    with pytest.raises(ValueError, match="mine"):
+        async with base.session_scope():
+            raise ValueError("mine")
+
+
 # --- Kill at every database step -------------------------------------------------------------------
 class Step:
     """Says when the ``n``-th database step since ``arm`` is under way."""
@@ -105,7 +178,7 @@ class Step:
         self.reached.clear()
 
 
-async def _press(step, worker) -> tuple[dict | None, float]:
+async def _press(step, worker, act="kill") -> tuple[dict | None, float]:
     """Kill, pressed while that step runs. None: the worker ended first."""
     waiting = asyncio.ensure_future(step.reached.wait())
     await asyncio.wait({waiting, worker}, return_when=asyncio.FIRST_COMPLETED)
@@ -113,17 +186,20 @@ async def _press(step, worker) -> tuple[dict | None, float]:
     if not step.reached.is_set():
         return None, 0.0
     began = time.monotonic()
-    out = await dashboard.kill_switch()
+    out = (await dashboard.kill_switch() if act == "kill"
+           else {"stopped": await engine_manager.stop_worker(QQQ)})
     kill_followup.reset_state()
     return out, time.monotonic() - began
 
 
 QQQ_PARTS = {"entry": ((10, 29, 59), (10, 31), True), "hold": ((10, 40), (11, 0), True),
-             "close": ((15, 49, 50), (15, 56), False)}
+             "close": ((15, 49, 50), (15, 56), False),
+             "after the close": ((16, 3, 50), (16, 6), True)}
 
 
-async def _qqq(tmp_path, part, n):
-    start, end, hold = QQQ_PARTS[part]
+async def _qqq(tmp_path, part, n, act="kill", start=None):
+    begin, end, hold = QQQ_PARTS[part]
+    start = start or begin
     with pytest.MonkeyPatch.context() as m:
         folder = tmp_path / f"{part}{n}"
         folder.mkdir()
@@ -134,13 +210,19 @@ async def _qqq(tmp_path, part, n):
         step = Step(m)
         step.arm(n)
         await engine_manager.start_worker(QQQ, day.until(*end))
-        out, took = await _press(step, engine_manager._tasks[QQQ])
+        out, took = await _press(step, engine_manager._tasks[QQQ], act)
+        if act == "stop" and out is not None:
+            # What Stop leaves: the next save must work at once.
+            began = time.monotonic()
+            async with base.session_scope() as s:
+                await s.execute(text("update strategy_state set status = 'stopped'"))
+            took += time.monotonic() - began
         await base.engine.dispose()
         return out, took, day.alpaca._net(), step.count
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("part", QQQ_PARTS)
+@pytest.mark.parametrize("part", ["entry", "hold", "close"])
 async def test_kill_closes_qqq_at_every_database_step(tmp_path, part):
     pressed = 0
     for n in range(1, 400):
@@ -151,6 +233,20 @@ async def test_kill_closes_qqq_at_every_database_step(tmp_path, part):
         assert net == {} and out["fully_flat"], (part, n, net, out["flatten"])
         assert out["strategies_stopped"] == [QQQ] and took < 5, (part, n, took)
     assert 5 < pressed < 399, "the part never ended"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("part", ["entry", "after the close"])
+async def test_stop_never_leaves_the_database_locked(tmp_path, part):
+    """The Stop and Pause buttons cancel the worker too."""
+    pressed = 0
+    for n in range(1, 400):
+        out, took, _, _ = await _qqq(tmp_path, part, n, act="stop")
+        if out is None:
+            break
+        pressed += 1
+        assert took < 2, (part, n, took)
+    assert 5 < pressed < 399
 
 
 # In "close" the app's own stop buys the call back, a few seconds after 11:11.
