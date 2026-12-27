@@ -167,6 +167,7 @@
 /* contain:size lets the chart column set the row height; the panel scrolls inside it. */
 .cx-side {width:288px;flex-shrink:0;display:flex;flex-direction:column;contain:size;overflow-y:auto;background:var(--cx-panel);border-left:1px solid var(--cx-line)}
 .cx-side section {padding:12px 14px;border-bottom:1px solid var(--cx-line)}
+.cx-side section:last-child {border-bottom:0}
 .cx-side-head {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .cx-side h2 {margin:0;font-size:13px;font-weight:650;color:var(--cx-text)}
 .cx-watch {padding-inline:0!important}
@@ -189,18 +190,9 @@
 .cx-stats {display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;margin:0}
 .cx-stats div {display:flex;justify-content:space-between;font-size:12px}
 .cx-stats dt {color:var(--cx-muted)} .cx-stats dd {margin:0;font-weight:600;color:var(--cx-soft);font-variant-numeric:tabular-nums}
-.cx-ticket {display:flex;flex-direction:column;gap:8px;border-bottom:0!important}
 .cx-seg {display:flex;gap:2px;padding:2px;background:var(--cx-bg);border-radius:6px}
 .cx-seg button {flex:1;border:0;background:transparent;color:var(--cx-soft)}
 .cx-seg button[aria-pressed=true] {background:var(--cx-raise);color:var(--cx-text)}
-.cx-seg button.buy[aria-pressed=true] {background:var(--cx-up);color:#06231b}
-.cx-seg button.sell[aria-pressed=true] {background:var(--cx-down);color:#2a0a10}
-.cx-fields {display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.cx-fields label {display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--cx-muted)}
-.cx-fields input {width:100%;box-sizing:border-box;background:var(--cx-bg);color:var(--cx-text);font-variant-numeric:tabular-nums}
-.cx-rr {display:flex;justify-content:space-between;font-size:11px;color:var(--cx-muted)}
-.cx-rr b {color:var(--cx-soft)}
-.cx-submit {width:100%;min-height:36px!important;font-weight:650}
 
 /* Bottom panel */
 .cx-bottom {flex:none;min-height:0;height:var(--cx-panel-height,auto);max-height:var(--cx-panel-height,32%);overflow:auto;border-top:1px solid var(--cx-line);background:var(--cx-panel)}
