@@ -1,5 +1,6 @@
 // Pure helpers for the account-only Overview: Today's schedule and System health.
 import { brokerStatus } from "./accountMode.js";
+import { blockedBySettings, settingsRow } from "./settingsProblems.js";
 import { scheduledMinutes, strategyStatus } from "./strategyData.js";
 
 const hhmm = (m) => (Number.isFinite(m) ? `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}` : "—");
@@ -24,7 +25,7 @@ export function scheduleRows(strategies, details = {}) {
 
 const TONE_RANK = { ok: 0, idle: 1, warn: 2, bad: 3 };
 
-// The health rows: {key, label, tone (ok|idle|warn|bad), text, link?}. Each input may be
+// The health rows: {key, label, tone (ok|idle|warn|bad), text, link?, lines?, fix?}. Each input may be
 // null while loading; a row is then "idle" with "Checking…".
 export function healthRows({ mode, status, alpaca, tastytrade, feedConnected, snapshot, notices }) {
   const rows = [];
@@ -37,8 +38,10 @@ export function healthRows({ mode, status, alpaca, tastytrade, feedConnected, sn
     tone: status == null ? "idle" : status.trader === false ? "bad" : status.entries_blocked ? "warn" : "ok",
     text: status == null ? "Checking…"
       : status.trader === false ? `Not trading: ${status.trader_reason || "the server gave no reason"}`
-      : status.entries_blocked ? `New entries blocked: ${status.entries_blocked}`
+      : status.entries_blocked ? blockedBySettings(status) || `New entries blocked: ${status.entries_blocked}`
       : status.trader_note || "Running" });
+  const settings = settingsRow(status);
+  if (settings) rows.push(settings);
   const serving = tastytrade?.serving === "tastytrade";
   // A plain reason (revoked grant, bad secret…) when the server gives one.
   const ttReason = tastytrade?.reason || status?.tastytrade?.reason || null;

@@ -7,12 +7,18 @@ export default function SystemHealth({ rows, onOpen }) {
       <h2>System health</h2>
       <ul>
         {rows.map((r) => (
-          <li key={r.key}>
+          <li key={r.key} className={r.lines ? "with-lines" : undefined}>
             <span><span className={`dot ${DOT[r.tone]}`} aria-hidden="true" />{r.label}</span>
             <span className={r.tone === "warn" || r.tone === "bad" ? "amber" : "muted"}>
               {r.text}
               {r.link && onOpen && <> · <button className="strat-inline-link" onClick={() => onOpen(r.link)}>Open</button></>}
             </span>
+            {r.lines && (
+              <div className="health-lines">
+                <ul>{r.lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+                <p>{r.fix}</p>
+              </div>
+            )}
           </li>
         ))}
       </ul>
