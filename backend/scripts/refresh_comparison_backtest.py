@@ -24,6 +24,7 @@ checked seed, and this job only ever ADDS to it:
     python -m scripts.refresh_comparison_backtest                  # catch up now
     python -m scripts.refresh_comparison_backtest --scheduled      # the installed job
     python -m scripts.refresh_comparison_backtest --install-seed FILE
+    python -m scripts.refresh_comparison_backtest --set-note KEY "TEXT"
 """
 from __future__ import annotations
 
@@ -516,6 +517,32 @@ def install_seed(source: Path) -> int:
     return 0
 
 
+def set_note(key: str, text: str) -> int:
+    """Change the note under one strategy's name. It shows at the next publish; no result
+    changes. The text is checked like the rest of the snapshot (no file paths)."""
+    history_path, _, lock_path = _paths()
+    if key not in sc.STRATEGIES or not history_path.exists():
+        print("No such strategy, or no history yet; nothing changed.", file=sys.stderr)
+        return 1
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("A comparison refresh is running; nothing changed. Try again.", file=sys.stderr)
+            return 1
+        history = load_history(history_path)
+        about = history["strategies"][key]["about"]
+        old, about["note"] = about["note"], text.strip()
+        try:
+            snapshot_from(history, {}, date.fromisoformat(max(map(checked_through, history["strategies"].values()))))
+        except sc.InvalidData as exc:
+            print(f"Nothing changed: {exc}", file=sys.stderr)
+            return 1
+        xsp_job._atomic(history_path, json.dumps(history, separators=(",", ":"), ensure_ascii=False))
+    print(f"{key} note was: {old!r}\nIt is now: {about['note']!r}. It shows at the next publish.")
+    return 0
+
+
 def _xsp_published() -> str:
     marker = xsp_data.OUT / "published.json"
     return json.loads(marker.read_text()).get("through") or "" if marker.exists() else ""
@@ -559,9 +586,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="work it out and report; write nothing")
     ap.add_argument("--accept", choices=sorted(sc.STRATEGIES), help="take a paused strategy's changed days")
     ap.add_argument("--install-seed", type=Path, metavar="FILE", help="put the first history in place")
+    ap.add_argument("--set-note", nargs=2, metavar=("KEY", "TEXT"), help="change a strategy's note")
     a = ap.parse_args(argv)
     if a.install_seed:
         return install_seed(a.install_seed)
+    if a.set_note:
+        return set_note(*a.set_note)
     if account_mode.mode() != account_mode.PAPER:
         print("Refusing to run: this job uses the paper keys only.", file=sys.stderr)
         return 1

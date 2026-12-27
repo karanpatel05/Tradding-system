@@ -448,6 +448,28 @@ def test_new_days_and_an_accepted_change_keep_the_fingerprint_valid(world):
     assert world.run() is True and world.row("xsp_ironfly")["status_note"] is None
 
 
+def test_a_note_can_be_changed_without_touching_a_result(world, capsys):
+    world.run()
+    before = world.history()
+    assert job.main(["--set-note", "qqq_re_1w", " A new line. "]) == 0
+    after = world.history()
+    assert after["qqq_re_1w"]["about"].pop("note") == "A new line."
+    before["qqq_re_1w"]["about"].pop("note")
+    assert after == before and "It is now" in capsys.readouterr().out
+    assert world.run() is True and world.row("qqq_re_1w")["note"] == "A new line."      # still a valid seed
+
+
+def test_a_bad_note_changes_nothing(world):
+    import fcntl
+    before = job._paths()[0].read_bytes()
+    assert job.main(["--set-note", "qqq_re_1w", "see /Users/someone/x.csv"]) == 1
+    assert job.main(["--set-note", "nope", "text"]) == 1
+    with job._paths()[2].open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert job.main(["--set-note", "qqq_re_1w", "text"]) == 1
+    assert job._paths()[0].read_bytes() == before
+
+
 def test_it_refuses_to_run_with_the_live_account(monkeypatch, capsys):
     monkeypatch.setenv(account_mode.ENV, "live")
     monkeypatch.setattr(job, "refresh", lambda *a, **k: pytest.fail("ran in live mode"))
