@@ -7,6 +7,8 @@ production) transparently via ``settings.database_url``.
 from __future__ import annotations
 
 import contextlib
+import sqlite3
+import weakref
 from collections.abc import AsyncIterator
 
 from sqlalchemy.ext.asyncio import (
@@ -26,16 +28,41 @@ settings = get_settings()
 if _refused := refusal(settings.database_url):
     raise SystemExit(_refused)
 
-# SQLite needs check_same_thread disabled for async use; Postgres ignores it.
-_connect_args: dict = {}
-if settings.database_url.startswith("sqlite"):
-    _connect_args = {"check_same_thread": False}
+
+class _Connection(sqlite3.Connection):
+    """Finishes its open cursors when it closes. A task cancelled in the middle of a read leaves a
+    half-read cursor behind. SQLite then keeps the closed connection's lock until Python happens
+    to collect that cursor, and until then nobody can write: Kill found the database "locked"."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._cursors: weakref.WeakSet = weakref.WeakSet()
+
+    def cursor(self, *args, **kwargs) -> sqlite3.Cursor:
+        cur = super().cursor(*args, **kwargs)
+        self._cursors.add(cur)
+        return cur
+
+    def close(self) -> None:
+        for cur in list(self._cursors):
+            with contextlib.suppress(sqlite3.Error):
+                cur.close()
+        super().close()
+
+
+def connect_args(url: str) -> dict:
+    """SQLite needs check_same_thread disabled for async use, and closes its cursors as above;
+    Postgres takes neither."""
+    if not str(url).startswith("sqlite"):
+        return {}
+    return {"check_same_thread": False, "factory": _Connection}
+
 
 engine = create_async_engine(
     settings.database_url,
     echo=False,
     future=True,
-    connect_args=_connect_args,
+    connect_args=connect_args(settings.database_url),
 )
 
 SessionLocal = async_sessionmaker(
