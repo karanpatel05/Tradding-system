@@ -6,7 +6,11 @@ production) transparently via ``settings.database_url``.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
+import sqlite3
+import weakref
 from collections.abc import AsyncIterator
 
 from sqlalchemy.ext.asyncio import (
@@ -20,22 +24,48 @@ from app.config import get_settings
 from app.real_db import refusal
 
 settings = get_settings()
+logger = logging.getLogger("trading.db")
 
 # Here, and not in the app's startup, so it also covers ``uvicorn --lifespan off`` and any
 # script. SystemExit: no "except Exception" on the way can carry on without it.
 if _refused := refusal(settings.database_url):
     raise SystemExit(_refused)
 
-# SQLite needs check_same_thread disabled for async use; Postgres ignores it.
-_connect_args: dict = {}
-if settings.database_url.startswith("sqlite"):
-    _connect_args = {"check_same_thread": False}
+
+class _Connection(sqlite3.Connection):
+    """Finishes its open cursors when it closes. A task cancelled in the middle of a read leaves a
+    half-read cursor behind. SQLite then keeps the closed connection's lock until Python happens
+    to collect that cursor, and until then nobody can write: Kill found the database "locked"."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._cursors: weakref.WeakSet = weakref.WeakSet()
+
+    def cursor(self, *args, **kwargs) -> sqlite3.Cursor:
+        cur = super().cursor(*args, **kwargs)
+        self._cursors.add(cur)
+        return cur
+
+    def close(self) -> None:
+        for cur in list(self._cursors):
+            with contextlib.suppress(sqlite3.Error):
+                cur.close()
+        super().close()
+
+
+def connect_args(url: str) -> dict:
+    """SQLite needs check_same_thread disabled for async use, and closes its cursors as above;
+    Postgres takes neither."""
+    if not str(url).startswith("sqlite"):
+        return {}
+    return {"check_same_thread": False, "factory": _Connection}
+
 
 engine = create_async_engine(
     settings.database_url,
     echo=False,
     future=True,
-    connect_args=_connect_args,
+    connect_args=connect_args(settings.database_url),
 )
 
 SessionLocal = async_sessionmaker(
@@ -159,11 +189,25 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 @contextlib.asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
-    """Standalone session context for background workers (no FastAPI request)."""
-    async with SessionLocal() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
+    """Standalone session context for background workers (no FastAPI request).
+
+    A cancel always leaves as a cancel, also when closing the session fails: an error in its
+    place would look like an ordinary one to a worker, which would carry on after Kill or Stop."""
+    cancelled = False
+    try:
+        async with SessionLocal() as session:
+            try:
+                try:
+                    yield session
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
+                    raise
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+    except Exception:
+        if not cancelled:
             raise
+        logger.exception("Closing the database session after a cancel failed")
+        raise asyncio.CancelledError from None
