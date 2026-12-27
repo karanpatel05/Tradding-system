@@ -324,6 +324,24 @@ async def test_an_outage_over_the_end_of_the_entry_counts_every_fill_once(monkey
     await _booked_next_morning(day)
 
 
+async def test_a_day_changed_by_someone_else_is_never_overwritten(monkeypatch, tmp_path):
+    """P7: the worker's copy says 3 open; the stored row has moved on (Emergency stop)."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    await _stop(worker)
+    mine, theirs = await day.session(), await day.session()
+    theirs["data"]["open_qty"], theirs["reason"] = 0, "closed by the kill switch"
+    await store.save(theirs)
+    mine["data"]["entry_late_fills"].append({"id": "x", "n": 2, "px": 0.31, "legs": {}})
+    before = await _records()
+    await day.runner._book_fills(mine, 10, working=True)
+    assert await _records() == before
+    assert (await day.session())["reason"] == mine["reason"] == "closed by the kill switch"
+
+
 # --- a crash at every write -------------------------------------------------------------------
 WRITES = ("save", "open_legs_and_save", "change_legs_and_save")
 
@@ -432,6 +450,38 @@ async def test_a_crash_while_a_restart_adds_a_late_fill_adds_it_once(monkeypatch
     assert await _check_books(day) == 5
     assert s["data"]["entry_target"] == 10 and s["data"]["entry_working"] is False
     await _booked_next_morning(day)
+
+
+@pytest.mark.parametrize("late, closed", [(0, 0), (2, 0), (0, 1), (2, 3)])
+async def test_back_only_the_next_day_with_a_part_recorded(monkeypatch, tmp_path, late, closed):
+    """3 recorded; ``late`` more filled as the app died; Alpaca closed ``closed`` at 15:46."""
+    day = await _day(monkeypatch, tmp_path, (3, "rest"), 10)
+    worker = _start(day)
+    await _until(day, worker, lambda: len(day.alpaca.orders) == 2)
+    _steady(day, monkeypatch)
+    await _wait(day, worker, 10)
+    with monkeypatch.context() as m:
+        async def dead(*a, **k):
+            raise Crash
+        m.setattr(day.runner.broker, "cancel_confirmed", dead)
+        await _stop(worker)
+    second = list(day.alpaca.orders.values())[1]
+    if late:
+        day.alpaca.fill(second["id"], late, {SHORT: 0.71, LONG: 0.40})
+    day.clock.t = day.start.replace(hour=15, minute=46)
+    if closed:
+        day.alpaca.liquidate(0.90, 0.40, qty=closed)
+    day.alpaca._cancel(second, "canceled")
+    day.clock.t = (day.start + timedelta(days=1)).replace(hour=8, minute=0)
+    _new_worker(day)
+    await day.runner.startup()
+    day.alpaca.expire("max_loss")
+    await day.next_morning()
+    n, got = 3 + late, 3 * 33 + late * 31
+    want = got - 50 * closed - 100 * (n - closed) - 2 * FEE * (n + closed)
+    s = await day.session()
+    assert s["status"] == "settled", s["reason"]
+    assert s["realized_pnl"] == pytest.approx(want, abs=0.06)
 
 
 # --- Emergency stop ---------------------------------------------------------------------------

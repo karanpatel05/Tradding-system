@@ -148,7 +148,7 @@ alert per session per issue.
 | **R11** (adversarial review) | – | a found or known order shows fills | 0 (killed, or liquidated while `entering`) | the fills (`filled_qty`, `entry_order.filled`) are carried into the settle: anything ever filled with `held=0` → R10 (broker close, booked) or `error` + alert; never a quiet `skipped` (I6, I8) |
 | R11b (QQQ LIVE's re-check) | – | part of the fills were liquidated by Alpaca, the rest closed elsewhere | 0 | book Alpaca's part (R10) and mark the day `error` + alert for the rest; never "closed, already flat" with part of the P&L |
 | R9c (accepted departure) | a ref still unreadable after the close | Alpaca liquidation fills exist | 0 | `error` + alert, not an R10 booking: the entry's own prices can't be read, so a booking would be a guess (safe under I6) |
-| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6). Legs still held: recorded at their own fills, dated to their own day, when Alpaca's fills are exactly what is held (the expiry booking needs the records); otherwise, also when Alpaca closed part of it, only the "legs still held" error |
+| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6). Legs still held: recorded at their own fills, dated to their own day, when Alpaca's fills are exactly what is held, or Alpaca's own close explains the difference (its part is then booked at its price); otherwise only the "legs still held" error |
 
 ### Close (hold=false, the 15:50/15:55 path; and any close the runner sends): scope **ADR-0022 build** (#154-core leaves the close path as on `main`)
 
@@ -249,3 +249,11 @@ still means that nothing is booked. With 1 spread there is never a part, and not
 - **On the row:** `entry_target`, `entry_working`; the reason reads "sold 3 of 10 @ 0.33 credit,
   still filling". The API gives `entry_held`, `entry_wanted`, `entry_filling` in today's session.
 - **An older version** reads such a day as E14: it cancels the rest and holds the part.
+
+**Coming back after a stop** (from CODE REVIEWER's review of fix 1):
+- Alpaca closed part of an unrecorded day: what filled is opened, then Alpaca's part is booked at its
+  own price. Only when its close explains exactly what is missing.
+- A close found on a later day is booked on the day it happened.
+- An entry order that can't be read after the close is read again: for half an hour the same day, every
+  5 minutes for an earlier day. Until then nothing is recorded at a guessed price.
+- An earlier day with recorded parts: its last orders are settled first, then the day.
