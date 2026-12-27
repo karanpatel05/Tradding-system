@@ -1,29 +1,17 @@
 // The login screen: each message renders, it says nothing about the account or the market,
 // and the dashboard's code isn't part of what the page loads first.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { firstLoad } from "./firstLoad.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-// Every file main.jsx reaches through plain imports; import("…") is left out.
-function firstLoad(file, seen = new Set()) {
-  if (seen.has(file)) return seen;
-  seen.add(file);
-  if (!/\.jsx?$/.test(file)) return seen;
-  for (const [, path] of readFileSync(file, "utf8").matchAll(/^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["'](\.[^"']+)["']/gm)) {
-    const next = resolve(dirname(file), path);
-    assert.ok(existsSync(next), next);
-    firstLoad(next, seen);
-  }
-  return seen;
-}
-
 test("the dashboard isn't loaded before the session check", () => {
-  const files = [...firstLoad(resolve(root, "src/main.jsx"))].map((f) => f.slice(root.length));
+  const files = firstLoad("src/main.js", "src/console.jsx");
   assert.ok(files.includes("src/components/LoginScreen.jsx"), "the walk works");
   for (const f of ["src/App.jsx", "src/Operator.jsx", "src/operator.css", "src/styles.css", "src/components/Dashboard.jsx"]) {
     assert.ok(!files.includes(f), f + " is in the first load");

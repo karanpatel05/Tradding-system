@@ -1,28 +1,9 @@
-// Keeps a display error in the part of the screen where it happened. Without this, React
-// takes the whole page down, Emergency stop included. It catches errors while drawing;
-// a failed request or click is handled where it happens.
-import { Component } from "react";
+// What the dashboard shows when part of it can't be drawn (Contain.jsx catches the error).
+// Emergency stop stays on screen in every case.
+import ErrorBoundary from "./Contain.jsx";
 import KillSwitch from "./KillSwitch.jsx";
 
-export default class ErrorBoundary extends Component {
-  state = { error: null };
-
-  static getDerivedStateFromError(error) {
-    // Even `throw null` counts as an error.
-    return { error: error ?? new Error("Unknown error") };
-  }
-
-  componentDidCatch(error, info) {
-    console.error(`${this.props.name || "Part of the page"} stopped working`, error, info?.componentStack);
-  }
-
-  retry = () => this.setState({ error: null });
-
-  render() {
-    const { error } = this.state;
-    return error ? this.props.fallback({ error, retry: this.retry }) : this.props.children;
-  }
-}
+export default ErrorBoundary;
 
 const detail = (error) => String(error?.message || error).slice(0, 200);
 const reload = () => window.location.reload();
