@@ -671,6 +671,13 @@ class QqqSpreadRunner:
                 return
         from app.broker.account_mode import capped, note_entry_sized
         sized, qty = qty, capped("qqq_credit_spread", qty)   # the live cap, whatever sized it
+        if self.fund_fn is not None and not self.p.hold_to_expiry and qty > 1:
+            # The 15:50 close can misprice or strand part of several spreads ("Known gaps",
+            # docs/qqq-close-hardening-table.md): with hold off, the day trades one.
+            why = (f"hold to expiry is off (QQQ_SPREAD_HOLD_TO_EXPIRY): trading 1 QQQ spread "
+                   f"instead of {qty}, as the 15:50 close is not safe with several")
+            qty = data["hold_off_size"] = 1
+            await self._alert(why)
         if waiting and data.get("sized_qty") is not None:
             # A resumed data wait (after a restart) never trades more than it first sized:
             # a cap raised meanwhile applies from the next entry, as the dashboard said.
@@ -986,8 +993,10 @@ class QqqSpreadRunner:
             net = data.get("limit_credit")
         short_px = legs.get(s, net)
         long_px = legs.get(l, 0.0 if s not in legs else max(0.0, legs[s] - net))
-        ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px,
-                                               self.clock.now())
+        now, plan = self.clock.now(), self.plan(sess["session_date"])
+        if plan is not None and now.date() != plan.day:
+            now = plan.entry           # an earlier day's entry (R12): never dated today
+        ids = await self.store.open_leg_trades(self.key, s, l, qty, short_px, long_px, now)
         # Fill accounting for later passes (E14, I8): how many known fills this booking
         # accounts for, and the spreads booked WITHOUT their own fill price (a lot at
         # ``net``), re-priced once their fills are read.
@@ -1008,7 +1017,7 @@ class QqqSpreadRunner:
                     # "limit" when Alpaca gave no fill price and the limit stands in.
                     filled_credit_source="fill" if work.get("fill_price") is not None
                     else "limit",
-                    entry_time=self.clock.now().isoformat())
+                    entry_time=now.isoformat())
         self._book_fill_fees(data, qty)
         sess["status"], sess["reason"] = "open", f"sold {qty} @ {net:.2f} credit"
         await self.store.save(sess)
@@ -1404,7 +1413,7 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         await self._alert(f"QQQ spread {sess['session_date']}: {sess['reason']}")
 
-    async def _entering_after_close(self, sess: dict, *, book_held: bool = True) -> None:
+    async def _entering_after_close(self, sess: dict, *, stale: bool = False) -> None:
         """R9/R9b/R12: an entering day after the close (or on a later start). Every DAY
         order is terminal: look up each unsettled order (by id or ref) and the ledger.
         Held -> open (the after-close checks follow); a fill found -> R10/R11; lookups
@@ -1417,9 +1426,11 @@ class QqqSpreadRunner:
         work = self._entry_work(data, eo.get("status") or "interrupted",
                                 eo.get("detail") or "unresolved at the close")
         if min(sq, lq) >= 1:
-            if book_held:
+            # A stale row is recorded only from fills read at Alpaca, never at a guessed
+            # price; without them the caller's "legs still held" error is all there is.
+            if not stale or work["priced"] >= min(sq, lq):
                 await self._settle_entry(sess, work)
-            return            # (a stale row: left to the caller's "legs still held" path)
+            return
         if data.get("unsettled"):
             sess["status"] = "error"
             sess["reason"] = (f"entry order(s) {self._u_names(sess)} state unknown after "
@@ -3466,8 +3477,9 @@ class QqqSpreadRunner:
             return
         if old["status"] == "entering":
             # R12: an entry left unsettled on an earlier day goes through R9b (look up
-            # its unsettled orders and the fills), never a quiet "closed".
-            await self._entering_after_close(old, book_held=False)
+            # its unsettled orders and the fills), never a quiet "closed". What it holds is
+            # recorded first: the expiry booking below needs the leg records.
+            await self._entering_after_close(old, stale=True)
             if old["status"] not in HOLDING:
                 return
         if old["data"].get("close_unsettled"):

@@ -1,0 +1,169 @@
+"""The app stops after a QQQ entry order was sent and before the entry was finished: whenever it
+comes back, the day is held, booked the next morning, and Emergency stop sells a pin day's
+delivered shares. Whole made-up days against the stand-in Alpaca (tests/qqq_alpaca_day.py)."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+
+import pytest
+from sqlalchemy import select
+
+from app.db import base
+from app.db.models import TradeRecord
+from app.routers import dashboard
+from app.strategies.qqq_credit_spread import logic as L
+from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+from app.strategies.qqq_credit_spread.runner import QqqSpreadRunner
+from tests.qqq_alpaca_day import DAY, SHORT, open_day
+from tests.test_qqq_alpaca_recordings import _entry_order_working, _never_hangs  # noqa: F401
+from tests.test_qqq_fund_sizing import fs
+
+pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
+NEXT = L.next_session_day(DAY)
+CREDIT, FEES = 33.0, 0.08                      # $ per spread
+
+
+def _new_worker(day, **changes) -> None:
+    r = day.runner
+
+    async def alert(kind, message, data=None):
+        day.alerts.append(message)
+
+    async def log(*a, **k):
+        return None
+    params = QqqSpreadParams(**{"max_contracts": r.p.max_contracts,
+                                "hold_to_expiry": r.p.hold_to_expiry, **changes})
+    day.runner = QqqSpreadRunner(r.key, params, r.feed, r.broker, r.clock, store=r.store,
+                                 alert_fn=alert, log_fn=log)
+
+
+async def _interrupted(monkeypatch, tmp_path, *, plan=("fill",), qty=1):
+    day = await open_day(monkeypatch, tmp_path, plan=plan, qty=qty)
+    await _entry_order_working(day)
+    assert not (await day.session())["data"].get("entry_order")
+    return day
+
+
+async def _back_at(day, back: str) -> None:
+    """The app is up again at this time; DAY orders ended at the bell."""
+    on = NEXT if back.startswith("next") else DAY
+    hour, minute = map(int, back.split()[-1].split(":"))
+    now = datetime(on.year, on.month, on.day, hour, minute, tzinfo=L.ET)
+    if now > day.clock.now():
+        day.clock.t = now
+    if on == NEXT or hour >= 16:
+        for o in day.alpaca.orders.values():
+            if o["status"] in ("new", "partially_filled"):
+                day.alpaca._cancel(o, "canceled")
+    _new_worker(day)
+    if on == NEXT:
+        await day.runner.startup()
+    else:
+        await day.until(16, 25)
+
+
+async def _legs() -> list[TradeRecord]:
+    async with base.session_scope() as db:
+        return [t for t in (await db.execute(select(TradeRecord))).scalars() if t.symbol != "QQQ"]
+
+
+BACK = ["10:31", "15:50", "16:01", "16:20", "next 08:00", "next 10:00"]
+
+
+@pytest.mark.parametrize("back", BACK)
+@pytest.mark.parametrize("plan, qty, held", [(("fill",), 1, 1), (("lost",), 1, 1), ((1, "fill"), 3, 1),
+                                             ((2, "fill"), 3, 2), (("fill",), 10, 10)])
+@pytest.mark.parametrize("ending, value", [("worthless", 0), ("max_loss", -100)])
+async def test_the_day_is_booked_whenever_the_app_comes_back(monkeypatch, tmp_path, back, plan, qty,
+                                                             held, ending, value):
+    day = await _interrupted(monkeypatch, tmp_path, plan=plan, qty=qty)
+    await _back_at(day, back)
+    assert len(day.alpaca.orders) == 1                            # the rest is never sent again
+    day.alpaca.expire(ending)
+    await day.next_morning()
+    s = await day.session()
+    assert s["status"] == "settled", s["reason"]
+    assert s["realized_pnl"] == pytest.approx(held * (CREDIT + value - FEES), abs=0.011)
+    legs = await _legs()
+    assert [(t.quantity, t.status) for t in legs] == [(held, "closed")] * 2
+    assert {t.entry_time.replace(tzinfo=None).date() for t in legs} == {DAY}      # never dated today
+
+
+@pytest.mark.parametrize("back", BACK)
+@pytest.mark.parametrize("plan, qty, held", [(("fill",), 1, 1), ((2, "fill"), 3, 2)])
+async def test_emergency_stop_sells_the_delivered_shares(monkeypatch, tmp_path, back, plan, qty, held):
+    day = await _interrupted(monkeypatch, tmp_path, plan=plan, qty=qty)
+    await _back_at(day, back)
+    day.alpaca.expire("between")
+    await day.next_morning()
+    assert (await day.session())["status"] == "shares_open"
+    assert day.alpaca.shares == 100 * held
+    await day.clock.sleep(300)
+    assert (await dashboard.kill_switch())["fully_flat"]
+    assert day.alpaca.shares == 0
+    await day.expiry_pass()
+    s = await day.session()                                       # sold at 651, delivered at 650
+    assert s["status"] == "settled"
+    assert s["realized_pnl"] == pytest.approx(held * (CREDIT + 100 - FEES), abs=0.011)
+
+
+async def test_two_interrupted_orders_are_both_booked(monkeypatch, tmp_path):
+    """The first order fills 1 of 3, its replacement 1 more; then the app stops."""
+    day = await open_day(monkeypatch, tmp_path, plan=(1, 1, "rest"), qty=3)
+    quotes = day.feed.quotes
+
+    async def a_cent_lower(occs, expiry, max_age=30):
+        return {o: dict(quotes[o], bid=0.79) if o == SHORT and day.alpaca.orders else dict(quotes[o])
+                for o in occs}
+    monkeypatch.setattr(day.feed, "option_quotes", a_cent_lower)
+    worker = asyncio.ensure_future(day.until(11, 0))
+    while len(day.alpaca.orders) < 2:
+        assert not worker.done()
+        await day.clock.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+    await _back_at(day, "10:31")
+    day.alpaca.expire("max_loss")
+    await day.next_morning()
+    s = await day.session()
+    credits = [-float(o["limit_price"]) * 100 for o in day.alpaca.orders.values()]
+    assert s["status"] == "settled" and len(credits) == 2 and credits[0] != credits[1]
+    assert s["realized_pnl"] == pytest.approx(sum(credits) - 200 - 2 * FEES, abs=0.011)
+
+
+async def test_a_day_left_unbooked_by_the_old_version_is_booked(monkeypatch, tmp_path):
+    """Its row says "expiry_pending" and has no entry order: the first pass books it."""
+    day = await _interrupted(monkeypatch, tmp_path)
+    await _back_at(day, "10:31")
+    day.alpaca.expire("max_loss")
+    later = L.next_session_day(NEXT)
+    day.clock.t = datetime(later.year, later.month, later.day, 17, 20, tzinfo=L.ET)
+    await day.expiry_pass()
+    assert (await day.session())["realized_pnl"] == pytest.approx(-67.08)
+
+
+async def test_an_order_of_someone_else_in_the_list_is_never_booked(monkeypatch, tmp_path):
+    """The ids are only where to look: the order must still carry the strategy's own tag."""
+    day = await _interrupted(monkeypatch, tmp_path)
+    await _back_at(day, "10:31")
+    day.alpaca.expire("worthless")
+    next(iter(day.alpaca.orders.values()))["client_order_id"] = "by-hand-1"
+    await day.next_morning()
+    assert (await day.session())["status"] == "expiry_pending"
+
+
+# --- hold to expiry off, with more than 1 spread -------------------------------------------------
+@pytest.mark.parametrize("hold, position, sent", [(True, 3, 3), (False, 3, 1), (False, 1, 1)])
+async def test_with_hold_off_the_day_trades_one_spread(monkeypatch, tmp_path, hold, position, sent):
+    day = await open_day(monkeypatch, tmp_path, hold=hold)
+
+    async def fund(d):
+        return fs(position, position * 1000.0)
+    day.runner.fund_fn = fund
+    await day.until(11, 0)
+    s = await day.session()
+    assert s["status"] == "open" and s["data"]["open_qty"] == sent
+    assert [o["qty"] for o in day.alpaca.orders.values()] == [str(sent)]
+    told = [a for a in day.alerts if "hold to expiry is off" in a]
+    assert len(told) == (1 if sent < position else 0)

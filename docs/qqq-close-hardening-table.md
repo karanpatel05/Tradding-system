@@ -225,6 +225,8 @@ cumulative order averages and `open_qty`.
 
 **Rule:** The follow-up redesign (multi-lot closes booked from Alpaca's per-fill FILL activities) is required before the 15:50 close is turned back on (hold_to_expiry OFF) with qty > 1.
 
+**Guard (2026-12-27):** with hold off, a day sized from the fund trades 1 spread, with an alert.
+
 **Pinned:** `backend/tests/test_qqq_close_hardening_known_gap.py` has q1, q2 and q3 (with and
 without a restart), plus q3's 1-contract variant (the day closes, but at the limit price),
 all as `xfail(strict=True)`. The fix turns them green and must then remove the markers.

@@ -148,7 +148,7 @@ alert per session per issue.
 | **R11** (adversarial review) | – | a found or known order shows fills | 0 (killed, or liquidated while `entering`) | the fills (`filled_qty`, `entry_order.filled`) are carried into the settle: anything ever filled with `held=0` → R10 (broker close, booked) or `error` + alert; never a quiet `skipped` (I6, I8) |
 | R11b (QQQ LIVE's re-check) | – | part of the fills were liquidated by Alpaca, the rest closed elsewhere | 0 | book Alpaca's part (R10) and mark the day `error` + alert for the rest; never "closed, already flat" with part of the P&L |
 | R9c (accepted departure) | a ref still unreadable after the close | Alpaca liquidation fills exist | 0 | `error` + alert, not an R10 booking: the entry's own prices can't be read, so a booking would be a guess (safe under I6) |
-| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6) |
+| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6). Legs still held: recorded at their own fills, dated to their own day, when Alpaca's fills cover them (the expiry booking needs the records); without those fills only the "legs still held" error |
 
 ### Close (hold=false, the 15:50/15:55 path; and any close the runner sends): scope **ADR-0022 build** (#154-core leaves the close path as on `main`)
 
