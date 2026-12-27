@@ -14,8 +14,10 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app import settings_check
 
 # The backend package root (…/backend). Persistence paths are anchored here so the
 # session store, candle cache, and SQLite DB are the SAME files regardless of the
@@ -41,6 +43,48 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+    # A bad line never stops the start (app.settings_check): names only, never a value.
+    _bad: set[str] = PrivateAttr(default_factory=set)
+    _bad_lines: list[int] = PrivateAttr(default_factory=list)   # tied to no setting
+    _unreadable: str | None = PrivateAttr(default=None)         # the whole file
+
+    def __init__(self, **values) -> None:
+        fields = type(self).model_fields
+        path = values.get("_env_file", type(self).model_config.get("env_file"))
+        file = settings_check.read_file(path, set(fields))
+        if file.unreadable:
+            values["_env_file"] = None
+        super().__init__(**values)
+        self._bad_lines, self._unreadable = file.lines, file.unreadable
+        for name in file.names:
+            if name in values or settings_check.in_environment(name):
+                continue
+            if name == "enable_live_orders":
+                self.enable_live_orders = False         # its own rule: not a clear "true"
+                continue
+            self._bad.add(name)
+            if settings_check.repairable(name, fields[name].annotation):
+                setattr(self, name, settings_check.assumed(name, fields[name].default))
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _bad_values_take_the_default(cls, data, handler):
+        bad = {n for n, f in cls.model_fields.items()
+               if n in data and settings_check.is_bad(n, f.annotation, data[n])}
+        data = {n: v for n, v in data.items() if n not in bad}
+        data.update({n: settings_check.ASSUMED[n][0] for n in bad if n in settings_check.ASSUMED})
+        out = handler(data)
+        out._bad = bad
+        return out
+
+    def bad_settings(self) -> list[str]:
+        return sorted(self._bad)
+
+    def bad_lines(self) -> list[int]:
+        return list(self._bad_lines)
+
+    def unreadable(self) -> str | None:
+        return self._unreadable
 
     # --- App ---
     app_name: str = "Multi-Strategy Trading System"

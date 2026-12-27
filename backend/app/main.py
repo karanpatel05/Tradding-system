@@ -70,7 +70,8 @@ async def lifespan(app: FastAPI):
         from app.db.base import engine as db_engine
         from app.engine import startup_retry
         try:
-            why = await startup_retry.wait_for_check(
+            # Without the settings file there is no login and no key: an observer, not a crash.
+            why = settings.unreadable() or await startup_retry.wait_for_check(
                 lambda: account_mode.startup_check(db_engine))
         except (startup_retry.StartupStopped, asyncio.CancelledError):
             try:
@@ -246,6 +247,7 @@ async def _trader_services():
     if armed:
         await _alert_lock_failure()
         await account_mode.alert_leftover_switch()
+        await account_mode.alert_bad_settings()
         await _startup_recovery()
         await _resume_active_workers()
     else:

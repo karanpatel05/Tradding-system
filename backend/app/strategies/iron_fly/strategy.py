@@ -268,8 +268,9 @@ class IronFlyStrategy(BaseStrategy):
         return None
 
     def resume_block_reason(self) -> str | None:
-        """A fly worker that was on always resumes at boot unless its settings are
-        invalid: a refusal (keys missing) must never strand an open fly.
+        """A fly worker that was on always resumes at boot: a refusal (keys missing, bad
+        settings) must never strand an open fly. ``IronFlyParams.for_xsp`` always gives usable
+        settings, so only hand-made params can be refused here.
         Its orders still go through the gated path; a rejected stop close alerts."""
         errs = self.params.validate()
         return f"Invalid {self.params.ticker} fly settings: {'; '.join(errs)}." if errs else None

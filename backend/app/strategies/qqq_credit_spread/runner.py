@@ -559,7 +559,7 @@ class QqqSpreadRunner:
         if self.entry_guard_fn is not None and (why := self.entry_guard_fn()) is not None:
             return why
         from app.broker.account_mode import entries_block_reason
-        if (why := entries_block_reason()):     # live: the morning check failed - today's
+        if (why := entries_block_reason(self.key)):     # live: the morning check failed - today's
             return why                           # entry only; the worker keeps running
         return None
 
@@ -809,7 +809,7 @@ class QqqSpreadRunner:
                                                 "(no order was sent)")
             return
         from app.broker.account_mode import entries_block_reason
-        if (block := entries_block_reason()):    # set while this entry was being decided
+        if (block := entries_block_reason(self.key)):    # set while this entry was being decided
             await self._finish(sess, "skipped", f"{block} (no order was sent)")
             return
         sess["status"] = "entering"

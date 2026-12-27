@@ -242,4 +242,4 @@ def test_only_account_mode_reads_the_leftover():
     root = Path(main.__file__).parent
     readers = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
                if "enable_live_orders" in p.read_text()}
-    assert readers == {"config.py", "broker/account_mode.py"}
+    assert readers == {"config.py", "settings_check.py", "broker/account_mode.py"}

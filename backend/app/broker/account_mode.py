@@ -548,17 +548,109 @@ async def alert_leftover_switch() -> None:
         logger.exception("Leftover switch alert failed")
 
 
-def entries_block_reason() -> str | None:
-    """Why NEW entries are stopped, else None: the leftover of the removed switch, or today's
-    failed morning re-check (live). The latter is bound to the day it was set (a holiday or a
-    missed pass never carries it over). Never blocks Kill, flatten, stops or protective
+def settings_problems() -> list[dict]:
+    """Every settings line the app can't use (app.settings_check), for the dashboard, the alert
+    and the entry blocks. Names and line numbers, never a value. Always the same keys:
+    ``setting`` (or None), ``line`` (only for a line tied to no setting), ``used`` (what the app
+    does instead, or None), ``text`` (a sentence, only when numbers don't fit together) and
+    ``blocks`` (whose new entries: "QQQ", "XSP", both, or none)."""
+    from app import settings_check as sc
+    from app.config import get_settings
+    s = get_settings()
+    saved = db_caps()
+
+    def item(blocks, **kw):
+        return {"setting": None, "line": None, "used": None, "text": None, **kw,
+                "blocks": [_LABEL[k] for k in _LABEL if k in blocks]}
+    out = []
+    for n in s.bad_settings():
+        blocks = sc.owners(n)
+        if n in sc.CAPS and is_live() and saved is not None and sc.CAPS[n] in saved:
+            blocks = ()                     # the cap saved on the dashboard replaces the line
+        out.append(item(blocks, setting=n.upper(), used=sc.used(n, type(s).model_fields[n].annotation)))
+    out += [item(tuple(_LABEL), line=n) for n in s.bad_lines()]
+    for k in _LABEL:
+        if (names := _unfit(k)):
+            what = " and ".join(n.upper() for n in names) if len(names) == 2 \
+                else f"the {_LABEL[k]} numbers"
+            out.append(item((k,), used="defaults used", text=f"{what} don't fit together"))
+    return out
+
+
+def _problem_text(p: dict) -> str:
+    if p["line"] is not None:
+        return f"line {p['line']} (can't be read)"
+    return f"{p['setting'] or p['text']} ({p['used']})"
+
+
+def _settings_block(key: str) -> str | None:
+    """The bad settings that keep this strategy from opening anything."""
+    label = _LABEL[key]
+    if not (bad := [_problem_text(p) for p in settings_problems() if label in p["blocks"]]):
+        return None
+    return (f"bad settings: {'; '.join(bad)}. No new {label} entries until that is fixed "
+            f"and the service restarted through SYSTEM MAINTAINENCE")
+
+
+def entries_blocked_by_settings() -> list[str]:
+    """Whose entries are blocked by bad settings alone; [] while another reason blocks both."""
+    if entries_block_reason() is not None:
+        return []
+    return [label for k, label in _LABEL.items() if _settings_block(k)]
+
+
+_LABEL = {"qqq_credit_spread": "QQQ", "xsp_iron_fly": "XSP"}
+
+
+def _unfit(key: str) -> tuple[str, ...]:
+    if key == "xsp_iron_fly":
+        from app.strategies.iron_fly.params import IronFlyParams
+        return IronFlyParams.unfit_settings()
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    return QqqSpreadParams.unfit_settings()
+
+
+def entries_blocked_text() -> str | None:
+    """For the dashboard: the block on both strategies, or each one's own."""
+    if (both := entries_block_reason()) is not None:
+        return both
+    return " / ".join(w for k in _LABEL if (w := _settings_block(k))) or None
+
+
+def bad_settings_text() -> list[str]:
+    """``settings_problems`` in words."""
+    return [_problem_text(p) for p in settings_problems()]
+
+
+async def alert_bad_settings() -> None:
+    """Once at startup, one alert for all of them. Never raises."""
+    import asyncio
+    try:
+        if not (bad := bad_settings_text()):
+            return
+        blocked = [_LABEL[k] for k in _LABEL if _settings_block(k)]
+        what = (f"No new {' or '.join(blocked)} entries until they are fixed and the service "
+                f"restarted through SYSTEM MAINTAINENCE. Kill, closes and stops still work."
+                if blocked else "They block no trading.")
+        logger.error("BAD SETTINGS: %s", "; ".join(bad))
+        from app.services.alerts import send_alert
+        await asyncio.wait_for(send_alert(
+            "account_mode_check", f"Settings that can't be used: {'; '.join(bad)}. {what}",
+            {"mode": mode()}), timeout=10)
+    except Exception:  # noqa: BLE001 - an alert must never stop startup
+        logger.exception("Bad settings alert failed")
+
+
+def entries_block_reason(key: str | None = None) -> str | None:
+    """Why NEW entries are stopped, else None: the leftover of the removed switch, today's
+    failed morning re-check (live), or, for the strategy ``key``, its own bad settings. The re-check's block
+    lasts the day it was set (a holiday or a missed pass never carries it over). Never blocks Kill, flatten, stops or protective
     closes: those keep working."""
     if leftover_switch_off():
         return LEFTOVER_REASON
-    if _entries_block is None:
-        return None
-    reason, day = _entries_block
-    return reason if day == _today_et() else None
+    if _entries_block is not None and _entries_block[1] == _today_et():
+        return _entries_block[0]
+    return _settings_block(key) if key in _LABEL else None
 
 
 def _set_entries_block(reason: str | None) -> None:

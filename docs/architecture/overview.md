@@ -109,6 +109,7 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 | --- | --- |
 | `main.py` | App factory, middleware order, router mounting, lifespan (startup and background tasks), `/health`. |
 | `config.py` | Pydantic settings, read from the file that `settings_file.env_path()` names (default `backend/.env`; `APP_ENV_FILE` overrides it from the process environment): `APCA_*`, Tastytrade OAuth, `ALLOWED_HOSTS`, `XSP_FLY_*`, `QQQ_SPREAD_*`. The default database is `backend/dev.db`; the live service passes `trading.db` explicitly. |
+| `settings_check.py` | What a bad settings line does (section 7.1): never stops the start, blocks its own strategy's new entries. |
 | `settings_file.py` | The only writer of the settings file (ADR-0008). It saves only in a process started with `TS_LIVE_SERVICE=1` that is not an observer, and returns 409 otherwise. The write is atomic onto the symlink's real target, with an in-place fallback for the hosted single-file bind mount. |
 | `auth/` | `host_guard.py` (DNS-rebinding guard); `routes.py` (Tastytrade connection status, credentials writer). There is no user login: see ADR-0001. |
 | `broker/` | `alpaca_client.py`: HTTP client with the paper lock and the `tsys-` tag. `orders.py`: every order path and `flatten_all`. `ledger.py`: app-owned positions. `account.py`: views. `status.py`: Tastytrade readiness. |
@@ -408,6 +409,35 @@ backend takes an exclusive `flock` on `<sqlite db>.trader.lock`.
 
 It was added after a preview on the same `.env` and `trading.db` traded next to the
 live service on 2026-12-03. An observer never promotes itself to trader.
+
+### 7.1 A bad line in the settings file
+
+A bad line never stops the start (`settings_check.py`). Bad means empty, invalid, out of range,
+not a finite number, or a line that names a setting but can't be read (`NAME: 5`, `NAME 5`, an
+unclosed quote, a stray character before the name). The last line that names a setting decides, so a
+good line below a bad one is used and nothing is reported.
+
+- **The value:** the setting takes its default from `Settings`, never from a strategy's own
+  dataclass. Exceptions: a bad cap counts as 0, and a bad `XSP_FLY_FLATTEN_ON_DAILY_LOSS` counts
+  as on. Two numbers that are each in range but don't fit together (XSP's entry time and
+  entry cutoff, QQQ's sweep and close deadline) both take their defaults; the rest stay, because
+  they may protect an open position.
+- **New entries:** only the strategy the setting belongs to is blocked
+  (`account_mode.entries_block_reason(key)`), until the line is fixed and the service restarted.
+  An unreadable line tied to no setting, or one for a key, the broker address, the database or the
+  data login, blocks both. A cap saved on the dashboard replaces the cap line in live mode, so a
+  bad cap line then blocks nothing. Settings no strategy trades on are named and block nothing.
+- **Open positions:** the worker always resumes. Closes, stops, settlement and Kill go on. XSP is
+  always managed with the Alpaca executor, whatever `XSP_FLY_MODE` says.
+- **Where it shows:** one alert at startup, and in `/api/system/status`: `entries_blocked`,
+  `entries_blocked_by_settings` and `settings_problems` (what is used instead, and what it blocks). Names and line numbers only, never a value.
+- **Still a refusal:** a bad database address stops the start, and bad keys or a bad broker address
+  refuse orders, as before. A file that can't be read at all (not UTF-8, no permission) starts the
+  app as an observer: there is no login or key without it, and Kill does not work.
+- **Before a restart:** `cd backend && ../.venv/bin/python -m scripts.check_settings` names every
+  line the app can't use.
+
+This protects a position from a bad line only. A mistyped setting name still can't be noticed.
 
 ## 8. Security model
 

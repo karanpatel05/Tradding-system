@@ -60,8 +60,21 @@ class QqqSpreadParams:
 
     @classmethod
     def from_settings(cls) -> "QqqSpreadParams":
+        """Always usable: numbers that don't fit together give way to their defaults, so an
+        open spread is managed whatever the settings say (``unfit_settings``: no new entry)."""
+        from app import settings_check
         from app.config import get_settings
-        s = get_settings()
+        return settings_check.fitted(settings_check.QQQ, cls._from, get_settings())[0]
+
+    @classmethod
+    def unfit_settings(cls) -> tuple[str, ...]:
+        """The settings that gave way because they don't fit together."""
+        from app import settings_check
+        from app.config import get_settings
+        return settings_check.fitted(settings_check.QQQ, cls._from, get_settings())[1]
+
+    @classmethod
+    def _from(cls, s) -> "QqqSpreadParams":
         return cls(max_contracts=s.qqq_spread_max_contracts,
                    min_credit=s.qqq_spread_min_credit,
                    reprice_seconds=s.qqq_spread_reprice_seconds,
