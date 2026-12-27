@@ -49,7 +49,7 @@ _RANGE: dict[str, tuple[float, float, bool]] = {
     "qqq_spread_max_contracts": (0, _INF, False),
     "qqq_spread_min_credit": (0, 1, False),                  # the spread is $1 wide
     "qqq_spread_reprice_seconds": (1, 300, False),
-    "qqq_spread_grace_minutes": (0, 330, False),             # 10:30 to the close
+    "qqq_spread_grace_minutes": (1, 330, False),             # 0 never enters: a wake-up is late
     "qqq_spread_final_close_seconds": (0, 3599, True),
     "qqq_spread_close_deadline_seconds": (0, 3599, True),
     "qqq_spread_improve_cents": (0, 2, False),
@@ -69,7 +69,7 @@ _RANGE: dict[str, tuple[float, float, bool]] = {
     "xsp_fly_recenter_cooldown_seconds": (0, _INF, False),
     "xsp_fly_entry_walk_fraction": (0, 0.999999, False),
     "xsp_fly_entry_walk_seconds": (0, 60, False),
-    "xsp_fly_entry_grace_seconds": (0, 19800, False),        # 09:45 to 15:15
+    "xsp_fly_entry_grace_seconds": (5, 19800, False),        # 0 never enters: a wake-up is late
     "xsp_fly_fees_per_contract": (0, 5, False),
     "xsp_fly_broker_stop_offset": (0, _INF, False),
 }
@@ -114,14 +114,30 @@ def is_bad(name: str, annotation, raw) -> bool:
     return False
 
 
-def with_default_numbers(settings, prefix: str):
-    """``settings`` with every number (and entry time) of one strategy at its default: used when
-    they are each in range but don't fit together. Its on/off settings stay."""
+# The only numbers that can each be in range and still not fit together (tests pin that).
+PAIRS = {QQQ: ("qqq_spread_final_close_seconds", "qqq_spread_close_deadline_seconds"),
+         XSP: ("xsp_fly_entry_time", "xsp_fly_entry_fill_cutoff_before_close")}
+
+
+def fitted(key: str, build, settings):
+    """``build(settings)``, and the settings that had to give way for its ``validate()`` to pass.
+    Only the pair that doesn't fit takes its defaults: the other numbers may protect an open
+    position (XSP's daily loss limit, its stop offset). Should that ever not be enough, all of the
+    strategy's numbers do. Its on/off settings always stay."""
     from types import SimpleNamespace
-    return SimpleNamespace(**{
-        n: (f.default if n.startswith(prefix) and (n in _TEXT or f.annotation in (int, float))
-            else getattr(settings, n))
-        for n, f in type(settings).model_fields.items()})
+    params = build(settings)
+    if not params.validate():
+        return params, ()
+    fields = type(settings).model_fields
+    prefix = next(p for p, k in _PREFIX.items() if k == key)
+    numbers = tuple(n for n, f in fields.items() if n.startswith(prefix)
+                    and (n in _TEXT or f.annotation in (int, float)))
+    for names in (PAIRS[key], numbers):
+        params = build(SimpleNamespace(**{n: f.default if n in names else getattr(settings, n)
+                                          for n, f in fields.items()}))
+        if not params.validate():
+            break
+    return params, names
 
 
 def repairable(name: str, annotation) -> bool:

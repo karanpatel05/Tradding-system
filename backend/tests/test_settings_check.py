@@ -105,6 +105,20 @@ def test_a_number_out_of_range_is_bad_and_its_limits_are_not(tmp_path):
             assert load(tmp_path, f"{name.upper()}={v}\n").bad_settings() == [], (name, v)
 
 
+@pytest.mark.parametrize("line, bad", [
+    # A wait of 0 never enters: the wake-up always comes a few ms late.
+    ("XSP_FLY_ENTRY_GRACE_SECONDS=0", True), ("XSP_FLY_ENTRY_GRACE_SECONDS=5", False),
+    ("QQQ_SPREAD_GRACE_MINUTES=0", True), ("QQQ_SPREAD_GRACE_MINUTES=1", False),
+    ("QQQ_SPREAD_MIN_CREDIT=-0.01", True), ("QQQ_SPREAD_MIN_CREDIT=1.01", True),
+    ("QQQ_SPREAD_REPRICE_SECONDS=0", True), ("QQQ_SPREAD_REPRICE_SECONDS=301", True),
+    ("QQQ_SPREAD_PIN_BAND=-0.1", True), ("QQQ_SPREAD_MAX_SPREADS=-1", True),
+    ("QQQ_SPREAD_MAX_SPREADS=0", False), ("XSP_FLY_FEES_PER_CONTRACT=-1", True),
+    ("XSP_FLY_MAX_QUOTE_AGE=0", True), ("XSP_FLY_MAX_LEG_SPREAD=0", True),
+    ("XSP_FLY_BROKER_STOP_OFFSET=-0.1", True), ("XSP_FLY_MAX_DAILY_LOSS_PER_CONTRACT=0", True)])
+def test_the_limits_that_matter_most_written_out(tmp_path, line, bad):
+    assert bool(load(tmp_path, line + "\n").bad_settings()) is bad
+
+
 def test_every_strategy_number_has_a_range():
     numbers = {n for n in TYPED if n.startswith(("qqq_spread_", "xsp_fly_"))
                and FIELDS[n].annotation is not bool}
@@ -200,15 +214,40 @@ def test_a_bad_cap_blocks_only_when_its_line_is_used(tmp_path, monkeypatch, live
     assert am.strategy_cap(QQQ) == (0 if blocked else 1)              # never "no cap"
 
 
-def test_numbers_that_do_not_fit_together_give_way_but_the_switches_stay(tmp_path, monkeypatch):
+def test_only_the_numbers_that_do_not_fit_give_way(tmp_path, monkeypatch):
+    """The others may protect an open position, so a clash elsewhere never resets them."""
     use(monkeypatch, tmp_path, "QQQ_SPREAD_CLOSE_DEADLINE_SECONDS=900\nQQQ_SPREAD_PIN_BAND=0.4\n"
-        "QQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
+        "QQQ_SPREAD_REPRICE_SECONDS=7\nQQQ_SPREAD_HOLD_TO_EXPIRY=false\n")
     p = QqqSpreadParams.from_settings()
-    assert p.validate() == [] and (p.close_deadline_seconds, p.pin_band) == (300, 0.15)
-    assert p.hold_to_expiry is False
-    use(monkeypatch, tmp_path, "XSP_FLY_ENTRY_TIME=12:45\nXSP_FLY_BROKER_STOPS=false\n")
+    assert p.validate() == [] and (p.final_close_seconds, p.close_deadline_seconds) == (600, 300)
+    assert (p.pin_band, p.reprice_seconds, p.hold_to_expiry) == (0.4, 7.0, False)
+    use(monkeypatch, tmp_path, "XSP_FLY_ENTRY_FILL_CUTOFF_BEFORE_CLOSE=200\n"
+        "XSP_FLY_MAX_DAILY_LOSS_PER_CONTRACT=150\nXSP_FLY_BROKER_STOP_OFFSET=0.25\n"
+        "XSP_FLY_BROKER_STOPS=false\n")
     p = IronFlyParams.for_xsp()
-    assert p.validate() == [] and p.entry_time.hour == 9 and p.broker_stops is False
+    assert p.validate() == [] and p.entry_fill_cutoff_before_close == 30.0
+    assert (p.max_daily_loss_per_contract, p.broker_stop_offset, p.broker_stops) \
+        == (150.0, 0.25, False)
+
+
+def test_no_other_numbers_in_range_can_clash(tmp_path):
+    """Each number at both ends of its range, the pair at its defaults: always valid."""
+    from itertools import product
+    for key, build in ((QQQ, QqqSpreadParams._from), (XSP, IronFlyParams._xsp)):
+        names = [n for n in sc._RANGE if key in sc.owners(n) and n not in sc.PAIRS[key]
+                 and n not in sc.CAPS]
+        ends = []
+        for n in names:
+            low, high, open_low = sc._RANGE[n]
+            step = 1 if FIELDS[n].annotation is int else 0.001
+            ends.append((low + step if open_low else low, 10_000 if high == math.inf else high))
+        for which in (0, 1):
+            s = load(tmp_path, "".join(f"{n.upper()}={e[which]}\n" for n, e in zip(names, ends)))
+            assert s.bad_settings() == [] and build(s).validate() == [], (key, which)
+        for (i, a), (j, b) in product(enumerate(names), repeat=2):       # one low, one high
+            if i != j:
+                s = load(tmp_path, f"{a.upper()}={ends[i][0]}\n{b.upper()}={ends[j][1]}\n")
+                assert build(s).validate() == [], (a, b)
 
 
 # --- names, never values --------------------------------------------------------------------------
@@ -241,7 +280,8 @@ def test_the_dashboard_can_tell_what_each_problem_does(tmp_path, monkeypatch):
         "QQQ_SPREAD_MAX_SPREADS": ("treated as 0", []),         # the saved cap is used
         "TT_REFRESH_TOKEN": ("line ignored", ["QQQ", "XSP"]),
         "XSP_FLY_FLATTEN_ON_DAILY_LOSS": ("treated as on", ["XSP"]),
-        "the QQQ numbers don't fit together": ("defaults used", ["QQQ"])}
+        "QQQ_SPREAD_FINAL_CLOSE_SECONDS and QQQ_SPREAD_CLOSE_DEADLINE_SECONDS don't fit together":
+            ("defaults used", ["QQQ"])}
 
 
 def test_a_failed_morning_check_is_never_called_a_settings_block(tmp_path, monkeypatch):
@@ -375,7 +415,7 @@ def test_one_bad_setting_at_a_time_never_keeps_a_worker_from_resuming(tmp_path, 
 
 # --- the check before a restart -------------------------------------------------------------------
 @pytest.mark.parametrize("content, code, said", [
-    (b"MAX_STRATEGIES=7\n", 0, ["OK"]),
+    (b"MAX_STRATEGIES=7\n", 0, ["OK", "settings.env", "Settings lines read: 1"]),
     (f"QQQ_SPREAD_PIN_BAND={SECRET}\n{SECRET} {SECRET}\n".encode(), 1,
      ["QQQ_SPREAD_PIN_BAND", "line 2", "No new QQQ entries", "No new XSP entries"]),
     (b"MAX_STRATEGIES=\n", 1, ["MAX_STRATEGIES", "block no trading"]),
@@ -395,7 +435,7 @@ def test_the_script_names_what_is_wrong(tmp_path, content, code, said):
 
 @pytest.mark.parametrize("where", ["app.settings_check.read_file", "app.config.get_settings",
                                    "app.broker.account_mode.bad_settings_text"])
-@pytest.mark.parametrize("error", ["ValueError", "SystemExit"])
+@pytest.mark.parametrize("error", ["ValueError", "SystemExit", "BaseException"])
 def test_the_script_never_prints_an_errors_text(tmp_path, where, error):
     path = tmp_path / "settings.env"
     path.write_text(f"TT_REFRESH_TOKEN={SECRET}\n")
@@ -421,3 +461,36 @@ def test_no_line_of_any_kind_reaches_the_scripts_output(tmp_path):
                      APP_ENV_FILE=str(path))
     assert out.returncode in (1, 2), out.stdout
     assert SECRET not in out.stdout + out.stderr and "Traceback" not in out.stderr
+
+
+@pytest.mark.parametrize("case", ["missing", "empty name", "dead link", "folder"])
+def test_the_script_never_says_ok_about_a_file_it_did_not_read(tmp_path, case):
+    path = tmp_path / "settings.env"
+    if case == "dead link":
+        path.symlink_to(tmp_path / "gone.env")
+    if case == "folder":
+        path.mkdir()
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE="" if case == "empty name" else str(path))
+    assert out.returncode == 2 and "NO SETTINGS FILE FOUND" in out.stdout, out.stdout
+    assert "OK" not in out.stdout
+
+
+def test_the_script_without_app_env_file_looks_for_the_apps_own(tmp_path):
+    """APP_ENV_FILE unset: backend/.env, here made to point at a folder without one."""
+    out = run_python("import os, pathlib, runpy, sys\nos.environ.pop('APP_ENV_FILE')\n"
+                     f"import app.settings_file as f\nf.BACKEND_DIR = pathlib.Path({str(tmp_path)!r})\n"
+                     "sys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n")
+    assert out.returncode == 2 and str(tmp_path) in out.stdout, out.stdout + out.stderr
+
+
+def test_the_script_follows_a_link_to_the_real_file(tmp_path):
+    (tmp_path / "real.env").write_text("# c\nMAX_STRATEGIES=7\nTT_ACCOUNT_NUMBER=\n")
+    (tmp_path / "link.env").symlink_to(tmp_path / "real.env")
+    out = run_python("import runpy, sys\nsys.argv = ['check_settings']\n"
+                     "runpy.run_module('scripts.check_settings', run_name='__main__')\n",
+                     APP_ENV_FILE=str(tmp_path / "link.env"))
+    assert out.returncode == 0, out.stdout
+    assert "real.env" in out.stdout and "Settings lines read: 2" in out.stdout

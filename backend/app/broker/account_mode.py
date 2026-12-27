@@ -569,8 +569,11 @@ def settings_problems() -> list[dict]:
             blocks = ()                     # the cap saved on the dashboard replaces the line
         out.append(item(blocks, setting=n.upper(), used=sc.used(n)))
     out += [item(tuple(_LABEL), line=n) for n in s.bad_lines()]
-    out += [item((k,), used="defaults used", text=f"the {_LABEL[k]} numbers don't fit together")
-            for k in _LABEL if not _numbers_fit(k)]
+    for k in _LABEL:
+        if (names := _unfit(k)):
+            what = " and ".join(n.upper() for n in names) if len(names) == 2 \
+                else f"the {_LABEL[k]} numbers"
+            out.append(item((k,), used="defaults used", text=f"{what} don't fit together"))
     return out
 
 
@@ -599,12 +602,12 @@ def entries_blocked_by_settings() -> list[str]:
 _LABEL = {"qqq_credit_spread": "QQQ", "xsp_iron_fly": "XSP"}
 
 
-def _numbers_fit(key: str) -> bool:
+def _unfit(key: str) -> tuple[str, ...]:
     if key == "xsp_iron_fly":
         from app.strategies.iron_fly.params import IronFlyParams
-        return IronFlyParams.settings_fit()
+        return IronFlyParams.unfit_settings()
     from app.strategies.qqq_credit_spread.params import QqqSpreadParams
-    return QqqSpreadParams.settings_fit()
+    return QqqSpreadParams.unfit_settings()
 
 
 def entries_blocked_text() -> str | None:

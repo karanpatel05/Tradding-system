@@ -418,8 +418,9 @@ unclosed quote).
 
 - **The value:** the setting takes its default from `Settings`, never from a strategy's own
   dataclass. Exceptions: a bad cap counts as 0, and a bad `XSP_FLY_FLATTEN_ON_DAILY_LOSS` counts
-  as on. If one strategy's numbers are each in range but don't fit together, all its numbers go to
-  their defaults and its on/off settings stay.
+  as on. Two numbers that are each in range but don't fit together (XSP's entry time and
+  entry cutoff, QQQ's sweep and close deadline) both take their defaults; the rest stay, because
+  they may protect an open position.
 - **New entries:** only the strategy the setting belongs to is blocked
   (`account_mode.entries_block_reason(key)`), until the line is fixed and the service restarted.
   An unreadable line tied to no setting, or one for a key, the broker address, the database or the
