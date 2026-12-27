@@ -213,13 +213,13 @@ def test_it_needs_exactly_its_two_contracts():
 
 # --- pure ---------------------------------------------------------------------------------
 
-def test_it_imports_only_the_strike_rule_and_loads_no_order_code():
+def test_it_imports_only_the_strike_rule_and_loads_no_broker_or_price_code():
     tree = ast.parse(Path(R.__file__).read_text())
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert names == {"__future__", "math", "collections.abc", "dataclasses", "datetime", "app.strategies.qqq_range_edge"}
     code = ("import sys, app.strategies.qqq_range_edge.entry_rules; "
-            "print([m for m in ('app.broker.orders', 'app.broker.alpaca_client') if m in sys.modules])")
+            "print([m for m in sys.modules if m.startswith(('app.broker', 'app.tastytrade', 'app.marketdata'))])")
     done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
                           capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]", done.stdout
