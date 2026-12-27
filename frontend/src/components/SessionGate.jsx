@@ -6,6 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { api } from "../api.js";
 import { HOME } from "../route.js";
 import { logoutWithRetry, needsLogin, onUnauthorized, sessionStateOf } from "../session.js";
+import Contain from "./Contain.jsx";
 import LoginScreen, { LoginNotice, LogoutUnfinished, Waiting } from "./LoginScreen.jsx";
 
 const SessionContext = createContext({ required: false, logout: null });
@@ -72,7 +73,7 @@ export default function SessionGate({ children }) {
   if (needsLogin(state)) return <LoginScreen originRefused={originRefused} noPassword={state.passwordSet === false} />;
   return (
     <SessionContext.Provider value={{ required: state.required, logout }}>
-      {!state.required && state.passwordSet === false && <NoPasswordBanner />}
+      {!state.required && state.passwordSet === false && <Contain name="The no-password banner"><NoPasswordBanner /></Contain>}
       {originRefused && (
         <p className="banner error login-origin" role="alert">
           The server refused this address (origin check). Open the app from its usual address.
