@@ -1300,9 +1300,30 @@ select:focus {
   .main h1 {
     font-size: 30px;
   }
-  .operator-toolbar {
-    position: static;
-  }
+  /* Emergency stop stays in reach however far the page is scrolled (the Chart tab fits the
+     screen, so its bar never moves). The bar keeps its own space, and what it opens scrolls
+     inside it, so it never takes over a small screen. */
+  html { scroll-padding-top: 72px; }
+  .layout:not(.layout-chart) .operator-toolbar { flex-wrap: wrap; gap: 8px 10px; background: var(--bg); }
+  .layout:not(.layout-chart) .operator-tools { flex-wrap: nowrap; gap: 12px; margin-left: auto; }
+  .layout:not(.layout-chart) .operator-toolbar .btn { min-height: 36px; }
+  /* Open: the badge and Log out keep the first row, and Emergency stop gets its own below. */
+  .layout:not(.layout-chart) .operator-toolbar:has(.kill-confirm, .banner) .operator-tools { display: contents; }
+  .layout:not(.layout-chart) .operator-toolbar:has(.kill-confirm, .banner) .operator-tools > .btn { margin-left: auto; }
+  .layout:not(.layout-chart) .operator-toolbar:has(.kill-confirm, .banner) .killswitch { order: 1; flex: 1 0 100%; min-width: 0; }
+  .killswitch .kill-confirm { max-width: none; max-height: 60vh; max-height: 60dvh; overflow-y: auto; }
+  .killswitch .banner { max-width: none; max-height: 28vh; max-height: 28dvh; margin-bottom: 0; overflow-y: auto; }
+}
+@media (max-width: 600px) {
+  /* One row: the account badge, Emergency stop, Log out. */
+  .operator-name { display: none; }
+  .layout:not(.layout-chart) .operator-toolbar { min-height: 0; padding-block: 8px; }
+}
+@media (max-width: 370px) {
+  .layout:not(.layout-chart) .operator-toolbar { padding-inline: 10px; gap: 8px 6px; }
+  .layout:not(.layout-chart) .operator-tools { gap: 8px; }
+  .layout:not(.layout-chart) .acct-badge { padding-inline: 6px; font-size: 10px; }
+  .layout:not(.layout-chart) .operator-toolbar .btn { padding-inline: 10px; }
 }
 
 /* ---- Overview: metric cards and strategy cards ---- */
@@ -1458,7 +1479,8 @@ select:focus {
 .kill-followup { margin: 6px 0; padding-left: 18px; font-family: var(--num); font-size: 12px; }
 .kill-followup-note { display: block; margin-top: 6px; font-size: 12px; opacity: 0.85; }
 .kill-followup-tag { font-weight: 600; }
-.stale-build { position: sticky; top: 0; z-index: 50; margin: 0; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 0; }
+/* Not sticky here: pinned to the top it covered Emergency stop on a scrolled page. */
+.stale-build { margin: 0; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 0; }
 
 /* ---- Overview: account-only layout (one home per figure) ---- */
 .overview-pair { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; margin-bottom: 28px; }
@@ -1484,5 +1506,9 @@ select:focus {
 .crash h1, .crash h2 { margin: 0; font-size: 20px; }
 .crash p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .crash-actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.crash-app { min-height: 100vh; display: grid; place-items: center; }
+/* Emergency stop is near the top and opens downward, so Confirm never lands where it was. */
+.crash-app { min-height: 100vh; display: grid; place-items: start center; }
+.crash-app .crash { display: flex; flex-direction: column; align-items: flex-start; } /* a grid row would unpin it */
+.crash-app .killswitch { position: sticky; top: 0; width: 100%; padding-block: 8px; background: var(--card); text-align: left; }
+.crash-app .kill-confirm { justify-content: flex-start; }
 .crash-part { font-size: 12px; color: var(--amber); }

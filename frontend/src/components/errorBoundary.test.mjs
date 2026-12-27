@@ -58,7 +58,7 @@ test("what is shown after a crash", async (t) => {
       assert.match(crashed(parts.TabBoundary, { name: "Journal" }), /Journal stopped working.*Emergency stop and the other pages still work.*x is not a function.*Try again/s);
     });
     await t.test("the whole app still offers Emergency stop", () => {
-      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*Reload the app.*>Emergency stop<\/button>/s);
+      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*>Emergency stop<\/button>.*Reload the app/s);
     });
     await t.test("Emergency stop never hides that it may have worked", () => {
       assert.match(crashed(parts.KillBoundary), /may have gone through.*Show Emergency stop again/s);
@@ -73,4 +73,17 @@ test("what is shown after a crash", async (t) => {
   } finally {
     await vite.close();
   }
+});
+
+test("Emergency stop stays in reach on a scrolled page, and nothing is pinned over it", () => {
+  const css = readFileSync(new URL("../operator.css", import.meta.url), "utf8").replace(/\/\*.*?\*\//gs, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]);
+  const bar = rules.filter(([sel]) => /(^|\s|,)\.operator-toolbar$/.test(sel) && !sel.startsWith(".layout-chart"));
+  const positions = bar.flatMap(([, body]) => [...body.matchAll(/position:\s*(\w+)/g)].map((m) => m[1]));
+  assert.deepEqual(positions, ["sticky"], "no screen width takes the bar out of view again");
+  for (const [, body] of rules.filter(([sel]) => sel === ".stale-build")) assert.doesNotMatch(body, /sticky|fixed/);
+  // Where the whole dashboard broke, it comes before anything that could push it down.
+  const source = readFileSync(new URL("./ErrorBoundary.jsx", import.meta.url), "utf8");
+  const app = source.slice(source.indexOf("export function AppBoundary"));
+  assert.ok(app.indexOf("<KillSwitch />") > 0 && app.indexOf("<KillSwitch />") < app.indexOf("<p>"));
 });

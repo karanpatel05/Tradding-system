@@ -59,6 +59,7 @@ export function AppBoundary({ children }) {
       <main className="crash-app">
         <section className="card crash" role="alert">
           <h1>The dashboard stopped working</h1>
+          <KillBoundary><KillSwitch /></KillBoundary>
           <p>
             This is a display problem. Your strategies run on the server, so this doesn't stop them. Emergency stop still
             works here.
@@ -67,7 +68,6 @@ export function AppBoundary({ children }) {
           <div className="crash-actions">
             <button className="btn primary" type="button" onClick={reload}>Reload the app</button>
           </div>
-          <KillBoundary><KillSwitch /></KillBoundary>
         </section>
       </main>
     )}>{children}</ErrorBoundary>

@@ -231,7 +231,7 @@ function Shell() {
         <div className="operator-workspace">
           <header className="operator-toolbar">
             {chartOpen ? navigation : <div className="operator-title">
-              Operator console <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>
+              <span className="operator-name">Operator console</span> <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>
             </div>}
             <div className="operator-tools">
               {chartOpen && <PartBoundary name="Account mode"><ModeBadge /></PartBoundary>}
