@@ -131,7 +131,7 @@ def row(day: dict, trades: dict) -> dict:
 
 COMPARED = "compared"
 NO_ENTRY = "no entry record"
-NO_QUOTE = "no usable quote by 10:31"
+NO_QUOTE = "no usable quote at 10:31"
 NO_CREDIT = "no credit to take"
 NO_TRADE = "no 10:30 trade"
 NOT_YET = "price not looked up yet"
