@@ -1473,6 +1473,10 @@ select:focus {
 .overview-health .dot.warn { background: var(--amber); }
 .overview-health .dot.bad { background: var(--neg); }
 .overview-health .amber { color: var(--amber); }
+.overview-health .with-lines { flex-wrap: wrap; }
+.health-lines { flex: 1 0 100%; line-height: 1.5; overflow-wrap: anywhere; }
+.overview-health .health-lines li { display: block; padding: 6px 0 0; border: 0; }
+.health-lines p { margin: 8px 0 0; color: var(--muted); }
 .system-dot { all: unset; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-radius: 8px; }
 .system-dot:hover .muted { color: var(--text); }
 .system-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
