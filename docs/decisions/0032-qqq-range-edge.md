@@ -86,16 +86,22 @@ user sees real prices before deciding.
 
 ## Phases
 
-After the order-routing removal, the two QQQ fixes and the settings protection. One trading-path change per restart,
-each with a review, the full suite, a rehearsal and the user's OK.
+After the Emergency stop fixes, the first two QQQ fixes and the price feed fix. **Phases 1 to 4 go live in one release,**
+with the strategy off and its switch refusing. Each is its own reviewed pull request; the full suite and the rehearsal run
+on the exact release. After one clean day that is booked right, phase 5 follows. The settings protection comes after it.
 
-| # | What | Who | Size | Trading path? |
-| --- | --- | --- | --- | --- |
-| 1 | The strike rule as a pure function, and the price record | XSP strategy, reviewed by QQQ LIVE; the rule checked by Strategy section | Small | No |
-| 2 | Every place that names main's key works for a list of QQQ strategies, with only main in it. Emergency stop included | BACKEND | Medium | **Yes** |
-| 3 | The strategy itself, switched off, with the switch refusing | QQQ LIVE; caps and shares by BACKEND | Medium | **Yes** |
-| 4 | The card, the limit for both, Journal, Calendar and chart | FRONTEND | Medium | No |
-| 5 | The proof: both strategies on recorded days. Then the "not ready" refusal is removed | QQQ LIVE, BACKEND | Small | **Yes** |
+| # | What | Who | Trading path? |
+| --- | --- | --- | --- |
+| 1 | The strike rule as a pure function, and the price record | XSP strategy; the rule checked by Strategy section | No |
+| 2a | Caps, shares and names work for a list of QQQ strategies, with only main in it | XSP strategy | **Yes** |
+| 2b | Emergency stop, booking and recovery work for the same list | XSP strategy, reviewed by BACKEND | **Yes** |
+| 3a | The entry rules as pure functions, and the rollback check | Strategy section | No |
+| 3b | The strategy itself, switched off, with the switch refusing | QQQ LIVE | **Yes** |
+| 4 | The card, the limit for both, Journal, Calendar and chart | FRONTEND | No |
+| 5 | The proof: both strategies on recorded days. Then the "not ready" refusal is removed | QQQ LIVE | **Yes** |
+
+Phase 2 is the part that touches today's spread. Its proof runs on its own and again on the exact release: every recorded
+day identical, and the live caps, shares and sizes unchanged.
 
 After phase 5 it is finished and switched off.
 
