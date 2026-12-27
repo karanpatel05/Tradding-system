@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 from datetime import date, datetime, time, timedelta
 
 import httpx
@@ -868,6 +869,14 @@ class QqqSpreadRunner:
             await self._reconcile_entry(sess, plan)
             return
         await self._settle_entry(sess, work)
+        if work.get("status") in ("rejected", "rejected_on_reprice"):
+            done = int(work.get("filled") or 0)
+            # Words only: Alpaca's text can carry amounts or ids of the account.
+            why = re.sub(r"\S*\d\S*", "…", str(work.get("detail") or "no reason given"))
+            await self._alert(f"QQQ entry order refused: {why}. "
+                              + (f"{done} of {qty} spread(s) filled and are held; the rest is "
+                                 f"not tried again today" if done else
+                                 "No spread was opened and the entry is not tried again today"))
 
     def _improve_first(self, first: dict) -> dict:
         """The first entry order's price improvement (params.improve_cents): the natural

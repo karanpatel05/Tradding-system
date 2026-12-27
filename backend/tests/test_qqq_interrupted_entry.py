@@ -1,4 +1,6 @@
-"""The app stops after a QQQ entry order was sent and before the entry was finished: whenever it
+"""Two faults of the QQQ entry: the app stops in the middle of it, or Alpaca refuses an order.
+
+The app stops after a QQQ entry order was sent and before the entry was finished: whenever it
 comes back, the day is held, booked the next morning, and Emergency stop sells a pin day's
 delivered shares. Whole made-up days against the stand-in Alpaca (tests/qqq_alpaca_day.py)."""
 from __future__ import annotations
@@ -6,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -167,3 +170,43 @@ async def test_with_hold_off_the_day_trades_one_spread(monkeypatch, tmp_path, ho
     assert [o["qty"] for o in day.alpaca.orders.values()] == [str(sent)]
     told = [a for a in day.alerts if "hold to expiry is off" in a]
     assert len(told) == (1 if sent < position else 0)
+
+
+# --- a refused entry order ------------------------------------------------------------------------
+@pytest.mark.parametrize("plan, qty, refused, status, says", [
+    (("fill",), 1, 1, "skipped", "No spread was opened"),
+    (("rest", "fill"), 1, 2, "skipped", "No spread was opened"),
+    ((1, "fill"), 3, 2, "open", "1 of 3 spread(s) filled and are held")])
+async def test_a_refused_entry_order_is_alerted_at_once(monkeypatch, tmp_path, plan, qty, refused,
+                                                        status, says):
+    day = await open_day(monkeypatch, tmp_path, plan=plan, qty=qty)
+    quotes, post, sent, told = day.feed.quotes, day.alpaca._post, [], []
+
+    async def a_cent_lower(occs, expiry, max_age=30):
+        return {o: dict(quotes[o], bid=0.79) if o == SHORT and sent else dict(quotes[o]) for o in occs}
+
+    def refuse(req):
+        sent.append(day.clock.now())
+        if len(sent) == refused:
+            return httpx.Response(403, json={"message": "insufficient options buying power for "
+                                                        "account 9Z8Y7X6W5: $12.34 left"})
+        return post(req)
+
+    async def alert(kind, message, data=None):
+        told.append((day.clock.now(), message))
+    monkeypatch.setattr(day.feed, "option_quotes", a_cent_lower)
+    monkeypatch.setattr(day.alpaca, "_post", refuse)
+    day.runner.alert_fn = alert
+    await day.until(11, 0)
+    assert (await day.session())["status"] == status and len(sent) == refused
+    ((at, message),) = told
+    assert (at - sent[-1]).total_seconds() < 5
+    assert "refused" in message and "insufficient options buying power" in message and says in message
+    assert "9Z8Y7X6W5" not in message and "12.34" not in message
+
+
+async def test_an_entry_that_only_runs_out_of_time_has_no_refusal_alert(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path, plan=("rest",))
+    await day.until(15, 30)
+    assert (await day.session())["status"] == "skipped"
+    assert not [a for a in day.alerts if "refused" in a]
