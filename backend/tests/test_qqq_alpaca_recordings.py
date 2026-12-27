@@ -5,6 +5,7 @@ request, in order, with a saved file. If one of these fails, the app now sends A
 something different: if that is on purpose, save the day again in the same PR and give the reason
 (tests/alpaca_recording.py says how)."""
 import asyncio
+import contextlib
 import signal
 from datetime import timedelta
 
@@ -23,15 +24,48 @@ class TooLong(BaseException):
     """Not an ``Exception``, so no ``except`` in the app can swallow it."""
 
 
+@contextlib.contextmanager
+def _time_limit(seconds: float):
+    """Real time, main thread only (``signal.signal`` raises elsewhere); no limit on a system
+    without SIGALRM. A stop that lands in a background task doesn't end the test, so it comes
+    again every 5 s, and one that nothing raised fails the test at the end."""
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+    fired = []
+
+    def stop(*_):
+        fired.append(1)
+        raise TooLong(f"the day took more than {seconds} s")
+    handler = signal.signal(signal.SIGALRM, stop)
+    timer = signal.setitimer(signal.ITIMER_REAL, seconds, 5)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, *timer)
+        signal.signal(signal.SIGALRM, handler)
+    assert not fired, f"the day took more than {seconds} s"
+
+
 @pytest.fixture(autouse=True)
 def _never_hangs():
-    def stop(*_):
-        raise TooLong(f"the day took more than {LIMIT} s")
-    before = signal.signal(signal.SIGALRM, stop)
-    signal.alarm(LIMIT)
-    yield
-    signal.alarm(0)
-    signal.signal(signal.SIGALRM, before)
+    with _time_limit(LIMIT):
+        yield
+
+
+@pytest.mark.parametrize("wait", ["idle", "busy"])
+def test_the_time_limit_stops_a_wait_and_leaves_nothing_behind(wait):
+    async def hang():
+        while True:
+            try:
+                await (asyncio.Event().wait() if wait == "idle" else asyncio.sleep(0))
+            except Exception:  # noqa: BLE001 - as the app does: it must not swallow the stop
+                pass
+    before = signal.getsignal(signal.SIGALRM)
+    with pytest.raises(TooLong), _time_limit(0.2):
+        asyncio.run(hang())
+    assert signal.getsignal(signal.SIGALRM) is before
+    assert signal.getitimer(signal.ITIMER_REAL)[1] == 5      # this test's own limit is back
 
 
 @pytest.mark.asyncio
@@ -143,12 +177,14 @@ async def test_kill_with_the_spread_open(monkeypatch, tmp_path):
 async def _entry_order_working(day) -> None:
     """Run until the entry order is at Alpaca, then stop the worker as a Kill does."""
     worker = asyncio.ensure_future(day.until(11, 0))
-    while not day.alpaca.orders:
-        assert not worker.done(), "the worker ended without sending an order"
-        assert day.clock.now() < day.start + timedelta(minutes=1), "no order was sent"
-        await day.clock.sleep(0)
-    worker.cancel()
-    await asyncio.gather(worker, return_exceptions=True)
+    try:
+        while not day.alpaca.orders:
+            assert not worker.done(), "the worker ended without sending an order"
+            assert day.clock.now() < day.start + timedelta(minutes=1), "no order was sent"
+            await day.clock.sleep(0)
+    finally:                                   # also when the wait above fails
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 @pytest.mark.asyncio
