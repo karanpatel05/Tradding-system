@@ -312,14 +312,20 @@ actions keep their confirmation dialogs.
 
 - **The live service** is the LaunchAgent `com.tradingsystem.web`. It runs an installed
   copy of `scripts/run_live.sh`.
-  - It serves the latest `origin/main` from its own detached worktree next to the repo.
-    Local changes there are discarded on start.
+  - It runs the **released** commit (ADR-0030) from its own detached worktree next to
+    the repo, at every start, including after a crash or reboot. It never contacts
+    GitHub, so a merge alone changes nothing live. Local changes there are discarded on
+    start.
+  - The release record is `~/Library/Application Support/TradingSystem/released`. Only
+    SYSTEM MAINTAINENCE moves it, on the user's OK, with
+    `<repo>-live/scripts/release_live.sh status | release <commit> | rollback --to <commit>`.
   - It rebuilds the UI when the commit changes, and serves on port 8765.
   - Install it with `scripts/install_autostart.sh`.
-- **Restarts** are done only by the SYSTEM MAINTAINENCE session, on the user's OK, and
-  never from 09:30 ET until the session close + 65 minutes: 17:05 ET on a normal day,
-  14:05 ET on a half day (ADR-0007). This covers the XSP settlement read and the
-  backtest publish. After a restart, `/health` must show `trader: true`.
+- **Releases and restarts** are done only by the SYSTEM MAINTAINENCE session, on the
+  user's OK, and never from 09:30 ET until the session close + 65 minutes: 17:05 ET on a
+  normal day, 14:05 ET on a half day (ADR-0007). This covers the XSP settlement read and
+  the backtest publish. A release also waits for a running backtest refresh. After a
+  restart, `/health` must show `trader: true`.
 - **One trader per database.** A file lock makes a second process an observer, with no
   orders (ADR-0005).
 - **Only the live service writes** the settings (ADR-0008). Writing the database will be
