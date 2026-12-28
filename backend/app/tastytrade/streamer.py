@@ -124,9 +124,11 @@ class TTStreamer:
     # library itself gives up after 10 s.
     _OPEN_LIMITS = (3.0, 6.0, 10.0)
     # The connection goes on without these two when they don't open: the browser's tape, until the
-    # next connection, and candles (``candles``), whose second try in a row gets longer.
+    # next connection, and candles (``candles``). Those get longer tries now and then, for a server
+    # that is only slow, and then start over: right after the channel is back, a long one still
+    # waits for the answer to a request from before.
     _TAPE_LIMIT = 3.0
-    _CANDLE_LIMITS = (3.0, 6.0)
+    _CANDLE_LIMITS = (3.0, 6.0, 10.0)
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
 
     def __init__(self) -> None:
@@ -137,8 +139,9 @@ class TTStreamer:
         self._up = self._worked = False             # connected; and a price has come in since
         # Connections that failed although the login works; the login has its own (session.py).
         self.wait = Wait("DXLink connect")
-        # Between connections made only because QQQ needs its bars.
-        self.bars_wait = Wait("DXLink candles", 5.0)
+        # Between connections made only because QQQ needs its bars: 5 s at least, for all readers
+        # together, as each one costs everybody a moment without prices.
+        self.bars_wait = Wait("DXLink candles", 5.0, least=5.0)
         self._too_slow: dict[str, int] = {}         # per channel: openings missed in a row
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
@@ -548,20 +551,23 @@ class TTStreamer:
                       start: datetime, end: datetime | None = None,
                       idle_seconds: float = 2.0,
                       first_event_timeout: float = 10.0,
-                      max_seconds: float = 30.0, replaces: bool = False) -> list[dict]:
+                      max_seconds: float = 30.0,
+                      replaces: bool | Callable[[], Awaitable[bool]] = False) -> list[dict]:
         """One regular-session candle snapshot, oldest first (``_snapshot``).
 
         When the server doesn't open the candle channel, everybody goes on without candles: the
-        connection has other people's prices. ``replaces`` is for the one reader that can't do
-        without, QQQ before its entry: it may have the connection replaced, and asks the new one
-        in the same call. No QQQ order is working then (``TastytradeSpreadFeed.minute_bars``)."""
+        connection has other people's prices. With ``replaces`` the reader may have it replaced,
+        and asks the new one in the same call: True for QQQ's own bars before its entry
+        (``TastytradeSpreadFeed.minute_bars``); a question to ask at that moment for all others
+        (``marketdata.replacing``)."""
         how = (symbol, interval, start, end, idle_seconds, first_event_timeout, max_seconds)
         bars = await self._snapshot(*how)
         link = self._link()
         if replaces and not bars and link is not None and not self._usable(link, Candle) \
-                and self.bars_wait.left() == 0:
+                and self.bars_wait.left() == 0 and (replaces is True or await replaces()) \
+                and link is self._link():
             logger.log(logging.DEBUG if self.bars_wait.failures else logging.WARNING,
-                       "DXLink: a new connection, for QQQ's first-hour bars")
+                       "DXLink: a new connection, because the candle channel didn't open")
             self.bars_wait.failed()
             self._worked = True                     # our choice: not a connection that failed
             self._drop(link)

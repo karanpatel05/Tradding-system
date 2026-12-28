@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import datetime, time as clock_time, timedelta
 from zoneinfo import ZoneInfo
@@ -59,12 +60,13 @@ class Wait:
     # Connect needn't sit out a wait, but tries no more often than this.
     PRESS_GAP, PRESS_GAP_REFUSED = 5.0, 60.0
 
-    def __init__(self, what: str, at_the_entry: float = 10.0) -> None:
-        """``at_the_entry``: the most to wait around QQQ's 10:30 entry (``_cap``)."""
-        self.what, self.at_the_entry = what, at_the_entry
+    def __init__(self, what: str, at_the_entry: float = 10.0, least: float = 0.0) -> None:
+        """``at_the_entry``: the most to wait around QQQ's 10:30 entry (``_cap``). ``least``: never
+        sooner after the last one than this, whoever asks and also when it worked since."""
+        self.what, self.at_the_entry, self.least = what, at_the_entry, least
         self.failures = 0           # in a row
         self.refusals = 0           # in a row
-        self._since = self._began = 0.0
+        self._since = self._began = -math.inf
         self._pressed = False
 
     def failed(self, refused: bool = False) -> None:
@@ -86,7 +88,7 @@ class Wait:
         """Seconds until the next attempt may start. Worked out anew each time somebody asks,
         so a long wait from the night is cut short at 09:15 and 10:25."""
         if not self.failures:
-            return 0.0
+            return max(0.0, self._since + self.least - _now()) if self.least else 0.0
         wait = self.STEPS[min(self.failures, len(self.STEPS)) - 1]
         if self.refusals >= 2:
             wait = self.STEPS[-1]
@@ -99,7 +101,7 @@ class Wait:
             if cap == 30.0 and _now() - self._began >= self.LONG:
                 cap = self.LONG_CAP
             wait = min(wait, cap)
-        return max(0.0, self._since + wait - _now())
+        return max(0.0, self._since + max(wait, self.least) - _now())
 
     def next_try(self) -> str:
         return f"{datetime.now(ET) + timedelta(seconds=self.left()):%H:%M:%S} ET"

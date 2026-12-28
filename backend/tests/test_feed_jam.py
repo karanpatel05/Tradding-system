@@ -141,10 +141,13 @@ def feed(monkeypatch):
 @pytest.fixture
 def fast(monkeypatch):
     """The same rules with short times."""
-    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_CANDLE_LIMITS": (0.15, 0.3), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_CANDLE_LIMITS": (0.15, 0.3, 0.6), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
                         "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
     monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
+    real = st_mod.Wait.__init__
+    monkeypatch.setattr(st_mod.Wait, "__init__", lambda self, what, at_the_entry=10.0, least=0.0: real(
+        self, what, at_the_entry, least / 20))
 
 
 NEVER = Server(opens={"Quote": None, "Trade": None})
@@ -459,6 +462,71 @@ async def test_qqqs_first_hour_bars_may_have_the_connection_replaced(feed, fast,
         assert await main.minute_bars(START, end) == []
         await asyncio.sleep(0.02)
     assert 3 <= len(f.made) - before <= 7 and f.wait.failures == 0
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_is_only_slow_with_candles_still_gives_the_bars(feed, fast, monkeypatch):
+    """It always needs longer than the first two limits (in real time: 8 s, against 3 and 6)."""
+    f = feed(*[Server(opens={"Candle": 0.45})] * 30)
+    main, _ = two_feeds(monkeypatch, f)
+    asked = 0
+    while not (bars := await main.minute_bars(START, START + timedelta(minutes=61))):
+        asked += 1
+        assert asked < 6
+        assert None not in await bids(main, MAINS)
+        await asyncio.sleep(0.25)
+    assert len(bars) == 1 and asked == 1 and len(f.made) == 3
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_replacements_are_limited_for_all_readers_together(feed, fast, monkeypatch):
+    """Main and range-edge ask for the same bars, often and at once."""
+    f = feed(*[NO_CANDLES] * 90)
+    at, real = [], f._drop
+
+    def drop(link):
+        at.append(time.monotonic())
+        real(link)
+    f._drop = drop
+
+    async def reader(strategy):
+        stop = time.monotonic() + 2.0
+        while time.monotonic() < stop:
+            assert await strategy.minute_bars(START, START + timedelta(minutes=61)) == []
+            await asyncio.sleep(0.01)
+    await asyncio.gather(*(reader(x) for x in two_feeds(monkeypatch, f) for _ in range(2)))
+    assert len(at) >= 3 and all(b - a >= 0.25 for a, b in zip(at, at[1:])), at
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_quote_call_that_waits_during_a_replacement_ends_and_the_next_one_works(
+        feed, fast, monkeypatch):
+    f = feed(Server(opens={"Candle": None, "Quote": 0.12}), Server(opens={"Quote": 0.12}))
+    main, edge = two_feeds(monkeypatch, f)
+    assert await f.candles("SPY", "1m", START) == []        # a chart found the channel dead
+    waiting = asyncio.create_task(f.quote(MAINS["QQQ261223P00600000"]))
+    await asyncio.sleep(0.03)
+    began = time.monotonic()
+    replacing = asyncio.create_task(edge.minute_bars(START, START + timedelta(minutes=61)))
+    assert await waiting is None and time.monotonic() - began < 0.1
+    assert None not in await bids(main, MAINS)
+    assert len(await replacing) == 1 and len(f.made) == 2
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_the_last_price_survives_a_replacement(feed, fast, monkeypatch):
+    """After the close QQQ reads the last bar, and its last price for the pin check."""
+    f = feed(NO_CANDLES, Server(prices=False))
+    main, _ = two_feeds(monkeypatch, f)
+    assert await main.spot() == 600.0
+    await main.minute_bars(START, START + timedelta(minutes=1))
+    assert len(f.made) == 2 and f.cached_trade("QQQ")[0] == 600.0
+    began = time.monotonic()
+    assert await main.spot() == 600.0 and time.monotonic() - began < 3.5
     await f.teardown()
 
 
