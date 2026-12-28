@@ -724,7 +724,8 @@ def shares_advice(shares: int = 0, account: float | None = None) -> str:
                 f"app can't say what is left to trade: check Alpaca before you buy or sell any. {_BOOKS_SHARES}")
     do = "Sell" if account > 0 else "Buy back"
     return (f"Alpaca shows {account:+g} QQQ shares in all, and the app doesn't trade them. {do} {abs(account):g} in "
-            f"all at Alpaca, unless an order for them already works there: Alpaca may do it itself. {_BOOKS_SHARES}")
+            f"all at Alpaca, unless you have already traded them or an order for them already works there: "
+            f"Alpaca may do it itself. {_BOOKS_SHARES}")
 
 
 def liquidation_note(data: dict) -> str:

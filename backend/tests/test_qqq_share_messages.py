@@ -60,7 +60,7 @@ async def test_the_number_to_trade_is_the_net_of_all_days(broker, lots, account,
     shares(broker, account)
     for text in await texts(broker):
         assert {(do, int(n)) for do, n in DO.findall(text)} == {want}, text
-        assert "unless an order for them already works" in text
+        assert "unless you have already traded them or an order for them already works there" in text
 
 
 @pytest.mark.parametrize("lots, account", [

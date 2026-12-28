@@ -569,9 +569,9 @@ def test_the_texts_about_delivered_shares_send_the_user_to_alpaca():
     """The Emergency stop button is gone: no text may promise that the app closes them. The cases are in
     test_qqq_share_messages.py."""
     assert store.shares_advice(100, 100) == (
-        "Alpaca shows +100 QQQ shares in all, and the app doesn't trade them. Sell 100 in all at Alpaca, unless an "
-        "order for them already works there: Alpaca may do it itself. The app books Alpaca's own trade when it "
-        "matches exactly; a trade by hand isn't booked yet.")
+        "Alpaca shows +100 QQQ shares in all, and the app doesn't trade them. Sell 100 in all at Alpaca, unless you "
+        "have already traded them or an order for them already works there: Alpaca may do it itself. The app books "
+        "Alpaca's own trade when it matches exactly; a trade by hand isn't booked yet.")
     assert "Buy back 100 in all at Alpaca" in store.shares_advice(-100, -100)
     assert "check Alpaca before you buy or sell any" in store.shares_advice(100)
 
