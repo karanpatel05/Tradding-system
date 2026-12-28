@@ -204,7 +204,7 @@ def test_it_uses_no_part_of_the_app():
 
 def test_it_knows_every_status_main_can_save():
     from app.strategies.qqq_range_edge import entry_rules
-    assert entry_rules._SENT | entry_rules._NOT_SENT | {"pending"} == R.HOLDING | R.BOOKED | R.NOTHING_SENT
+    assert entry_rules._SENT | entry_rules.NOT_SENT | {"pending"} == R.HOLDING | R.BOOKED | R.NOTHING_SENT
 
 
 # --- the target version -------------------------------------------------------------------
