@@ -38,6 +38,14 @@ class Facts:
         from app.engine.manager import engine_manager
         return engine_manager.is_running(MAIN)
 
+    async def main_paused(self) -> bool:
+        """It takes no new entry, by the states main itself asks for (``_entries_paused``)."""
+        from app.db.base import session_scope
+        from app.db.models import StrategyState
+        async with session_scope() as s:
+            row = await s.get(StrategyState, MAIN)
+            return row is not None and row.status in ("stopped", "exiting")
+
     async def xsp_status(self, day: date) -> str | None:
         from app.strategies.iron_fly import store
         row = await store.get_session(XSP, day)
@@ -91,7 +99,7 @@ class RangeEdgeGate:
                     return Chosen(why)
             pick = rules.strikes(plan.day, self.clock.now(), main, own and own.to_dict())
             if not pick.answer.go:
-                return Chosen(_said(pick.answer))
+                return Chosen(await self._if_paused(main, _said(pick.answer)))
             turn = self._turn(plan, main, xsp)
             if not turn.go:
                 return Chosen(_said(turn))
@@ -160,6 +168,20 @@ class RangeEdgeGate:
                                                     main.unfilled(now)))
             return await self._rested(("replace", plan.day, remaining, more), alpaca)
         return await self._answer("the account", ask, lambda said: said)
+
+    async def _if_paused(self, main: rules.Main, said: Said) -> Said:
+        """While main hasn't begun its entry, say so when that is because it is paused. Still a
+        "wait": it can be started again. Only the words change, so a failed read changes nothing."""
+        if main.status not in (None, "pending"):
+            return said
+        try:
+            paused = await self.facts.main_paused()
+        except Exception:  # noqa: BLE001
+            return said
+        if not paused:
+            return said
+        return replace(said, reason="the main spread is paused before its entry, and could still be "
+                                    "started again")
 
     # --- the facts ------------------------------------------------------------------------
     async def _day(self, plan: L.SessionPlan, xsp: bool = True) -> tuple[rules.Main, str | None]:

@@ -32,6 +32,7 @@ class Facts:
                                                "entry_quantity": 1, **data}} if status else None
         self.running, self.xsp, self.power = running, None, 10_000.0
         self.orders, self.held, self.limit = [], {}, (True, 2)
+        self.paused = False
         self.asked: list[str] = []
         self.fail: dict[str, object] = {}       # name -> an exception, or seconds to take
 
@@ -50,6 +51,9 @@ class Facts:
     async def main_day(self, day):
         assert day == DAY
         return await self._read("main", self.day)
+
+    async def main_paused(self):
+        return await self._read("paused", self.paused)
 
     async def xsp_status(self, day):
         return await self._read("xsp", self.xsp)
@@ -123,6 +127,36 @@ async def test_without_a_signal_of_mains_it_works_it_out_once_main_cannot(status
     assert got.said.decision == want, got.said
     if want == GO:
         assert got.signal.short_strike == 648.0 and "worked out here" in got.said.reason
+
+
+@pytest.mark.asyncio
+async def test_it_says_when_main_is_paused_before_its_entry():
+    for status in ("pending", None):
+        f = Facts(status)
+        plain = (await make(f).signal(PLAN, no_bars)).said
+        f.paused = True
+        said = (await make(f).signal(PLAN, no_bars)).said
+        assert said.decision == plain.decision == WAIT and "is paused" in said.reason
+        f.fail["paused"] = RuntimeError("locked")
+        assert (await make(f).signal(PLAN, no_bars)).said == plain
+    f = Facts()                                             # its entry is over: a pause is no matter
+    f.paused = True
+    assert (await make(f).signal(PLAN, no_bars)).said.decision == GO
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, want", [("stopped", True), ("exiting", True), ("active", False), (None, False)])
+async def test_the_pause_is_read_from_mains_saved_state(status, want):
+    from app.db.base import init_db, session_scope
+    from app.db.models import StrategyState
+    await init_db()
+    async with session_scope() as s:
+        if (row := await s.get(StrategyState, G.MAIN)) is not None:
+            await s.delete(row)
+    async with session_scope() as s:
+        if status:
+            s.add(StrategyState(key=G.MAIN, name="made up", status=status))
+    assert await G.Facts().main_paused() is want
 
 
 @pytest.mark.asyncio
@@ -317,4 +351,4 @@ async def test_the_limit_for_both_follows_main_until_it_is_saved(monkeypatch, li
 
 def test_its_source_sends_and_saves_nothing():
     code = re.sub(r'"""[\s\S]*?"""', "", Path(G.__file__).read_text())
-    assert not re.search(r"POST|DELETE|PATCH|submit|cancel_|write|commit|session_scope|update_session|create_session", code)
+    assert not re.search(r"POST|DELETE|PATCH|submit|cancel_|write|commit|\bs\.add\(|delete\(|update_session|create_session", code)
