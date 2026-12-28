@@ -230,6 +230,39 @@ def test_an_order_that_is_over_does_not_count(status):
     assert R.account(MINE, {}, [order(MINE[0], status=status)]).go
 
 
+def test_its_own_orders_and_fills_are_not_somebody_elses():
+    mine = {**order(legs=MINE), "id": "a1", "client_order_id": "ours-7"}
+    for ids in ({"a1"}, {"ours-7"}):
+        assert R.account(MINE, {}, [mine], ids).go
+        answer = R.account(MINE, {}, [mine, order(MINE[0])], ids)
+        assert (answer.decision, answer.alert) == (R.WAIT, True) and "working order" in answer.reason
+    assert R.account(MINE, {}, [mine], {"b2"}).decision == R.WAIT
+    held = {MINE[0]: {"qty": -2}, MINE[1]: {"qty": 2}}
+    assert R.account(MINE, held, [], (), {MINE[0]: -2, MINE[1]: 2}).go
+
+
+@pytest.mark.parametrize("held", [
+    {}, {MINE[0]: {"qty": -1}, MINE[1]: {"qty": 1}}, {MINE[0]: {"qty": -2}},
+    {MINE[0]: {"qty": 2}, MINE[1]: {"qty": -2}}, {MINE[0]: {"qty": -3}, MINE[1]: {"qty": 2}}])
+def test_a_position_that_differs_from_its_own_fills_waits_and_alerts(held):
+    answer = R.account(MINE, held, [], (), {MINE[0]: -2, MINE[1]: 2})
+    assert (answer.decision, answer.alert) == (R.WAIT, True) and "filled itself" in answer.reason
+
+
+def test_a_lower_credit_needs_the_difference_and_mains_worst_loss():
+    more = 0.02 * 100 * 3                                   # 3 left, from 0.12 to 0.10
+    assert R.money_to_replace(206.16, more, 2).go           # 2 of main's not filled yet
+    short = R.money_to_replace(206.15, more, 2)
+    assert short.decision == R.WAIT and "$206.16" in short.reason
+    assert R.money_to_replace(None, 0.0, 0).go              # the same credit or a better one
+    assert R.money_to_replace(5.99, more, 0).decision == R.WAIT
+    for power, unfilled in ((None, 2), (float("nan"), 2), (True, 2), (1e9, None)):
+        assert R.money_to_replace(power, more, unfilled).decision == R.WAIT
+    for bad in (-0.01, float("nan")):
+        with pytest.raises(ValueError):
+            R.money_to_replace(1e9, bad, 0)
+
+
 def test_it_needs_exactly_its_two_contracts():
     for contracts in ((MINE[0],), (MINE[0], MINE[0]), (MINE[0], "")):
         with pytest.raises(ValueError):

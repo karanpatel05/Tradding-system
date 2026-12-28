@@ -1,17 +1,21 @@
 """May range-edge enter now? (ADR-0032 sections 1 and 3.) Pure: no clock, network or database;
 the caller reads everything and passes it in.
 
-Asked in this order, each time before an entry order is sent: ``strikes``, ``may_start``,
-``money``, ``account``. Each answers "go", "wait" or "no" with the reason in plain words.
+Asked in this order: ``strikes`` once, then before an entry order is sent, and before another one
+when none of its own is working any more, ``may_start``, ``money`` and ``account``. Before a
+working order is replaced at a lower credit only ``money_to_replace``: the order still holds its
+place and its own money. Each answers "go", "wait" or "no" with the reason in plain words.
 Anything missing, unreadable or unknown is "wait", never "go". Nothing here says "no" by
 itself: ``last_word`` turns a "wait" into a "no" when the time to enter has run out.
 
 "Main" is the ``qqq_credit_spread`` strategy. It saves its day before it sends anything, so the
-saved day decides here, not the clock: a slow start can push its first order past its limit."""
+saved day decides here, not the clock: a slow start can push its first order past its limit. It
+saves that day before it reads the account's funds, so a slow read shows as "pending", never as a
+missing day."""
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -167,15 +171,35 @@ def money(buying_power: float | None, spreads: int, unfilled: int | None) -> Ans
     return Answer(GO, "enough buying power")
 
 
+def money_to_replace(buying_power: float | None, more: float, unfilled: int | None) -> Answer:
+    """A working order at a lower credit ties up ``more`` dollars than the one it replaces, whose
+    own money stays set aside. That, and main's worst loss, must be free."""
+    if not math.isfinite(more) or more < 0:
+        raise ValueError("a replacement can't need less than nothing more")
+    if unfilled == 0 and more == 0:
+        return Answer(GO, "it needs no more money")
+    if unfilled is None:
+        return Answer(WAIT, "it isn't known how much money the main spread still needs")
+    ok = isinstance(buying_power, int | float) and not isinstance(buying_power, bool)
+    if not ok or not math.isfinite(buying_power):
+        return Answer(WAIT, "Alpaca's buying power can't be read")
+    need = round(WORST * unfilled + more, 2)
+    if buying_power < need:
+        return Answer(WAIT, f"not enough buying power for a lower credit: it needs ${need:,.2f}")
+    return Answer(GO, "enough buying power")
+
+
 def _name(symbol) -> str:
     return str(symbol or "").replace(" ", "").upper()
 
 
-def _working(orders: Iterable[Mapping]) -> set[str]:
-    """Every contract named by an order, or a leg of one, that can still fill. An order without
-    a status counts."""
+def _working(orders: Iterable[Mapping], own_ids: Container[str] = ()) -> set[str]:
+    """Every contract named by somebody else's order, or a leg of one, that can still fill. An
+    order without a status counts."""
     out: set[str] = set()
     for o in orders:
+        if o.get("id") in own_ids or o.get("client_order_id") in own_ids:
+            continue
         if str(o.get("status") or "").lower() not in _ORDER_OVER:
             out.add(_name(o.get("symbol")))
             out |= {_name(leg.get("symbol")) for leg in o.get("legs") or []}
@@ -183,19 +207,26 @@ def _working(orders: Iterable[Mapping]) -> set[str]:
 
 
 def account(contracts: Iterable[str], positions: Mapping[str, Mapping] | None,
-            orders: Iterable[Mapping] | None) -> Answer:
+            orders: Iterable[Mapping] | None, own_ids: Container[str] = (),
+            own_held: Mapping[str, int] | None = None) -> Answer:
     """Nobody else holds or is trading range-edge's two contracts: a shared contract would leave
     no way to tell whose fill is whose. The whole account, not only the app's own orders.
     ``positions`` as ``ledger.account_positions`` gives them, ``orders`` as Alpaca does; None
-    when they couldn't be read in full."""
+    when they couldn't be read in full. ``own_ids``: range-edge's own orders today, Alpaca's ids or
+    client ids; ``own_held``: its own fills, signed, by contract. Right after a fill Alpaca's
+    positions can be behind for a few seconds, and this then waits."""
     mine = {_name(c) for c in contracts}
     if len(mine) != 2 or "" in mine:
         raise ValueError("range-edge trades exactly two contracts")
     if positions is None or orders is None:
         return Answer(WAIT, "the account's positions and orders can't be read", alert=True)
-    held = mine & {_name(s) for s, p in positions.items() if p.get("qty") != 0}
-    if held:
-        return Answer(WAIT, f"the account already holds {', '.join(sorted(held))}", alert=True)
-    if busy := mine & _working(orders):
+    own = {_name(s): q for s, q in (own_held or {}).items()}
+    held = {_name(s): p.get("qty") for s, p in positions.items()}
+    if odd := sorted(c for c in mine if held.get(c, 0) != own.get(c, 0)):
+        if any(own.get(c, 0) for c in mine):
+            return Answer(WAIT, f"the account doesn't hold what range-edge has filled itself "
+                                f"({', '.join(odd)})", alert=True)
+        return Answer(WAIT, f"the account already holds {', '.join(odd)}", alert=True)
+    if busy := mine & _working(orders, own_ids):
         return Answer(WAIT, f"the account has a working order on {', '.join(sorted(busy))}", alert=True)
     return Answer(GO, "nobody else has its contracts")
