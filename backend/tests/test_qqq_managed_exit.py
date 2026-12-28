@@ -481,8 +481,11 @@ async def test_a_failed_pause_read_does_not_abort_the_entry():
     broker = FakeBroker(feed)
     r = make(clock, feed, broker, entry_price="natural")
 
-    async def broken():
-        raise RuntimeError("database is locked")
+    async def broken():                       # for a minute; no order goes out meanwhile
+        if clock.now() < PLAN.entry + timedelta(minutes=1):
+            assert not broker.submits
+            raise RuntimeError("database is locked")
+        return False
     r.entries_paused_fn = broken
     await run_until(r, clock, PLAN.entry + timedelta(minutes=11))
     assert (await store.get_session(KEY, DAY))["status"] == "open"

@@ -132,5 +132,9 @@ class TastytradeSpreadFeed:
         return None
 
     async def minute_bars(self, start: datetime, end: datetime) -> list[dict]:
+        """The strategy's own bars: the first hour's before its entry, and the last one's after the
+        close. No order of either QQQ strategy is working then, so for these the price connection
+        may be replaced when its candle channel is dead. (XSP's could be: to settle before XSP is
+        switched on.)"""
         from app.marketdata.facade import bars
-        return await bars(self.ticker, "1m", start=start, end=end)
+        return await bars(self.ticker, "1m", start=start, end=end, replaces=True)
