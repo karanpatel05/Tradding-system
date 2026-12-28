@@ -20,7 +20,7 @@ import {
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
 import PauseNotice from "./PauseNotice.jsx";
-import { closeNotice, pauseStrategy } from "./pauseNotice.js";
+import { closeNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { RANGE_EDGE_KEY } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
@@ -124,7 +124,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     try {
       const note = await fn();
       if (typeof note === "string") setMsg({ tone: "warn", text: note });
-      await load();
+      await within(load(), 5000).catch(() => {});
     } catch (err) {
       setMsg({ tone: "error", text: err.message });
     } finally {

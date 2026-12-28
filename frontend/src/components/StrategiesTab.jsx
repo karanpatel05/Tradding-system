@@ -9,7 +9,7 @@ import StrategyListCard from "./StrategyListCard.jsx";
 import RangeEdgeCard, { showRangeEdgeCard } from "./RangeEdgeCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
-import { closeNotice, pauseStrategy } from "./pauseNotice.js";
+import { closeNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { countedStrategies, executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
@@ -85,7 +85,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
       } else {
         await pauseStrategy(s.key, api.stop);
       }
-      await load();
+      // A list that doesn't answer mustn't keep the buttons locked.
+      await within(load(), 5000).catch(() => {});
     } catch (e) {
       setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
     } finally {

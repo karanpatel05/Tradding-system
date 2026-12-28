@@ -24,6 +24,17 @@ export function pauseAnswer(result) {
 export const pauseFailed = (err) => ({ tone: "error",
   text: `Pause couldn't be confirmed. Check Alpaca.${err?.message ? ` (${err.message})` : ""}` });
 
+// A pause normally answers within about 8 seconds. With no answer at all it isn't confirmed;
+// the request itself may still arrive, so nothing is cancelled here.
+export const ANSWER_MS = 20000;
+export function within(promise, ms = ANSWER_MS) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer after ${Math.round(ms / 1000)} seconds`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 let notices = {};
 const listeners = new Set();
 const set = (next) => { notices = next; listeners.forEach((fn) => fn()); };
@@ -35,7 +46,7 @@ export const closeNotice = (key) => { const { [key]: _gone, ...rest } = notices;
 export async function pauseStrategy(key, stop) {
   let said;
   try {
-    said = pauseAnswer(await stop(key));
+    said = pauseAnswer(await within(stop(key)));
   } catch (err) {
     said = pauseFailed(err);
   }

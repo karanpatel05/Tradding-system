@@ -1,6 +1,6 @@
 // "Pause all strategies" on the broken-dashboard screen: the existing pause, one request per
 // strategy that is on, and what came of each. Pure, apart from the two calls it is given.
-import { pauseAnswer, pauseFailed } from "./pauseNotice.js";
+import { pauseAnswer, pauseFailed, within } from "./pauseNotice.js";
 import { ON_ITS_WAY, isPausing } from "./strategySwitch.js";
 
 // On, or saved as on: after a restart it may only be waiting to start (main.py resumes both).
@@ -11,7 +11,7 @@ const isOn = (s) => Boolean(s?.controls?.running ?? s?.running) || s?.status ===
 export async function pauseAll({ list, stop }) {
   let strategies;
   try {
-    strategies = (await list())?.strategies;
+    strategies = (await within(list()))?.strategies;
     if (!Array.isArray(strategies)) throw new Error("the server's answer has no strategies");
   } catch (e) {
     return { error: `Nothing was paused: the list of strategies can't be read (${e?.message || e}).` };
@@ -22,7 +22,7 @@ export async function pauseAll({ list, stop }) {
     if (isPausing(s)) return { ...row, ok: true, text: `Already paused. ${ON_ITS_WAY.charAt(0).toUpperCase()}${ON_ITS_WAY.slice(1)}.` };
     if (!isOn(s)) return { ...row, ok: true, text: "Was already off." };
     try {
-      const said = pauseAnswer(await stop(s.key));
+      const said = pauseAnswer(await within(stop(s.key)));
       return { ...row, ok: said.tone === "ok", text: said.text };
     } catch (e) {
       return { ...row, ok: false, text: pauseFailed(e).text };
