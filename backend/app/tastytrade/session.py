@@ -41,6 +41,11 @@ def _cap() -> float:
     return 300.0
 
 
+def around_the_entry() -> bool:
+    """10:25 to 10:40 ET on a weekday."""
+    return _cap() == 10.0
+
+
 class NotConnected(TastytradeError):
     """Tastytrade didn't answer the last attempt; its message is that attempt's error."""
 

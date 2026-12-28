@@ -145,6 +145,7 @@ def fast(monkeypatch):
                         "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
     monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
+    monkeypatch.setattr(st_mod, "around_the_entry", lambda: True)
     real = st_mod.Wait.__init__
     monkeypatch.setattr(st_mod.Wait, "__init__", lambda self, what, at_the_entry=10.0, least=0.0: real(
         self, what, at_the_entry, least / 20))
@@ -477,6 +478,19 @@ async def test_a_server_that_is_only_slow_with_candles_still_gives_the_bars(feed
         assert None not in await bids(main, MAINS)
         await asyncio.sleep(0.25)
     assert len(bars) == 1 and asked == 1 and len(f.made) == 3
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_away_from_the_entry_a_slow_candle_channel_gets_the_longest_limit_at_once(
+        feed, fast, monkeypatch):
+    monkeypatch.setattr(st_mod, "around_the_entry", lambda: False)
+    f = feed(Server(opens={"Candle": 0.45}))
+    main, _ = two_feeds(monkeypatch, f)
+    chart = asyncio.create_task(f.candles("SPY", "1m", START))
+    await asyncio.sleep(0.05)
+    assert None not in await bids(main, MAINS) and not chart.done()     # no quote waits for it
+    assert len(await chart) == 1 and len(f.made) == 1
     await f.teardown()
 
 
