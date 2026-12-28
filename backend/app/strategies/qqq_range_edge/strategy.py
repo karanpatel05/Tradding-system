@@ -28,6 +28,7 @@ class NotReady(RuntimeError):
 class QqqRangeEdgeStrategy(QqqCreditSpreadStrategy):
     key = "qqq_range_edge"
     name = "QQQ range-edge spread $1"
+    called = SHORT_NAME
     off_by_default = True
     after_kill_reconcile = None      # nothing for it there
     description = ("The same trade as the QQQ first-hour spread, sold further away from the price: at the "
@@ -110,6 +111,10 @@ class QqqRangeEdgeStrategy(QqqCreditSpreadStrategy):
         return None if NOT_READY else await super().risk_view()
 
     # --- the dashboard ----------------------------------------------------------------------
+    def schedule(self, day) -> list[dict]:
+        return [{**x, "label": "Sell the range-edge spread"} if x["kind"] == "entry" else x
+                for x in super().schedule(day)]
+
     async def held_state(self, day) -> dict:
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, day)

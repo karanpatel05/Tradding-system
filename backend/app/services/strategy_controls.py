@@ -40,9 +40,13 @@ def external_reason(strat, blocked=None) -> str:
     return f"{strat.name} runs outside this app; {blocked or 'it is not controlled here.'}"
 
 
+def called(strat) -> str:
+    """Its name in short texts: its own (``called``) where two strategies trade one underlying."""
+    return getattr(strat, "called", None) or (strat.universe[0] if strat.universe else strat.name)
+
+
 def finishing_reason(strat) -> str:
-    underlying = strat.universe[0] if strat.universe else strat.name
-    return f"Finishing the existing {underlying} session"
+    return f"Finishing the existing {called(strat)} session"
 
 
 def operational_state(strat, status: str, running: bool, blocked: str | None) -> str:
@@ -218,8 +222,8 @@ async def _pause(strat) -> dict:
     """A managed-exit strategy with an unfinished session keeps a
     worker managing that session (status ``exiting``); otherwise the worker stops."""
     key = strat.key
-    underlying = strat.universe[0] if strat.universe else strat.name
-    managing = f"{underlying} entries paused; managing the existing session"
+    name = called(strat)
+    managing = f"{name} entries paused; managing the existing session"
     if strat.managed_exit:
         # Persist exit-only intent first. A restart during cancellation must never re-arm entries.
         async with session_scope() as session:
@@ -238,7 +242,7 @@ async def _pause(strat) -> dict:
         from app.engine import order_arming
         if (why := order_arming.block_reason()) is not None:
             # "exiting" stays saved, for whichever process next trades this database.
-            note = f"{underlying} entries paused, but the open session is NOT managed here: {why}"
+            note = f"{name} entries paused, but the open session is NOT managed here: {why}"
             await log_event(note, level="error", category="action", strategy_key=key)
             return {"key": key, "status": "exiting", "was_running": stopped, "note": note}
         await engine_manager.start_worker(key, strat.manage_existing())
