@@ -73,7 +73,7 @@ def server(monkeypatch):
 async def dashboard() -> None:
     """What an open dashboard asks for, all at once, plus the badge."""
     st = st_mod.get_streamer()
-    start = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
 
     async def tape():
         async with st.listen_ticks(["QQQ"]) as ticks:
