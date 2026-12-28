@@ -225,7 +225,7 @@ export function recordFigures(record) {
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.
 export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {
-  if (today.provisional) return "Provisional: the max loss of a spread held to expiry, booked after the close; replaced by the confirmed figure once the broker settles it";
+  if (today.provisional) return "Provisional: the result of a spread held to expiry, booked after the close; replaced by the confirmed figure once the broker settles it";
   if (!today.live) {
     if (externalRunner) return "Tracked by the external runner, not this app";
     return liveFailed ? "Realized P&L today. Live P&L unavailable" : "Realized P&L today; live open P&L not loaded yet";

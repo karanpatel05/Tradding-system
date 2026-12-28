@@ -1,5 +1,6 @@
 // Pure helpers for Positions (today only): broker stops per leg, account totals for
 // today, and today's orders.
+import { closedOutside } from "./closedOutside.js";
 import { unpricedCount } from "./unpriced.js";
 
 // Today's date in New York as YYYY-MM-DD.
@@ -47,13 +48,15 @@ export function stopsBySymbol(sessionsPayload, today = nyDate()) {
 // Null figures when no row has the number.
 export function todayTotals(rows) {
   const list = Object.values(rows || {}).filter(Boolean);
-  const sum = (k) => {
-    const vals = list.map((r) => r[k]).filter(Number.isFinite);
+  const sum = (k, from = list) => {
+    const vals = from.map((r) => r[k]).filter(Number.isFinite);
     return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
   };
   const realized = sum("realized_pnl");
   const open = sum("unrealized_pnl");
-  const total = realized == null && open == null ? null : Math.round(((realized || 0) + (open || 0)) * 100) / 100;
+  // Partly closed at Alpaca with no result yet: the leg that is left isn't that trade's P&L.
+  const counted = sum("unrealized_pnl", list.filter((r) => closedOutside(r) !== "waiting"));
+  const total = realized == null && counted == null ? null : Math.round(((realized || 0) + (counted || 0)) * 100) / 100;
   return { realized, open, total };
 }
 

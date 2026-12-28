@@ -16,6 +16,7 @@ import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayT
 import { usePositions } from "./charts/marketData.js";
 import { countedRows, countedStrategies } from "./rangeEdge.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
+import { closedOutside, closedOutsideText } from "./closedOutside.js";
 import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./positions.css";
 
@@ -115,7 +116,10 @@ export function UnpricedLine({ data }) {
 function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, brokerUnread }) {
   const advice = isQqqSpread(s.key) && s.holdings ? closeAdvice({ openLegs: s.holdings.open_legs, legs: data?.positions, stale }) : null;
   const credit = netCreditParts(s.session?.entry_credit);
-  const held = heldToExpiry(s.session);
+  const outside = closedOutsideText(data || s.session, data?.positions?.length ?? s.holdings?.open_legs);
+  // Closed at Alpaca: whatever expiry said about it before no longer holds.
+  const held = outside ? null : heldToExpiry(s.session);
+  const holds = Array.isArray(data?.positions) ? data.positions.length > 0 : s.holdings?.open_legs > 0;
   const f = fundSizing(s);
   const pnl = liveSessionPnl(data);
   return (
@@ -133,6 +137,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         </div>
       </header>
       <div className="pos-group-body">
+        {outside && <p className="strat-expiry-note" role="status">{outside}</p>}
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
           {resultOpen(s.session) && <>. {held.kind === "one_leg" ? "Alpaca closed the sold option, and the bought one expires. " : ""}The result isn&apos;t known yet: it comes with the broker&apos;s records.</>}
@@ -140,7 +145,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
         <FeesLine data={data} />
-        {data?.positions?.length > 0 && <p className="strat-expiry-note">{closeByHand(s)}</p>}
+        {holds && closedOutside(data || s.session) !== "waiting" && <p className="strat-expiry-note">{closeByHand(s)}</p>}
         {advice && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />

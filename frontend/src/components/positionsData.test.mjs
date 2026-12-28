@@ -41,6 +41,10 @@ test("today's account totals add the strategies' realized and open P&L", () => {
     { realized: 224.6, open: 188, total: 412.6 });
   assert.deepEqual(todayTotals({}), { realized: null, open: null, total: null });
   assert.deepEqual(todayTotals({ a: null, b: { unrealized_pnl: -5.004 } }), { realized: null, open: -5, total: -5 });
+  // One leg left of a trade that was closed at Alpaca: its open figure isn't the day's result.
+  const left = { closed_outside: true, closed_outside_booked: false, realized_pnl: null, unrealized_pnl: -40 };
+  assert.deepEqual(todayTotals({ a: left, b: { realized_pnl: 0, unrealized_pnl: 4 } }), { realized: 0, open: -36, total: 4 });
+  assert.deepEqual(todayTotals({ a: left }), { realized: null, open: -40, total: null });
 });
 
 test("orders: newest first, ET time, price text", () => {

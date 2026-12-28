@@ -30,6 +30,7 @@ import { basisText, closePosition } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
+import { closedOutsideText } from "./closedOutside.js";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 // The session date as Overview shows it ("Tue, Dec 23"), from the server's session_date.
@@ -181,7 +182,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
-      <PauseNotice keyName={keyName} />
+      <PauseNotice keyName={keyName} s={detail} />
+      {closedOutsideText(detail.session, detail.holdings?.open_legs) && <p className="muted small" role="status">{closedOutsideText(detail.session, detail.holdings?.open_legs)}</p>}
       {detail.holdings?.open_legs > 0 && <p className="muted small">{closePosition(detail)}</p>}
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}

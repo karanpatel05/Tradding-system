@@ -69,6 +69,9 @@ test("a pause that couldn't be saved: the server's words as they are, and never 
   await pauseStrategy("qqq", refuse(undefined, "Failed to fetch"));
   assert.match(readNotices().qqq.text, /^Pause couldn't be confirmed/);
   assert.equal(withUnsavedPause(off, readNotices()).running, true, "still not saved after another failure");
+  // The controls say "paused" although nothing was saved; only the saved status settles it.
+  for (const status of ["scanning", "active", "idle", undefined]) assert.equal(withUnsavedPause({ ...off, status }, readNotices()).running, true, String(status));
+  for (const status of ["stopped", "exiting"]) assert.equal(withUnsavedPause({ ...off, status }, readNotices()).running, false, status);
   await pauseStrategy("qqq", async () => ({ status: "stopped" }));
   assert.equal(withUnsavedPause(off, readNotices()), off, "saved now: the server's own state again");
   dropNotice("qqq");

@@ -55,7 +55,7 @@ test("a pause that couldn't be saved is tried again, even when the server's list
   const refuse = async (key) => { asked.push(key); throw Object.assign(new Error("Press Pause again (made up)."), { status: 503, serverSaid: true }); };
   const first = await pauseAll({ list: listOf(row("u", "running", true)), stop: refuse });
   assert.deepEqual([first.rows[0].ok, first.rows[0].text], [false, "Press Pause again (made up)."]);
-  const second = await pauseAll({ list: listOf(row("u", "managing_exits", true, { status: "exiting" })), stop: async (key) => { asked.push(key); return { status: "stopped" }; } });
+  const second = await pauseAll({ list: listOf(row("u", "paused", false, { status: "scanning" })), stop: async (key) => { asked.push(key); return { status: "stopped" }; } });
   assert.deepEqual(asked, ["u", "u"]);
   assert.deepEqual([second.rows[0].ok, second.rows[0].text], [true, "Paused."]);
   const third = await pauseAll({ list: listOf(row("u", "paused", false)), stop: refuse });
