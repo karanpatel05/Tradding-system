@@ -32,6 +32,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.qqq_keys import QQQ_BOTH, QQQ_KEYS
+
 logger = logging.getLogger(__name__)
 
 COOKIE = "ts_session"
@@ -711,7 +713,7 @@ def install_token(name: str, *, rotate: bool = False) -> bool:
 # #177). ``{key}`` must be one of MONITOR_KEYS. Every entry is shown read-only by
 # tests/test_app_login.py. ``/api/market/overview`` is on the ADR's list but left off: it
 # fills the weekly-change cache and schedules the weekly candle refresh (not read-only).
-MONITOR_KEYS = frozenset({"xsp_iron_fly", "qqq_credit_spread"})
+MONITOR_KEYS = frozenset({"xsp_iron_fly", *QQQ_KEYS, QQQ_BOTH})
 MONITOR_ROUTES = frozenset({
     "/api/positions",
     "/api/account",

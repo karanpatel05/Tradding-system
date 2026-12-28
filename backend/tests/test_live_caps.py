@@ -29,6 +29,14 @@ def _fast_scrypt(monkeypatch):
     monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 14)
 
 
+@pytest.fixture(autouse=True)
+def _any_cap(monkeypatch):
+    """How caps are saved and read. QQQ's own most of 1 has its tests in
+    test_qqq_strategy_list."""
+    from app import qqq_keys
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _tables():
     from app.db.base import init_db
@@ -346,6 +354,8 @@ def test_the_cap_is_applied_only_where_an_entry_is_sized():
         "services/fund_allocation.py", "broker/account_mode.py",
         "strategies/iron_fly/runner.py", "strategies/qqq_credit_spread/runner.py",
         "routers/strategy_caps.py", "services/strategy_caps.py",
+        "services/qqq_pair.py",                             # display only
+        "strategies/qqq_range_edge/strategy.py",            # the switch's refusal at cap 0
     }
     seen = {}
     for path in app_dir.rglob("*.py"):

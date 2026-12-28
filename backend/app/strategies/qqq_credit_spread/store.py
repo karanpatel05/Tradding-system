@@ -516,9 +516,10 @@ class ShareLiquidationLedgerError(LedgerIncomplete):
     lot, or an order that is also the app's): every ledger caller still fails closed (a
     LedgerIncomplete); the expiry monitor alerts the real cause at once."""
 
-    def __init__(self, msg: str, session_date: date | None = None):
+    def __init__(self, msg: str, session_date: date | None = None,
+                 strategy_key: str | None = None):
         super().__init__(msg)
-        self.session_date = session_date
+        self.session_date, self.strategy_key = session_date, strategy_key
 
 
 async def expiry_adjustments(key: str, days: set[date],
@@ -560,12 +561,12 @@ async def expiry_adjustments(key: str, days: set[date],
             oid = str(f.get("order_id") or "")
             if tagged_ids and oid in tagged_ids:
                 raise ShareLiquidationLedgerError(
-                    f"QQQ liquidation order {oid} of {day} is also an app order", day)
+                    f"QQQ liquidation order {oid} of {day} is also an app order", day, key)
             sold[oid] = sold.get(oid, 0) + int(f["quantity"])     # one row per order and lot
         total = sum(sold.values())
         if total > abs(lot):
             raise ShareLiquidationLedgerError(f"recorded QQQ liquidation ({total}) of {day} exceeds the "
-                                   f"delivered lot ({lot:+d})", day)
+                                   f"delivered lot ({lot:+d})", day, key)
         shares -= total if lot > 0 else -total
     return retired, shares
 

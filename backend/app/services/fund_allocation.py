@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
 from app.db.models import FundAllocation, FundSnapshot
+from app.qqq_keys import QQQ_KEYS
 from app.services.strategy_positions import tracked
 from app.strategies.registry import list_strategies
 
@@ -25,8 +26,8 @@ MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
 # XSP: $3,000 per fly (the user, 2026-12-22; was $5,000).
-UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, "qqq_credit_spread": 1000.0}
-UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", "qqq_credit_spread": "spread"}
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, **{k: 1000.0 for k in QQQ_KEYS}}
+UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", **{k: "spread" for k in QQQ_KEYS}}
 
 
 class AllocationError(ValueError):
@@ -88,21 +89,60 @@ def default_percents(keys: list[str]) -> dict[str, float]:
     return out
 
 
+_known: dict[str, float] | None = None       # the shares as last read or saved, see known_percent
+
+
+def known_percent(key: str) -> float | None:
+    """A strategy's share as this process last read or saved it, for a check that can't wait
+    for the database. None: not read yet."""
+    return None if _known is None else _known.get(key, 0.0)
+
+
+def _note(percents: dict[str, float]) -> dict[str, float]:
+    global _known
+    _known = dict(percents)
+    return percents
+
+
 async def get_percents() -> tuple[dict[str, float], bool]:
     """(percent per listed strategy, saved?). Nothing saved for any listed key: the even
-    default split. Otherwise the saved values; a listed key with no saved row (a newly
+    default split, with 0% for a strategy that is off by default. Otherwise the saved values; a listed key with no saved row (a newly
     listed strategy) gets 0%, so a saved table that totalled 100% still does."""
     keys = listed_keys()
     async with session_scope() as db:
         rows = {r.strategy_key: r.percent
                 for r in (await db.execute(select(FundAllocation))).scalars()}
     if not any(k in rows for k in keys):
-        return default_percents(keys), False
-    return {k: round(float(rows.get(k, 0.0)), 2) for k in keys}, True
+        from app.broker.account_mode import off_by_default
+        split = default_percents([k for k in keys if not off_by_default(k)])
+        return _note({k: split.get(k, 0.0) for k in keys}), False
+    return _note(_within_100({k: round(float(rows.get(k, 0.0)), 2) for k in keys})), True
+
+
+def _within_100(percents: dict[str, float]) -> dict[str, float]:
+    """An older version doesn't know a strategy that is off by default, so shares saved there can
+    add up to more than 100 with its own: then it gets only what the others leave."""
+    from app.broker.account_mode import off_by_default
+    over = round(sum(percents.values()) - 100.0, 2)
+    out = dict(percents)
+    for k in [k for k in reversed(out) if off_by_default(k)]:
+        if over <= 0.01:
+            break
+        cut = min(out[k], over)
+        logger.warning("The saved shares add up to more than 100%%: %s counts with %.2f instead of %.2f",
+                       k, out[k] - cut, out[k])
+        out[k], over = round(out[k] - cut, 2), round(over - cut, 2)
+    return out
 
 
 async def save_percents(percents: dict[str, float]) -> dict[str, float]:
+    from app.broker.account_mode import off_by_default
     keys = listed_keys()
+    # A strategy that is off by default keeps its share when it isn't named: a page opened
+    # before it was listed can still save the others.
+    if (unnamed := [k for k in keys if k not in percents and off_by_default(k)]):
+        now, _ = await get_percents()
+        percents = {**percents, **{k: now[k] for k in unnamed}}
     missing = [k for k in keys if k not in percents]
     if missing:
         raise AllocationError(f"Missing percentage for: {', '.join(missing)}")
@@ -128,7 +168,7 @@ async def save_percents(percents: dict[str, float]) -> dict[str, float]:
                 db.add(FundAllocation(strategy_key=key, percent=value, updated_at=now))
             else:
                 row.percent, row.updated_at = value, now
-    return clean
+    return _note(clean)
 
 
 @dataclass(frozen=True)
