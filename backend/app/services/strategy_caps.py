@@ -16,12 +16,12 @@ from sqlalchemy import select
 
 from app import qqq_keys
 from app.broker import account_mode
-from app.qqq_keys import QQQ_BOTH, QQQ_KEYS
+from app.qqq_keys import QQQ_BOTH, QQQ_TRADED
 
 logger = logging.getLogger(__name__)
 
 UNIT = {"xsp_iron_fly": ("fly", "flies"),
-        **{k: ("spread", "spreads") for k in (*QQQ_KEYS, QQQ_BOTH)}}
+        **{k: ("spread", "spreads") for k in (*QQQ_TRADED, QQQ_BOTH)}}
 _LABEL = {"xsp_iron_fly": "XSP fly", "qqq_credit_spread": "QQQ spread"}
 _lock = asyncio.Lock()
 _table_ready = False
@@ -105,7 +105,7 @@ async def applies(key: str) -> str:
     """"today's entry" when a change would still size today's entry, else "next entry".
     The limit for both QQQ spreads sizes the ones after main."""
     if key == QQQ_BOTH:
-        each = [await applies(k) for k in qqq_keys.QQQ_KEYS[1:]]
+        each = [await applies(k) for k in qqq_keys.QQQ_TRADED[1:]]
         return "today's entry" if "today's entry" in each else "next entry"
     from app.services import market
     now = _now_et()

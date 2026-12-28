@@ -21,7 +21,7 @@ OFF = (None, "idle", "stopped", "exiting")          # takes no new entry
 
 def listed() -> bool:
     """There is more than main to limit."""
-    return len(qqq_keys.QQQ_KEYS) > 1
+    return len(qqq_keys.QQQ_TRADED) > 1
 
 
 def saved_limit(rows: dict[str, int] | None) -> int | None:
@@ -86,7 +86,7 @@ async def pair(rows: dict[str, int] | None) -> dict | None:
     if rows is None and account_mode.is_live():
         return {**out, "known": False}
     from app.services.strategy_summary import today_et
-    main, *others = qqq_keys.QQQ_KEYS
+    main, *others = qqq_keys.QQQ_TRADED
     rows, day = rows or {}, today_et()
     saved = saved_limit(rows)
     out.update(follows_main=saved is None,

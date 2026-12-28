@@ -1,6 +1,6 @@
 """ADR-0032, phase 2a: the app's QQQ spreads in one list, off by default, and the limit for
-all of them together. Today's list holds only main, so main's and XSP's caps, shares and sizes
-must be what they were. The second spread here exists only in these tests."""
+all of them together. Only main trades, so its and XSP's caps, shares and sizes must be what
+they were. A range-edge that trades exists only in these tests."""
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +28,7 @@ from app.strategies.base import ComingSoonStrategy
 from tests._subprocess import run_python
 from tests.test_live_caps import _fast_scrypt, alerts, client, live, put  # noqa: F401  (fixtures)
 
-XSP, QQQ, EDGE, BOTH = "xsp_iron_fly", "qqq_credit_spread", "qqq_made_up", qqq_keys.QQQ_BOTH
+XSP, QQQ, EDGE, BOTH = "xsp_iron_fly", "qqq_credit_spread", "qqq_range_edge", qqq_keys.QQQ_BOTH
 TODAY = date(2026, 12, 21)
 BEFORE = json.loads((Path(__file__).parent / "fixtures" / "caps_shares_sizes.json").read_text())
 
@@ -55,11 +55,11 @@ def _clean(monkeypatch):
 
 @pytest.fixture
 def edge(monkeypatch):
-    """A second QQQ spread, off by default, in every place that reads the list."""
-    made = ComingSoonStrategy(key=EDGE, name="Made-up spread")
+    """Range-edge with a cap and a share, off by default, as when it is finished."""
+    made = ComingSoonStrategy(key=EDGE, name="Made-up edge")
     made.ready = made.off_by_default = True
     monkeypatch.setitem(registry._STRATEGIES, EDGE, made)
-    monkeypatch.setattr(qqq_keys, "QQQ_KEYS", (QQQ, EDGE))
+    monkeypatch.setattr(qqq_keys, "QQQ_TRADED", (QQQ, EDGE))
     monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, EDGE))
     monkeypatch.setitem(fa.UNIT_CAPITAL, EDGE, 1000.0)
     monkeypatch.setitem(fa.UNIT_LABEL, EDGE, "spread")
@@ -159,16 +159,44 @@ def test_off_by_default_has_no_cap_and_no_share_until_the_user_saves_them(monkey
 @pytest.mark.parametrize("is_live", [True, False])
 def test_a_key_that_isnt_listed_has_cap_0_not_no_cap(monkeypatch, is_live):
     monkeypatch.setattr(am, "is_live", lambda: is_live)
-    am.set_db_caps({EDGE: 5, BOTH: 5})
-    assert am.strategy_cap(EDGE) == 0 == am.strategy_cap("") == am.strategy_cap(BOTH)
-    monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, EDGE))         # listed, but no such strategy
+    am.set_db_caps({EDGE: 5, BOTH: 5, "other": 5})
+    assert am.strategy_cap("other") == 0 == am.strategy_cap("") == am.strategy_cap(BOTH)
+    monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, "other"))      # listed, but no such strategy
     am.set_db_caps({})
-    assert am.strategy_cap(EDGE) == 0
+    assert am.strategy_cap("other") == 0
 
 
 def test_no_strategy_of_today_is_off_by_default():
     assert not any(s.off_by_default for s in registry.list_strategies())
-    assert qqq_keys.QQQ_KEYS == (QQQ,)
+    assert qqq_keys.QQQ_TRADED == (QQQ,) and am.CAP_KEYS == (XSP, QQQ)
+
+
+def test_range_edge_has_nothing_yet_but_its_saved_days_count(monkeypatch):
+    """Going back from a version that traded it must not lose its days (ADR-0032, rollback)."""
+    from app.services import fee_display, strategy_positions
+    assert qqq_keys.QQQ_KEYS == (QQQ, EDGE) == strategy_positions.QQQ_KEYS
+    assert EDGE in fee_display.FEES_BOOKED_AT_CLOSE and EDGE in auth.MONITOR_KEYS
+    assert EDGE not in fa.UNIT_CAPITAL and EDGE not in fa.listed_keys()
+    for is_live, caps in product((True, False), ({}, {EDGE: 5}, None)):
+        monkeypatch.setattr(am, "is_live", lambda is_live=is_live: is_live)
+        am.set_db_caps(caps)
+        assert am.strategy_cap(EDGE) == 0
+
+
+def test_after_a_restart_the_second_cap_is_0_until_its_saved_row_is_read(live, edge):   # noqa: F811
+    async def go():
+        async with session_scope() as db:
+            db.add(StrategyCap(key=EDGE, cap=2))
+        am.set_db_caps(None)                                       # a new process
+        first = am.strategy_cap(EDGE)
+        await strategy_caps.refresh()
+        read = am.strategy_cap(EDGE)
+        async with session_scope() as db:
+            await db.execute(delete(StrategyCap))
+        am.set_db_caps(None)
+        await strategy_caps.refresh()
+        return first, read, am.strategy_cap(EDGE)
+    assert asyncio.run(go()) == (0, 2, 0)
 
 
 # --- one list ---------------------------------------------------------------------------------------
@@ -176,7 +204,7 @@ READS_THE_LIST = """
 import sys
 from app import qqq_keys
 print("ALONE", sorted(m for m in sys.modules if m.startswith("app")))
-qqq_keys.QQQ_KEYS = ("qqq_credit_spread", "made_up")
+qqq_keys.QQQ_KEYS = qqq_keys.QQQ_TRADED = ("qqq_credit_spread", "made_up")
 from app.auth import session as auth
 from app.broker import account_mode as am
 from app.main import _CAP_PATH
@@ -218,7 +246,7 @@ def test_no_other_file_names_main_as_the_qqq_strategy():
 
 
 # --- the limit for both ------------------------------------------------------------------------------
-def test_with_only_main_there_is_no_limit_for_both(client):       # noqa: F811
+def test_while_only_main_trades_there_is_no_limit_for_both(client):       # noqa: F811
     assert client.get(f"/api/strategies/{QQQ}/cap").json()["pair"] is None
     assert "pair" not in client.get(f"/api/strategies/{XSP}/cap").json()
     assert client.get(f"/api/strategies/{BOTH}/cap").status_code == 404

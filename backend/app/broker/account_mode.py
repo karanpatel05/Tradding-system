@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.qqq_keys import QQQ_KEYS
+from app.qqq_keys import QQQ_TRADED
 
 logger = logging.getLogger("trading.account_mode")
 
@@ -241,7 +241,7 @@ def live_keys_set() -> bool:
 
 
 # --- quantity caps ----------------------------------------------------------------------
-CAP_KEYS = ("xsp_iron_fly", *QQQ_KEYS)
+CAP_KEYS = ("xsp_iron_fly", *QQQ_TRADED)
 # The dashboard's saved caps (ADR-0025), mirrored from strategy_caps by
 # services/strategy_caps.refresh(). None: not read yet, and live mode then trades nothing.
 _db_caps: dict[str, int] | None = None
