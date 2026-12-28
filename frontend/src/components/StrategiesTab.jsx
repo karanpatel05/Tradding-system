@@ -6,6 +6,7 @@ import { api } from "../api.js";
 import { useStrategies, useStrategyRecords } from "../hooks/useStrategies.js";
 import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
+import RangeEdgeCard, { showRangeEdgeCard } from "./RangeEdgeCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
@@ -14,7 +15,7 @@ import "./strategies.css";
 import "./strategies-redesign.css";
 
 
-export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation, onOpenPositions }) {
+export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation, onOpenPositions, onOpenBacktests }) {
   // Shared with Overview: cached data shows at once, a refresh runs behind it.
   const directory = useStrategies();
   const strategies = useMemo(() => listedStrategies(directory.data?.strategies || []), [directory.data]);
@@ -129,6 +130,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
             />
           ))
         )}
+        {/* Display only, outside every count, until the server lists the real strategy. */}
+        {ready.length > 0 && showRangeEdgeCard(directory.data) && <RangeEdgeCard onOpenBacktests={onOpenBacktests} />}
       </section>
 
       {(archive.length > 0 || placeholders.length > 0) && (

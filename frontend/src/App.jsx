@@ -292,6 +292,7 @@ function Shell() {
                 onFocusHandled={() => setStrategyFocus(null)}
                 onOpenAllocation={() => setTab("Allocation")}
                 onOpenPositions={() => setTab("Positions")}
+                onOpenBacktests={() => setTab("Backtests")}
               />
             )}
             {tab === "Allocation" && <AllocationTab />}
