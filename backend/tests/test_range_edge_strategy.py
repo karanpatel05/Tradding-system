@@ -163,7 +163,6 @@ def test_what_it_is_and_that_only_the_code_can_make_it_ready(monkeypatch):
     edge = registry.get_strategy(EDGE)
     assert (edge.key, edge.ready) == ("qqq_range_edge", True)        # #295 hides its card by this key
     assert edge.managed_exit and edge.off_by_default and not (edge.archived or edge.external_runner)
-    assert S.NOT_READY == () and edge.not_ready() is None and edge.resume_block_reason() is None
     monkeypatch.setattr(S, "NOT_READY", ("a made-up thing",))
     assert edge.activation_block_reason() == edge.resume_block_reason() == edge.not_ready()
     assert all(missing in edge.not_ready() for missing in S.NOT_READY)
@@ -173,6 +172,7 @@ def test_what_it_is_and_that_only_the_code_can_make_it_ready(monkeypatch):
 @pytest.fixture
 def ready(monkeypatch):
     """Nothing is missing, and Alpaca is set up."""
+    monkeypatch.setattr(S, "NOT_READY", ())
     monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
     monkeypatch.setattr(am, "is_live", lambda: True)
 

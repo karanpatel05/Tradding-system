@@ -59,6 +59,7 @@ def day(monkeypatch, tmp_path):
         monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
         monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
         monkeypatch.setattr(fa, "_known", {EDGE: 40.0})
+        monkeypatch.setattr(S, "NOT_READY", ())      # what this version has: the test below
         caps = am.strategy_cap                       # these days run as paper, where its cap is always 0
         monkeypatch.setattr(am, "strategy_cap", lambda key, saved=None: (
             1 if key == EDGE and not am.is_live() else caps(key, saved)))
@@ -145,6 +146,21 @@ async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_re
     with pytest.raises(HTTPException) as err:
         await routes.activate(EDGE)
     assert err.value.status_code == 409 and why in err.value.detail
+    assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
+
+
+async def test_without_the_booking_of_closes_at_alpaca_it_still_refuses(day, monkeypatch):
+    """The switch belongs on top of that part; on a version without it, Start and a saved "on" do nothing."""
+    assert S._missing(lambda name: object()) == ()
+    assert S.NOT_READY == S._missing()                  # no other place decides it
+    two = await day()
+    monkeypatch.setattr(S, "NOT_READY", S._missing(lambda name: None))
+    with pytest.raises(HTTPException) as err:
+        await routes.activate(EDGE)
+    assert err.value.status_code == 409 and "booking of a spread closed at Alpaca" in err.value.detail
+    async with base.session_scope() as db:
+        (await db.get(StrategyState, EDGE)).status = "scanning"
+    await boot()
     assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
+from importlib.util import find_spec
 from pathlib import Path
 
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
@@ -16,11 +17,17 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
-# What was still missing in the running version; while anything stands here it can't be switched
-# on. Empty: the user can switch it on, once it has a cap and a share. Partly filled entries of
-# several spreads aren't recorded right yet, but can't happen: ``qqq_keys.QQQ_MOST`` allows 1.
-# Don't raise that before they are.
-NOT_READY: tuple[str, ...] = ()
+def _missing(find=find_spec) -> tuple[str, ...]:
+    """What this version still lacks. Partly filled entries of several spreads aren't recorded
+    right yet, but can't happen: ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+    if find("app.strategies.qqq_credit_spread.hand_closes") is None:
+        return ("booking of a spread closed at Alpaca",)
+    return ()
+
+
+# While anything stands here it can't be switched on. Empty: the user can switch it on, once it
+# has a cap and a share.
+NOT_READY: tuple[str, ...] = _missing()
 
 
 class NotReady(RuntimeError):
