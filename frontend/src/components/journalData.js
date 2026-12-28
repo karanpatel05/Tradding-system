@@ -19,7 +19,7 @@ export const signedUsdWhole = (n) =>
     : (n > 0 ? "+" : n < 0 ? "−" : "") +
       Math.abs(Number(n)).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0, minimumFractionDigits: 0 });
 
-const SHORT = { qqq_credit_spread: "QQQ", xsp_iron_fly: "XSP", spy_iron_fly: "SPY", unattributed: "Other" };
+const SHORT = { qqq_credit_spread: "QQQ", qqq_range_edge: "QQQ edge", xsp_iron_fly: "XSP", spy_iron_fly: "SPY", unattributed: "Other" };
 
 // "QQQ", "XSP", …; otherwise the name's first word, else the key.
 export function shortName(key, name) {

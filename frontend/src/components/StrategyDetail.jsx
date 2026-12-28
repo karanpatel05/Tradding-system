@@ -19,6 +19,7 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import { RANGE_EDGE_KEY } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
 import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
@@ -332,6 +333,14 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
+  if (keyName === RANGE_EDGE_KEY && !fund) {
+    return (
+      <section className="card sd-controls sd-sizing" aria-label="Position sizing">
+        <h2>Sizing</h2>
+        <p className="strat-caption">No share of the account and no cap: it can&apos;t trade yet.</p>
+      </section>
+    );
+  }
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
