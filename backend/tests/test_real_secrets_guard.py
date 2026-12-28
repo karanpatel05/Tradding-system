@@ -7,14 +7,13 @@ from __future__ import annotations
 import os
 import pwd
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from app.auth import session as auth
+from tests._subprocess import BACKEND, run_python
 
-BACKEND = Path(__file__).resolve().parents[1]
 WORD = "made up for this test"
 
 
@@ -77,22 +76,24 @@ def test_the_real_folder_is_the_users_whatever_the_environment_says(monkeypatch,
         auth._refuse_strangers(auth._real_dir() / auth.PASSWORD_FILE)
 
 
-def _run(code: str, tmp_path: Path, *args: str, **env) -> subprocess.CompletedProcess:
-    """A process of its own that takes ``tmp_path/real`` for the user's folder."""
-    head = ("import pathlib\nfrom app.auth import session as auth\n"
-            f"auth._real_dir = lambda: pathlib.Path({str(tmp_path / 'real')!r})\n")
-    file = tmp_path / "test_code.py"
-    file.write_text(head + code)
-    clean = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST") and k != "TS_LIVE_SERVICE"}
-    return subprocess.run([sys.executable, *args, str(file)], cwd=BACKEND, capture_output=True, text=True, timeout=60,
-                          env={**clean, "PYTHONPATH": str(BACKEND), "TS_SECRETS_DIR": str(tmp_path / "real"),
-                               "APP_ENV_FILE": "", **env})
+def _run(code: str, tmp_path: Path, **env) -> subprocess.CompletedProcess:
+    """A process of its own that takes ``tmp_path/real`` for the user's folder. Nothing of the running
+    pytest is passed on, unless a test says so."""
+    pytests = tuple(k for k in os.environ if k.startswith("PYTEST"))
+    return run_python(HEAD.format(str(tmp_path / "real")) + code, drop=pytests,
+                      **{"TS_SECRETS_DIR": str(tmp_path / "real"), **env})
+
+
+HEAD = ("import pathlib\nfrom app.auth import session as auth\n"
+        "auth._real_dir = lambda: pathlib.Path({!r})\n")
 
 
 def test_without_conftest_it_is_refused_too(tmp_path):
     """What happened on 2026-12-27."""
-    out = _run(f"def test_x():\n    auth.set_password({WORD!r})\n", tmp_path, "-m", "pytest", "-q",
-               "--noconftest", "-p", "no:cacheprovider")
+    file = tmp_path / "test_code.py"
+    file.write_text(HEAD.format(str(tmp_path / "real")) + f"def test_x():\n    auth.set_password({WORD!r})\n")
+    out = _run(f"import pytest\nraise SystemExit(pytest.main(['-q', '--noconftest', '-p', 'no:cacheprovider', "
+               f"{str(file)!r}]))\n", tmp_path)
     assert out.returncode == 1 and "RealSecretsRefused" in out.stdout, out.stdout + out.stderr
     assert not (tmp_path / "real").exists()
 
@@ -155,10 +156,9 @@ def test_a_script_started_by_a_test_is_refused(tmp_path):
 
 def test_a_script_started_by_this_very_test_is_refused(tmp_path):
     """The same with the real list of processes."""
-    try:
-        subprocess.run(["/bin/ps", "-p", str(os.getpid())], capture_output=True, timeout=10, check=True)
-    except (OSError, subprocess.SubprocessError) as exc:
-        pytest.skip(f"/bin/ps can't be used here (sandbox-exec refuses it): {exc}")
+    ps = run_python("import subprocess\nsubprocess.run(['/bin/ps', '-axo', 'pid='], check=True, capture_output=True)\n")
+    if ps.returncode:
+        pytest.skip(f"/bin/ps can't be used here (sandbox-exec refuses it): {ps.stderr.strip()[-120:]}")
     _refused(_run(SCRIPTS, tmp_path, **STARTED_BY_A_TEST), tmp_path)
 
 

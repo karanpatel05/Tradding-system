@@ -12,8 +12,6 @@ import os
 import re
 import socket
 import sqlite3
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -26,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.auth import login_guard
 from app.auth import session as auth
+from tests._subprocess import run_python
 
 DEFAULT_SCRYPT_N = auth._SCRYPT_N        # read at import, before the _fast_scrypt fixture
 PASSWORD = "correct horse battery staple"
@@ -336,8 +335,7 @@ def test_the_running_app_takes_a_password_set_by_the_users_script_without_a_rest
     code = ("import getpass, sys\nfrom scripts import set_password\nsys.stdin.isatty = lambda: True\n"
             "getpass.getpass = lambda prompt='': 'a brand new password'\nsys.exit(set_password.main([]))\n")
     assert os.environ["TS_SECRETS_DIR"]                         # conftest's scratch folder, inherited
-    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
-                         capture_output=True, text=True, timeout=60, env={**os.environ, "APP_ENV_FILE": ""})
+    out = run_python(code)
     assert out.returncode == 0, out.stderr
     assert client.get("/api/system/status").status_code == 401  # the old login ended
     assert login(client).status_code == 401                     # the old password too
