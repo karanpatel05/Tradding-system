@@ -8,7 +8,7 @@ import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
-import { executionsOf } from "./rangeEdge.js";
+import { countedStrategies, executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
 import "./strategies.css";
@@ -95,7 +95,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
           <h1>Strategies</h1>
           <p className="strat-lede">
             {!directory.data || error ? "How each strategy trades, whether it's on, how big it trades and how it has done" : [
-              `${on.length} of ${ready.length} on`,
+              `${on.length} of ${countedStrategies(ready).length} on`,
               executions.length ? executions.join(" · ") : brokerLabel(mode),
             ].filter(Boolean).join(" · ")}
             {onOpenPositions && <> · Live positions are on <button className="strat-inline-link" onClick={onOpenPositions}>Positions</button></>}

@@ -7,6 +7,10 @@ export const RANGE_EDGE_KEY = "qqq_range_edge";
 export const cardReason = (s) =>
   (s?.key === RANGE_EDGE_KEY && s.controls?.state === "blocked" && s.controls.blocked_reason) || null;
 
+// "N of M on" counts the strategies that can be on. Range-edge joins the count when the
+// server lets it be switched on, so nothing looks missing until then.
+export const countedStrategies = (strategies) => strategies.filter((s) => !cardReason(s));
+
 // Where the listed strategies trade, for the page's top line. One that isn't connected
 // says so on its own Details page, not beside "Alpaca live".
 export const NOT_CONNECTED = "Not connected";

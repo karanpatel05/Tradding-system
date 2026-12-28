@@ -73,6 +73,30 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       assert.doesNotMatch(await card(ROWS.blocked), /sr-blocked/);
       const { executionsOf } = await vite.ssrLoadModule("/src/components/rangeEdge.js");
       assert.deepEqual(executionsOf([ROWS.on, edge]), ["Alpaca live"]);
+      // The page itself: exactly one range-edge card once the server lists it, never none and never two.
+      const { api } = await vite.ssrLoadModule("/src/api.js");
+      const { default: Tab } = await vite.ssrLoadModule("/src/components/StrategiesTab.jsx");
+      const realFetch = globalThis.fetch;
+      const page = async (strategies) => {
+        globalThis.fetch = async () => new Response(JSON.stringify({ strategies }), { headers: { "content-type": "application/json" } });
+        await api.strategiesCache.load({ force: true });
+        return renderToString(React.createElement(Tab, { onOpenAllocation: noop, onOpenPositions: noop })).replace(/<!-- -->/g, "");
+      };
+      const cards = (html) => html.match(/<article.*?<\/article>/gs) || [];
+      try {
+        const qqq = { ...ROWS.on, key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread" };
+        const before = await page([ROWS.off, qqq]);
+        const listed = await page([ROWS.off, qqq, edge]);
+        assert.equal(cards(listed).length, 3);
+        assert.equal(cards(listed).filter((c) => /range-edge/i.test(c)).length, 1);
+        assert.ok(cards(listed)[2].includes(reason));
+        assert.deepEqual(cards(listed).slice(0, 2), cards(before).slice(0, 2), "XSP and QQQ as before");
+        for (const html of [before, listed]) assert.match(html, /1 of 2 on · Alpaca live ·/);
+        assert.match(await page([ROWS.off, qqq, { ...edge, controls: ROWS.off.controls }]), /1 of 3 on/);
+      } finally {
+        globalThis.fetch = realFetch;
+        api.strategiesCache.clear();
+      }
       const { hasPerformanceOverview } = await vite.ssrLoadModule("/src/components/strategyUi.jsx");
       assert.ok(hasPerformanceOverview(edge.key), "its Backtests view offers no Run button");
     });
