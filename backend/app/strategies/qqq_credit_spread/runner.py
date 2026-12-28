@@ -56,6 +56,12 @@ U_RETRY = 30.0
 # A close order whose state is unknown (data.close_unsettled, PR B): looked up again at
 # most this often while it stays unknown (I10).
 CLOSE_U_RETRY = 15.0
+# An order whose reply was lost can land this many seconds after its request ended: only a lookup
+# asked later than that and finding nothing means it never will.
+LANDS_WITHIN = 20.0
+LOOK_STEP = 1.0                 # until then it is looked up this often
+PRICE_OLD = 5.0                 # s: an entry request leaves only at a price younger than this
+SAVED_BEFORE = 10.0             # its saved time can be this much earlier than the request itself
 # A close just cancelled whose replacement was refused outright is resent at its old limit;
 # that resend's own send loop rides out a 429 burst this long (C7) - never the work's
 # polling window (the last resort keeps re-pricing with the takeable price).
@@ -247,6 +253,8 @@ class QqqSpreadRunner:
         self.entries_paused_fn = entries_paused_fn
         self._manage_only = False
         self._u_next: dict[str, datetime] = {}           # day -> next U re-check (open)
+        self._ended: dict[str, datetime] = {}            # ref -> when its last request ended
+        self._posted: dict | None = None                 # the last entry request: ref, prices
         self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
         self._u_fail_alerted: set[str] = set()
         self._paused_cache: tuple[bool, datetime] | None = None
@@ -883,9 +891,12 @@ class QqqSpreadRunner:
         data["entry_order"] = work
         # _work_order confirmed every order it sent terminal, except the one it hands
         # back unsettled (an unconfirmed cancel, or a ref whose state is unknown).
+        sent_at = next((m["sent_at"] for m in data.get("unsettled") or [] if m.get("sent_at")
+                        and m.get("ref") == work.get("unresolved_ref")), None)
         data["unsettled"] = ([{"id": work.get("working_order_id"),
                                "ref": work.get("unresolved_ref"), "side": "entry",
-                               "state": work.get("detail") or work.get("status")}]
+                               "state": work.get("detail") or work.get("status"),
+                               **({"sent_at": sent_at} if sent_at else {})}]
                              if work.get("working_order_id") or work.get("unresolved_ref")
                              else [])
         await self._note_improvement(data, first, work, qty)
@@ -902,8 +913,9 @@ class QqqSpreadRunner:
             return
         await self._settle_entry(sess, work)
         if work.get("status") in ("rejected", "rejected_on_reprice", "order_rejected"):
-            done = int(work.get("filled") or 0)
             held = sess["status"] == "open"             # it may be closed again already
+            done = max(int(work.get("filled") or 0),    # it landed right then
+                       int(data.get("open_qty") or 0) if held else 0)
             # Words only: Alpaca's text can carry amounts or ids of the account.
             why = re.sub(r"\S*\d\S*", "…", str(work.get("detail") or "no reason given"))
             await self._alert(f"QQQ entry order refused: {why}. "
@@ -1120,11 +1132,13 @@ class QqqSpreadRunner:
         if m.get("gone"):
             if hit is not None:
                 u.remove(hit)
+            if m.get("lost"):
+                self._give_up(sess, ref)
         elif hit is not None:
             hit.update({k: v for k, v in m.items() if v is not None})
         else:
-            u.append({"id": m.get("id"), "ref": ref, "side": "entry",
-                      "state": m.get("state")})
+            u.append({"id": m.get("id"), "ref": ref, "side": "entry", "state": m.get("state"),
+                      **({"sent_at": m["sent_at"]} if m.get("sent_at") else {})})
         await self.store.save(sess)
         self._share_entry_ids(sess)
 
@@ -1159,6 +1173,42 @@ class QqqSpreadRunner:
         out["leg_prices"] = {sym: round(num[sym] / den[sym], 4) for sym in num}
         return out
 
+    def _may_land(self, m: dict, asked: datetime, day: date) -> bool:
+        """An order that wasn't there when ``asked`` may still land: that was too soon after its
+        last request. Without a saved time (an older day) it counts from the first look. After
+        the day's close nothing lands any more."""
+        plan = self.plan(day)
+        if plan is not None and asked >= plan.close:
+            return False
+        at, within = self._ended.get(m["ref"]), LANDS_WITHIN
+        if at is None:
+            at = datetime.fromisoformat(m.setdefault("sent_at", asked.isoformat()))
+            within += SAVED_BEFORE
+        return (asked - at).total_seconds() < within
+
+    async def _look_up(self, ref: str) -> tuple[str, dict | None]:
+        """``broker.order_by_ref``, but "missing" is only said once the order can't land any
+        more; until then it is looked up again and again."""
+        while True:
+            asked = self.clock.now()             # it can land while the answer is on its way
+            state, o = await self.broker.order_by_ref(ref)
+            if state != "missing" or ref not in self._ended or not self._may_land(
+                    {"ref": ref}, asked, asked.astimezone(L.ET).date()):
+                return state, o
+            await self.clock.sleep(LOOK_STEP)
+
+    @staticmethod
+    def _give_up(sess: dict, ref: str) -> None:
+        """Remember an entry order given up as "never landed", for Pause's answer: it may still
+        fill. This worker does nothing more about it."""
+        lost = sess["data"].setdefault("lost", [])
+        if not any(m["ref"] == ref for m in lost):
+            lost.append({"ref": ref})
+
+    async def _found_alert(self, oid: str) -> None:
+        await self._alert(f"QQQ entry order {oid}: Alpaca's reply was lost, but the order arrived; "
+                          f"the app works with it", info=True)
+
     async def _settle_unsettled(self, sess: dict, *, adopt: bool) -> None:
         """Refresh U from the open-orders listing (a ref matched by its tagged
         client_order_id; on an entering day any listed order on these legs is the
@@ -1181,6 +1231,8 @@ class QqqSpreadRunner:
             hit = next((m for m in u if m.get("id") == oid
                         or (m.get("ref") and coid == ac.tag(m["ref"]))), None)
             if hit is not None:
+                if not hit.get("id"):
+                    await self._found_alert(oid)
                 hit.update(id=oid, state="resting")
             elif adopt:
                 u.append({"id": oid, "ref": None, "side": "entry", "state": "resting"})
@@ -1197,14 +1249,20 @@ class QqqSpreadRunner:
                 f.update(n=n, px=net_fill_price(o, True), legs=leg_fill_prices(o))
         for m in list(u):
             if not m.get("id"):
+                asked = self.clock.now()         # it can land while the answer is on its way
                 state, o = await self.broker.order_by_ref(m["ref"])
                 if state == "missing":
-                    u.remove(m)                  # confirmed: it never landed
+                    if self._may_land(m, asked, sess["session_date"]):
+                        m["state"] = "may_land"
+                    else:
+                        u.remove(m)              # confirmed: it never landed
+                        self._give_up(sess, m["ref"])
                     continue
                 if state != "found" or not (o or {}).get("id"):
                     m["state"] = "unknown"       # error: stays in U (I1)
                     continue
                 m["id"] = str(o["id"])
+                await self._found_alert(m["id"])
             final = await self.broker.cancel_confirmed(m["id"])
             seen(final, m["id"])
             if final is None or order_status(final) not in TERMINAL:
@@ -1256,7 +1314,7 @@ class QqqSpreadRunner:
                     await self.store.save(sess)
                 why = (f"QQQ entry order(s) {self._u_names(sess)} not settled yet "
                        f"(cancel unconfirmed or state unknown); retrying before settling")
-                if not data.get("u_alerted"):
+                if not data.get("u_alerted") and any(m.get("state") != "may_land" for m in u):
                     data["u_alerted"] = True
                     await self.store.save(sess)
                     await self._alert(f"{why} - the day stays entering")
@@ -1568,20 +1626,25 @@ class QqqSpreadRunner:
           SAME ref, so an order that landed is resolved to rather than duplicated; if
           still unresolved at the deadline, look it up by its client_order_id and
           track it - never leave it resting untracked.
+        An entry request leaves only at a price younger than PRICE_OLD, also a resend with the
+        same ref, and never after the deadline: Pause, a price or a save can keep it waiting.
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
+        priced = (datetime.fromisoformat(info["decided_at"]) if info.get("decided_at")
+                  else self.clock.now())         # None: a new price is needed in any case
+        just_read = False
         while True:
             paused = await self._pause_read() if opening else False
             if paused is None:
                 if self.clock.now() + timedelta(seconds=STUB_STEP) >= deadline:
                     return await self._resolve_opening_ref(
                         ref, {"transmitted": False, "too_late": True,
-                              "detail": "Pause can't be read"}, price, info)
+                              "detail": "Pause can't be read"}, price, info,
+                        track=track, opening=opening)
+                if (found := await self._arrived(ref)) is not None:
+                    return found
                 await self.clock.sleep(STUB_STEP)
-                if ref is None:                  # nothing landed: price at the fresh book
-                    new, new_info = _pricing(await reprice(attempt))
-                    if new is not None:
-                        price, info = new, new_info
+                priced = None
                 continue
             if paused:
                 # Pause/Stop (E15): never transmit a NEW opening order - neither the
@@ -1589,7 +1652,24 @@ class QqqSpreadRunner:
                 # reply was lost (``ref``) may have landed: resolve it first.
                 return await self._resolve_opening_ref(
                     ref, {"transmitted": False, "paused": True,
-                          "detail": "entries paused by Pause/Stop"}, price, info)
+                          "detail": "entries paused by Pause/Stop"}, price, info,
+                    track=track, opening=opening)
+            if opening and (priced is None or not just_read and
+                            (self.clock.now() - priced).total_seconds() >= PRICE_OLD):
+                new, new_info = _pricing(await reprice(attempt))
+                if new is not None:
+                    price, info, priced = new, new_info, self.clock.now()
+                    just_read = True             # reading it can take long: Pause once more, but
+                    continue                     # a slow Pause doesn't make the price old again
+                if (found := await self._arrived(ref)) is not None:
+                    return found
+                if self.clock.now() + timedelta(seconds=STUB_STEP) >= deadline:
+                    return await self._resolve_opening_ref(
+                        ref, {"transmitted": False, "too_late": True,
+                              "detail": "no usable price"}, price, info, track=track)
+                await self.clock.sleep(STUB_STEP)
+                continue
+            just_read = False
             kw = {"ref": ref} if ref is not None else {}
             pre = None
             if track is not None and ref is None and hasattr(self.broker, "new_ref"):
@@ -1597,12 +1677,46 @@ class QqqSpreadRunner:
                 # is in flight leaves a ref recovery can look up, never an untracked order
                 # (entries in data.unsettled, closes in data.close_unsettled - PR B).
                 pre = await self.broker.new_ref(opening, qty)
-                await track({"ref": pre, "state": "sending"})
                 kw = {"ref": pre}
+            new = price
+            for _ in range(3):
+                # Saved with the time of the request, for a lookup after a restart. Saving can take
+                # long: then the price is read again, and a time that is too early saved again.
+                at = self.clock.now()
+                if track is not None and kw:
+                    await track({**kw, "state": "sending" if pre else "unknown",
+                                 "sent_at": at.isoformat()})
+                late = opening and self.clock.now() >= deadline
+                if (opening and not late
+                        and (self.clock.now() - priced).total_seconds() >= PRICE_OLD):
+                    new, new_info = _pricing(await reprice(attempt))
+                    if new is None:
+                        break
+                    price, info, priced = new, new_info, self.clock.now()
+                if late or (self.clock.now() - at).total_seconds() < SAVED_BEFORE:
+                    break
+            if new is None:
+                if pre is not None:
+                    await track({"ref": pre, "gone": True})        # it was never sent
+                priced = None
+                continue
+            if opening and self.clock.now() >= deadline:
+                if pre is not None:
+                    await track({"ref": pre, "gone": True})        # it was never sent
+                return await self._resolve_opening_ref(
+                    ref, {"transmitted": False, "too_late": True,
+                          "detail": "the entry window closed"}, price, info, track=track)
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
                                        natural_at_send=info.get("natural"),
                                        legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
+            if (last := sent.get("ref") or kw.get("ref")):
+                self._ended[last] = self.clock.now()      # answered or not: that can take long
+            if opening:
+                self._note_post(last, price, info)
+                if (sent.get("transmitted")
+                        and len({round(x[0], 2) for x in self._posted["tries"]}) > 1):
+                    price, info = self._as_posted(await self.broker.get_order(sent["order_id"]))
             if sent.get("transmitted"):
                 if pre is not None:
                     sent = {"ref": pre, **sent}
@@ -1611,8 +1725,9 @@ class QqqSpreadRunner:
             if pre is not None and not sent.get("unknown_state"):
                 await track({"ref": pre, "gone": True})   # refused: nothing landed
             if sent.get("unknown_state") and sent.get("ref"):
-                if track is not None and sent["ref"] != ref:
-                    await track({"ref": sent["ref"], "state": "unknown"})   # durable now
+                if track is not None:            # durable now
+                    await track({"ref": sent["ref"], "state": "unknown",
+                                 "sent_at": self._ended[sent["ref"]].isoformat()})
                 ref = sent["ref"]
             elif (opening or track is not None) and sent.get("http_status") == 429:
                 pass       # a 429 on a SAME-REF resend says nothing about the earlier
@@ -1625,7 +1740,8 @@ class QqqSpreadRunner:
             elif (opening or track is not None) and ref is not None:
                 # E8b: the resend was rejected (blocked, observer, 4xx) - no evidence
                 # about the earlier submit: resolve it, never drop it.
-                return await self._resolve_opening_ref(ref, sent, price, info, track=track)
+                return await self._resolve_opening_ref(ref, sent, price, info, track=track,
+                                                       opening=opening)
             else:
                 return sent, price, info         # a real rejection: as before
             backoff = SEND_BACKOFF[min(wait, len(SEND_BACKOFF) - 1)]
@@ -1633,9 +1749,9 @@ class QqqSpreadRunner:
             if self.clock.now() + timedelta(seconds=backoff) >= deadline:
                 if (opening or track is not None) and ref is not None:
                     return await self._resolve_opening_ref(ref, sent, price, info,
-                                                           track=track, at_deadline=True)
+                                                           track=track, opening=opening)
                 if ref is not None:
-                    state, o = await self.broker.order_by_ref(ref)
+                    state, o = await self._look_up(ref)
                     if state == "found" and (o or {}).get("id"):
                         return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
                                  "resolved": True}, price, info)
@@ -1647,27 +1763,61 @@ class QqqSpreadRunner:
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
             await self.clock.sleep(backoff)
-            if ref is None:                      # nothing landed: price at the fresh mid
+            if opening:
+                if ref is None:
+                    priced = None                # nothing landed: at a new price
+            elif ref is None:                    # a close goes out in any case
                 new, new_info = _pricing(await reprice(attempt))
                 if new is not None:
                     price, info = new, new_info
 
+    def _note_post(self, ref: str | None, price: float, info: dict) -> None:
+        """An entry request has ended, answered or not."""
+        if self._posted is None or ref is None or self._posted["ref"] != ref:
+            self._posted = {"ref": ref, "tries": []}
+        self._posted["tries"].append((price, info))
+
+    def _as_posted(self, o: dict | None) -> tuple[float, dict]:
+        """The price of the request that became this order: the same ref can go out at two."""
+        tries = self._posted["tries"]
+        try:
+            limit = round(abs(float((o or {})["limit_price"])), 2)
+        except (KeyError, TypeError, ValueError):
+            return tries[0]
+        return next((x for x in tries if round(x[0], 2) == limit), tries[0])
+
+    async def _arrived(self, ref: str | None) -> tuple[dict, float, dict] | None:
+        """While an entry has to wait: what ``_send`` returns when its lost order has landed."""
+        if ref is None:
+            return None
+        state, o = await self.broker.order_by_ref(ref)
+        if state != "found" or not (o or {}).get("id"):
+            return None
+        await self._found_alert(str(o["id"]))
+        return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref, "resolved": True},
+                *self._as_posted(o))
+
     async def _resolve_opening_ref(self, ref: str | None, sent: dict, price: float,
                                    info: dict, *, track=None,
-                                   at_deadline: bool = False) -> tuple[dict, float, dict]:
+                                   opening: bool = True) -> tuple[dict, float, dict]:
         """An opening submit that won't be sent again while ``ref`` (an earlier submit
         whose reply was lost) is unresolved. Found -> hand it back as transmitted (the
-        caller manages and cancels it); missing -> confirmed nothing landed (``sent``
-        stands); error -> unknown_state with the ref (it stays unsettled: I1)."""
+        caller manages and cancels it); missing, also LANDS_WITHIN after the last request
+        -> confirmed nothing landed (``sent`` stands); error -> unknown_state with the ref (it
+        stays unsettled: I1)."""
         if ref is None:
             return sent, price, info
-        state, o = await self.broker.order_by_ref(ref)
+        state, o = await self._look_up(ref)
+        if self._posted is not None and self._posted["ref"] == ref:
+            price, info = self._as_posted(o)
         if state == "found" and (o or {}).get("id"):
+            if opening:
+                await self._found_alert(str(o["id"]))
             return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
                      "resolved": True}, price, info)
         if state == "missing":
             if track is not None:
-                await track({"ref": ref, "gone": True})
+                await track({"ref": ref, "gone": True, "lost": opening})
             # Confirmed: nothing landed. Not a rejection by Alpaca (a close re-sends at
             # once, never counted toward the reject cap - PR B C3).
             return {**sent, "unknown_state": False, "not_landed": True}, price, info
@@ -2227,7 +2377,8 @@ class QqqSpreadRunner:
         elif hit is not None:
             hit.update({k: v for k, v in m.items() if v is not None})
         else:
-            u.append({"id": m.get("id"), "ref": ref, "side": "close", "state": m.get("state")})
+            u.append({"id": m.get("id"), "ref": ref, "side": "close", "state": m.get("state"),
+                      **({"sent_at": m["sent_at"]} if m.get("sent_at") else {})})
         if not u:
             sess["data"].pop("close_unsettled", None)
         await self.store.save(sess)
@@ -2333,7 +2484,12 @@ class QqqSpreadRunner:
                 if hit is not None:
                     m.update(id=str(hit["id"]), state="resting")
                 else:
+                    asked = self.clock.now()
                     state, o = await self.broker.order_by_ref(m["ref"])
+                    if state == "missing" and self._may_land(m, asked, sess["session_date"]):
+                        m["state"] = "may_land"
+                        unknown = True           # no new close beside it (I4)
+                        continue
                     if state == "missing":
                         u.remove(m)              # confirmed: it never landed
                         continue

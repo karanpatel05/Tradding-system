@@ -128,7 +128,8 @@ async def test_unknown_state_until_the_deadline_is_looked_up_and_cancelled():
 
 @pytest.mark.asyncio
 async def test_unknown_state_with_nothing_at_alpaca_ends_cleanly():
-    """Nothing landed under ref R7: the order ends; nothing rests, so no alert."""
+    """Nothing landed under ref R7, also 20 s after its last request: the order ends; nothing
+    rests, so no alert."""
     clock, r = _runner_1s()
     alerts = []
 
@@ -137,7 +138,8 @@ async def test_unknown_state_with_nothing_at_alpaca_ends_cleanly():
     r._alert = alert
     b = _ScriptedBroker(clock, {k: UNKNOWN for k in range(2, 50)}, lookup=("missing", None))
     work = await _run(r, b, 9, _moving(r))
-    assert b.lookups == ["R7"] and work["status"] == "rejected_on_reprice" and alerts == []
+    assert set(b.lookups) == {"R7"} and len(b.lookups) >= 20
+    assert work["status"] == "rejected_on_reprice" and alerts == []
 
 
 @pytest.mark.asyncio
