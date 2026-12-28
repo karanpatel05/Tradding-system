@@ -161,7 +161,7 @@ deploy/    backtest-refresher.sh
     ```
 
   - Every write and the kill switch are refused with the token.
-- **The kill switch** (Emergency stop in the toolbar, `POST /api/kill`):
+- **The kill switch** (`POST /api/kill`; the dashboard no longer has a button for it):
   - it cancels every strategy worker and flattens only the app's own tagged orders and
     positions;
   - it reports `fully_flat`;
