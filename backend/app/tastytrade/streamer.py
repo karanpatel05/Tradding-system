@@ -72,6 +72,7 @@ class TickSubscription:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[dict | None] = asyncio.Queue(self.QUEUE_LIMIT)
         self.gapped = False
+        self.tape_off: asyncio.Event | None = None      # set when the connection without a tape ends
 
     def publish(self, tick: dict) -> None:
         if self.gapped:
@@ -116,6 +117,7 @@ class _Link:
         self.opened: set[str] = set()                           # channels the server has opened
         self.dead: set[str] = set()                             # channels it does without
         self.opening: set[asyncio.Task] = set()                 # quote and trade channels under way
+        self.over = asyncio.Event()                             # dropped, or replaced
 
     def forget_closed(self) -> None:
         """The server can close a channel. The library then forgets it, and asks for it anew."""
@@ -272,6 +274,8 @@ class TTStreamer:
         link, self._current = self._current, None
         self._dx = None
         self._runner = None
+        if link is not None:
+            link.over.set()
         for call in list(link.calls) if link else ():
             if call is not asyncio.current_task():
                 call.cancel()
@@ -509,10 +513,14 @@ class TTStreamer:
 
     @asynccontextmanager
     async def listen_ticks(self, symbols: list[str]):
-        """Subscribe once per symbol across viewers. Feed loss wakes every listener."""
+        """Subscribe once per symbol across viewers. Feed loss wakes every listener. When only the
+        tape didn't open, ``tape_off`` of the listener says until when that lasts."""
         listener = TickSubscription()
         try:
             if not await self._add_tick_listener(symbols, listener):
+                link = self._link()
+                if link is not None and self._worked and not self._usable(link, TimeAndSale):
+                    listener.tape_off = link.over       # only the tape: other prices do come
                 listener.invalidate()
             yield listener
         finally:

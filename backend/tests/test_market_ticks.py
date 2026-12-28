@@ -11,6 +11,7 @@ from tastytrade.dxfeed import TimeAndSale
 
 from app.routers import ws
 from app.tastytrade.streamer import TickSubscription, TTStreamer
+from tests.test_feed_jam import Server, fast, feed  # noqa: F401  (fixtures)
 
 
 class TickFeed:
@@ -162,3 +163,56 @@ def test_missing_feed_sends_offline_status_and_retry_close(monkeypatch):
         with pytest.raises(WebSocketDisconnect) as exc:
             socket.receive_json()
         assert exc.value.code == 1013
+
+
+class _Socket:
+    """What the page gets, in order."""
+
+    def __init__(self):
+        self.got = []
+
+    async def send_json(self, message):
+        self.got.append(message)
+
+    async def close(self, code, reason):
+        self.got.append(code)
+
+
+OFF, OUTAGE = {"type": "status", "connected": True, "tape": False}, {"type": "status", "connected": False}
+
+
+@pytest.mark.asyncio
+async def test_a_tape_that_is_off_is_no_outage(feed, fast):  # noqa: F811
+    """Other prices come, so the page gets one "connected" without ticks, and is sent away only
+    when the connection is replaced; the next stream has its tape again."""
+    f = feed(Server(opens={"TimeAndSale": None}))
+    assert await f.quote("SPY")
+    sockets, streams = [_Socket(), _Socket()], []
+
+    async def page(socket):
+        async with f.listen_ticks(["SPY"]) as subscription:
+            await ws._send_market_ticks(socket, subscription)
+    for socket in sockets:                                  # the first finds out, the second knows
+        streams.append(asyncio.create_task(page(socket)))
+        await asyncio.sleep(0.25)
+    assert [s.got for s in sockets] == [[OFF], [OFF]] and not any(t.done() for t in streams)
+    f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.gather(*streams)
+    assert [s.got for s in sockets] == [[OFF, OUTAGE, 1013]] * 2
+    async with f.listen_ticks(["SPY"]) as subscription:
+        assert not subscription.gapped and subscription.tape_off is None
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [Server(opens={"TimeAndSale": None, "Quote": None}), Server(fails=OSError("no route")),
+                                    Server(opens={"TimeAndSale": None}, prices=False)],
+                         ids=["quotes don't come either", "no connection", "no price yet"])
+async def test_without_any_prices_it_stays_an_outage(feed, fast, server):  # noqa: F811
+    f = feed(*[server] * 9)
+    await f.quote("SPY", timeout=0.05)
+    socket = _Socket()
+    async with f.listen_ticks(["SPY"]) as subscription:
+        await asyncio.wait_for(ws._send_market_ticks(socket, subscription), 1)
+    assert socket.got == [OUTAGE, 1013]
+    await f.teardown()
