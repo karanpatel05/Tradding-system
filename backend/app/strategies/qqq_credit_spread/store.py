@@ -570,6 +570,15 @@ async def expiry_adjustments(key: str, days: set[date],
     return retired, shares
 
 
+def shares_advice(shares: int) -> str:
+    """What to do about delivered QQQ shares (signed; 0: lots on both sides). The app has no
+    way to close them since the Emergency stop button is gone."""
+    do, by_hand = (("Sell them", "sale") if shares > 0 else ("Buy them back", "purchase")
+                   if shares < 0 else ("Close them", "close"))
+    return (f"The app doesn't {do.lower()}. {do} at Alpaca; Alpaca may also {do.lower()} itself. "
+            f"A {by_hand} by hand isn't booked yet.")
+
+
 def liquidation_note(data: dict) -> str:
     """How a held day began when Alpaca liquidated part of it at 15:45, for the session
     reason: "Alpaca liquidated 61 of 64 at 0.80; 3 " (the caller goes on "held to

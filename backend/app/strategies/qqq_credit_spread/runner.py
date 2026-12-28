@@ -3367,10 +3367,12 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         px = f"{price:.2f} ({source})" if price is not None else "unknown"
         if kind == "pin":
+            from app.strategies.qqq_credit_spread.store import shares_advice
             await self._alert(
                 f"QQQ spread {plan.day}: PIN at the close - QQQ {px} vs strikes "
                 f"{data['signal']['short_strike']:g}/{data['signal']['long_strike']:g}. "
-                f"~{100 * want} shares may be delivered tomorrow: the kill switch sells and books them; Alpaca's own liquidation is booked when it matches the lot exactly; a sale by hand is not booked - book it by hand. Shares can reduce buying "
+                f"~{100 * want} shares may be delivered tomorrow. "
+                f"{shares_advice(data['held_to_expiry']['expected_shares'])} Shares can reduce buying "
                 f"power and block the XSP entry on the same account.", data["held_to_expiry"])
         else:
             what = (f"provisional P&L ${figure:+,.2f}" if figure is not None
@@ -3402,10 +3404,11 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         px = f"{price:.2f}" if price is not None else "unknown"
         if shares:
+            from app.strategies.qqq_credit_spread.store import shares_advice
             await self._alert(
                 f"QQQ spread {plan.day}: Alpaca closed the short leg; the LONG is in the "
-                f"money at the close (QQQ {px}) and may be exercised into shares tomorrow: "
-                f"the kill switch sells and books them; Alpaca's own liquidation is booked when it matches the lot exactly; a sale by hand is not booked - book it by hand. Shares "
+                f"money at the close (QQQ {px}) and may be exercised into shares tomorrow. "
+                f"{shares_advice(data['held_to_expiry']['expected_shares'])} Shares "
                 f"can reduce buying power and block the XSP entry.", data["held_to_expiry"])
         else:
             await self._alert(f"QQQ spread {plan.day}: {HOLD_REASONS['one_leg']} (QQQ {px})",

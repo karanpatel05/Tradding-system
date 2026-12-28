@@ -565,16 +565,40 @@ async def test_review_6_a_multi_leg_or_option_order_is_never_a_share_sale(broker
     await assert_unbooked()
 
 
-def test_review_7_the_texts_say_alpacas_sale_is_booked():
-    from app.strategies.qqq_credit_spread import runner, strategy
-    import inspect
-    for mod in (expiry, runner, strategy):
-        assert "not booked automatically yet" not in inspect.getsource(mod)
-    assert "Alpaca's own liquidation is booked" in expiry._lot_message(-100, DEC2)
-    assert inspect.getsource(runner).count(
-        "Alpaca's own liquidation is booked when it matches the lot exactly; a sale by hand "
-        "is not booked - book it by hand.") == 2
-    assert "Alpaca's own liquidation is booked when it matches exactly" in inspect.getsource(strategy)
+def test_the_texts_about_delivered_shares_send_the_user_to_alpaca():
+    """The Emergency stop button is gone: no text may promise that the app closes them."""
+    assert store.shares_advice(100) == (
+        "The app doesn't sell them. Sell them at Alpaca; Alpaca may also sell them itself. "
+        "A sale by hand isn't booked yet.")
+    assert store.shares_advice(-100) == (
+        "The app doesn't buy them back. Buy them back at Alpaca; Alpaca may also buy them back "
+        "itself. A purchase by hand isn't booked yet.")
+    assert store.shares_advice(0).startswith("The app doesn't close them. Close them at Alpaca;")
+    for n in (100, -100):
+        assert store.shares_advice(n) in expiry._lot_message(n, DEC2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sizes, side", [((100,), 1), ((-100, -200), -1), ((100, -100), 0)])
+async def test_the_banner_names_the_right_side(monkeypatch, sizes, side):
+    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+
+    async def lots():
+        return [{"quantity": n, "session_date": "2026-12-02"} for n in sizes]
+    monkeypatch.setattr(expiry, "delivered_shares", lots)
+    [notice] = await QqqCreditSpreadStrategy().notices()
+    assert store.shares_advice(side) in notice["text"] and "Kill" not in notice["text"]
+
+
+def test_no_text_for_the_user_promises_what_the_removed_button_did():
+    import re
+    from pathlib import Path
+    app = Path(expiry.__file__).parents[2]
+    old = re.compile(r"kill switch sells|Kill sells|[Kk]ill and closes|Kill, closes|Kill doesn't work"
+                     r"|, or Kill|Kill switch and flattens")
+    found = [f"{p.name}: {line.strip()}" for p in app.rglob("*.py")
+             for line in p.read_text().splitlines() if old.search(line) and '"' in line and '"""' not in line]
+    assert not found, found
 
 
 @pytest.mark.asyncio

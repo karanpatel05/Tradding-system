@@ -419,7 +419,7 @@ class XspIronFlyStrategy(IronFlyStrategy):
         "sane quote), it cancels the Alpaca stop and buys back at the fresh mid (to the cent; "
         "to the next nickel at or above $3.00), re-read every second until filled, no price "
         "cap, never a market order. On a stubby quote near the trigger the Alpaca stop is "
-        "paused. Wings are never stopped. Kill switch and flattens stay immediate.",
+        "paused. Wings are never stopped. Flattens stay immediate.",
         "Hold remaining contracts to the PM cash settlement at the close (4:00 pm; 1:00 pm "
         "on a half day), booked at intrinsic "
         "against the XSP settlement value. XSP is cash-settled: no assignment or delivery risk.",
