@@ -434,7 +434,6 @@ function ExternalRunnerCard({ detail }) {
         <span>Run in this app: <b>Off</b></span>
       </label>
       {detail.activation_blocked && <p className="strat-caption">{detail.activation_blocked}</p>}
-      <p className="strat-caption">The app's emergency stop does not stop the external runner.</p>
       {!ext.found ? (
         <p className="strat-caption">Runner folder not found on this host ({fmt(ext.live_dir)})</p>
       ) : (

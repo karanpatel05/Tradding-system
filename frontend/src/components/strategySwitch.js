@@ -4,7 +4,8 @@
 import { realMoneyWarning } from "./accountMode.js";
 import { canToggle, strategyStatus } from "./strategyData.js";
 
-export const OFF_TEXT = "Turn off: no new entries; open positions keep being managed as usual (QQQ holds to expiry).";
+export const CLOSE_AT_ALPACA = "To close an open trade, use Alpaca.";
+export const OFF_TEXT = "Pause: no new entries. An open trade stays open and is managed as usual (QQQ holds to expiry).";
 
 // {on, enabled, title, confirm: {lines, label, realMoney}} for a directory or detail row.
 export function switchModel(s, mode) {
@@ -14,7 +15,7 @@ export function switchModel(s, mode) {
   const enabled = Boolean(s) && allowed;
   const st = s ? strategyStatus(s) : { label: "" };
   const title = enabled ? undefined : (c?.blocked_reason || st.title || (s?.external_runner ? "Runs outside this app" : "Not available right now"));
-  if (on) return { on, enabled, title, confirm: { lines: [OFF_TEXT], label: "Turn off", realMoney: false } };
+  if (on) return { on, enabled, title, confirm: { lines: [OFF_TEXT, CLOSE_AT_ALPACA], label: "Pause", realMoney: false } };
   const warning = realMoneyWarning(mode, `turn on ${s?.name || "this strategy"}, which trades`);
   return {
     on, enabled, title,

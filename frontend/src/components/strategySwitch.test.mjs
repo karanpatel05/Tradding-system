@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { OFF_TEXT, switchModel } from "./strategySwitch.js";
+import { CLOSE_AT_ALPACA, OFF_TEXT, switchModel } from "./strategySwitch.js";
 
 const paused = { key: "x", name: "XSP 0DTE Iron Fly", ready: true,
   controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } };
@@ -24,7 +24,7 @@ test("turning OFF is the existing pause: no new entries, positions managed as us
   const m = switchModel(running, "live");
   assert.equal(m.on, true);
   assert.equal(m.enabled, true);
-  assert.deepEqual(m.confirm, { lines: [OFF_TEXT], label: "Turn off", realMoney: false });
+  assert.deepEqual(m.confirm, { lines: [OFF_TEXT, CLOSE_AT_ALPACA], label: "Pause", realMoney: false });
 });
 
 test("a blocked or external strategy's switch is disabled with the reason", () => {

@@ -11,9 +11,8 @@ import CalendarTab from "./components/CalendarTab.jsx";
 import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
-import { AppBoundary, KillBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
+import { AppBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
-import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
@@ -96,7 +95,7 @@ function ChartFullscreen() {
 }
 
 // A display error stays where it happened: one tab, one small part, or at worst this whole
-// frame, and Emergency stop stays on screen in every case.
+// frame.
 export default function App() {
   return <AppBoundary><Shell /></AppBoundary>;
 }
@@ -247,7 +246,6 @@ function Shell() {
                 </button>
               )}
               {chartOpen && <PartBoundary name="Full screen"><ChartFullscreen /></PartBoundary>}
-              <KillBoundary><KillSwitch /></KillBoundary>
               <LogoutButton />
             </div>
           </header>

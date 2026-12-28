@@ -11,6 +11,7 @@ import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { usePositions } from "./charts/marketData.js";
+import { CLOSE_AT_ALPACA } from "./strategySwitch.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
 import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./positions.css";
@@ -160,7 +161,7 @@ export default function PositionsTab({ onOpenStrategy }) {
       <header className="page-head">
         <div>
           <h1>Positions</h1>
-          <p className="page-description">What's open right now and what happened today. Nothing older than today.</p>
+          <p className="page-description">What's open right now and what happened today. Nothing older than today. {CLOSE_AT_ALPACA}</p>
         </div>
         <LiveUpdated live={live} />
       </header>

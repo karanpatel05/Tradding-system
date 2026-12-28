@@ -1,7 +1,6 @@
 // What the dashboard shows when part of it can't be drawn (Contain.jsx catches the error).
-// Emergency stop stays on screen in every case.
 import ErrorBoundary from "./Contain.jsx";
-import KillSwitch from "./KillSwitch.jsx";
+import { CLOSE_AT_ALPACA } from "./strategySwitch.js";
 
 export default ErrorBoundary;
 
@@ -15,8 +14,8 @@ export function TabBoundary({ name, children }) {
       <section className="card crash" role="alert">
         <h2>{name} stopped working</h2>
         <p>
-          This is a display problem on this page only. Emergency stop and the other pages still work, and your strategies
-          run on the server, so this doesn't stop them.
+          This is a display problem on this page only. The other pages still work, and your strategies run on the server,
+          so this doesn't stop them. {CLOSE_AT_ALPACA}
         </p>
         <p className="muted small">{detail(error)}</p>
         <div className="crash-actions">
@@ -39,20 +38,7 @@ export function PartBoundary({ name, children }) {
   );
 }
 
-// Emergency stop itself. If its result can't be drawn, the stop may still have gone
-// through, so never suggest that nothing happened.
-export function KillBoundary({ children }) {
-  return (
-    <ErrorBoundary name="Emergency stop" fallback={({ retry }) => (
-      <div className="banner error" role="alert">
-        Emergency stop hit a display problem. If you just used it, it may have gone through: check your positions at Alpaca.{" "}
-        <button className="btn danger" type="button" onClick={retry}>Show Emergency stop again</button>
-      </div>
-    )}>{children}</ErrorBoundary>
-  );
-}
-
-// The last resort, when the frame around the tabs breaks: Emergency stop and a reload.
+// The last resort, when the frame around the tabs breaks: a reload.
 export function AppBoundary({ children }) {
   return (
     <ErrorBoundary name="The dashboard" fallback={({ error }) => (
@@ -60,14 +46,13 @@ export function AppBoundary({ children }) {
         <section className="card crash" role="alert">
           <h1>The dashboard stopped working</h1>
           <p>
-            This is a display problem. Your strategies run on the server, so this doesn't stop them. Emergency stop still
-            works here.
+            This is a display problem. Your strategies run on the server, so this doesn't stop them, and they can't be
+            paused from this screen. {CLOSE_AT_ALPACA}
           </p>
           <p className="muted small">{detail(error)}</p>
           <div className="crash-actions">
             <button className="btn primary" type="button" onClick={reload}>Reload the app</button>
           </div>
-          <KillBoundary><KillSwitch /></KillBoundary>
         </section>
       </main>
     )}>{children}</ErrorBoundary>
