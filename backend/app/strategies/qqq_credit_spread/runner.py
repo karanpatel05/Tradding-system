@@ -978,6 +978,8 @@ class QqqSpreadRunner:
             await self._alert(f"QQQ entry order refused: {why}. "
                               + (f"{done} of {qty} spread(s) filled{' and are held' if held else ''}; "
                                  f"the rest is not tried again today" if done else
+                                 "The entry is not tried again today, but an order that Alpaca never "
+                                 "confirmed may still fill" if data.get("lost") else
                                  "No spread was opened and the entry is not tried again today"))
 
     # ------------------------------------------------ the entry gate (a second QQQ spread)
@@ -1441,11 +1443,11 @@ class QqqSpreadRunner:
             self._gate_ids |= self._ids_of(m)
         hit = next((x for x in u if (m.get("id") and x.get("id") == m.get("id"))
                     or (ref and x.get("ref") == ref)), None)
+        given_up = False
         if m.get("gone"):
             if hit is not None:
                 u.remove(hit)
-            if m.get("lost"):
-                self._give_up(sess, ref)
+            given_up = bool(m.get("lost")) and self._give_up(sess, ref)
         elif hit is not None:
             hit.update({k: v for k, v in m.items() if v is not None})
         else:
@@ -1453,6 +1455,8 @@ class QqqSpreadRunner:
                       **({"sent_at": m["sent_at"]} if m.get("sent_at") else {})})
         await self.store.save(sess)
         self._share_entry_ids(sess)
+        if given_up:
+            await self._given_up_alert(sess, ref)
 
     @staticmethod
     def _ever_filled(data: dict, work: dict | None = None) -> bool:
@@ -1485,12 +1489,16 @@ class QqqSpreadRunner:
         out["leg_prices"] = {sym: round(num[sym] / den[sym], 4) for sym in num}
         return out
 
+    def _over(self, day: date, at: datetime) -> bool:
+        """The day's options no longer trade: what isn't there then never comes."""
+        plan = self.plan(day)
+        return plan is not None and at >= plan.close
+
     def _may_land(self, m: dict, asked: datetime, day: date) -> bool:
         """An order that wasn't there when ``asked`` may still land: that was too soon after its
         last request. Without a saved time (an older day) it counts from the first look. After
         the day's close nothing lands any more."""
-        plan = self.plan(day)
-        if plan is not None and asked >= plan.close:
+        if self._over(day, asked):
             return False
         at, within = self._ended.get(m["ref"]), LANDS_WITHIN
         if at is None:
@@ -1510,12 +1518,23 @@ class QqqSpreadRunner:
             await self.clock.sleep(LOOK_STEP)
 
     @staticmethod
-    def _give_up(sess: dict, ref: str) -> None:
+    def _give_up(sess: dict, ref: str) -> bool:
         """Remember an entry order given up as "never landed", for Pause's answer: it may still
-        fill. This worker does nothing more about it."""
+        fill. This worker does nothing more about it. True when it is new: once it is saved, the
+        caller alerts (``_given_up_alert``), so a later start doesn't say it again."""
         lost = sess["data"].setdefault("lost", [])
-        if not any(m["ref"] == ref for m in lost):
-            lost.append({"ref": ref})
+        if any(m["ref"] == ref for m in lost):
+            return False
+        lost.append({"ref": ref})
+        return True
+
+    async def _given_up_alert(self, sess: dict, ref: str) -> None:
+        sig = sess["data"].get("signal") or {}   # its strikes: two QQQ spreads can be there
+        strikes = "/".join(f"{x:g}" for x in (sig.get("short_strike"), sig.get("long_strike")) if x)
+        side = {"P": " put", "C": " call"}.get(sig.get("right"), "")
+        await self._alert(f"Alpaca never confirmed the QQQ entry order ({strikes}{side} spread, "
+                          f"ref {ref}); it may still fill. "
+                          f"Check Alpaca for an open order or a spread")
 
     async def _found_alert(self, oid: str) -> None:
         await self._alert(f"QQQ entry order {oid}: Alpaca's reply was lost, but the order arrived; "
@@ -1559,6 +1578,7 @@ class QqqSpreadRunner:
                 if f is None:
                     fills.append(f := {"id": oid})
                 f.update(n=n, px=net_fill_price(o, True), legs=leg_fill_prices(o))
+        given_up = []
         for m in list(u):
             if not m.get("id"):
                 asked = self.clock.now()         # it can land while the answer is on its way
@@ -1568,7 +1588,9 @@ class QqqSpreadRunner:
                         m["state"] = "may_land"
                     else:
                         u.remove(m)              # confirmed: it never landed
-                        self._give_up(sess, m["ref"])
+                        if (not self._over(sess["session_date"], asked)
+                                and self._give_up(sess, m["ref"])):
+                            given_up.append(m["ref"])
                     continue
                 if state != "found" or not (o or {}).get("id"):
                     m["state"] = "unknown"       # error: stays in U (I1)
@@ -1591,6 +1613,8 @@ class QqqSpreadRunner:
         if not fills:
             data.pop("entry_late_fills", None)
         await self.store.save(sess)
+        for ref in given_up:
+            await self._given_up_alert(sess, ref)
 
     async def _reconcile_entry(self, sess: dict, plan: L.SessionPlan | None = None) -> None:
         """One pass of the entry state machine (rows E1-E16, R1-R11).

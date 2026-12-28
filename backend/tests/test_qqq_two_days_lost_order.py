@@ -176,6 +176,7 @@ async def test_after_it_was_given_up_no_second_order_goes_out(both, late, restar
     s, main = await day.row("edge"), await day.row("main")
     assert s["status"] == "skipped" and seen["sent"] == 1 and s["data"]["lost"] == [{"ref": s["data"]["lost"][0]["ref"]}]
     assert seen["state"]["order"] == "may_fill" and seen["state"]["lost"] is True
+    assert len(said(day, "QQQ edge: Alpaca never confirmed")) == 1           # not again after the restart
     assert main["status"] == "expiry_pending" and main["data"]["open_qty"] == 1
 
 
@@ -251,6 +252,9 @@ async def test_each_gives_up_only_its_own_lost_order(monkeypatch, tmp_path):
         await day.until(16, 7)
         assert len(first.ids) == len(second.ids) == 1            # sent again only as the same order
         lost = {who: [m["ref"] for m in (await day.row(who))["data"]["lost"]] for who in ("main", "edge")}
+        told = said(day, "never confirmed")
+        assert [("QQQ edge" in a, ref in a) for a, ref in zip(told, (lost["main"][0], lost["edge"][0]))] == [
+            (False, True), (True, True)] and len(told) == 2
         assert MAIN in lost["main"][0] and EDGE in lost["edge"][0] and [len(x) for x in lost.values()] == [1, 1]
     finally:
         await day.stop()

@@ -79,6 +79,10 @@ def opening(how):
     return {} if how.startswith("paused") else {"last_entry": "10:35"}
 
 
+def given_up_alerts(day):
+    return [a for a in day.alerts if "never confirmed" in a]
+
+
 async def close_of_day(day):
     for f in day.feeds.values():
         f.spot_price = 652.0
@@ -100,6 +104,10 @@ async def test_every_way_its_entry_can_end_leaves_one_order_at_most(monkeypatch,
         assert len(day.alpaca.ours("edge")) == len(day.alpaca.ours("main")) == 1
         s = await day.row("edge")
         assert s["status"] == "skipped" and len(s["data"]["lost"]) == 1 and not s["data"].get("open_qty")
+        told, = given_up_alerts(day)
+        assert told.startswith("QQQ edge: Alpaca never confirmed the QQQ entry order (648/647 put spread, ref ")
+        assert s["data"]["lost"][0]["ref"] in told and "may still fill" in told
+        assert not any("No spread was opened" in a for a in day.alerts)
     finally:
         await day.stop()
 
@@ -136,6 +144,8 @@ async def test_mains_lost_order_keeps_its_place_in_the_limit(monkeypatch, tmp_pa
         await close_of_day(day)
         held = sum(o["status"] == "filled" for w in ("main", "edge") for o in day.alpaca.ours(w))
         assert held <= limit
+        told, = given_up_alerts(day)
+        assert told.startswith("Alpaca never confirmed the QQQ entry order (650/649 put spread, ref ")
     finally:
         await day.stop()
 

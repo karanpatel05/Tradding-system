@@ -192,6 +192,7 @@ async def test_a_lost_order_first_looked_at_after_the_close_ends_the_day(monkeyp
         await day.runner.step()
     s = await day.session()
     assert s["status"] == "skipped" and s["data"].get("unsettled") in ([], None), s
+    assert "lost" not in s["data"] and not _said(day, GIVEN_UP)        # it can't fill any more
 
 
 async def test_without_a_saved_time_it_counts_from_the_first_look(monkeypatch, tmp_path):
@@ -364,3 +365,89 @@ async def test_a_spread_booked_without_its_orders_price_stops_the_booking(monkey
     s = await day.session()
     assert s["status"] == "expiry_pending" and [e for e in s["data"]["expiry_alerts"] if "order ids" in e]
     await engine_manager.stop_worker(KEY)
+
+
+# --- a given-up order is told ------------------------------------------------------------------------
+GIVEN_UP = "never confirmed the QQQ entry order"
+
+
+@pytest.mark.parametrize("how", ["Pause", "a refused resend", "the last entry time", "a restart"])
+@pytest.mark.parametrize("lands", [None, 40])
+async def test_giving_an_order_up_is_told_once(monkeypatch, tmp_path, how, lands):
+    """Also when it lands and fills after that, and not again at a later start."""
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    late = Late(monkeypatch, day, lands, then="refused" if how == "a refused resend" else "lost",
+                on_lost=(lambda: entry_block.block(KEY)) if how == "Pause" else None)
+    if how == "the last entry time":
+        monkeypatch.setattr(day.runner, "_entry_deadline", lambda p: p.entry + timedelta(seconds=60))
+        if lands:
+            lose = late.lose
+
+            def last(req):                               # only the last request reaches Alpaca
+                late.waiting = None
+                return lose(req)
+            monkeypatch.setattr(day.alpaca, "_post", last)
+    await _to(day, lambda: late.sent)
+    if how == "a restart":
+        await engine_manager.stop_worker(KEY)
+        await _to(day, lambda: not engine_manager.is_running(KEY))
+        _restarted(day)
+        await engine_manager.start_worker(KEY, day.runner.run_forever())
+    while not ((await day.session() or {}).get("data") or {}).get("lost"):
+        await day.clock.sleep(0)
+    await _finish(day, 2)
+    s = await day.session()
+    [m] = s["data"]["lost"]
+    [told] = _said(day, GIVEN_UP)
+    assert m["ref"] in told and "may still fill" in told and "Check Alpaca" in told
+    assert not _said(day, "No spread was opened")
+    await engine_manager.stop_worker(KEY)
+    await _to(day, lambda: not engine_manager.is_running(KEY))
+    for _ in range(2):                                   # two more starts
+        _restarted(day)
+        await day.runner.startup()
+        await engine_manager.start_worker(KEY, day.runner.run_forever())
+        await _finish(day, 1)
+        await engine_manager.stop_worker(KEY)
+        await _to(day, lambda: not engine_manager.is_running(KEY))
+    assert len(_said(day, GIVEN_UP)) == 1
+
+
+async def test_it_is_told_only_once_it_is_saved(monkeypatch, tmp_path):
+    """A save that fails: the next pass gives it up again, and then it is told."""
+    day = await _begin(monkeypatch, tmp_path, ("rest",))
+    late = Late(monkeypatch, day, None)
+    await _to(day, lambda: late.sent)
+    await engine_manager.stop_worker(KEY)
+    await _to(day, lambda: not engine_manager.is_running(KEY))
+    day.clock.t += timedelta(minutes=1)
+    save, failed = store.save, []
+
+    async def once(s):
+        if s["data"].get("lost") and not failed:
+            failed.append(len(_said(day, GIVEN_UP)))
+            raise OSError("database is locked")
+        await save(s)
+    monkeypatch.setattr(store, "save", once)
+    _restarted(day)
+    await engine_manager.start_worker(KEY, day.runner.run_forever())
+    await _finish(day, 2)
+    assert failed == [0] and len(_said(day, GIVEN_UP)) == 1
+    assert len((await day.session())["data"]["lost"]) == 1
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_an_order_that_is_found_or_refused_is_not_told_as_given_up(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    late = Late(monkeypatch, day, 12, on_lost=lambda: entry_block.block(KEY))
+    await _to(day, lambda: late.sent)
+    await _finish(day, 2)
+    assert (await day.session())["status"] == "open" and not _said(day, GIVEN_UP)
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_a_reference_already_given_up_is_not_new():
+    sess = {"data": {}}
+    give_up = run_mod.QqqSpreadRunner._give_up
+    assert [give_up(sess, r) for r in ("a", "a", "b")] == [True, False, True]
+    assert sess["data"]["lost"] == [{"ref": "a"}, {"ref": "b"}]
