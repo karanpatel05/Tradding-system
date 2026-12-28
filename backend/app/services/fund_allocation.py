@@ -116,7 +116,23 @@ async def get_percents() -> tuple[dict[str, float], bool]:
         from app.broker.account_mode import off_by_default
         split = default_percents([k for k in keys if not off_by_default(k)])
         return _note({k: split.get(k, 0.0) for k in keys}), False
-    return _note({k: round(float(rows.get(k, 0.0)), 2) for k in keys}), True
+    return _note(_within_100({k: round(float(rows.get(k, 0.0)), 2) for k in keys})), True
+
+
+def _within_100(percents: dict[str, float]) -> dict[str, float]:
+    """An older version doesn't know a strategy that is off by default, so shares saved there can
+    add up to more than 100 with its own: then it gets only what the others leave."""
+    from app.broker.account_mode import off_by_default
+    over = round(sum(percents.values()) - 100.0, 2)
+    out = dict(percents)
+    for k in [k for k in reversed(out) if off_by_default(k)]:
+        if over <= 0.01:
+            break
+        cut = min(out[k], over)
+        logger.warning("The saved shares add up to more than 100%%: %s counts with %.2f instead of %.2f",
+                       k, out[k] - cut, out[k])
+        out[k], over = round(out[k] - cut, 2), round(over - cut, 2)
+    return out
 
 
 async def save_percents(percents: dict[str, float]) -> dict[str, float]:

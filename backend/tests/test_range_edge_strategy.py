@@ -157,7 +157,7 @@ def test_what_it_is_and_that_only_the_code_can_make_it_ready():
     edge = registry.get_strategy(EDGE)
     assert (edge.key, edge.ready) == ("qqq_range_edge", True)        # #295 hides its card by this key
     assert edge.managed_exit and edge.off_by_default and not (edge.archived or edge.external_runner)
-    assert isinstance(S.NOT_READY, tuple) and len(S.NOT_READY) == 5
+    assert isinstance(S.NOT_READY, tuple) and len(S.NOT_READY) == 6
     assert edge.activation_block_reason() == edge.resume_block_reason() == edge.not_ready()
     assert all(missing in edge.not_ready() for missing in S.NOT_READY)
     assert edge.backfill_specs("QQQ") == [] and edge not in kill_followup._hooks()
@@ -179,6 +179,27 @@ def test_ready_it_still_needs_a_cap_and_a_share(monkeypatch, ready, caps, share,
     monkeypatch.setattr(fa, "_known", None if share is None else {EDGE: share})
     got = registry.get_strategy(EDGE).activation_block_reason()
     assert (got is None) if why is None else why in got
+
+
+@pytest.mark.usefixtures("armed")
+def test_start_reads_the_share_itself_after_a_restart(quiet, ready, monkeypatch):
+    """Nothing has read the shares in this process yet."""
+    from app.engine import trader_lock
+    from app.routers import strategies as routes
+    started = []
+
+    async def start(key, coro):
+        coro.close()
+        started.append(key)
+
+    async def go():
+        await fa.save_percents({QQQ: 50.0, XSP: 30.0, EDGE: 20.0})
+        fa._known = None
+        return await routes.activate(EDGE)
+    monkeypatch.setattr(engine_manager, "start_worker", start)
+    monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
+    am.set_db_caps({EDGE: 1})
+    assert asyncio.run(go())["status"] == "scanning" and started == [EDGE]
 
 
 def test_the_share_it_checks_is_the_one_last_saved(quiet):

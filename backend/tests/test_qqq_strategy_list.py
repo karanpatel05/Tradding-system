@@ -9,6 +9,7 @@ import re
 from datetime import date, datetime
 from itertools import product
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import delete, select
@@ -29,6 +30,7 @@ from tests.test_live_caps import _fast_scrypt, alerts, client, live, put  # noqa
 
 XSP, QQQ, EDGE, BOTH = "xsp_iron_fly", "qqq_credit_spread", "qqq_range_edge", qqq_keys.QQQ_BOTH
 TODAY = date(2026, 12, 21)
+ET = ZoneInfo("America/New_York")
 BEFORE = json.loads((Path(__file__).parent / "fixtures" / "caps_shares_sizes.json").read_text())
 
 
@@ -37,7 +39,7 @@ async def _wipe():
         for model in (StrategyCap, SettingsAudit, FundAllocation, FundSnapshot):
             await db.execute(delete(model))
         await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.session_date == TODAY))
-        await db.execute(delete(StrategyState).where(StrategyState.key == EDGE))
+        await db.execute(delete(StrategyState).where(StrategyState.key.in_((EDGE, QQQ))))
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +80,7 @@ def edge(monkeypatch):
     monkeypatch.setitem(fa.UNIT_LABEL, EDGE, "spread")
     monkeypatch.setitem(strategy_caps.UNIT, EDGE, ("spread", "spreads"))
     monkeypatch.setattr(app_main, "_CAP_PATH", re.compile(r"/api/strategies/\w+/cap"))
+    state(QQQ, "scanning")                       # main is on
 
 
 def day(key, status, **data):
@@ -200,6 +203,8 @@ def test_a_higher_cap_saved_before_can_still_be_changed(client, alerts, cap):   
     r = put(client, QQQ, cap, 1)
     assert r.status_code == 200 and r.json()["cap"] == cap and am.strategy_cap(QQQ) == cap
     assert asyncio.run(saved()) == cap
+    hist = client.get(f"/api/strategies/{QQQ}/cap/history").json()
+    assert (hist[0]["old"], hist[0]["new"]) == (10, cap) and any(f"cap 10 → {cap} a day" in m for _, m, _ in alerts)
 
 
 # --- off by default, and unknown -------------------------------------------------------------------
@@ -345,6 +350,18 @@ def test_the_limit_applies_until_the_second_spread_has_sized(monkeypatch, client
     assert client.get(f"/api/strategies/{BOTH}/cap").json()["applies"] == "next entry"
 
 
+@pytest.mark.parametrize("status, data, when", [
+    ("pending", {"sized_qty": 1, "entry_waiting": {"kind": "gate"}}, "today's entry"),
+    ("entering", {"sized_qty": 1}, "next entry"), ("open", {"sized_qty": 1}, "next entry")])
+def test_the_limit_still_counts_today_while_the_second_spread_waits(monkeypatch, client, edge, status, data, when):   # noqa: F811
+    """It was sized and saved its wait, but asks for the room only once the wait is over."""
+    monkeypatch.setattr(am, "_sized", {})
+    monkeypatch.setattr(strategy_caps, "_now_et", lambda: datetime(TODAY.year, TODAY.month, TODAY.day, 11, 0, tzinfo=ET))
+    am.note_entry_sized(EDGE, TODAY)
+    day(EDGE, status, **data)
+    assert client.get(f"/api/strategies/{BOTH}/cap").json()["applies"] == when
+
+
 def pair(monkeypatch, caps, units=None, is_live=True):
     monkeypatch.setattr(am, "is_live", lambda: is_live)
 
@@ -386,6 +403,16 @@ def test_main_alone_can_use_up_the_limit_but_is_never_reduced(monkeypatch, edge,
     state(EDGE, "scanning")
     p = pair(monkeypatch, {QQQ: 3, EDGE: 3, BOTH: 2}, {QQQ: 9, EDGE: 9})
     assert numbers(p) == (2, 3, 0, 300)
+
+
+def test_main_switched_off_uses_nothing_unless_it_sent_something(monkeypatch, edge, no_most):
+    caps, units = {QQQ: 2, EDGE: 3, BOTH: 4}, {QQQ: 5, EDGE: 5}
+    state(QQQ, "stopped")
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 0, 4, 0)
+    day(QQQ, "pending", sized_qty=2)
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 0, 4, 0)
+    day(QQQ, "open", sized_qty=2, entry_quantity=2, filled_credit=0.30)       # still held
+    assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 140)
 
 
 def test_the_largest_loss_follows_the_spreads_width(monkeypatch, edge, no_most):
@@ -438,6 +465,24 @@ def test_a_split_saved_without_range_edge_leaves_its_share_alone():
         return first, named, (await fa.get_percents())[0]
     first, named, now = asyncio.run(go())
     assert first == {QQQ: 60.0, XSP: 40.0, EDGE: 0.0} and now == named == {QQQ: 40.0, XSP: 40.0, EDGE: 20.0}
+
+
+@pytest.mark.parametrize("saved, counted", [
+    ({XSP: 0.0, QQQ: 100.0, EDGE: 40.0}, {XSP: 0.0, QQQ: 100.0, EDGE: 0.0}),     # saved in an older version
+    ({XSP: 30.0, QQQ: 50.0, EDGE: 40.0}, {XSP: 30.0, QQQ: 50.0, EDGE: 20.0}),
+    ({XSP: 30.0, QQQ: 50.0, EDGE: 20.0}, {XSP: 30.0, QQQ: 50.0, EDGE: 20.0})])
+def test_range_edge_only_gets_what_the_others_shares_leave(saved, counted):
+    async def go():
+        async with session_scope() as db:
+            await db.execute(delete(FundAllocation))
+            for k, v in saved.items():
+                db.add(FundAllocation(strategy_key=k, percent=v))
+        try:
+            return (await fa.get_percents())[0], fa.known_percent(EDGE)
+        finally:
+            async with session_scope() as db:
+                await db.execute(delete(FundAllocation))
+    assert asyncio.run(go()) == (counted, counted[EDGE])
 
 
 # --- the Journal ------------------------------------------------------------------------------------
