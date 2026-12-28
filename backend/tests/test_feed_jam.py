@@ -8,6 +8,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -32,6 +33,8 @@ class Server:
     fails: Exception | None = None
     prices: bool = True
     quotes: dict = field(default_factory=dict)      # symbol -> (bid, ask), else 0.10 and 0.12
+    last: float = 600.0                             # every symbol's last trade
+    bars: Callable[[], list[dict]] | None = None    # the candles of a snapshot, else one made up
 
 
 class Socket:
@@ -60,7 +63,7 @@ class Socket:
                 for a in m.get(way) or ():
                     self.sent.append((way, name, a["symbol"]))
             for a in m.get("add") or () if self.server.prices else ():
-                row = _row(name, a, self.server.quotes)
+                row = _row(name, a, self.server)
                 # Without its FEED_SETUP a channel answers in the full format, and the library's
                 # reader dies of it.
                 data = [name, row] if ch in self.set_up else [{"eventType": name}]
@@ -73,12 +76,17 @@ class Socket:
         return got
 
 
-def _row(name: str, a: dict, quotes: dict) -> list:
+def _row(name: str, a: dict, server: Server) -> list:
     sym = a["symbol"]
     if name == "Quote":
-        return [sym, 0, 0, 0, 0, "Q", 0, "Q", *quotes.get(sym, (0.10, 0.12)), 1, 1]
+        return [sym, 0, 0, 0, 0, "Q", 0, "Q", *server.quotes.get(sym, (0.10, 0.12)), 1, 1]
     if name == "Trade":
-        return [sym, 0, 0, 0, 0, "Q", 1, "ZERO_UP", False, 600.0, 1.0, 1, 1.0, 1.0]
+        return [sym, 0, 0, 0, 0, "Q", 1, "ZERO_UP", False, server.last, 1.0, 1, 1.0, 1.0]
+    if name == "Candle" and server.bars:        # newest first, as a snapshot comes
+        rows = [b for b in reversed(server.bars()) if b["time"] >= a["fromTime"]]
+        return [x for n, b in enumerate(rows) for x in (
+            sym, 0, 4 * (n == 0) | 8 * (n == len(rows) - 1), n, b["time"], 0, 1, b["open"], b["high"],
+            b["low"], b["close"], b["volume"], 0, 1.0, 1.0, 1.0, 1.0)]
     if name == "Candle":                        # the whole snapshot in one candle (begin and end)
         return [sym, 0, 4 | 8, 1, a["fromTime"], 0, 1, 1.0, 1.0, 1.0, 1.0, 0.0, 0, 1.0, 1.0, 1.0, 1.0]
     return []
@@ -560,6 +568,31 @@ async def test_a_read_of_one_that_goes_wrong_leaves_the_other_with_prices(feed, 
     assert None not in got and time.monotonic() - began < 0.6
     assert len(f.made) == (1 if how == "gives up" else 2)
     assert None not in await bids(edge, EDGES)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_how_long_main_is_without_new_prices_when_range_edges_request_hangs(feed, monkeypatch):
+    """With the app's real limits: 3 s until the request is given up, then a new connection. The
+    made-up server takes 0.5 s to connect and 0.2 s to open a channel."""
+    slow = {"connect": 0.5, "opens": {"Quote": 0.2}}
+    f = feed(Server(**slow, quotes=server_with(0.0).quotes), Server(**slow, quotes=server_with(1.0).quotes))
+    main, edge = two_feeds(monkeypatch, f)
+    assert await bids(main, MAINS) == [0.1, 0.2]
+    real = f._dx.subscribe
+
+    async def subscribe(cls, symbols, **kw):
+        await (asyncio.sleep(60) if symbols[0] in EDGES.values() else real(cls, symbols, **kw))
+    f._dx.subscribe = subscribe
+    began = time.monotonic()
+    hanging = asyncio.create_task(bids(edge, EDGES))
+    while await bids(main, MAINS) != [1.1, 1.2]:
+        assert time.monotonic() - began < 6, "main has no new prices"
+        await asyncio.sleep(0.05)
+    took = time.monotonic() - began
+    print(f"main without new prices for {took:.2f} s")
+    assert 3.0 < took < 4.6
+    await hanging
     await f.teardown()
 
 
