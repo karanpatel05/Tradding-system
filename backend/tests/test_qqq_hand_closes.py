@@ -65,7 +65,8 @@ def test_what_is_counted_elsewhere_or_did_nothing_is_left_out(orders):
 
 @pytest.mark.parametrize("change", [
     {"side": "sell"},                                            # opens more of the short
-    {"filled_avg_price": None}, {"filled_avg_price": "nan"},
+    {"filled_avg_price": None}, {"filled_avg_price": "nan"}, {"filled_avg_price": "0"},
+    {"status": "replaced"},
     {"filled_qty": "0.5"}, {"filled_at": None}])
 def test_what_cannot_be_explained_is_refused(change):
     assert judge([{**both()[0], **change}, both()[1]]).state == "refused"
@@ -112,3 +113,15 @@ def test_a_missing_price_still_says_what_was_closed():
     assert found.state == "refused" and found.counted and found.price("short") is None
     assert (found.qty("short"), found.qty("long")) == (1, 1) and found == judge(
         [{**both()[0], "filled_avg_price": None}, both()[1]])
+
+
+def test_a_replaced_order_without_a_fill_changes_nothing():
+    old = {**both()[0], "id": "old", "status": "replaced", "filled_qty": "0"}
+    assert judge([old, *both()]).state == "closed"
+
+
+def test_a_replaced_spread_order_with_a_fill_is_refused():
+    legs = [dict(o, id=f"h-{i}") for i, o in enumerate(both())]
+    parent = {"id": "h", "client_order_id": "web-h", "order_class": "mleg", "symbol": "",
+              "status": "replaced", "legs": legs}
+    assert judge([parent]).state == "refused"

@@ -496,3 +496,26 @@ async def test_an_interrupted_entry_then_closed_by_hand(monkeypatch, tmp_path, b
     sess = await settled(day, n)
     assert sess["data"]["fees"] == pytest.approx(0.16 * n) and sess["data"]["hand_close"]["qty"] == n
     assert len([a for a in day.alerts if "closed at Alpaca" in a]) == 1
+
+
+@pytest.mark.parametrize("closed", [True, False])
+async def test_the_apps_own_entry_without_a_time_at_alpaca(monkeypatch, tmp_path, closed):
+    """With a close by hand the day must not pass as held; without one it is an ordinary held day."""
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(14, 0)
+    entry, = day.alpaca.orders.values()
+    for part in (entry, *entry["legs"]):
+        for name in ("filled_at", "updated_at"):
+            part.pop(name, None)
+    if closed:
+        by_hand(day, BUY, SELL)
+        await day.expiry_pass()
+        assert (await day.session())["status"] == "open"
+        assert any("no fill time" in a for a in day.alerts)
+    await day.until(16, 10)
+    sess = await day.session()
+    if closed:
+        assert sess["status"] == "error" and sess["reason"].startswith(hand_closes.NOT_BOOKED)
+        assert sess["realized_pnl"] is None
+    else:
+        assert sess["status"] == "expiry_pending" and "hand_close" not in sess["data"]

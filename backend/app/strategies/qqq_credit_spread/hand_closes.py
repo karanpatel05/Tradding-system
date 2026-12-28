@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 
 from app.broker import alpaca_client as ac
@@ -36,6 +36,7 @@ CHECKED = ("open", "closing", "expiry_pending", "error")
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step
 # Days noticed in this process, before the 16:04 step marks the row: what was closed so far.
 _seen: dict[tuple[str, date], dict] = {}
+_EVER = datetime.min.replace(tzinfo=timezone.utc)
 _alerted: set[tuple[int, str]] = set()
 
 
@@ -114,6 +115,9 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
                 continue
             if qty == 0:
                 continue
+            if "replaced" in (status, order.get("status")):
+                return Found("refused", f"order {order.get('id')} was replaced after a part had filled, and "
+                                        f"it isn't clear where that part is counted")
             if status not in FINAL_STATUSES | {"done_for_day"}:
                 working = True
                 continue
@@ -131,7 +135,7 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
                 price = float(part.get("filled_avg_price"))
             except (TypeError, ValueError):
                 price = -1.0
-            if not isfinite(price) or price < 0:
+            if not isfinite(price) or price <= 0:            # nothing trades at 0: it isn't known
                 price = None
                 no_price = f"order {order.get('id')} has a fill without a price"
             fills.append(Fill(str(order.get("id")), leg_id, role, qty, price, at))
@@ -187,7 +191,12 @@ async def look(sess: dict, *, now: datetime, refresh: bool) -> Found:
         orders = await contract_orders({short, long}, refresh=again)
         opened = _opened(orders, short, long)
         if opened is None:
-            return Found("none"), orders
+            # The app's own entry can't be placed in time. Without closes in these contracts that
+            # changes nothing; with one, the day must not pass as held.
+            seen = judge(orders, short=short, long=long, opened_at=_EVER, held=held, account=None)
+            if seen.state != "none":
+                seen = Found("refused", "the app's own entry has no fill time at Alpaca", seen.fills)
+            return seen, orders
         return judge(orders, short=short, long=long, opened_at=opened, held=held,
                      account=None), orders
     found, orders = await read(refresh)
@@ -198,8 +207,9 @@ async def look(sess: dict, *, now: datetime, refresh: bool) -> Found:
         again, orders = await read(True)               # a fill in between looks like a mismatch
         if again != found:
             return Found("wait", "an order filled during the check")
-        found = judge(orders, short=short, long=long, opened_at=_opened(orders, short, long),
-                      held=held, account=account)
+        if (opened := _opened(orders, short, long)) is None:
+            return again
+        found = judge(orders, short=short, long=long, opened_at=opened, held=held, account=account)
         if not found.counted:
             return found
     if found.counted:
@@ -302,13 +312,13 @@ async def _tell_left(sess: dict, found: Found) -> None:
     if not found.counted:
         await _tell(sess, "left", "it isn't clear whether "
                     f"contracts were still held at the close. If so, QQQ shares may be delivered the "
-                    f"next morning, and the app won't report or sell them: check the account at "
+                    f"next morning, and the app won't report or close them: check the account at "
                     f"Alpaca.")
     elif any(left.values()):
         await _tell(sess, "left", "by the orders at Alpaca, short "
                     f"{left.get('short', 0)} / long {left.get('long', 0)} contracts were still held at "
                     f"the close. QQQ shares may be delivered the next morning, and the app won't "
-                    f"report or sell them: check the account at Alpaca.")
+                    f"report or close them: check the account at Alpaca.")
 
 
 def _so_far(found: Found) -> dict:
