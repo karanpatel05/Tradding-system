@@ -20,6 +20,17 @@ test("pauses each strategy that is on, once, and no other", async () => {
     ["fly", true, "already paused; an order on its way can still fill, and an open trade is still managed"], ["edge", true, "was already off"]]);
 });
 
+test("one that is only waiting to start after a restart is paused too: the saved status decides", async () => {
+  const asked = [];
+  const { rows } = await pauseAll({
+    list: listOf(row("a", "paused", false, { status: "scanning" }), row("b", "paused", false, { status: "active" }),
+      row("c", "paused", false, { status: "stopped" }), row("d", "paused", false, { status: "idle" })),
+    stop: async (key) => { asked.push(key); return { status: "stopped" }; },
+  });
+  assert.deepEqual(asked, ["a", "b"]);
+  assert.deepEqual(rows.map((r) => r.text), ["paused", "paused", "was already off", "was already off"]);
+});
+
 test("one failure is said and doesn't stop the others", async () => {
   const { rows } = await pauseAll({
     list: listOf(row("a", "running", true), row("b", "running", true), row("c", "running", true)),
