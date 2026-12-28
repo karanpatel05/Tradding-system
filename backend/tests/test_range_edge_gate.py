@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app import qqq_keys
 from app.broker import account_mode, alpaca_client, ledger
 from app.qqq_keys import QQQ_BOTH
 from app.services import strategy_caps
@@ -346,7 +347,11 @@ async def test_the_limit_for_both_follows_main_until_it_is_saved(monkeypatch, li
     monkeypatch.setattr(strategy_caps, "refresh", refresh)
     monkeypatch.setattr(account_mode, "is_live", lambda: live)
     monkeypatch.setattr(account_mode, "env_cap", lambda _key: None)
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
     assert await G.Facts().both_limit() == want
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", 1)            # until part fills are recorded
+    known, limit = await G.Facts().both_limit()
+    assert known == want[0] and limit == (want[1] if want[1] is None else min(want[1], 1))
 
 
 def test_its_source_sends_and_saves_nothing():

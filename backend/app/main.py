@@ -277,6 +277,7 @@ def _background(armed: bool) -> list[tuple]:
     from app.services.minute_archive import run_minute_archive
     from app.services.trading_calendar import run_horizon_check
     from app.strategies.qqq_credit_spread.expiry import monitor_qqq_expiries
+    from app.strategies.qqq_range_edge.record import run as run_range_edge_record
     anywhere = [
         ("tastytrade-status", refresher),
         ("market-minute-archive", run_minute_archive),
@@ -299,7 +300,9 @@ def _background(armed: bool) -> list[tuple]:
             # ADR-0027: today's session against Alpaca's calendar, at startup and 08:00 ET.
             ("calendar-cross-check", run_calendar_check),
             # ADR-0028: the chart's P&L line, once a minute (live service only).
-            ("pnl-sampler", run_pnl_sampler)]
+            ("pnl-sampler", run_pnl_sampler),
+            # ADR-0032: range-edge's real prices once a day, read-only. No orders, no Alpaca.
+            ("range-edge-price-record", run_range_edge_record)]
 
 
 async def _startup_recovery() -> None:
