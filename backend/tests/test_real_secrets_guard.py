@@ -103,18 +103,46 @@ def test_any_other_code_is_refused_too(tmp_path, live):
     assert out.returncode == 1 and "RealSecretsRefused" in out.stderr and not (tmp_path / "real").exists()
 
 
-def test_the_users_own_scripts_work(tmp_path):
-    """Whatever stands in the user's shell, pytest's own options included."""
-    out = _run("import getpass, sys\nfrom scripts import install_monitor_token, set_password\n"
-               f"getpass.getpass = lambda prompt='': {WORD!r}\nsys.stdin.isatty = lambda: True\n"
-               "assert set_password.main([]) == 0\nassert auth.password_state() == 'set'\n"
-               "assert install_monitor_token.main([]) == 0\nassert install_monitor_token.main(['--rotate']) == 0\n"
-               "assert set_password.main(['--status']) == 0\n"
-               "import builtins\nbuiltins.input = lambda prompt='': 'remove'\n"
-               "assert set_password.main(['--clear']) == 0\nassert auth.password_state() == 'unset'\n",
-               tmp_path, PYTEST_ADDOPTS="-q")
+SCRIPTS = ("import getpass, sys\nfrom scripts import install_monitor_token, set_password\n"
+           f"getpass.getpass = lambda prompt='': {WORD!r}\nsys.stdin.isatty = lambda: True\n"
+           "assert set_password.main([]) == 0\nassert auth.password_state() == 'set'\n"
+           "assert install_monitor_token.main([]) == 0\nassert install_monitor_token.main(['--rotate']) == 0\n"
+           "assert set_password.main(['--status']) == 0\n"
+           "import builtins\nbuiltins.input = lambda prompt='': 'remove'\n"
+           "assert set_password.main(['--clear']) == 0\nassert auth.password_state() == 'unset'\n")
+LEFT_OVER = {"PYTEST_ADDOPTS": "-q", "PYTEST_CURRENT_TEST": "tests/test_x.py::test_x (call)", "PYTEST_VERSION": "8"}
+
+
+def _processes(rows: str) -> str:
+    """Stands in for the list of running processes; {me} is the process that asks."""
+    return ("import os, subprocess\nreal_run = subprocess.run\ndef run(args, **kw):\n"
+            "    assert args[0] == '/bin/ps'\n"
+            f"    out = {rows!r}.format(me=os.getpid(), parent=os.getppid())\n"
+            "    return subprocess.CompletedProcess(args, 0, out, '')\nsubprocess.run = run\n")
+
+
+@pytest.mark.parametrize("env", [{}, LEFT_OVER, {**LEFT_OVER, "TS_LIVE_SERVICE": "1"}])
+def test_the_users_own_scripts_work(tmp_path, env):
+    """Whatever stands in the user's shell, a test's left-over variables included."""
+    shell = "    1     0 /sbin/launchd\n{parent}     1 -zsh\n{me} {parent} python -m scripts.set_password\n"
+    out = _run(_processes(shell) + SCRIPTS, tmp_path, **env)
     assert out.returncode == 0, out.stderr
     assert [p.name for p in (tmp_path / "real").iterdir()] == [auth.MONITOR_TOKEN_FILE]
+
+
+@pytest.mark.parametrize("broken", ["raise OSError('no ps')", "raise subprocess.TimeoutExpired('ps', 10)",
+                                    "return subprocess.CompletedProcess(args, 0, 'x y z', '')"])
+def test_when_it_cant_tell_the_users_script_goes_through(tmp_path, broken):
+    out = _run(f"import subprocess\ndef run(args, **kw):\n    {broken}\nsubprocess.run = run\n" + SCRIPTS,
+               tmp_path, **LEFT_OVER)
+    assert out.returncode == 0, out.stderr
+
+
+def test_a_script_started_by_a_test_is_refused(tmp_path):
+    """The real list of processes: the pytest that runs this test is the parent."""
+    out = _run(SCRIPTS, tmp_path, PYTEST_CURRENT_TEST="tests/test_x.py::test_x (call)")
+    assert out.returncode == 1 and "Refused: a test" in out.stderr, out.stderr
+    assert not (tmp_path / "real").exists()
 
 
 def test_only_the_scripts_say_they_are_the_users():

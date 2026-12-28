@@ -29,6 +29,7 @@ import os
 import pwd
 import secrets
 import stat
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -110,12 +111,35 @@ def _is_real(folder: Path) -> bool:
     return here == there or here.startswith(there + os.sep)
 
 
+def _a_test_is_running() -> bool:
+    """This process is pytest, or a running pytest started it. A pytest variable left over in a shell
+    is not enough: that must never stop the user's own script. When it can't tell, it says no."""
+    if "pytest" in sys.modules:
+        return True
+    if not {"PYTEST_CURRENT_TEST", "PYTEST_VERSION"} & set(os.environ):
+        return False
+    try:
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True,
+                             errors="replace", timeout=10, check=True).stdout
+        rows = {int(pid): (int(parent), command) for pid, parent, command in
+                (line.split(None, 2) for line in out.splitlines() if len(line.split(None, 2)) == 3)}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    pid, seen = os.getppid(), set()
+    while pid in rows and pid not in seen:
+        seen.add(pid)
+        pid, command = rows[pid]
+        if "pytest" in command:
+            return True
+    return False
+
+
 def _refuse_strangers(path: Path) -> None:
     """On 2026-12-27 a test run without conftest.py replaced the live app's password: only conftest
     pointed the tests elsewhere. So the check is here, where the files are written."""
     if not _is_real(path.parent):
         return
-    testing = "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ
+    testing = _a_test_is_running()
     if testing or not _users_script:
         raise RealSecretsRefused(
             f"Refused: {'a test' if testing else 'this process'} tried to change {path.name} in the user's "
