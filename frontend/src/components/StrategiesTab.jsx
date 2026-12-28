@@ -6,18 +6,19 @@ import { api } from "../api.js";
 import { useStrategies, useStrategyRecords } from "../hooks/useStrategies.js";
 import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
-import RangeEdgeCard, { showRangeEdgeCard } from "./RangeEdgeCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
 import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
-import { countedStrategies, executionsOf } from "./rangeEdge.js";
+import { disagree } from "./contracts.js";
+import { countedStrategies, executionsOf, isQqqSpread, mayHold } from "./rangeEdge.js";
+import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
 import "./strategies.css";
 import "./strategies-redesign.css";
 
 
-export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation, onOpenPositions, onOpenBacktests }) {
+export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation, onOpenPositions }) {
   // Shared with Overview: cached data shows at once, a refresh runs behind it.
   const directory = useStrategies();
   const strategies = useMemo(() => listedStrategies(directory.data?.strategies || []), [directory.data]);
@@ -30,6 +31,20 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   // Above the detail view's early return: hooks must run on every render (React #300).
   const mode = useAccountMode();
   const ready = strategies.filter((s) => s.ready && !s.archived);
+  // What the QQQ strategies hold, read while one of them is on or may hold something.
+  const live = useLiveStrategyPositions(ready.some(mayHold), directory.data?.session_date);
+  // The list is read less often than the contracts. When they don't agree, read it again,
+  // at most every 10 seconds.
+  const outOfStep = !live.error && ready.some((s) => isQqqSpread(s.key) && s.holdings
+    && disagree(s.holdings.open_legs, live.snapshot?.strategies?.[s.key]?.positions));
+  const refreshList = directory.refresh;
+  useEffect(() => {
+    if (!outOfStep) return undefined;
+    const again = () => refreshList({ force: true }).catch(() => {});
+    again();
+    const id = setInterval(again, 10000);
+    return () => clearInterval(id);
+  }, [outOfStep, refreshList]);
   const records = useStrategyRecords(ready.map((s) => s.key), reloads);
 
   // Explicit reloads (Refresh, after on/off) bypass the cache.
@@ -54,7 +69,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
         key={detail.key}
         keyName={detail.key}
         initialView={detail.view}
-        focusCap={Boolean(detail.focusCap)}
+        focusCap={detail.focusCap}
         summary={strategies.find((s) => s.key === detail.key) || null}
         sessionDate={directory.data?.session_date || null}
         record={records[detail.key]}
@@ -128,16 +143,17 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
               s={s}
               record={records[s.key]}
               busy={Boolean(busy[s.key])}
+              reload={reloads}
               onTurnOn={() => setOn(s, true)}
               onTurnOff={() => setOn(s, false)}
               onDetails={() => openStrategy(s.key, "rules")}
               onEditCap={() => openStrategy(s.key, "rules", true)}
+              onEditLimit={() => openStrategy(s.key, "rules", "both")}
               onOpenPositions={onOpenPositions}
+              live={live}
             />
           ))
         )}
-        {/* Display only, outside every count, until the server lists the real strategy. */}
-        {ready.length > 0 && showRangeEdgeCard(directory.data) && <RangeEdgeCard onOpenBacktests={onOpenBacktests} />}
       </section>
 
       {(archive.length > 0 || placeholders.length > 0) && (

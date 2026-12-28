@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { breakdown, dayFigure, hasSplit, monthTotal, shortName, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
+import { tellApart, breakdown, dayFigure, hasSplit, monthTotal, shortName, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
 
 const d1 = { date: "2026-12-22", realized_pnl: 80, by_strategy: [
   { key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", pnl: 120, status: "settled" },
@@ -84,4 +84,13 @@ test("price unknown: never $0 for a day, a strategy or a month", () => {
   assert.deepEqual(monthTotal([lost, mixed, d1]), { pnl: 110, provisional: false, days: 3, unpriced: 2 });
   assert.deepEqual(monthTotal([lost, mixed], "qqq_credit_spread"), { pnl: null, provisional: false, days: 2, unpriced: 2 });
   assert.deepEqual(monthTotal([lost, mixed], "xsp_iron_fly"), { pnl: 30, provisional: false, days: 1 });
+});
+
+test("the trades table says whose a trade is when it could be mixed up", () => {
+  const t = (...keys) => keys.map((strategy_key) => ({ strategy_key }));
+  assert.equal(tellApart(t("qqq_credit_spread", "qqq_credit_spread")), false);
+  assert.equal(tellApart(t("qqq_credit_spread", "qqq_range_edge")), true);
+  assert.equal(tellApart(t("qqq_range_edge", "qqq_range_edge")), true);
+  assert.equal(tellApart([]), false);
+  assert.equal(tellApart(undefined), false);
 });

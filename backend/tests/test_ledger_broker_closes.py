@@ -152,7 +152,7 @@ async def test_broker_close_is_applied_after_a_confirmed_expiry(monkeypatch):
     _orders(monkeypatch, [close, _entry("tsys-a", 51)])
 
     async def adjustments(key, days, **kw):
-        return {LONG: 51}, 0
+        return ({LONG: 51} if key == "qqq_credit_spread" else {}), 0
     monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", adjustments)
     assert await ledger.app_net_positions() == {}
 
@@ -262,7 +262,7 @@ async def test_expiry_proof_and_broker_close_on_the_same_legs_never_reverse(monk
     _orders(monkeypatch, [_broker_close(51), _entry("tsys-a", 51)])
 
     async def adjustments(key, days, **kw):
-        return {SHORT: -51, LONG: 51}, 0
+        return ({SHORT: -51, LONG: 51} if key == "qqq_credit_spread" else {}), 0
     monkeypatch.setattr("app.strategies.qqq_credit_spread.store.expiry_adjustments", adjustments)
     assert await ledger.app_net_positions() == {}
 

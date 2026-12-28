@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from app.broker import alpaca_client as ac
 from app.strategies.iron_fly.expiry_evidence import Ambiguous, reconcile_expiry
+from app.qqq_keys import QQQ_RECORD_KEYS
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread import store
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
@@ -33,7 +34,7 @@ from app.strategies.qqq_credit_spread.sweeps import sweep_price
 
 logger = logging.getLogger("trading.qqq_spread.expiry")
 
-KEY = "qqq_credit_spread"
+KEY = QQQ_RECORD_KEYS[0]            # main; every day is booked under its own row's key
 UNDERLYING = "QQQ"
 AFTER_CLOSE_REASON = "position still open after the close"     # runner._after_close
 STALE_REASON_PREFIX = "legs still held after expiry day"          # runner._resolve_stale
@@ -87,6 +88,21 @@ def _awaiting_deadline(day: date) -> datetime | None:
         hour=AWAITING_UNTIL[0], minute=AWAITING_UNTIL[1]) if nxt else None)
 
 
+async def _all(read, *args) -> list[dict]:
+    """``read(key, ...)`` for every QQQ spread whose saved days count, oldest day first."""
+    rows = [r for key in QQQ_RECORD_KEYS for r in await read(key, *args)]
+    return sorted(rows, key=lambda r: r["session_date"])
+
+
+def _who(sess: dict) -> str:
+    """The spread's name in alerts and Journal lines; main's stays "QQQ spread"."""
+    return "QQQ spread" if sess["strategy_key"] == KEY else "QQQ edge spread"
+
+
+def _spread(sess: dict) -> str:
+    return "spread" if sess["strategy_key"] == KEY else _who(sess)
+
+
 async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
     """Legs a QQQ session held through its expiry whose broker outcome isn't booked yet:
     {unpadded OCC symbol: the app's signed quantity}. Alpaca paper removes exercised,
@@ -99,7 +115,7 @@ async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
     a real mismatch again. The ledger still holds the legs; nothing is retired here."""
     now = now or _now()
     out: dict[str, int] = {}
-    for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
+    for sess in await _all(store.expiry_candidates, now.astimezone(L.ET).date()):
         # A row still "open"/"closing"/"entering" past its close is held to expiry too
         # (ADR-0022): a kill between 16:00 and the runner's 16:04 pass stops the worker
         # before it moves the row to expiry_pending.
@@ -110,7 +126,7 @@ async def awaiting_booking(now: datetime | None = None) -> dict[str, int]:
         if close is None or until is None or not close <= now < until:
             continue
         for tr in (await store.leg_records(sess["data"].get("trade_ids") or {})).values():
-            if tr["status"] != "open" or tr["strategy_key"] != KEY:
+            if tr["status"] != "open" or tr["strategy_key"] != sess["strategy_key"]:
                 continue
             sym = ac.occ_unpadded(tr["symbol"])
             qty = int(tr["quantity"] or 0) * (1 if tr["side"] == "buy" else -1)
@@ -139,7 +155,7 @@ async def _open_legs(sess: dict) -> tuple[list[dict], dict]:
     legs = []
     for side, role, action in (("sell", "short", "SELL"), ("buy", "long", "BUY")):
         tr, symbol = records[side], sig[f"{role}_symbol"]
-        if tr["strategy_key"] != KEY or tr["symbol"] != symbol or tr["side"] != side:
+        if tr["strategy_key"] != sess["strategy_key"] or tr["symbol"] != symbol or tr["side"] != side:
             raise Ambiguous(f"The {role} leg trade record differs from the session signal")
         if tr["status"] != "open":
             continue
@@ -302,7 +318,7 @@ async def _alert_once(sess: dict, issue: str, key: str | None = None) -> None:
             return
     except Exception:  # noqa: BLE001 - alert anyway rather than stay silent
         logger.exception("QQQ expiry alert could not be recorded")
-    msg = f"QQQ spread {sess['session_date']} expiry needs reconciliation: {issue}"
+    msg = f"{_who(sess)} {sess['session_date']} expiry needs reconciliation: {issue}"
     logger.warning(msg)
     try:
         from app.services.alerts import send_alert
@@ -311,10 +327,11 @@ async def _alert_once(sess: dict, issue: str, key: str | None = None) -> None:
         logger.exception("QQQ expiry alert failed")
 
 
-async def _journal(msg: str, level: str = "info") -> None:
+async def _journal(sess: dict, msg: str, level: str = "info") -> None:
     try:
         from app.services.journal import log_event
-        await log_event(msg, level=level, category="trade", strategy_key=KEY)
+        await log_event(msg, level=level, category="trade",
+                        strategy_key=sess["strategy_key"])
     except Exception:  # noqa: BLE001
         logger.exception("journal write failed")
 
@@ -335,7 +352,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         if legs:
             evidence_session = await _evidence_session(sess, close, legs, broker_fills)
             evidence = await reconcile_expiry(evidence_session, underlying=UNDERLYING,
-                                              owner=KEY, now=now)
+                                              owner=sess["strategy_key"], now=now)
         else:   # Alpaca closed every open leg itself: nothing left to expire
             evidence = {"status": "confirmed", "issues": [], "legs": {}, "shares": 0,
                         "cash": 0.0}
@@ -464,13 +481,13 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         await _alert_once(sess, str(exc))
         return sess
     if booked:
-        await _journal(f"QQQ spread {day}: {result['reason']}")
+        await _journal(sess, f"{_who(sess)} {day}: {result['reason']}")
         if unpriced:
             await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
-            msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread. "
+            msg = (f"Delivered {shares:+d} QQQ shares from the {day} {_spread(sess)}. "
                    f"{store.shares_advice(shares)} {XSP_BUYING_POWER_NOTE}")
-            await _journal(msg, level="error")
+            await _journal(sess, msg, level="error")
             try:
                 from app.services.alerts import send_alert
                 await send_alert("qqq_spread", msg, {"shares": shares, "session_date": day})
@@ -538,9 +555,9 @@ async def _share_close_state(source: str = "kill_switch") -> tuple[list[dict], d
     from app.db.models import QqqSpreadSession, TradeRecord
     async with store.session_scope() as db:
         rows = (await db.execute(select(QqqSpreadSession).where(
-            QqqSpreadSession.strategy_key == KEY,
+            QqqSpreadSession.strategy_key.in_(QQQ_RECORD_KEYS),
             QqqSpreadSession.status.in_(("shares_open", "settled"))
-        ).order_by(QqqSpreadSession.session_date))).scalars().all()
+        ).order_by(QqqSpreadSession.session_date, QqqSpreadSession.id))).scalars().all()
         used: dict[str, int] = {}
         sessions, lots = [], {}
         for r in rows:
@@ -625,7 +642,7 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
             if got == need:
                 row, done = await store.book_share_close(sess["id"], fills, "kill_switch", now)
                 if done:
-                    await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
+                    await _journal(sess, f"{_who(sess)} {sess['session_date']}: {row['reason']}")
             elif not working and any(
                     start is not None and _ts(o.get("submitted_at") or o.get("created_at")) > start
                     for o in pool) and not await alpaca_selling(sess):
@@ -638,7 +655,7 @@ async def book_kill_share_sales(now: datetime | None = None) -> None:
             logger.exception("QQQ kill share-sale booking failed for %s", sess["session_date"])
             await _alert_once(sess, f"kill switch share sale not booked: {exc}")
     extra = sum(v for v in left.values() if v > 0)
-    settled = [(await store.get_session(KEY, s["session_date"]))["status"] == "settled"
+    settled = [(await store.get_session(s["strategy_key"], s["session_date"]))["status"] == "settled"
                for s in sessions] if extra and not working else []
     if extra and not working and all(settled):
         await _alert_once(sessions[-1], f"kill switch traded {extra} QQQ shares beyond the "
@@ -682,7 +699,7 @@ async def _keep_share_order_evidence(sessions: list[dict], orders: list[dict]) -
         except Exception:  # noqa: BLE001 - evidence must never block the booking
             logger.exception("QQQ share-order evidence file not written")
         for sess in sessions:                     # on each open lot's row, once per order
-            fresh = await store.get_session(KEY, sess["session_date"])
+            fresh = await store.get_session(sess["strategy_key"], sess["session_date"])
             if fresh is None or fresh["status"] != "shares_open":
                 continue
             kept = fresh["data"].setdefault("expiry", {}).setdefault("untagged_share_orders", [])
@@ -721,8 +738,8 @@ async def _recent_settled_lots(now: datetime) -> list[tuple[dict, str]]:
     out = []
     async with store.session_scope() as db:
         rows = (await db.execute(select(QqqSpreadSession).where(
-            QqqSpreadSession.strategy_key == KEY, QqqSpreadSession.status == "settled"
-        ).order_by(QqqSpreadSession.session_date))).scalars().all()
+            QqqSpreadSession.strategy_key.in_(QQQ_RECORD_KEYS), QqqSpreadSession.status == "settled"
+        ).order_by(QqqSpreadSession.session_date, QqqSpreadSession.id))).scalars().all()
         for r in rows:
             proof = (r.data or {}).get("expiry") or {}
             closed = _ts((proof.get("share_close") or {}).get("booked_at"))
@@ -737,7 +754,7 @@ async def _recent_settled_lots(now: datetime) -> list[tuple[dict, str]]:
 async def _alert_ledger_refusal(exc: "store.ShareLiquidationLedgerError", fallback: dict | None) -> None:
     """S15: the ledger refuses a booked liquidation - alert its cause at once, on the day
     it names (any age), else on ``fallback``."""
-    sess = (await store.get_session(KEY, exc.session_date)) if exc.session_date else None
+    sess = (await store.get_session(exc.strategy_key or KEY, exc.session_date)) if exc.session_date else None
     sess = sess or fallback
     if sess is not None:
         await _alert_once(sess, f"the ledger refuses a booked QQQ share liquidation ({exc}); "
@@ -968,10 +985,10 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                               key="liq-book")
             continue
         if done:
-            await _journal(f"QQQ spread {sess['session_date']}: {row['reason']}")
+            await _journal(sess, f"{_who(sess)} {sess['session_date']}: {row['reason']}")
             try:
                 from app.services.alerts import send_alert
-                await send_alert("qqq_spread", f"QQQ spread {sess['session_date']}: "
+                await send_alert("qqq_spread", f"{_who(sess)} {sess['session_date']}: "
                                  f"{row['reason']}", None)
             except Exception:  # noqa: BLE001
                 logger.exception("QQQ share-liquidation alert failed")
@@ -980,7 +997,7 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
 async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
     """One pass over every past QQQ session that may hold expired legs."""
     now = now or datetime.now(timezone.utc)
-    for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
+    for sess in await _all(store.expiry_candidates, now.astimezone(L.ET).date()):
         if not eligible(sess, now):
             continue
         try:
@@ -1017,8 +1034,8 @@ XSP_BUYING_POWER_NOTE = ("Open QQQ shares can reduce the account's buying power 
                          "block the XSP entry on the same Alpaca account.")
 
 
-def _lot_message(n: int, day) -> str:
-    return (f"{n:+d} QQQ shares delivered by the {day} spread are still open. "
+def _lot_message(n: int, day, spread: str = "spread") -> str:
+    return (f"{n:+d} QQQ shares delivered by the {day} {spread} are still open. "
             f"{store.shares_advice(n)} "
             f"{XSP_BUYING_POWER_NOTE}")
 
@@ -1027,20 +1044,21 @@ async def delivered_shares() -> list[dict]:
     """The dashboard banner's source: QQQ share lots delivered at an expiry and still
     open (a ``shares_open`` session), signed (short < 0). [] when flat."""
     out = []
-    for sess in await store.shares_open_sessions(KEY):
+    for sess in await _all(store.shares_open_sessions):
         n = int(((sess["data"].get("expiry") or {}).get("shares")) or 0)
         if n:
             day = str(sess["session_date"])
             out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
-                        "strategy_key": KEY, "message": _lot_message(n, day)})
-    for sess in await store.held_pin_sessions(KEY):
+                        "strategy_key": sess["strategy_key"], "message": _lot_message(n, day, _spread(sess))})
+    for sess in await _all(store.held_pin_sessions):
         # A pin day before the broker's booking: shares MAY be delivered (the evening
         # that matters for the next morning's XSP entry).
         n = int(sess["data"]["held_to_expiry"]["expected_shares"])
         day = str(sess["session_date"])
         out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
-                    "strategy_key": KEY, "expected": True,
-                    "message": (f"{n:+d} QQQ shares may be delivered from the {day} pin day "
+                    "strategy_key": sess["strategy_key"], "expected": True,
+                    "message": (f"{n:+d} QQQ shares may be delivered from the {day} "
+                                f"{'' if sess['strategy_key'] == KEY else 'QQQ edge '}pin day "
                                 f"(the broker books it the next morning). "
                                 f"{XSP_BUYING_POWER_NOTE}")})
     return out
@@ -1053,7 +1071,7 @@ async def alert_open_shares(now: datetime) -> None:
     if L.session_plan(et.date()) is None or (et.hour, et.minute) < SHARES_ALERT_FROM:
         return
     today = et.date().isoformat()
-    for sess in await store.shares_open_sessions(KEY):
+    for sess in await _all(store.shares_open_sessions):
         exp = sess["data"].get("expiry") or {}
         n = int(exp.get("shares") or 0)
         if not n or sess["data"].get("shares_alert_day") == today:
@@ -1067,7 +1085,7 @@ async def alert_open_shares(now: datetime) -> None:
         sess["data"]["shares_alert_day"] = today
         await store.save(sess)
         from app.services.alerts import send_alert
-        await send_alert("qqq_spread", _lot_message(n, sess["session_date"]),
+        await send_alert("qqq_spread", _lot_message(n, sess["session_date"], _spread(sess)),
                          {"shares": n, "session_date": str(sess["session_date"])})
 
 

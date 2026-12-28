@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { activeStrategies, badgeModel, bannerBadge, entryTimes, layoutTags, lineStyle, overlayBands, overlayLines, pnlByBar, seriesStrategy, shortName, tagText } from "./chartOverlay.js";
+import { activeStrategies, badgeModel, bannerBadge, entryTimes, layoutTags, lineStyle, overlayBands, overlayLines, pnlByBar, secondHue, seriesStrategies, shortName, tagText } from "./chartOverlay.js";
 
 const qqq = {
   key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", state: "open", day: "2026-12-28",
@@ -47,8 +47,8 @@ test("names, active strategies and lines", () => {
   assert.deepEqual(overlayLines({ symbol: "SPX", strategies: [] }), []);
   assert.deepEqual(overlayLines(null), []);
   assert.deepEqual(entryTimes(ov), [Date.parse("2026-12-28T15:30:12Z")]);
-  assert.equal(seriesStrategy(ov).key, "qqq_credit_spread");
-  assert.equal(seriesStrategy({ strategies: [xspNone] }), null);
+  assert.deepEqual(seriesStrategies(ov).map((s) => s.key), ["qqq_credit_spread"]);
+  assert.deepEqual(seriesStrategies({ strategies: [xspNone] }), []);
 });
 
 test("P&L by bar: latest sample within the bar, nothing before the first or after the last", () => {
@@ -129,4 +129,17 @@ test("badge parts for the pill: name, coloured figure, quiet note", () => {
   const n = badgeModel(xspNone);
   assert.deepEqual([n.figure, n.note], [null, "no position today"]);
   assert.equal(badgeModel({ ...qqq, pnl: { ...qqq.pnl, total: null } }).figure, "—");
+});
+
+test("two QQQ spreads on one chart: the main one as before, range-edge in its own hue", () => {
+  const edge = { ...qqq, key: "qqq_range_edge", name: "QQQ Range-Edge Credit Spread" };
+  const alone = { strategies: [qqq] }, both = { strategies: [qqq, edge] };
+  assert.deepEqual(overlayLines(both).slice(0, 3), overlayLines(alone));
+  assert.deepEqual(overlayBands(both)[0], overlayBands(alone)[0]);
+  const hue = secondHue("qqq_range_edge");
+  assert.equal(secondHue("qqq_credit_spread"), null);
+  assert.deepEqual(overlayLines(both).slice(3).map((l) => l.color), [hue.strike, hue.strike, hue.breakeven]);
+  assert.equal(overlayBands(both)[1].fill, hue.band);
+  assert.equal(new Set(overlayLines(both).map((l) => l.key)).size, 6);
+  assert.deepEqual(seriesStrategies(both).map((s) => s.key), ["qqq_credit_spread", "qqq_range_edge"]);
 });

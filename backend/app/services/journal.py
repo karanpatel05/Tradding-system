@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 from app.db.base import session_scope
 from app.db.models import (BuilderPositionRecord, JournalNote, LogEntry,
-                           OptionPositionRecord, TradeRecord)
+                           OptionPositionRecord, QqqSpreadSession, TradeRecord)
 from app.services.strategy_summary import et_date   # market (New York) day
 
 logger = logging.getLogger("trading.journal")
@@ -88,21 +88,33 @@ async def _option_rows(session) -> list[dict]:
                             if r.status == "closed" else None})
     return rows
 
-async def _provisional(start: date, end: date) -> dict[date, float]:
-    """{day: provisional realized P&L} of QQQ spreads held to expiry at max loss whose
+async def _provisional(start: date, end: date) -> dict[date, dict[str, float]]:
+    """{day: {strategy: provisional realized P&L}} of QQQ spreads held to expiry at max loss whose
     broker outcome isn't booked yet. Their leg records stay open (the ledger still
     holds them) so no closed trade carries it; once the expiry reconciler books the day
     the legs close on that same day with the actual P&L and this entry drops out."""
     try:
-        from app.strategies.qqq_credit_spread.store import provisional_by_day
-        return await provisional_by_day(start, end)
+        async with session_scope() as s:
+            rows = (await s.execute(select(QqqSpreadSession).where(
+                QqqSpreadSession.status == "expiry_pending",
+                QqqSpreadSession.session_date >= start,
+                QqqSpreadSession.session_date <= end))).scalars().all()
+        out: dict[date, dict[str, float]] = {}
+        for r in rows:                         # each day to the strategy its row names
+            if (r.data or {}).get("provisional_pnl") and r.realized_pnl is not None:
+                day, k = out.setdefault(r.session_date, {}), _strategy_of(r.strategy_key)
+                day[k] = round(day.get(k, 0.0) + r.realized_pnl, 2)
+        return out
     except Exception:  # noqa: BLE001 - one strategy's store must not break the journal
         logger.exception("QQQ provisional P&L unavailable for the journal")
         return {}
 
 
 UNATTRIBUTED = "unattributed"
-PROVISIONAL_KEY = "qqq_credit_spread"    # the only strategy with provisional P&L today
+
+
+def _total(provisional: dict[str, float] | None) -> float | None:
+    return None if provisional is None else round(sum(provisional.values()), 2)
 
 
 def _gross(net, fees):
@@ -150,7 +162,7 @@ def _known(closed_trades, unknown: set[tuple]) -> tuple[list, dict[str, int]]:
 
 
 def _day_totals(closed_trades, closed_opts, unknown: set[tuple], adj: float | None,
-                fee_ups: dict[str, float] | None, provisional: float | None) -> dict:
+                fee_ups: dict[str, float] | None, provisional: dict[str, float] | None) -> dict:
     """One day's figures from its closed trades, for the calendar and the day detail.
     ``realized`` is None when every closed position has an unknown price; the fee true-up of
     a strategy with such a position is left out with it."""
@@ -162,7 +174,7 @@ def _day_totals(closed_trades, closed_opts, unknown: set[tuple], adj: float | No
     pnl = sum(t.pnl or 0.0 for t in known) + sum(o["pnl"] or 0.0 for o in closed_opts)
     if applied:
         pnl += adj
-    pnl += provisional or 0.0
+    pnl += _total(provisional) or 0.0
     nothing = bool(left) and not known and not closed_opts and provisional is None
     wins = sum(1 for t in known if (t.pnl or 0.0) > 0) \
         + sum(1 for o in closed_opts if (o["pnl"] or 0.0) > 0)
@@ -175,7 +187,7 @@ def _day_totals(closed_trades, closed_opts, unknown: set[tuple], adj: float | No
 
 
 def _by_strategy(closed_trades, closed_opts, fee_ups: dict[str, float] | None,
-                 provisional: float | None, left: dict[str, int] | None = None) -> list[dict]:
+                 provisional: dict[str, float] | None, left: dict[str, int] | None = None) -> list[dict]:
     """The day's P&L per strategy, net of fees, from the same parts as the day's
     ``realized_pnl`` (each row rounded to the cent, so their sum can differ from it by a
     cent). ``fee_ups`` only when the day total applies them. Strategies with no P&L
@@ -192,19 +204,20 @@ def _by_strategy(closed_trades, closed_opts, fee_ups: dict[str, float] | None,
         add(_strategy_of(o.get("source")), o["pnl"] or 0.0)
     for k, v in (fee_ups or {}).items():
         add(k, v)
-    if provisional is not None:
-        add(PROVISIONAL_KEY, provisional)
+    provisional = provisional or {}
+    for k, v in provisional.items():
+        add(k, v)
     for k in left:
         pnl.setdefault(k, None)
     rows = []
     for k in sorted(pnl, key=lambda x: (x == UNATTRIBUTED, x)):
-        prov = provisional is not None and k == PROVISIONAL_KEY
+        prov = k in provisional
         row = {"key": k, "name": _strategy_name(k), 
                "pnl": None if pnl[k] is None else round(pnl[k], 2),
                "status": "provisional" if prov else "settled",
                "unpriced_count": left.get(k, 0)}
         if prov:
-            row["provisional_pnl"] = provisional
+            row["provisional_pnl"] = provisional[k]
         rows.append(row)
     return rows
 
@@ -305,7 +318,7 @@ async def get_calendar(start: date, end: date) -> list[dict]:
             "date": d.isoformat(),
             "realized_pnl": fig["realized"],
             "unpriced_count": fig["unpriced"],
-            **({"pnl_status": "provisional", "provisional_pnl": provisional[d]}
+            **({"pnl_status": "provisional", "provisional_pnl": _total(provisional[d])}
                if d in provisional else {}),
             **fee_total,
             "gross": _gross(fig["realized"], fee_total["fees"]),
@@ -364,7 +377,7 @@ async def get_day_detail(day: date) -> dict:
         "date": day.isoformat(),
         "realized_pnl": fig["realized"],
         "unpriced_count": fig["unpriced"],
-        **({"pnl_status": "provisional", "provisional_pnl": provisional}
+        **({"pnl_status": "provisional", "provisional_pnl": _total(provisional)}
            if provisional is not None else {}),
         **fee_total,
         "gross": _gross(fig["realized"], fee_total["fees"]),
