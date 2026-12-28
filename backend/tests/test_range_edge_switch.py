@@ -162,11 +162,13 @@ async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_re
 
 BOTH_BOOKED = 'BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")\n'
 GONE = "EMERGENCY_STOP_REMOVED = True\n"
+BOTH_FOUND = 'LOST_ORDERS_FOR = ("qqq_credit_spread", "qqq_range_edge")\n'
 
 
-def a_version(folder, books, stop):
-    """An app folder with only the two files the switch looks into; None: the file isn't there."""
-    for name, code in (("strategies/qqq_credit_spread/hand_closes.py", books), ("routers/dashboard.py", stop)):
+def a_version(folder, books, stop, lost=BOTH_FOUND):
+    """An app folder with only the three files the switch looks into; None: the file isn't there."""
+    for name, code in (("strategies/qqq_credit_spread/hand_closes.py", books), ("routers/dashboard.py", stop),
+                       ("strategies/qqq_credit_spread/runner.py", lost)):
         if code is not None:
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(code)
@@ -189,7 +191,24 @@ async def test_it_refuses_while_the_old_emergency_stop_is_there(tmp_path, stop):
     assert S._missing(a_version(tmp_path, BOTH_BOOKED, stop)) == ("removal of the old Emergency stop on the server",)
 
 
-async def test_with_both_in_the_version_nothing_is_missing(tmp_path):
+@pytest.mark.parametrize("lost", [
+    None, "LANDS_WITHIN = 20.0\n",                       # range-edge's own part has that one already
+    'LOST_ORDERS_FOR = ("qqq_credit_spread",)\n', '# LOST_ORDERS_FOR = ("qqq_range_edge",)\n',
+    'LOST_ORDERS_FOR = "qqq_range_edge"\n', "LOST_ORDERS_FOR = True\n", "LOST_ORDERS_FOR = (\n",
+    'def f():\n    LOST_ORDERS_FOR = ("qqq_range_edge",)\n'])
+async def test_it_refuses_while_an_order_that_lands_late_can_be_missed(tmp_path, lost):
+    assert S._missing(a_version(tmp_path, BOTH_BOOKED, GONE, lost)) == (
+        "finding an entry order that lands after a lost reply",)
+
+
+async def test_this_version_waits_for_the_lost_order_fix_and_nothing_else():
+    """Turns round with that fix: then nothing may be missing."""
+    from app.strategies.qqq_credit_spread import runner
+    has_it = "qqq_range_edge" in getattr(runner, "LOST_ORDERS_FOR", ())
+    assert S.NOT_READY == (() if has_it else ("finding an entry order that lands after a lost reply",))
+
+
+async def test_with_all_three_in_the_version_nothing_is_missing(tmp_path):
     assert S._missing(a_version(tmp_path, BOTH_BOOKED, GONE)) == ()
 
 

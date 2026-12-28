@@ -38,14 +38,19 @@ def _says(file: Path, name: str):
 
 def _missing(app: Path = APP) -> tuple[str, ...]:
     """What this version still lacks. ``BOOKS_CLOSES_FOR`` names the strategies whose closes at
-    Alpaca are booked; a version for main alone hasn't got it. The old Emergency stop knew only
-    main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
+    Alpaca are booked, ``LOST_ORDERS_FOR`` those whose entry orders are still found when they land
+    after a lost reply; a version for main alone hasn't got range-edge there. The old Emergency
+    stop knew only main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
     ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
     main = QqqCreditSpreadStrategy.key                 # its folder has the same name
     books = _says(app / "strategies" / main / "hand_closes.py", "BOOKS_CLOSES_FOR")
+    lost = _says(app / "strategies" / main / "runner.py", "LOST_ORDERS_FOR")
     gone = _says(app / "routers" / "dashboard.py", "EMERGENCY_STOP_REMOVED")
-    return ((() if isinstance(books, (tuple, list)) and "qqq_range_edge" in books else
-             ("booking of a spread closed at Alpaca",))
+
+    def names_it(keys) -> bool:
+        return isinstance(keys, (tuple, list)) and "qqq_range_edge" in keys
+    return ((() if names_it(books) else ("booking of a spread closed at Alpaca",))
+            + (() if names_it(lost) else ("finding an entry order that lands after a lost reply",))
             + (() if gone is True else ("removal of the old Emergency stop on the server",)))
 
 
