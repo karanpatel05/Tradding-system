@@ -4,13 +4,12 @@ from __future__ import annotations
 import ast
 import json
 import sqlite3
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 from scripts import range_edge_rollback as R
+from tests._subprocess import run_python
 
 TODAY = "2027-01-20"
 
@@ -198,8 +197,8 @@ def test_it_uses_no_part_of_the_app():
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert not {n for n in names if n.split(".")[0] in ("app", "scripts")}
-    done = subprocess.run([sys.executable, "-m", "scripts.range_edge_rollback", "nowhere.db"], text=True,
-                          cwd=Path(R.__file__).resolve().parents[1], capture_output=True)
+    done = run_python("import runpy, sys\nsys.argv = ['check', 'nowhere.db']\n"
+                      "runpy.run_module('scripts.range_edge_rollback', run_name='__main__')")
     assert done.returncode == 1 and "REFUSED" in done.stdout and "Traceback" not in done.stderr
 
 
@@ -214,31 +213,37 @@ LEDGER, COUNTS = R.COUNTS
 STRATEGY, MANAGES = R.MANAGES
 
 
+VERSIONS = [                                        # (tag, ledger.py, strategy.py)
+    ("old", "x = 1\n", None),
+    ("first", "x = 1\n", 'WHY = "Not finished"\n'),                      # Monday's: there, can't trade
+    ("keys", f"from app.keys import QQQ_KEYS  # soon: {COUNTS}\n", None),  # part 2a
+    ("off", "COUNTS_RANGE_EDGE_DAYS = False\n", None),
+    ("inside", f"def f():\n    {COUNTS}\n", None),                        # a local name says nothing
+    ("part2b", f"{COUNTS}   # tested\n", f"# {MANAGES}: phase 5\n"),      # and 3b: still refuses
+    ("phase5", f"{COUNTS}\n", f"{MANAGES}\n")]
+_MAKE = """
+import json, subprocess, sys
+from pathlib import Path
+folder, files, versions = Path(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])
+def git(*args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+git("init", "-q")
+for tag, *codes in versions:
+    for file, code in zip(files, codes):
+        if code is not None:
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            (folder / file).write_text(code)
+    git("add", "-A"), git("commit", "-q", "--allow-empty", "-m", tag), git("tag", tag)
+"""
+
+
 @pytest.fixture(scope="module")
 def repo(tmp_path_factory):
     """A made-up repository, one tag for each kind of version."""
     folder = tmp_path_factory.mktemp("repo")
-    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
-
-    def git(*args):
-        subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                       check=True, capture_output=True)
-
-    def version(tag, ledger, strategy=None):
-        for file, code in ((LEDGER, ledger), (STRATEGY, strategy)):
-            if code is not None:
-                (folder / file).parent.mkdir(parents=True, exist_ok=True)
-                (folder / file).write_text(code)
-        git("add", "-A")
-        git("commit", "-q", "--allow-empty", "-m", tag)
-        git("tag", tag)
-    version("old", "x = 1\n")
-    version("first", "x = 1\n", 'WHY = "Not finished"\n')                       # Monday's: there, can't trade
-    version("keys", f"from app.keys import QQQ_KEYS  # soon: {COUNTS}\n")        # part 2a
-    version("off", "COUNTS_RANGE_EDGE_DAYS = False\n")
-    version("inside", f"def f():\n    {COUNTS}\n")                               # a local name says nothing
-    version("part2b", f"{COUNTS}   # tested\n", f"# {MANAGES}: phase 5\n")       # and 3b: still refuses
-    version("phase5", f"{COUNTS}\n", f"{MANAGES}\n")
+    made = run_python(_MAKE, str(folder), json.dumps([LEDGER, STRATEGY]), json.dumps(VERSIONS))
+    assert made.returncode == 0, made.stderr
     return folder
 
 
