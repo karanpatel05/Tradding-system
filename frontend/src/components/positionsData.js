@@ -1,5 +1,6 @@
 // Pure helpers for Positions (today only): broker stops per leg, account totals for
 // today, and today's orders.
+import { closedOutside } from "./closedOutside.js";
 import { unpricedCount } from "./unpriced.js";
 
 // Today's date in New York as YYYY-MM-DD.
@@ -47,23 +48,31 @@ export function stopsBySymbol(sessionsPayload, today = nyDate()) {
 // Null figures when no row has the number.
 export function todayTotals(rows) {
   const list = Object.values(rows || {}).filter(Boolean);
-  const sum = (k) => {
-    const vals = list.map((r) => r[k]).filter(Number.isFinite);
+  const sum = (k, from = list) => {
+    const vals = from.map((r) => r[k]).filter(Number.isFinite);
     return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
   };
   const realized = sum("realized_pnl");
   const open = sum("unrealized_pnl");
-  const total = realized == null && open == null ? null : Math.round(((realized || 0) + (open || 0)) * 100) / 100;
+  // Partly closed at Alpaca with no result yet: the leg that is left isn't that trade's P&L.
+  const counted = sum("unrealized_pnl", list.filter((r) => closedOutside(r) !== "waiting"));
+  const total = realized == null && counted == null ? null : Math.round(((realized || 0) + (counted || 0)) * 100) / 100;
   return { realized, open, total };
 }
 
 // How many of these strategies have no complete figure: the totals leave them out, so the
 // page says "partial" instead of showing a smaller number as the whole.
 export function missingFigures(rows, keys) {
-  // A realized figure missing only because a price is unknown has its own note.
-  return (keys || []).filter((k) => (!Number.isFinite(rows?.[k]?.realized_pnl) && !unpricedCount(rows?.[k]))
-    || !Number.isFinite(rows?.[k]?.unrealized_pnl)).length;
+  // A realized figure missing only because a price is unknown has its own note. So has a trade
+  // partly closed at Alpaca, also when the leg that is left has no price.
+  return (keys || []).filter((k) => {
+    const r = rows?.[k];
+    if (closedOutside(r) === "waiting" && unpricedCount(r)) return false;
+    return (!Number.isFinite(r?.realized_pnl) && !unpricedCount(r)) || !Number.isFinite(r?.unrealized_pnl);
+  }).length;
 }
+// The same for the open figure alone, which has no such note: every row without one counts.
+export const missingOpen = (rows, keys) => (keys || []).filter((k) => !Number.isFinite(rows?.[k]?.unrealized_pnl)).length;
 
 // The Positions page shows the app's own records, so it stays filled (or empty) when
 // Alpaca can't be read. This is the warning for that, or null. Two reads are watched: the

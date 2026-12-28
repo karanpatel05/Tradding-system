@@ -46,8 +46,11 @@ export const subscribeNotices = (fn) => { listeners.add(fn); return () => listen
 export const dropNotice = (key) => { const { [key]: _gone, ...rest } = notices; set(rest); };
 // Closed by the user. That a pause wasn't saved is still remembered.
 export const closeNotice = (key) => (notices[key]?.again ? set({ ...notices, [key]: { ...notices[key], closed: true } }) : dropNotice(key));
+// The saved status, not the controls: those say "paused" as soon as the worker stopped, also
+// when that couldn't be saved.
+export const pauseIsSaved = (s) => s?.status === "stopped" || s?.status === "exiting";
 // The strategy as its switch should show it: still on while its pause isn't saved.
-export const withUnsavedPause = (s, all) => (all[s?.key]?.again
+export const withUnsavedPause = (s, all) => (all[s?.key]?.again && !pauseIsSaved(s)
   ? { ...s, running: true, status: "active", controls: { ...s.controls, state: "running", label: "Pause not saved", running: true, can_pause: true, can_start: false } } : s);
 
 // The pauses still waiting for an answer, by strategy. Only that strategy's own switch is
