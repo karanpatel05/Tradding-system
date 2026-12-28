@@ -5,7 +5,7 @@ import { useAccountMode } from "../hooks/useAccountMode.js";
 import { switchModel } from "./strategySwitch.js";
 import "./strategies-redesign.css";
 
-export default function StrategySwitch({ s, busy = false, onTurnOn, onTurnOff }) {
+export default function StrategySwitch({ s, busy = false, note = null, onTurnOn, onTurnOff }) {
   const mode = useAccountMode();
   const [confirming, setConfirming] = useState(false);
   const m = switchModel(s, mode);
@@ -29,6 +29,7 @@ export default function StrategySwitch({ s, busy = false, onTurnOn, onTurnOff })
       {confirming && (
         <span className={"sr-confirm" + (m.confirm.realMoney ? " real" : "")} role="alertdialog" aria-label="Confirm">
           {m.confirm.lines.map((l) => <span key={l} className={m.confirm.realMoney ? "real-money" : "small"}>{l}</span>)}
+          {note && <span className="small">{note}</span>}
           <span className="sr-confirm-actions">
             <button
               type="button"
