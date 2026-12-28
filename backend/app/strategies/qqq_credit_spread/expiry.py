@@ -207,8 +207,11 @@ async def _evidence_session(sess: dict, close: datetime, legs: list[dict],
     the fills of the session's own recorded orders on them, plus Alpaca's expiration
     risk-close fills on them (already booked by the runner), marked ``broker``."""
     data = sess["data"]
+    # ``entry_order`` is saved only when the entry ends. A day whose app stopped before that
+    # has its entry orders in ``entry_late_fills`` (every fill recovery read), nowhere else.
     order_ids = list(dict.fromkeys(
         [*((data.get("entry_order") or {}).get("order_ids") or []),
+         *(str(f["id"]) for f in data.get("entry_late_fills") or []),
          *(oid for c in data.get("closes") or [] for oid in c.get("order_ids") or [])]))
     if not order_ids:
         raise Ambiguous("The session has no recorded order ids")
