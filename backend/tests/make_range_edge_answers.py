@@ -45,6 +45,10 @@ async def _answers(day, paths=("list", "detail", "live", "journal", "overlay")) 
 async def _day(folder, script, **kw) -> dict:
     with pytest.MonkeyPatch.context() as m:
         folder.mkdir()
+        from app.engine import entry_block
+        from app.strategies.qqq_credit_spread import hand_closes
+        for memory in (entry_block._blocked, entry_block._numbers, hand_closes._seen, hand_closes._alerted):
+            memory.clear()                       # each day as in a new process: no Pause left over
         two = await two_day(m, folder, **kw)
         from app.broker import account_mode, status
         from app.routers import strategies as R

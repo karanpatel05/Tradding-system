@@ -64,6 +64,16 @@ async def restart_check(day) -> bool:
     return clean
 
 
+async def end_of_day(day):
+    """The 16:04 step, one after the other: in the app one waits a few seconds for the other's (one
+    classification at a time), and the shared made-up clock can't move while one waits like that."""
+    await day.until(16, 3)
+    await day.stop()
+    day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 16, 5, tzinfo=L.ET)
+    for who in ("main", "edge"):
+        await day.runners[who]().classify_once(DAY)
+
+
 def next_day(day):
     """Both start as on any day, on the next day's prices and contracts."""
     shift = (NXT - DAY).days * 86_400_000
@@ -75,14 +85,15 @@ def next_day(day):
 
 
 async def test_range_edge_still_enters_the_same_day(day):
-    day.start("main")
+    day.start()
+    prices, day.feeds["edge"].quotes = day.feeds["edge"].quotes, {}      # range-edge gets no price yet
     await day.until(10, 45)
-    assert (await day.row("main"))["status"] == "open"
+    assert (await day.row("main"))["status"] == "open" and day.alpaca.ours("edge") == []
     close_by_hand(day, LEGS[MAIN])
     await a_pass(day)
     assert (await day.row("main"))["status"] == ("settled" if day.booked else "open")
     assert await restart_check(day) is day.booked
-    day.start("edge")
+    day.feeds["edge"].quotes = prices
     await day.until(11, 30)
     edge = await day.row("edge")
     assert edge["status"] == "open" and edge["data"]["open_qty"] == 1, (edge["status"], edge["reason"])
@@ -90,7 +101,7 @@ async def test_range_edge_still_enters_the_same_day(day):
     net = await ledger.app_net_positions()
     assert {s: net.get(s) for s in LEGS[EDGE]} == dict(zip(LEGS[EDGE], (-1, 1)))
     assert {s: net.get(s) for s in LEGS[MAIN]} == dict(zip(LEGS[MAIN], (None, None) if day.booked else (-1, 1)))
-    await day.until(16, 10)                                # each day ends by its own row
+    await end_of_day(day)                                  # each day ends by its own row
     day.alpaca.expire_spread("edge", "worthless")
     await day.next_morning()
     edge = await day.row("edge")
@@ -104,9 +115,8 @@ async def test_both_enter_the_next_day(day):
     assert await day.status() == {"main": "open", "edge": "open"}
     close_by_hand(day, LEGS[MAIN])
     await a_pass(day)
-    await day.until(16, 10)
+    await end_of_day(day)
     day.alpaca.expire_spread("edge", "worthless")
-    await day.stop()
     await day.next_morning()
     main, edge = await day.row("main"), await day.row("edge")
     assert edge["status"] == "settled"
