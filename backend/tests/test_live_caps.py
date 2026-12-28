@@ -355,6 +355,7 @@ def test_the_cap_is_applied_only_where_an_entry_is_sized():
         "strategies/iron_fly/runner.py", "strategies/qqq_credit_spread/runner.py",
         "routers/strategy_caps.py", "services/strategy_caps.py",
         "services/qqq_pair.py",                             # display only
+        "strategies/qqq_range_edge/strategy.py",            # the switch's refusal at cap 0
     }
     seen = {}
     for path in app_dir.rglob("*.py"):

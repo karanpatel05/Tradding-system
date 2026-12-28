@@ -290,7 +290,6 @@ STILL_NAMES_MAIN = {
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
     "strategies/qqq_credit_spread/runner.py",          # phase 3b
     "strategies/qqq_range_edge/record.py",             # #291: reads main's row and nothing else
-    "strategies/qqq_range_edge/gate.py",               # asks about main, and only main, on purpose
 }
 
 
