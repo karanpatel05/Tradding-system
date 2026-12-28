@@ -407,6 +407,7 @@ async def detail(key: str) -> dict:
         "controls": controls(strat, st, running, sizing, blocked=blocked),
         "sizing": sizing,
         "holdings": holdings,
+        **strat.extra_detail(),
         # Legacy: the most recently entered open trade only. Read ``holdings`` (or the
         # live-positions ledger) for every open leg.
         "position": position,
@@ -621,19 +622,48 @@ async def risk(key: str) -> dict:
 
 @router.post("/{key}/activate")
 async def activate(key: str) -> dict:
-    from app.services.strategy_controls import start_refusal
+    from app.services.strategy_controls import control_lock
 
     strat = _require_ready(key)  # rejected for Coming-Soon strategies
+    lock = control_lock(key)
+    if lock.locked():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="A pause or a start is still being finished. Try again in a moment.")
+    async with lock:
+        return await _activate(key, strat)
+
+
+async def _activate(key: str, strat) -> dict:
+    from app.engine import entry_block
+    from app.engine.worker import run_strategy  # lazy: engine wiring
+    from app.services.strategy_controls import finishing_reason, start_refusal
+
+    held, presses = entry_block.blocked(key), entry_block.number(key)
+    if strat.off_by_default:                     # its check needs the share, which only a read brings
+        from app.services import fund_allocation
+        try:
+            await fund_allocation.get_percents()
+        except Exception:  # noqa: BLE001 - the check then refuses and says why
+            logger.warning("The shares can't be read before a Start", exc_info=True)
     st = await _state(key)
     if (reason := start_refusal(strat, st, engine_manager.is_running(key))):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
     if strat.managed_exit and engine_manager.is_running(key):
-        return {"key": key, "status": st.status if st else "scanning", "running": True}
-    from app.engine.worker import run_strategy  # lazy: engine wiring
+        if not held:
+            return {"key": key, "status": st.status if st else "scanning", "running": True}
+        # A pause that couldn't be saved. Its worker sends no new entry any more: it finishes a
+        # day in flight, and otherwise makes way for a new one.
+        if await strat.has_unfinished_session():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=finishing_reason(strat))
 
     async with session_scope() as session:
-        st = await session.get(StrategyState, key)
-        st.status = "scanning"
+        (await session.get(StrategyState, key)).status = "scanning"
+    if entry_block.number(key) != presses:       # Pause was pressed meanwhile: it wins
+        async with session_scope() as session:
+            (await session.get(StrategyState, key)).status = "stopped"
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Not started: Pause was pressed meanwhile.")
+    entry_block.lift(key)                        # only now: a Start that fails lifts nothing
     await engine_manager.start_worker(key, run_strategy(strat))
     await log_event("Strategy activated", category="action", strategy_key=key)
     return {"key": key, "status": "scanning", "running": True}
@@ -782,11 +812,15 @@ async def backtest_stream(
 
 @router.post("/{key}/stop")
 async def stop(key: str) -> dict:
-    from app.services.strategy_controls import pause
+    from app.services.strategy_controls import PauseNotSaved, pause
 
     strat = get_strategy(key)
     if strat is None:
         raise HTTPException(status_code=404, detail="Unknown strategy")
     if strat.archived:
         raise HTTPException(status_code=409, detail=strat.activation_block_reason())
-    return await pause(strat)
+    try:
+        return await pause(strat)
+    except PauseNotSaved as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=str(exc)) from exc

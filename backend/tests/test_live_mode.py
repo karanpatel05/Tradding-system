@@ -374,9 +374,10 @@ async def test_the_daily_recheck_does_nothing_in_paper():
 def test_caps_default_to_one_in_live_and_follow_the_settings(monkeypatch):
     live(monkeypatch)
     assert am.strategy_cap("xsp_iron_fly") == 1 and am.strategy_cap("qqq_credit_spread") == 1
-    assert am.capped("qqq_credit_spread", 40) == 1 and am.capped("other", 40) == 40
+    assert am.capped("qqq_credit_spread", 40) == 1 and am.capped("other", 40) == 0     # ADR-0032: not listed, nothing
     s = get_settings()
     monkeypatch.setattr(s, "qqq_spread_max_spreads", 3)
+    monkeypatch.setattr("app.qqq_keys.QQQ_MOST", None)      # until then 1, see test_qqq_strategy_list
     monkeypatch.setattr(s, "xsp_fly_max_flies", 0)
     assert am.capped("qqq_credit_spread", 40) == 3 and am.capped("xsp_iron_fly", 2) == 0
     assert am.capped("qqq_credit_spread", 2) == 2                 # a maximum, not a minimum
@@ -707,7 +708,7 @@ async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
     monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
     try:
         assert await am.morning_recheck(engine=object(), sleep=sleep) == "the live account read failed"
-        assert slept == [60, 180] and len(alerts) == 1 and "Kill and closes still work" in alerts[0]
+        assert slept == [60, 180] and len(alerts) == 1 and "close at Alpaca" in alerts[0]
         assert am.entries_block_reason().startswith("the morning live account check failed")
         assert not trader_lock.is_observer() and ac.trading_base() and ac.configured()
         assert await am.morning_recheck(engine=object(), sleep=sleep) is None

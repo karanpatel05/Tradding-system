@@ -74,6 +74,11 @@ async def save(sess: dict) -> None:
             logger.warning("QQQ session %s: not overwriting the kill's booked prices from a "
                            "stale copy", row.session_date)
             return
+        if (row.data or {}).get("trade_ids") and not (sess.get("data") or {}).get("trade_ids"):
+            # Read before the leg records were opened: they would be opened a second time.
+            logger.warning("QQQ session %s: not overwriting the day's leg records from a stale "
+                           "copy", row.session_date)
+            return
         if row.status in EXPIRY_BOOKED and sess.get("status") != row.status:
             # A runner copy read before the expiry booking would wipe the evidence the
             # ledger relies on and leave the closed leg records orphaned.
@@ -138,16 +143,44 @@ async def unresolved_before(key: str, d: date) -> list[dict]:
 async def open_leg_trades(key: str, short_occ: str, long_occ: str, qty: int,
                           short_px: float, long_px: float, now: datetime) -> dict[str, int]:
     """Two open TradeRecords (short leg sold, long leg bought). Returns their ids."""
-    ids = {}
     async with session_scope() as s:
-        for sym, side, px in ((short_occ, "sell", short_px), (long_occ, "buy", long_px)):
-            tr = TradeRecord(strategy_key=key, symbol=sym, side=side, quantity=float(qty),
-                             entry_price=round(px, 4), entry_time=now.astimezone(timezone.utc),
-                             status="open", transmitted=True)
-            s.add(tr)
-            await s.flush()
-            ids[side] = tr.id
+        return await _open_legs_in(s, key, short_occ, long_occ, qty, short_px, long_px, now)
+
+
+async def _open_legs_in(s, key: str, short_occ: str, long_occ: str, qty: int,
+                        short_px: float, long_px: float, now: datetime) -> dict[str, int]:
+    ids = {}
+    for sym, side, px in ((short_occ, "sell", short_px), (long_occ, "buy", long_px)):
+        tr = TradeRecord(strategy_key=key, symbol=sym, side=side, quantity=float(qty),
+                         entry_price=round(px, 4), entry_time=now.astimezone(timezone.utc),
+                         status="open", transmitted=True)
+        s.add(tr)
+        await s.flush()
+        ids[side] = tr.id
     return ids
+
+
+async def open_legs_and_save(sess: dict, short_occ: str, long_occ: str, qty: int,
+                             short_px: float, long_px: float, now: datetime) -> bool:
+    """The day's leg records and its row in ONE transaction: a crash can never leave records
+    without their day, which the next start would open a second time. A day that already has
+    its records gets no others: ``sess`` becomes the stored row, and False is returned."""
+    async with session_scope() as s:
+        row = await s.get(QqqSpreadSession, sess["id"])
+        if (row.data or {}).get("trade_ids") or row.status in EXPIRY_BOOKED:
+            logger.warning("QQQ session %s already has its leg records (%s); none opened",
+                           row.session_date, row.status)
+            stored = _to_dict(row)
+            sess.clear()
+            sess.update(stored)
+            return False
+        sess["data"]["trade_ids"] = await _open_legs_in(s, row.strategy_key, short_occ, long_occ,
+                                                        qty, short_px, long_px, now)
+        row.status = sess["status"]
+        row.reason = sess.get("reason") or ""
+        row.data = copy.deepcopy(sess["data"])
+        row.realized_pnl = sess.get("realized_pnl")
+    return True
 
 
 async def add_to_open_legs(trade_ids: dict, extra: int, short_px: float, long_px: float) -> None:
@@ -483,9 +516,10 @@ class ShareLiquidationLedgerError(LedgerIncomplete):
     lot, or an order that is also the app's): every ledger caller still fails closed (a
     LedgerIncomplete); the expiry monitor alerts the real cause at once."""
 
-    def __init__(self, msg: str, session_date: date | None = None):
+    def __init__(self, msg: str, session_date: date | None = None,
+                 strategy_key: str | None = None):
         super().__init__(msg)
-        self.session_date = session_date
+        self.session_date, self.strategy_key = session_date, strategy_key
 
 
 async def expiry_adjustments(key: str, days: set[date],
@@ -527,14 +561,23 @@ async def expiry_adjustments(key: str, days: set[date],
             oid = str(f.get("order_id") or "")
             if tagged_ids and oid in tagged_ids:
                 raise ShareLiquidationLedgerError(
-                    f"QQQ liquidation order {oid} of {day} is also an app order", day)
+                    f"QQQ liquidation order {oid} of {day} is also an app order", day, key)
             sold[oid] = sold.get(oid, 0) + int(f["quantity"])     # one row per order and lot
         total = sum(sold.values())
         if total > abs(lot):
             raise ShareLiquidationLedgerError(f"recorded QQQ liquidation ({total}) of {day} exceeds the "
-                                   f"delivered lot ({lot:+d})", day)
+                                   f"delivered lot ({lot:+d})", day, key)
         shares -= total if lot > 0 else -total
     return retired, shares
+
+
+def shares_advice(shares: int) -> str:
+    """What to do about delivered QQQ shares (signed; 0: lots on both sides). The app has no
+    way to close them since the Emergency stop button is gone."""
+    do, by_hand = (("Sell them", "sale") if shares > 0 else ("Buy them back", "purchase")
+                   if shares < 0 else ("Close them", "close"))
+    return (f"The app doesn't {do.lower()}. {do} at Alpaca; Alpaca may also {do.lower()} itself. "
+            f"The app books that when it matches exactly. A {by_hand} by hand isn't booked yet.")
 
 
 def liquidation_note(data: dict) -> str:

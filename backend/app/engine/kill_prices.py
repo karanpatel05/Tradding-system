@@ -224,7 +224,7 @@ async def _alert_stuck(days: list[tuple]) -> None:
     from app.strategies.qqq_credit_spread.expiry import _alert_once
     for sid, day in days:
         if day < today_et(_now()):
-            await _alert_once({"id": sid, "session_date": day},
+            await _alert_once({"id": sid, "session_date": day, "strategy_key": KEY},
                               "the kill switch's fills don't add up to the contracts it closed; "
                               "the day's price stays unknown until they do, or book it by hand",
                               key="kill-prices")

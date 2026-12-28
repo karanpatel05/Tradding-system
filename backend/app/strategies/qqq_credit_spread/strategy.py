@@ -283,6 +283,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return await self.build_runner().after_kill_reconcile(today_et())
 
     def build_runner(self):
+        return self._runner()
+
+    def _runner(self, *, name: str | None = None, gate=None):
+        """``name`` and ``gate`` (clock -> EntryGate): only a second QQQ spread has them."""
         from app.services.alerts import send_alert
         from app.services.journal import log_event
         from app.strategies.qqq_credit_spread import store
@@ -291,9 +295,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.strategies.qqq_credit_spread.runner import QqqSpreadRunner, RealClock
 
         from app.services import fund_allocation
-        p = self.params
+        p, clock = self.params, RealClock()
         return QqqSpreadRunner(
-            self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
+            self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), clock,
+            name=name, gate=gate and gate(clock),
             store=store, alert_fn=send_alert, log_fn=log_event,
             entry_guard_fn=self._entry_guard, entries_paused_fn=self._entries_paused,
             fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))
@@ -307,7 +312,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     async def notices(self) -> list[dict]:
         """ADR-0022 §10: the red banner while QQQ shares delivered by a pin day stay
         open, and from 16:04 on a pin day before the broker's booking (DB only)."""
-        from app.strategies.qqq_credit_spread import expiry
+        from app.strategies.qqq_credit_spread import expiry, store
         lots = await expiry.delivered_shares()
         if not lots:
             return []
@@ -317,9 +322,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         coming = [x for x in lots if x.get("expected")]
         parts = []
         if held:
-            parts.append(f"Open QQQ shares from a pin day: {what(held)}. Kill sells and books "
-                         f"them; Alpaca's own liquidation is booked when it matches exactly; "
-                         f"a sale by hand is not booked - book it by hand.")
+            sizes = [x["quantity"] for x in held]
+            side = min(sizes) if min(sizes) > 0 or max(sizes) < 0 else 0
+            parts.append(f"Open QQQ shares from a pin day: {what(held)}. "
+                         f"{store.shares_advice(side)}")
         if coming:
             parts.append(f"QQQ shares may be delivered tomorrow from a pin day: {what(coming)}.")
         return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",
@@ -343,6 +349,30 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         the 15:55 last resort, 16:04's held handling), then leave the strategy stopped."""
         await self.build_runner().run_forever(manage_only=True)
         await self._finish_pause()
+
+    async def entry_state(self) -> dict:
+        """What is left of today's entry, for Pause's answer: ``order``: "may_fill" (one is on its
+        way, working, or its end isn't confirmed), "cancelled" or "none"; ``order_ids``: the ones
+        that may fill, as far as known; ``held``: the spreads held, None while that isn't known
+        (an order whose end is open may have filled already)."""
+        from app.services.strategy_summary import today_et
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, today_et())
+        data = (sess or {}).get("data") or {}
+        status = (sess or {}).get("status")
+        left = data.get("unsettled") or []
+        order = ("may_fill" if status == "entering" or left else
+                 "cancelled" if status == "skipped" and
+                 (data.get("entry_order") or {}).get("order_ids") else "none")
+        if left:
+            held = None
+        elif status in ("open", "closing", "expiry_pending"):
+            held = int(data.get("open_qty") or 0)
+        else:
+            held = 0 if status in (None, "pending", "skipped", "missed", "failed", "closed",
+                                   "settled") else None
+        return {"order": order, "order_ids": [str(m["id"]) for m in left if m.get("id")],
+                "held": held}
 
     async def _finish_pause(self) -> None:
         from sqlalchemy import update
