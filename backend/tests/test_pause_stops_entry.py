@@ -4,9 +4,12 @@ Whole made-up days against the stand-in Alpaca (tests/qqq_alpaca_day.py)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import httpx
 import pytest
+import pytest_asyncio
+from fastapi import HTTPException
 
 from app.broker import ledger
 from app.db import base
@@ -365,33 +368,117 @@ async def test_a_day_waiting_for_quotes_ends_with_pause(monkeypatch, tmp_path):
 
 
 # --- Start ------------------------------------------------------------------------------------
-@pytest.mark.parametrize("unfinished", [False, True])
-async def test_start_lifts_the_block_but_not_while_a_day_is_being_finished(monkeypatch, unfinished):
-    from fastapi import HTTPException
-
-    from app.routers import strategies as routes
-    started = []
+@pytest_asyncio.fixture
+async def routes(monkeypatch):
+    """The real Start route; ``started`` notes whether the block was still there at each start."""
+    from app.routers import strategies
+    started, running = [], []
 
     async def start(key, coro):
         coro.close()
         started.append(entry_block.blocked(key))
-
-    async def has(self):
-        return unfinished
-    monkeypatch.setattr(routes.engine_manager, "start_worker", start)
-    monkeypatch.setattr(routes.engine_manager, "is_running", lambda key: unfinished)
-    monkeypatch.setattr(QqqCreditSpreadStrategy, "has_unfinished_session", has)
+    monkeypatch.setattr(strategies.engine_manager, "start_worker", start)
+    monkeypatch.setattr(strategies.engine_manager, "is_running", lambda key: bool(running))
     monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
     monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
     await base.init_db()
+    await _save("stopped")
+    strategies.started, strategies.running = started, running
+    yield strategies
+    del strategies.started, strategies.running
+
+
+async def _save(status):
     async with base.session_scope() as db:
-        await db.merge(StrategyState(key=KEY, name="QQQ", ready=True,
-                                     status="scanning" if unfinished else "stopped"))
+        await db.merge(StrategyState(key=KEY, name="QQQ", ready=True, status=status))
+
+
+async def _saved():
+    async with base.session_scope() as db:
+        return (await db.get(StrategyState, KEY)).status
+
+
+def _unfinished(monkeypatch, value):
+    async def has(self):
+        return value
+    monkeypatch.setattr(QqqCreditSpreadStrategy, "has_unfinished_session", has)
+
+
+async def test_start_lifts_the_block(routes):
     entry_block.block(KEY)
-    if unfinished:                     # its worker still finishes the day of an unsaved pause
+    await routes.activate(KEY)
+    assert routes.started == [False] and await _saved() == "scanning"
+
+
+@pytest.mark.parametrize("unfinished", [False, True])
+async def test_start_after_a_pause_that_was_not_saved(monkeypatch, routes, unfinished):
+    """The old worker runs on. It finishes a day in flight; otherwise a new one takes its place,
+    as the old one never enters again."""
+    await _save("scanning")
+    routes.running.append(1)
+    _unfinished(monkeypatch, unfinished)
+    entry_block.block(KEY)
+    if unfinished:
         with pytest.raises(HTTPException) as err:
             await routes.activate(KEY)
-        assert err.value.status_code == 409 and entry_block.blocked(KEY) and not started
+        assert err.value.status_code == 409 and entry_block.blocked(KEY) and not routes.started
     else:
         await routes.activate(KEY)
-        assert started == [False]
+        assert routes.started == [False]
+
+
+async def test_a_start_that_cannot_be_saved_lifts_nothing(monkeypatch, routes):
+    entry_block.block(KEY)
+
+    async def state(key):
+        return None
+    monkeypatch.setattr(routes, "_state", state)
+
+    def fails():
+        raise OSError("disk full")
+    monkeypatch.setattr(routes, "session_scope", fails)
+    with pytest.raises(OSError):
+        await routes.activate(KEY)
+    assert entry_block.blocked(KEY) and not routes.started
+
+
+async def test_start_waits_until_pause_has_finished(monkeypatch, routes):
+    going, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow(strat):
+        going.set()
+        await go_on.wait()
+        return {"key": KEY, "status": "stopped"}
+    monkeypatch.setattr(strategy_controls, "_pause", slow)
+    pausing = asyncio.create_task(strategy_controls.pause(QqqCreditSpreadStrategy()))
+    await going.wait()
+    with pytest.raises(HTTPException) as err:
+        await routes.activate(KEY)
+    assert err.value.status_code == 409 and entry_block.blocked(KEY) and not routes.started
+    go_on.set()
+    await pausing
+    assert entry_block.blocked(KEY)
+    await routes.activate(KEY)
+    assert routes.started == [False]
+
+
+async def test_a_pause_pressed_while_start_saves_wins(monkeypatch, routes):
+    _unfinished(monkeypatch, False)
+    real, pausing = routes.session_scope, []
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        async with real() as db:
+            yield db
+        if not pausing:
+            pausing.append(asyncio.create_task(strategy_controls.pause(QqqCreditSpreadStrategy())))
+            await asyncio.sleep(0)                      # pressed: its block is there
+    async def stopped(status=None):
+        return None
+    monkeypatch.setattr(routes, "_state", stopped)
+    monkeypatch.setattr(routes, "session_scope", scope)
+    with pytest.raises(HTTPException) as err:
+        await routes.activate(KEY)
+    assert "Pause was pressed" in err.value.detail
+    await pausing[0]
+    assert entry_block.blocked(KEY) and not routes.started and await _saved() == "stopped"

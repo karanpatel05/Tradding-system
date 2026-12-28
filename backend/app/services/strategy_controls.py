@@ -137,6 +137,14 @@ ENTRY_WAIT, ENTRY_STEP = 10.0, 0.25       # s: how long Pause's answer waits for
 UNKNOWN = {"order": "unknown", "order_ids": [], "held": None}
 
 
+_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def control_lock(key: str) -> asyncio.Lock:
+    """One Pause or Start of a strategy at a time. A Pause sets its block before it waits here."""
+    return _locks.setdefault((id(asyncio.get_running_loop()), key), asyncio.Lock())
+
+
 class PauseNotSaved(Exception):
     """New orders are held (in memory), but the pause couldn't be saved. The text is for the user."""
 
@@ -146,6 +154,11 @@ async def pause(strat) -> dict:
     (engine.entry_block), whatever fails after it. For a strategy with ``entry_state`` the answer's
     ``entry`` says what is left: an order that may still fill, spreads that are held."""
     entry_block.block(strat.key)
+    async with control_lock(strat.key):
+        return await _paused(strat)
+
+
+async def _paused(strat) -> dict:
     try:
         out = await _pause(strat)
     except Exception as exc:  # noqa: BLE001 - the block holds; say what is known
