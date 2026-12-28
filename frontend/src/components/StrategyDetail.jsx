@@ -21,7 +21,7 @@ import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from 
 import CapEditor from "./CapEditor.jsx";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
-import { basisText } from "./strategySwitch.js";
+import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
@@ -178,6 +178,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
+      {detail.holdings?.open_legs > 0 && <p className="muted small">{CLOSE_POSITION}</p>}
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
 

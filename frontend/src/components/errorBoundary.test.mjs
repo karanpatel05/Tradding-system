@@ -13,7 +13,7 @@ const app = readFileSync(new URL("../App.jsx", import.meta.url), "utf8");
 
 test("each part of the app is contained", () => {
   const tabs = app.slice(app.indexOf("<TabBoundary"), app.indexOf("</TabBoundary>"));
-  assert.match(tabs, /^<TabBoundary key=\{tab\}/, "another tab starts clean");
+  assert.match(tabs, /^<TabBoundary key=\{tab\} name=\{NAV_LABELS\[tab\]\} pause=\{tab === "Strategies"\}>/, "another tab starts clean");
   for (const name of ["ChartWorkspace", "Dashboard", "PositionsTab", "StrategiesTab", "AllocationTab", "BacktestsTab", "CalendarTab", "ApiTab"]) {
     assert.equal(app.split(`<${name}`).length - 1, 1, name);
     assert.ok(tabs.includes(`<${name}`), `${name} is inside the tab boundary`);
@@ -55,8 +55,13 @@ test("what is shown after a crash", async (t) => {
     await t.test("a tab says which one, that the rest works, and where to close a trade", () => {
       assert.match(crashed(parts.TabBoundary, { name: "Journal" }), /Journal stopped working.*The other pages still work.*To close an open trade, use Alpaca\..*x is not a function.*Try again/s);
     });
+    await t.test("the Strategies page: a pause for all, since its cards hold every Pause button", () => {
+      const html = crashed(parts.TabBoundary, { name: "Strategies", pause: true });
+      assert.match(html, /Strategies stopped working.*Try again.*>Pause all strategies<\/button>.*To close an open trade, use Alpaca\./s);
+      assert.doesNotMatch(crashed(parts.TabBoundary, { name: "Journal" }), /Pause all/);
+    });
     await t.test("the whole app: a reload, a pause for all, and where to close a trade", () => {
-      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*Reload the app.*>Pause all strategies<\/button>.*To close an open trade, use Alpaca\./s);
+      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*Reload the app.*>Pause all strategies<\/button>.*To close an open trade, use Alpaca\. Pause first\./s);
     });
     await t.test("anything thrown counts, even null", () => {
       for (const odd of [null, undefined, "text", {}]) assert.match(crashed(parts.TabBoundary, { name: "Chart" }, odd), /Chart stopped working/);
@@ -77,7 +82,7 @@ test("no trace of Emergency stop: no button, no text, no request", () => {
   for (const f of files) assert.doesNotMatch(readFileSync(new URL(f, new URL("..", import.meta.url)), "utf8"), /kill|emergency|flatten/i, f);
 });
 
-test("Pause all strategies is only on the broken-dashboard screen", () => {
+test("Pause all strategies is only on the error screens", () => {
   const src = new URL("..", import.meta.url);
   const users = readdirSync(fileURLToPath(src), { recursive: true }).filter((f) => /\.jsx$/.test(f) && readFileSync(new URL(f, src), "utf8").includes("<PauseAll"));
   assert.deepEqual(users, ["components/ErrorBoundary.jsx"]);

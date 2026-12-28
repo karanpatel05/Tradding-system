@@ -17,7 +17,7 @@ test("pauses each strategy that is on, once, and no other", async () => {
   assert.deepEqual(asked, ["qqq"]);
   assert.deepEqual(rows.map((r) => [r.key, r.ok, r.text]), [
     ["qqq", true, "paused"], ["xsp", true, "was already off"],
-    ["fly", true, "already paused; its open trade is still managed"], ["edge", true, "was already off"]]);
+    ["fly", true, "already paused; an order on its way can still fill, and an open trade is still managed"], ["edge", true, "was already off"]]);
 });
 
 test("one failure is said and doesn't stop the others", async () => {
@@ -27,7 +27,7 @@ test("one failure is said and doesn't stop the others", async () => {
   });
   assert.deepEqual(rows.map((r) => r.ok), [false, true, false]);
   assert.match(rows[0].text, /NOT confirmed as paused: Request failed \(502\)/);
-  assert.match(rows[1].text, /open trade is still managed/);
+  assert.match(rows[1].text, /^paused; an order on its way can still fill, and an open trade is still managed$/);
   assert.match(rows[2].text, /NOT managed here/);
 });
 

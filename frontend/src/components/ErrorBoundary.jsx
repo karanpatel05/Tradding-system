@@ -8,21 +8,23 @@ export default ErrorBoundary;
 const detail = (error) => String(error?.message || error).slice(0, 200);
 const reload = () => window.location.reload();
 
-// One tab. Give it `key={tab}`, so opening another tab starts clean.
-export function TabBoundary({ name, children }) {
+// One tab. Give it `key={tab}`, so opening another tab starts clean. `pause`: the Strategies
+// page, whose cards hold every Pause button, so its error screen has one for all of them.
+export function TabBoundary({ name, pause = false, children }) {
   return (
     <ErrorBoundary name={name} fallback={({ error, retry }) => (
       <section className="card crash" role="alert">
         <h2>{name} stopped working</h2>
         <p>
           This is a display problem on this page only. The other pages still work, and your strategies run on the server,
-          so this doesn't stop them. {CLOSE_AT_ALPACA}
+          so this doesn't stop them.{!pause && ` ${CLOSE_AT_ALPACA}`}
         </p>
         <p className="muted small">{detail(error)}</p>
         <div className="crash-actions">
           <button className="btn primary" type="button" onClick={retry}>Try again</button>
           <button className="btn ghost" type="button" onClick={reload}>Reload the app</button>
         </div>
+        {pause && <PartBoundary name="Pausing all strategies"><PauseAll /></PartBoundary>}
       </section>
     )}>{children}</ErrorBoundary>
   );

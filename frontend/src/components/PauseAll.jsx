@@ -1,9 +1,9 @@
-// Only on the screen for a broken dashboard: stop new trades when no strategy's own card can
-// be reached. It closes nothing. It uses nothing of the dashboard that may just have broken.
+// Only on the error screens (the whole dashboard, or the Strategies page): stop new trades
+// when no strategy's own card can be reached. It closes nothing. It uses nothing of the dashboard that may just have broken.
 import { useState } from "react";
 import { api } from "../api.js";
 import { pauseAll } from "./pauseAll.js";
-import { CLOSE_AT_ALPACA } from "./strategySwitch.js";
+import { CLOSE_AT_ALPACA, OFF_TEXT } from "./strategySwitch.js";
 
 export default function PauseAll() {
   const [confirming, setConfirming] = useState(false);
@@ -22,7 +22,8 @@ export default function PauseAll() {
         <button type="button" className="btn" onClick={() => setConfirming(true)}>Pause all strategies</button>
       ) : (
         <div className="pause-all-confirm" role="alertdialog" aria-label="Pause all strategies">
-          <p>Pause every strategy that is on? No new trades. Open trades stay open and are managed as usual.</p>
+          <p>Pause every strategy that is on?</p>
+          <p>{OFF_TEXT} Open trades stay open and are managed as usual.</p>
           <div className="crash-actions">
             <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
             <button type="button" className="btn primary" disabled={busy} onClick={run}>{busy ? "Pausing…" : "Pause all"}</button>

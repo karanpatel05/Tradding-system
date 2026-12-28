@@ -255,7 +255,7 @@ function Shell() {
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
             </div>}
-            <TabBoundary key={tab} name={NAV_LABELS[tab]}>
+            <TabBoundary key={tab} name={NAV_LABELS[tab]} pause={tab === "Strategies"}>
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}

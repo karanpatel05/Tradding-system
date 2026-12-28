@@ -1,7 +1,7 @@
 // One strategy on the Strategies list: what it is, whether it's on, how big it trades and
 // how it has done. No live legs or today's P&L (those live on Positions).
 import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from "./strategyData.js";
-import { basisText } from "./strategySwitch.js";
+import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import "./strategies-redesign.css";
@@ -26,6 +26,7 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
             : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
+      {s.holdings?.open_legs > 0 && <p className="sr-desc">{CLOSE_POSITION}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
         {f ? (
