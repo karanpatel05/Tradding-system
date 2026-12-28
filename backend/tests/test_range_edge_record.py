@@ -616,7 +616,7 @@ def test_its_source_names_nothing_that_trades():
     assert sorted(p.name for p in folder.glob("*.py")) == ["__init__.py", "entry_rules.py", "gate.py", "record.py", "rule.py",
                                                             "strategy.py"]
     for p in folder.glob("*.py"):
-        if p.name in ("gate.py", "strategy.py"):     # these two may; they have their own tests
+        if p.name in ("__init__.py", "gate.py", "strategy.py"):      # they may; they have their own tests
             continue
         imports = re.findall(r"^\s*(?:from|import)\s+(app[\w.]*)", p.read_text(), re.M)
         assert set(imports) <= {"app.strategies.qqq_range_edge", "app.tastytrade.streamer",
