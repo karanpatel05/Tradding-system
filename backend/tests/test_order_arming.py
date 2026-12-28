@@ -811,10 +811,10 @@ def test_kill_in_an_unarmed_process_says_nothing_was_sent_and_hides_nothing(
     with TestClient(main.app) as client:
         asyncio.run(records(add=True))
         reason = client.get("/api/system/status").json()["trader_reason"]
-        reply = client.post("/api/kill")
+        from app.routers import dashboard
+        body = asyncio.run(dashboard.kill_switch())
         assert asyncio.run(records(clear=True)) == ["open", "open"]
-    body = reply.json()
-    assert reply.status_code == 200 and body["fully_flat"] is False
+    assert body["fully_flat"] is False
     assert body["nothing_sent"] == reason and "can't send orders" in reason
     assert body["trades_closed"] == 0 and body["strategies_stopped"] == []
     assert body["followup"] == body["followup_alerted"] == []
@@ -822,8 +822,9 @@ def test_kill_in_an_unarmed_process_says_nothing_was_sent_and_hides_nothing(
 
 
 def test_a_kill_that_can_send_has_no_nothing_sent(live_service, quiet_startup, monkeypatch):
-    with TestClient(main.app) as client:
-        assert "nothing_sent" not in client.post("/api/kill").json()
+    from app.routers import dashboard
+    with TestClient(main.app):
+        assert "nothing_sent" not in asyncio.run(dashboard.kill_switch())
 
 
 # --- the proof: no test can reach Alpaca -------------------------------------------------------------

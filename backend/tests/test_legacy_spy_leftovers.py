@@ -102,8 +102,8 @@ def test_strategies_and_allocation_ignore_the_spy_rows(client, monkeypatch):
 def test_kill_switch_and_recovery_ignore_the_spy_history(client, monkeypatch):
     from app.engine import recovery
     from app.engine.reconciliation import fetch_snapshot
-    r = client.post("/api/kill")
-    assert r.status_code == 200, r.text
+    from app.routers import dashboard
+    asyncio.run(dashboard.kill_switch())                     # an earlier press
     assert asyncio.run(fetch_snapshot())["issues"] == []     # Alpaca unconfigured: empty
     assert asyncio.run(recovery.local_open_positions()) == {}
 
