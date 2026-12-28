@@ -149,12 +149,26 @@ async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_re
     assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
 
 
-async def test_without_the_booking_of_closes_at_alpaca_it_still_refuses(day, monkeypatch):
+@pytest.mark.parametrize("code, ready", [
+    (None, False),                                                          # no such file
+    ('"""For main alone, as in 7424ba88."""\nCHECKED = ("open", "closing")\n', False),
+    ('BOOKS_CLOSES_FOR = ("qqq_credit_spread",)\n', False),
+    ('# BOOKS_CLOSES_FOR = ("qqq_range_edge",)\n', False), ("BOOKS_CLOSES_FOR = QQQ_RECORD_KEYS\n", False),
+    ("BOOKS_CLOSES_FOR = (\n", False),
+    ('BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")\n', True),
+    ('BOOKS_CLOSES_FOR: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")\n', True)])
+async def test_it_looks_for_the_booking_of_its_own_closes_at_alpaca(tmp_path, code, ready):
+    file = tmp_path / "hand_closes.py"
+    if code is not None:
+        file.write_text(code)
+    assert (S._missing(file) == ()) is ready
+
+
+async def test_without_the_booking_of_closes_at_alpaca_it_still_refuses(day, monkeypatch, tmp_path):
     """The switch belongs on top of that part; on a version without it, Start and a saved "on" do nothing."""
-    assert S._missing(lambda name: object()) == ()
     assert S.NOT_READY == S._missing()                  # no other place decides it
     two = await day()
-    monkeypatch.setattr(S, "NOT_READY", S._missing(lambda name: None))
+    monkeypatch.setattr(S, "NOT_READY", S._missing(tmp_path / "missing.py"))
     with pytest.raises(HTTPException) as err:
         await routes.activate(EDGE)
     assert err.value.status_code == 409 and "booking of a spread closed at Alpaca" in err.value.detail

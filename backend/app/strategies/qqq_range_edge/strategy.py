@@ -5,10 +5,10 @@ It is a second instance of main's runner. What differs: before it enters it asks
 name, and it is off with cap 0 and 0% of the money until the user changes that."""
 from __future__ import annotations
 
+import ast
 import json
 import logging
 from dataclasses import replace
-from importlib.util import find_spec
 from pathlib import Path
 
 from app.strategies.qqq_credit_spread.params import QqqSpreadParams
@@ -17,12 +17,23 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
-def _missing(find=find_spec) -> tuple[str, ...]:
-    """What this version still lacks. Partly filled entries of several spreads aren't recorded
-    right yet, but can't happen: ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
-    if find("app.strategies.qqq_credit_spread.hand_closes") is None:
-        return ("booking of a spread closed at Alpaca",)
-    return ()
+HAND_CLOSES = Path(__file__).parents[1] / "qqq_credit_spread" / "hand_closes.py"
+
+
+def _missing(file: Path = HAND_CLOSES) -> tuple[str, ...]:
+    """What this version still lacks. Read from the file, not imported: that would load the broker.
+    ``BOOKS_CLOSES_FOR`` there names the strategies whose closes at Alpaca it books; a version for
+    main alone hasn't got it. Partly filled entries of several spreads aren't recorded right yet,
+    but can't happen: ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+    try:
+        for x in ast.parse(file.read_text()).body:
+            names = x.targets if isinstance(x, ast.Assign) else [x.target] if isinstance(x, ast.AnnAssign) else []
+            if any(isinstance(n, ast.Name) and n.id == "BOOKS_CLOSES_FOR" for n in names):
+                if "qqq_range_edge" in ast.literal_eval(x.value):
+                    return ()
+    except (OSError, SyntaxError, TypeError, ValueError):
+        pass                                     # can't be read: it still refuses
+    return ("booking of a spread closed at Alpaca",)
 
 
 # While anything stands here it can't be switched on. Empty: the user can switch it on, once it
