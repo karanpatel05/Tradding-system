@@ -161,6 +161,16 @@ async def test_the_pause_is_read_from_mains_saved_state(status, want):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status, own", [("pending", True), ("missed", True), ("skipped", False), ("failed", False)])
+async def test_a_signal_saved_on_a_day_main_never_began_is_ignored(status, own):
+    """The other side's, say, from before the last bars had settled."""
+    other = signal(right="C", short_strike=651.0, first_hour_high=652.5)
+    got = await make(Facts(status, running=False, signal=other), 11).signal(PLAN, bars)
+    assert got.said.decision == GO and got.signal.right == ("P" if own else "C")
+    assert ("worked out here" in got.said.reason) is own
+
+
+@pytest.mark.asyncio
 async def test_a_flat_first_hour_is_a_no_and_missing_bars_are_a_wait():
     flat = [{**b, "close": BARS[0]["open"]} for b in BARS]
 

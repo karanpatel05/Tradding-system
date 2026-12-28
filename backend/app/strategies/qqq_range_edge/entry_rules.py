@@ -81,6 +81,12 @@ class Main:
     running: bool                   # its worker is
     start_by: datetime              # it may begin until then (10:30 plus its grace)
 
+    @property
+    def signal(self) -> Mapping | None:
+        """Its own of today. One saved on a day it never began isn't: that day was never worked out
+        to its end, so range-edge goes by the first hour itself."""
+        return None if self.status in ("pending", "missed") else self.data.get("signal")
+
     def never_starts(self, now: datetime) -> bool:
         """It has sent nothing and won't today. A running worker always saves its day, however
         slowly; one switched on after ``start_by`` saves it as missed. So does one that comes back
@@ -127,7 +133,7 @@ def strikes(day: date, now: datetime, main: Main, own: Mapping | None = None) ->
         return wait("the main spread hasn't begun its day yet")
     if status not in _SENT | NOT_SENT | {None, "pending"}:
         return wait(f"the main spread's day has a status this version doesn't know ({status})")
-    signal, worked_out = main.data.get("signal"), False
+    signal, worked_out = main.signal, False
     if not signal:
         if status in _SENT:
             return wait("the main spread's day has no saved signal")

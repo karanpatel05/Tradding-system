@@ -54,7 +54,7 @@ def test_a_wait_becomes_a_no_with_its_reason_only_at_the_last_entry_time():
 
 # --- the strikes --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("status", [s for s in ALL if s != "pending"])
+@pytest.mark.parametrize("status", [s for s in ALL if s not in ("pending", "missed")])
 def test_mains_strikes_count_from_entering_on(status):
     pick = R.strikes(DAY, at(10, 30, 9), main(status))
     assert pick.answer.go and pick.right == "P" and not pick.own
@@ -82,7 +82,10 @@ def test_a_day_stopped_before_it_began_never_starts():
             assert not row.never_starts(now) and not row.finished(now) and row.unfilled(now) != 0
             assert R.strikes(DAY, now, row, own=signal()).answer.decision == R.WAIT
         assert row.never_starts(late) and row.finished(late) and row.unfilled(late) == 0
-        assert R.strikes(DAY, late, row, own=signal()).answer.go
+        assert R.strikes(DAY, late, row).answer.decision == R.WAIT      # its saved signal doesn't count
+        other = signal(right="C", short_strike=503.0)
+        pick = R.strikes(DAY, late, row, own=other)
+        assert pick.answer.go and pick.own and pick.right == "C"
         assert R.may_start(late, row, start=START, xsp=None).go
     for row in (bare("pending"), bare("pending", False, entry_waiting={"kind": "gate"}), bare("entering", False)):
         assert not row.never_starts(at(14, 59)) and not row.finished(at(14, 59))
@@ -118,7 +121,8 @@ def test_it_works_mains_strikes_out_itself_when_main_ended_without_a_signal():
     for status in ("skipped", "missed", "failed"):
         assert R.strikes(DAY, at(10, 32), bare(status), own).own
         assert R.strikes(DAY, at(10, 32), bare(status)).answer.decision == R.WAIT        # not ready yet
-        assert not R.strikes(DAY, at(10, 32), main(status), own).own                     # main's day has one
+        # A day that began and ended has main's real signal; one that never began doesn't count.
+        assert R.strikes(DAY, at(10, 32), main(status), own).own is (status == "missed")
     for status in ("entering", "open", "error"):            # sent, yet no signal: something is wrong
         assert R.strikes(DAY, at(10, 32), bare(status), own).answer.decision == R.WAIT
 
