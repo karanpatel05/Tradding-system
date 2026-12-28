@@ -499,8 +499,10 @@ def test_a_whole_day_in_a_fresh_process_loads_no_order_code_and_uses_no_network(
 
 def test_its_source_names_nothing_that_trades():
     folder = Path(rec.__file__).parent
-    assert sorted(p.name for p in folder.glob("*.py")) == ["__init__.py", "entry_rules.py", "record.py", "rule.py"]
+    assert sorted(p.name for p in folder.glob("*.py")) == ["__init__.py", "entry_rules.py", "gate.py", "record.py", "rule.py"]
     for p in folder.glob("*.py"):
+        if p.name == "gate.py":                 # it asks the account; test_range_edge_gate checks it
+            continue
         imports = re.findall(r"^\s*(?:from|import)\s+(app[\w.]*)", p.read_text(), re.M)
         assert set(imports) <= {"app.strategies.qqq_range_edge", "app.tastytrade.streamer",
                                 "app.db.base", "app.db.models", "app.config", "app.services"}, p.name
