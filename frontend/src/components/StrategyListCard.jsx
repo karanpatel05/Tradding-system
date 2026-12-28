@@ -5,7 +5,7 @@ import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import PauseNotice from "./PauseNotice.jsx";
-import { useShown } from "../hooks/usePauseNotices.js";
+import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
 import { cardReason } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
@@ -14,6 +14,7 @@ const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.select
 
 export default function StrategyListCard({ s: row, record, busy, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
   const s = useShown(row);
+  const pausing = usePauseWaiting(s.key);
   const f = fundSizing(s);
   const r = recordFigures(record);
   const cap = f ? capLine(f.cap, f.unit) : null;
@@ -27,7 +28,7 @@ export default function StrategyListCard({ s: row, record, busy, onTurnOn, onTur
         <div className="sr-card-state">
           <StatusMark s={s} />
           {s.external_runner ? <span className="muted small">Runs externally</span>
-            : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
+            : <StrategySwitch s={s} busy={busy || pausing} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
       <PauseNotice keyName={s.key} />

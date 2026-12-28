@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { closeNotice, dropNotice, pauseAnswer, pauseFailed, pauseStrategy, readNotices, subscribeNotices, withUnsavedPause } from "./pauseNotice.js";
+import { closeNotice, dropNotice, pauseAnswer, pauseFailed, pauseStrategy, readNotices, readWaiting, subscribeNotices, withUnsavedPause } from "./pauseNotice.js";
 
 const entry = (order_may_fill, text = "made-up words") => ({ status: "exiting", entry: { order_may_fill, held: null, text } });
 
@@ -22,7 +22,7 @@ test("the answer stays until it is closed; a failure is said and never thrown", 
   const off = subscribeNotices(() => { told += 1; });
   await pauseStrategy("qqq", async () => entry(true));
   await pauseStrategy("xsp", async () => { throw new Error("Request failed"); });
-  assert.equal(told, 2);
+  assert.ok(told >= 2, "the page is told of each answer");
   assert.deepEqual(readNotices().xsp, { tone: "error", text: "Pause couldn't be confirmed. Check Alpaca. (Request failed)" });
   assert.equal(readNotices().qqq.tone, "warn");
   closeNotice("xsp");
@@ -78,4 +78,21 @@ test("a pause that couldn't be saved: the server's words as they are, and never 
     assert.match(n.text, /^Pause couldn't be confirmed\. Check Alpaca\./);
     assert.equal(n.again, undefined);
   }
+});
+
+test("a pause that never answers locks only its own strategy, and isn't sent twice", async () => {
+  const asked = [];
+  let answer;
+  const stop = (key) => { asked.push(key); return key === "slow" ? new Promise((r) => { answer = r; }) : Promise.resolve({ status: "stopped" }); };
+  const first = pauseStrategy("slow", stop);
+  const again = pauseStrategy("slow", stop); // from its Details page
+  assert.deepEqual(readWaiting(), { slow: true });
+  assert.equal((await pauseStrategy("other", stop)).text, "Paused.");
+  assert.deepEqual(readWaiting(), { slow: true }, "still waiting, and only that one");
+  assert.deepEqual(asked, ["slow", "other"]);
+  answer({ status: "stopped" });
+  assert.equal(await first, await again);
+  assert.deepEqual(readWaiting(), {});
+  dropNotice("slow");
+  dropNotice("other");
 });
