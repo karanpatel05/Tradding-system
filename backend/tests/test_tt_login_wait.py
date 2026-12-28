@@ -35,6 +35,7 @@ class Tastytrade:
     def __init__(self) -> None:
         self.now, self.up, self.delay = 1000.0, False, 0.0
         self.connects_up = self.refuses = False
+        self.raises: Exception | None = None
         self.logins: list[float] = []
         self.connects: list[float] = []
 
@@ -42,6 +43,8 @@ class Tastytrade:
         if request.url.path == "/oauth/token":
             self.logins.append(self.now)
             await asyncio.sleep(self.delay)
+            if self.raises:
+                raise self.raises
             if self.refuses:
                 return httpx.Response(400, json={"error_code": "invalid_grant",
                                                  "error_description": "Grant revoked"})
@@ -266,12 +269,16 @@ async def test_ten_presses_after_a_refusal_and_then_new_credentials(server):
 
 
 @pytest.mark.asyncio
-async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch):
+@pytest.mark.parametrize("how", [None, httpx.ReadTimeout(""), httpx.ConnectTimeout("")],
+                         ids=["our limit", "read", "connect"])
+async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch, how):
     """Its result is asked for again at every look, not kept for five minutes; the wait decides."""
-    server.delay = 60.0
+    server.delay, server.raises = 0.0 if how else 60.0, how
     session = await tt.get_tt_session()
     monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
     assert await status.probe(force=True) == status.TIMEOUT_RESULT
+    assert status.explain(status._cache["result"]) == "Tastytrade didn't answer in time."
+    server.raises = None
     server.delay, server.up, server.now = 0.0, True, server.now + 60.0
     assert await status.probe() == status.TIMEOUT_RESULT    # the last known, and a check begins
     await status._inflight

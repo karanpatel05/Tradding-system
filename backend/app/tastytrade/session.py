@@ -13,6 +13,7 @@ import time
 from datetime import datetime, time as clock_time, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 from tastytrade import Session as _SdkSession
 from tastytrade.utils import TastytradeError
 
@@ -142,8 +143,10 @@ class Session(_SdkSession):
             async with asyncio.timeout(self.LOGIN_LIMIT):
                 await super().refresh(force=True)
         except Exception as exc:  # noqa: BLE001 - whatever it is, the callers get "not connected"
-            # "timeout" is the word the status check knows: it asks again soon after one.
-            self._error = "timeout" if isinstance(exc, TimeoutError) else str(exc) or type(exc).__name__
+            # "timeout" is the word the status check knows: it asks again soon after one. Usually it
+            # is the library's client that gives up first, after 5 s, with an error of its own.
+            late = isinstance(exc, TimeoutError | httpx.TimeoutException)
+            self._error = "timeout" if late else str(exc) or type(exc).__name__
             if not self.wait.failures:              # one line for an outage, not one for each try
                 logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
             self.tries += 1
