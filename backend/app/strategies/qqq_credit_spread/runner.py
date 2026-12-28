@@ -236,6 +236,7 @@ class RealClock:
 
 GATE_STEP = 1.0                 # seconds between two questions to the entry gate
 GATE_LIMIT = 5.0                # an answer later than this counts as "wait"
+GATE_ALERT_AFTER = 180.0        # seconds: once it has an order, Alpaca's lists can lag behind it
 
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
 
@@ -252,6 +253,8 @@ class QqqSpreadRunner:
         self._cap_key = "qqq_credit_spread" if gate is None else key
         self._gate_day: tuple[L.SessionPlan, L.Signal, dict] | None = None
         self._gate_task: asyncio.Task | None = None      # a question not answered yet
+        self._gate_ids: set[str] = set()                 # every entry order of the day
+        self._gate_alerts: dict[str, datetime | None] = {}    # reason -> since; None: sent
         # Pause/Stop with a session in flight (managed_exit): no NEW entry; the session
         # in flight is managed to its end. None = never paused (tests and replays).
         self.entries_paused_fn = entries_paused_fn
@@ -941,7 +944,7 @@ class QqqSpreadRunner:
         None: the day has ended, for "no", a Pause, or a "wait" at the last entry time.
         ``question()`` returns (Said, value), or None."""
         last_send = self._entry_deadline(plan) - timedelta(seconds=self.p.reprice_seconds)
-        waited, told, alerted = False, None, set()
+        waited, told = False, None
         while True:
             answer = await self._ask(question)
             said, value = (self._said(answer and answer[0]), answer and answer[1])
@@ -966,9 +969,7 @@ class QqqSpreadRunner:
             if why != told:
                 told = why
                 await self._log(f"QQQ entry waits: {why}")
-            if said.alert and why not in alerted:
-                alerted.add(why)
-                await self._alert(f"QQQ entry waits: {why}")
+            await self._gate_alert(said)
             await self.clock.sleep(GATE_STEP)
 
     async def _gate_strikes(self, plan: L.SessionPlan, sess: dict,
@@ -999,16 +1000,37 @@ class QqqSpreadRunner:
                             category="signal")
         data.update(sized_qty=left, moved_by=chosen.moved_by)
         self._gate_day = (plan, chosen.signal, sess)
+        self._gate_ids, self._gate_alerts = set(), {}
         return chosen.signal, left
 
-    def _own(self, sess: dict) -> Own:
-        """This day's entry orders and what they filled, for the account check."""
+    @staticmethod
+    def _ids_of(m: dict) -> set[str]:
+        """An order's id at Alpaca and our tagged client id for it, as far as known."""
         from app.broker import alpaca_client as ac
+        return ({str(m["id"])} if m.get("id") else set()) | ({ac.tag(m["ref"])} if m.get("ref") else set())
+
+    def _own(self, sess: dict) -> Own:
+        """This day's entry orders, replaced and cancelled ones too (Alpaca can still list one
+        as working for a moment), and every fill known so far."""
         data = sess["data"]
         s, l = self._syms(sess)
         n = sum(int(f["n"]) for f in data.get("entry_late_fills") or [])
-        refs = {ac.tag(m["ref"]) for m in data.get("unsettled") or [] if m.get("ref")}
-        return Own(frozenset(self._entry_ids(sess) | refs), {s: -n, l: n} if n else {})
+        known = [self._ids_of(m) for m in data.get("unsettled") or []]
+        return Own(frozenset(self._gate_ids.union(self._entry_ids(sess), *known)),
+                   {s: -n, l: n} if n else {})
+
+    async def _gate_alert(self, said: Said) -> None:
+        """Alert once for a reason that asks for a person: at once before the first order, else
+        when it has lasted (what the account shows can lag behind this strategy's own order)."""
+        if not said.alert:
+            return
+        now, since = self.clock.now(), self._gate_alerts.get(said.reason, False)
+        if since is False:
+            since = self._gate_alerts[said.reason] = now
+        if since is not None and (not self._gate_ids
+                                  or (now - since).total_seconds() >= GATE_ALERT_AFTER):
+            self._gate_alerts[said.reason] = None
+            await self._alert(f"QQQ entry waits: {said.reason}")
 
     def _may_send(self, sess: dict, qty: int):
         plan, signal, _ = self._gate_day
@@ -1023,7 +1045,10 @@ class QqqSpreadRunner:
 
         async def ask():
             return await self.gate.may_replace(plan, signal, remaining, more)
-        return self._said(await self._ask(ask)).decision == GO
+        said = self._said(await self._ask(ask))
+        if said.decision != GO:
+            await self._gate_alert(said)
+        return said.decision == GO
 
     async def _gate_resend(self, ref: str | None, qty: int, sent: dict, price: float, info: dict,
                            deadline: datetime, track) -> tuple[tuple | None, str | None]:
@@ -1051,6 +1076,7 @@ class QqqSpreadRunner:
             if said.reason != told:
                 told = said.reason
                 await self._log(f"QQQ entry waits before another order: {told}")
+            await self._gate_alert(said)
             await self.clock.sleep(GATE_STEP)
 
     def _improve_first(self, first: dict) -> dict:
@@ -1257,6 +1283,8 @@ class QqqSpreadRunner:
         whose reply was lost), so a kill or crash mid-send never loses it (P5)."""
         u = sess["data"].setdefault("unsettled", [])
         ref = m.get("ref")
+        if self.gate is not None:
+            self._gate_ids |= self._ids_of(m)
         hit = next((x for x in u if (m.get("id") and x.get("id") == m.get("id"))
                     or (ref and x.get("ref") == ref)), None)
         if m.get("gone"):
