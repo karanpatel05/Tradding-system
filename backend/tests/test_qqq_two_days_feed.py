@@ -35,9 +35,13 @@ STEPS = tt.Wait.STEPS                       # the app's own waits: ``fast`` shor
 class StreamFeed(feed_mod.TastytradeSpreadFeed):
     """QQQ's own feed. Its contract names are given: the option chain isn't read here."""
 
-    def __init__(self) -> None:
+    def __init__(self, stream) -> None:
         super().__init__()
         self._streamer_syms = {DAY: dict(STREAM)}
+        self._stream = stream
+
+    def _streamer(self):
+        return self._stream
 
 
 @pytest.fixture
@@ -69,7 +73,7 @@ def wired(monkeypatch, feed, fast):         # noqa: F811
             def with_stream(build=build, who=who):
                 r = build()
                 day.bars = day.feeds[who].bars
-                r.feed = day.feeds[who] = StreamFeed()
+                r.feed = day.feeds[who] = StreamFeed(f)
                 return r
             day.runners[who] = with_stream
         return f
@@ -84,6 +88,14 @@ def vars_of(s: Server) -> dict:
 def drop(f: jam.Feed) -> None:
     if f.made and f.made[-1] is not None:
         f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+
+
+def main_fills(day) -> None:
+    """Main's order has rested until now, re-priced as its rules say."""
+    for o in day.alpaca.ours("main"):
+        if o["status"] == "new":
+            net = abs(float(o["limit_price"]))
+            day.alpaca.fill(o["id"], 1, {SHORT: 0.40 + net, LONG: 0.40})
 
 
 def entry_times(day) -> dict[str, list[str]]:
@@ -117,9 +129,11 @@ async def test_the_connection_drops(both, wired, at):                   # noqa: 
         await day.until(*at)
         drop(f)
         await _real_sleep(0.02)
+        await day.until(10, 40)
+        main_fills(day)
         await day.until(10, 45)
         await f.teardown()
-    day = await both(script)
+    day = await both(script, main=("rest",))
     assert await day.status() == {"main": "open", "edge": "open"}, day.alerts
     print("DROP", at, entry_times(day), [len(f.made) for f in feeds])
 
@@ -137,9 +151,11 @@ async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, ch
         await day.until(*at)
         drop(f)
         await _real_sleep(0.02)
+        await day.until(10, 40)
+        main_fills(day)
         await day.until(10, 45)
         await f.teardown()
-    day = await both(script)
+    day = await both(script, main=("rest",))
     assert await day.status() == {"main": "open", "edge": "open"}, day.alerts
     print("JAM", channel, jams, at, entry_times(day), [len(f.made) for f in feeds])
 
@@ -168,8 +184,10 @@ async def test_one_is_cancelled_in_the_middle_of_a_subscribe(both, wired, who): 
         if stopping is not None:
             await stopping
             day.start(who)
+        await day.until(10, 40)
+        main_fills(day)
         await day.until(10, 45)
         await f.teardown()
-    day = await both(script)
+    day = await both(script, main=("rest",))
     assert seen and await day.status() == {"main": "open", "edge": "open"}, day.alerts
     print("CANCEL", who, seen, entry_times(day))
