@@ -25,7 +25,6 @@ const PAGES = [
   ["/src/components/BacktestsTab.jsx", {}],
   ["/src/components/CalendarTab.jsx", {}],
   ["/src/components/ApiTab.jsx", { onChange() {} }],
-  ["/src/components/KillSwitch.jsx", {}],
   ["/src/components/TodaySchedule.jsx", { strategies: [{ key: "x", name: "X", ready: true, controls: { state: "running", label: "Running", running: true }, session: { phase: "in_position" } }], onOpenStrategy() {} }],
   ["/src/components/SystemHealth.jsx", { rows: [{ key: "broker", label: "Broker", tone: "ok", text: "Alpaca live · ok", link: "API" }], onOpen() {} }],
   ["/src/components/SystemDot.jsx", { feedConnected: true, onOpen() {} }],

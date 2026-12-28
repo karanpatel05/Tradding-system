@@ -1,4 +1,4 @@
-// Trades that closed with no known exit price (a Kill can close one before its fill price
+// Trades that closed with no known exit price (one can close before its fill price
 // is read). Their P&L is unknown, never $0: a figure that leaves them out says so, and a
 // figure with nothing else in it shows as unknown. The server counts positions, so one
 // spread or fly is one trade. An older server sends no count, and then nothing shows.
