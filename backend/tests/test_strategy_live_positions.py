@@ -422,13 +422,13 @@ def test_strategy_detail_skips_expired_options_at_close(client, monkeypatch, sur
 
 
 # --- shares delivered by an expiry --------------------------------------------------------------------
-def delivered(side, quantity=100, entry=650.0):
+def delivered(side, quantity=100, entry=650.0, key=QQQ):
     """A QQQ day that ended in shares, booked at the strike, as seen the next morning."""
     from app.db.models import TradeRecord
 
     async def book():
         async with base.session_scope() as db:
-            db.add(TradeRecord(strategy_key=QQQ, symbol="QQQ", side=side, quantity=quantity, entry_price=entry,
+            db.add(TradeRecord(strategy_key=key, symbol="QQQ", side=side, quantity=quantity, entry_price=entry,
                                entry_time=datetime(2026, 11, 28, 14, tzinfo=timezone.utc), status="open"))
     asyncio.run(book())
 
@@ -445,12 +445,13 @@ def share_price(monkeypatch, *quotes):
     return asked
 
 
+@pytest.mark.parametrize("key", [QQQ, "qqq_range_edge"])
 @pytest.mark.parametrize("side, want", [("buy", -200.0), ("sell", 200.0)])
-def test_delivered_qqq_shares_count_as_shares_at_their_own_price(client, monkeypatch, side, want):
+def test_delivered_qqq_shares_count_as_shares_at_their_own_price(client, monkeypatch, side, want, key):
     """They were valued at $0 and as 100 contracts: a false loss of $6.5 million."""
-    delivered(side)
+    delivered(side, key=key)
     asked = share_price(monkeypatch, (647.99, 648.01))
-    spread = client.get(URL).json()["strategies"][QQQ]
+    spread = client.get(URL).json()["strategies"][key]
     (p,), = [spread["positions"]]
     assert (p["symbol"], p["quantity"], p["mark"], p["unrealized_pnl"]) == ("QQQ", 100, 648.0, want)
     assert spread["unrealized_pnl"] == want and not spread["approximate"] and asked == ["QQQ"]
@@ -465,6 +466,24 @@ def test_shares_without_a_price_stay_unknown_never_worth_nothing(client, monkeyp
     assert spread["positions"][0]["unrealized_pnl"] is None
     assert spread["unrealized_pnl"] is None and not spread["approximate"]
     assert pnl_parts(spread)["total"] is None                  # what the chart shows and saves
+
+
+@pytest.mark.parametrize("quote, shares, total", [((647.99, 648.01), -200.0, -220.0), (None, None, None)])
+def test_shares_beside_the_new_days_open_spread(client, monkeypatch, quote, shares, total):
+    """The spread's own open result is -20; with the shares unknown, the total is unknown too."""
+    opened = datetime.combine(SESSION_DATE, time(15), timezone.utc)
+    asyncio.run(partially_closed_spread(SESSION_DATE, opened))
+    delivered("buy")
+    share_price(monkeypatch, quote)
+
+    async def option_nbbo(root, expiry, strike, right, *, max_age=None):
+        mark = {640: .90, 639: .40}[int(strike)]
+        return mark - .01, mark + .01
+    monkeypatch.setattr(strategy_positions, "option_nbbo", option_nbbo)
+    spread = client.get(URL).json()["strategies"][QQQ]
+    legs = {p["symbol"]: p["unrealized_pnl"] for p in spread["positions"]}
+    assert len(legs) == 3 and legs["QQQ"] == shares and sorted(v for k, v in legs.items() if k != "QQQ") == [-100, 80]
+    assert spread["unrealized_pnl"] == total
 
 
 def test_shares_keep_their_last_price_of_the_day_when_a_quote_is_missing(client, monkeypatch):
