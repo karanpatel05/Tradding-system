@@ -2,7 +2,7 @@
 its own contracts and records, and main sends exactly what it sends without range-edge."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -44,6 +44,9 @@ def both(monkeypatch, tmp_path):
         for who, legs in ((MAIN, {SHORT, LONG}), (EDGE, {E_SHORT, E_LONG})):
             used = {x["symbol"] for o in day.alpaca.orders.values() if who in o["client_order_id"] for x in o.get("legs") or [o]}
             assert used <= legs | {"QQQ"}, who                 # never the other's contracts
+        first = min([o["submitted_at"] for o in day.alpaca.ours("main")], default=None)
+        first = datetime.fromisoformat(first.replace("Z", "+00:00")) if first else PLAN.entry
+        assert all(t <= first - timedelta(hours=23) for t in day.history_starts("main"))
         with_edge = day.requests("main")
         alone = await mains_requests(tmp_path, script, **kw)
         diff = [(i, a, b) for i, (a, b) in enumerate(zip(with_edge, alone)) if a != b][:2]
@@ -138,6 +141,27 @@ async def test_main_ends_without_an_order(both):
     day = await both(script, last_entry="11:00")
     assert await day.status() == {"main": "skipped", "edge": "open"} and day.alpaca.ours("main") == []
     assert entered(day, "edge") == ["15:59:44"]
+
+
+@pytest.mark.asyncio
+async def test_the_late_entry_when_main_gives_up_is_over_at_the_last_entry_time(both):
+    """The user wants a trade every trading day, so range-edge takes its last chance. Its order
+    doesn't fill: never two at once, none from the last entry time on, and it ends cancelled."""
+    async def script(day, _both):
+        day.start()
+        for f in day.feeds.values():
+            if SHORT in f.quotes:
+                f.quotes = {}
+        await day.until(11, 5)
+    day = await both(script, last_entry="11:00", edge=("rest",))
+    assert await day.status() == {"main": "skipped", "edge": "skipped"} and day.alpaca.ours("main") == []
+    sent = day.alpaca.ours("edge")
+    assert entered(day, "edge")[0] == "15:59:44" and entered(day, "edge")[-1] < "16:00:00"
+    assert {o["status"] for o in sent} == {"canceled"}
+    moves = [m for w, _, m, *_ in day.alpaca.seen if w == "edge" and m in ("POST", "DELETE")]
+    assert moves == ["POST", "DELETE"] * len(sent)
+    after = [path for w, at, m, path, *_ in day.alpaca.seen if w == "edge" and m == "GET" and path.endswith(sent[-1]["id"])]
+    assert after, "the cancel was never confirmed"
 
 
 # --- refused, limited, lost ---------------------------------------------------------------------------

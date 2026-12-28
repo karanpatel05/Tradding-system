@@ -168,15 +168,25 @@ class TwoDay:
 
         One value is left out: where the order history starts (``after``). The app keeps one
         history for the whole account and asks from its newest known order on, so an order of
-        the other strategy moves that by seconds, or lets one full read be a short one."""
+        the other strategy moves that by seconds, or lets one full read be a short one.
+        ``history_starts`` checks that it is still early enough."""
         ids: dict[str, str] = {}
 
         def plain(x):
             text = re.sub(r"(tsys-[\w-]+-)[0-9a-f]{8}", r"\1ref", json.dumps(x, sort_keys=True))
             return re.sub(r"alp-\d+", lambda m: ids.setdefault(m[0], f"<{len(ids) + 1}>"), text)
-        return [tuple(plain({k: v for k, v in x.items() if k != "after"} if path == "/v2/orders" and x is params
+        return [tuple(plain({k: v for k, v in x.items() if k != "after"} if x is params and self._history(path, params)
                             else x) for x in (at, method, path, params, body))
                 for w, at, method, path, params, body in self.alpaca.seen if w == who]
+
+    @staticmethod
+    def _history(path: str, params: dict) -> bool:
+        """The account's whole order history, not the orders on one symbol."""
+        return path == "/v2/orders" and params.get("status") == "all" and "symbols" not in params
+
+    def history_starts(self, who: str) -> list[datetime]:
+        return [datetime.fromisoformat(params["after"]) for w, _, _, path, params, _ in self.alpaca.seen
+                if w == who and self._history(path, params) and "after" in params]
 
 
 async def two_day(monkeypatch, tmp_path, *, main=("fill",), edge=("fill",), who=("main", "edge"),
