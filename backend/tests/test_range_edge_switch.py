@@ -148,6 +148,19 @@ async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_re
     assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
 
 
+async def test_one_spread_is_the_most_while_part_fills_arent_recorded(monkeypatch):
+    """Why ``NOT_READY`` can be empty: no saved cap gives it, or main, a second spread."""
+    monkeypatch.setattr(am, "is_live", lambda: True)
+    before = am.db_caps()
+    try:
+        am.set_db_caps({KEYS["main"]: 5, EDGE: 5})
+        assert [am.strategy_cap(k) for k in KEYS.values()] == [am.capped(k, 5) for k in KEYS.values()] == [1, 1]
+    finally:
+        am.set_db_caps(before)
+    from app.routers import strategy_caps as address
+    assert [address.qqq_keys.QQQ_MOST, EDGE in address.qqq_keys.QQQ_KEYS] == [1, True]      # a higher one is refused
+
+
 # --- on, traded, paused, on again ------------------------------------------------------------------
 async def test_on_traded_paused_and_on_again(day):
     two = await day()
