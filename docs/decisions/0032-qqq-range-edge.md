@@ -27,10 +27,11 @@ strikes.
 - **Main's strikes are used only once they can't change:** when main's day is `entering` or later, or finished. While
   it is `pending`, range-edge waits, **even if a signal is saved.** After a restart, a pending day works its signal out
   again and may replace it.
-- Range-edge works main's strikes out itself only when main's day is finished without a signal, or when main has no row
-  a few seconds after its late-start limit.
-- **A second lock:** before its first order of the day, range-edge reads the account. If a position or an order exists
-  on either of its contracts, or the read fails, it sends nothing, tries again until 15:00 and alerts.
+- Range-edge works main's strikes out itself only when main's day is finished without a signal, or when main has no row,
+  its late-start limit has passed **and its worker isn't running.** A running worker can still save its day late, so
+  range-edge then waits.
+- **A second lock:** before every order that starts anew (section 3), range-edge reads the account. If a position or an order that isn't
+  range-edge's own exists on either of its contracts, or the read fails, it sends nothing, tries again until 15:00 and alerts.
 
 Each contract then has one owner. Fees, fills, Alpaca's early closing, expiry and delivered shares follow from it.
 
@@ -56,6 +57,10 @@ one worker for both (it rewrites the code that trades real money).
   main's, for every spread main hasn't recorded as filled. Main frees its money for a moment each time it re-prices.
   If the buying power can't be read, it doesn't send.
 - **While an XSP entry isn't finished,** range-edge waits, for the same reason.
+- **These checks run before every order that starts anew:** the first one, and any order sent when none of range-edge's was
+  working, for example after a refusal, a wait for a price or a restart. The account check then leaves out range-edge's own
+  orders and fills. **A replacement sent directly after its cancel is confirmed** repeats only Pause and Emergency stop. It asks
+  for the remaining spreads only, so it never needs more money than the order it replaces. The strikes stay fixed from the first order on.
 - It reads its orders half as often as main, and slows down after any "too many requests" reply in the app.
 - **A limit for both together** can be saved on the dashboard. Range-edge gets what main's size leaves of it. It never
   reduces main. With none saved, main's own cap is used, so range-edge gets nothing on a day when main uses its whole
