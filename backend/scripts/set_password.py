@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--status", action="store_true", help="say whether one is set")
     group.add_argument("--clear", action="store_true", help="remove the password")
     args = parser.parse_args(argv)
+    app_login.this_is_the_users_script()
     if args.status:
         state = app_login.password_state()
         print({"set": "A password is set.", "unset": "No password is set.",
