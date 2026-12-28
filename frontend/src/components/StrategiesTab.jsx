@@ -23,7 +23,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const loading = directory.updating || (!directory.data && !directory.error);
   const error = directory.error;
   const [detail, setDetail] = useState(focus);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState({}); // by strategy: one that waits never locks another
   const [actionMsg, setActionMsg] = useState(null);
   const [reloads, setReloads] = useState(0);
   // Above the detail view's early return: hooks must run on every render (React #300).
@@ -74,7 +74,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
 
   // On = start (api.activate); Off = the existing pause (api.stop), whose answer stands on the card.
   const setOn = async (s, turnOn) => {
-    setBusy(true);
+    setBusy((b) => ({ ...b, [s.key]: true }));
     setActionMsg(null);
     try {
       if (turnOn) {
@@ -89,7 +89,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
     } catch (e) {
       setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
     } finally {
-      setBusy(false);
+      setBusy((b) => ({ ...b, [s.key]: false }));
     }
   };
 
@@ -126,7 +126,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
               key={s.key}
               s={s}
               record={records[s.key]}
-              busy={busy}
+              busy={Boolean(busy[s.key])}
               reload={reloads}
               onTurnOn={() => setOn(s, true)}
               onTurnOff={() => setOn(s, false)}

@@ -50,8 +50,24 @@ export const closeNotice = (key) => (notices[key]?.again ? set({ ...notices, [ke
 export const withUnsavedPause = (s, all) => (all[s?.key]?.again
   ? { ...s, running: true, status: "active", controls: { ...s.controls, state: "running", label: "Pause not saved", running: true, can_pause: true, can_start: false } } : s);
 
-// Pause one strategy and keep its answer. Never throws: a failure is an answer too.
-export async function pauseStrategy(key, stop) {
+// The pauses still waiting for an answer, by strategy. Only that strategy's own switch is
+// locked meanwhile: Pause is the only stop, so one slow answer must never block another.
+const waiting = new Map();
+let waitingKeys = {};
+const setWaiting = () => { waitingKeys = Object.fromEntries([...waiting.keys()].map((k) => [k, true])); listeners.forEach((fn) => fn()); };
+export const readWaiting = () => waitingKeys;
+
+// Pause one strategy and keep its answer. Never throws: a failure is an answer too. Asked
+// again while it waits (from another page, say), it joins the request already on its way.
+export function pauseStrategy(key, stop) {
+  if (!waiting.has(key)) {
+    waiting.set(key, ask(key, stop).finally(() => { waiting.delete(key); setWaiting(); }));
+    setWaiting();
+  }
+  return waiting.get(key);
+}
+
+async function ask(key, stop) {
   let said;
   try {
     said = pauseAnswer(await within(stop(key)));

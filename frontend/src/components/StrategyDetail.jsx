@@ -20,7 +20,7 @@ import {
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
 import PauseNotice from "./PauseNotice.jsx";
-import { useShown } from "../hooks/usePauseNotices.js";
+import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
 import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { useRangeEdge } from "../hooks/useRangeEdge.js";
 import { BOTH_KEY, LIMIT_WARNING, NO_ROOM, RANGE_EDGE_KEY, movedText, pairView, priceRecordText, switchNote } from "./rangeEdge.js";
@@ -124,6 +124,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   const shown = useShown(detail && { key: keyName, name: detail.overview.name, ready: detail.overview.ready, running: detail.running, status: detail.status,
     archived: Boolean(detail.archived), external_runner: detail.external_runner, activation_blocked: detail.activation_blocked, controls: detail.controls });
 
+  const pausing = usePauseWaiting(keyName);
+
   // Runs an action and reloads. A text it returns is shown as a warning.
   const act = async (fn) => {
     setMsg(null);
@@ -170,7 +172,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
           {ready && !detail.external_runner && !archived && (
             <StrategySwitch
               s={s}
-              busy={busy}
+              busy={busy || pausing}
               note={switchNote(s, edge.pair)}
               onTurnOn={() => act(() => api.activate(keyName).then(() => dropNotice(keyName)))}
               onTurnOff={() => act(() => pauseStrategy(keyName, api.stop))}
