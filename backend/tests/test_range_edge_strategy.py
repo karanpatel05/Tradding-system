@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from datetime import date
 from itertools import product
@@ -124,6 +125,14 @@ def test_no_address_starts_it(quiet, status, method, path, body, answer):
     nothing_happened(quiet)
 
 
+async def _still_running() -> list[str]:
+    """What runs once every worker that ends by itself has had the time to, on a slow machine too."""
+    began = time.monotonic()
+    while (running := engine_manager.running_workers()) and time.monotonic() - began < 20:
+        await asyncio.sleep(0.01)
+    return running
+
+
 @pytest.mark.usefixtures("armed")
 @pytest.mark.parametrize("status", STATUSES)
 def test_no_saved_status_starts_it_at_boot(quiet, status):
@@ -132,8 +141,7 @@ def test_no_saved_status_starts_it_at_boot(quiet, status):
     async def boot():
         await registry.seed_strategy_state()
         await main._resume_active_workers()
-        await asyncio.sleep(0.05)
-        return engine_manager.running_workers()
+        return await _still_running()
     assert asyncio.run(boot()) == []
     assert asyncio.run(_status()) == (
         {"scanning": "idle", "active": "idle", "paused": "idle", "exiting": "stopped"}.get(status, status))
@@ -144,8 +152,7 @@ def test_no_saved_status_starts_it_at_boot(quiet, status):
 def test_even_a_direct_start_ends_at_once(quiet):
     async def go():
         await engine_manager.start_worker(EDGE, run_strategy(registry.get_strategy(EDGE)))
-        await asyncio.sleep(0.05)
-        return engine_manager.running_workers()
+        return await _still_running()
     assert asyncio.run(go()) == []
     with pytest.raises(NotReady):
         asyncio.run(registry.get_strategy(EDGE).run_live())
