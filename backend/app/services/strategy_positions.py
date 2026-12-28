@@ -13,6 +13,7 @@ from app.broker.orders import parse_occ
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord, IronFlySession
 from app.marketdata.facade import option_nbbo, symbol_nbbo
+from app.qqq_keys import QQQ_KEYS
 from app.services.market import regular_session_close
 from app.services.strategy_summary import ET, et_date, session_pnl
 from app.strategies.qqq_credit_spread.feed import MAX_QUOTE_AGE
@@ -303,7 +304,7 @@ async def holdings(strat, today: date) -> dict:
         snapshot = {}
         included_in_session_total = set()
         realized = session_pnl(trades, today)
-        if strat.key == "qqq_credit_spread":
+        if strat.key in QQQ_KEYS:
             spread = await db.scalar(select(QqqSpreadSession).where(
                 QqqSpreadSession.strategy_key == strat.key, QqqSpreadSession.session_date == today))
             # The runner books the two legs after the entry order settles.

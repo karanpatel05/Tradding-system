@@ -19,8 +19,10 @@ from app.auth.host_guard import HostGuardMiddleware
 from app.auth.login_guard import AppLoginMiddleware
 from app.auth.routes import router as auth_router
 from app.auth.session_routes import router as session_router
+from app.broker.account_mode import CAP_KEYS
 from app.config import get_settings
 from app.db import init_db
+from app.qqq_keys import QQQ_BOTH
 from app.routers.chart import router as chart_router
 from app.routers.research import router as research_router
 from app.routers.dashboard import router as dashboard_router
@@ -363,7 +365,7 @@ async def check_browser_origin(request: Request, call_next):
     return await call_next(request)
 
 
-_CAP_PATH = re.compile(r"/api/strategies/(xsp_iron_fly|qqq_credit_spread)/cap")
+_CAP_PATH = re.compile(rf"/api/strategies/({'|'.join((*CAP_KEYS, QQQ_BOTH))})/cap")
 
 
 @app.middleware("http")

@@ -24,6 +24,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.qqq_keys import QQQ_KEYS
+
 logger = logging.getLogger("trading.account_mode")
 
 
@@ -239,7 +241,7 @@ def live_keys_set() -> bool:
 
 
 # --- quantity caps ----------------------------------------------------------------------
-CAP_KEYS = ("xsp_iron_fly", "qqq_credit_spread")
+CAP_KEYS = ("xsp_iron_fly", *QQQ_KEYS)
 # The dashboard's saved caps (ADR-0025), mirrored from strategy_caps by
 # services/strategy_caps.refresh(). None: not read yet, and live mode then trades nothing.
 _db_caps: dict[str, int] | None = None
@@ -265,6 +267,14 @@ def env_cap(key: str) -> int | None:
     return None if configured is None else max(0, int(configured))
 
 
+def off_by_default(key: str) -> bool:
+    """The strategy's own flag (``BaseStrategy.off_by_default``). True when the app has no
+    such strategy: what isn't known gets nothing."""
+    from app.strategies.registry import get_strategy
+    strat = get_strategy(key)
+    return strat is None or strat.off_by_default
+
+
 def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
     """The most units a strategy may trade a day. ``saved``: read-only views pass the
     rows they just read instead of the mirror (the monitor must not write it).
@@ -272,10 +282,15 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
     Live (ADR-0025): the dashboard's saved cap; else XSP_FLY_MAX_FLIES /
     QQQ_SPREAD_MAX_SPREADS when set (a starting value, never a ceiling); else 1. If the
     saved caps could not be read yet, 0: nothing is sized from an unknown cap.
-    Paper: the environment value when set, else no cap (the table is ignored)."""
+    Paper: the environment value when set, else no cap (the table is ignored).
+    A strategy that is off by default has 0 where the others have 1 or no cap, and a key that
+    isn't listed always has 0."""
     global _caps_unread_warned
-    if not is_live() or key not in CAP_KEYS:
-        return env_cap(key)
+    if key not in CAP_KEYS:
+        return 0
+    if not is_live():
+        cap = env_cap(key)
+        return 0 if cap is None and off_by_default(key) else cap
     caps = _db_caps if saved is None else saved
     if caps is None:
         if not _caps_unread_warned:
@@ -285,7 +300,9 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
     if key in caps:
         return max(0, int(caps[key]))
     configured = env_cap(key)
-    return DEFAULT_LIVE_CAP if configured is None else configured
+    if configured is not None:
+        return configured
+    return 0 if off_by_default(key) else DEFAULT_LIVE_CAP
 
 
 def note_entry_sized(key: str, day: date) -> None:

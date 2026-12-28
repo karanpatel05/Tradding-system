@@ -14,12 +14,15 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 
+from app import qqq_keys
 from app.broker import account_mode
+from app.qqq_keys import QQQ_BOTH, QQQ_KEYS
 
 logger = logging.getLogger(__name__)
 
-UNIT = {"xsp_iron_fly": ("fly", "flies"), "qqq_credit_spread": ("spread", "spreads")}
-LABEL = {"xsp_iron_fly": "XSP fly", "qqq_credit_spread": "QQQ spread"}
+UNIT = {"xsp_iron_fly": ("fly", "flies"),
+        **{k: ("spread", "spreads") for k in (*QQQ_KEYS, QQQ_BOTH)}}
+_LABEL = {"xsp_iron_fly": "XSP fly", "qqq_credit_spread": "QQQ spread"}
 _lock = asyncio.Lock()
 _table_ready = False
 
@@ -28,6 +31,25 @@ class CapConflict(Exception):
     def __init__(self, current: int | None):
         super().__init__("the cap changed meanwhile")
         self.current = current
+
+
+def label(key: str) -> str:
+    if key == QQQ_BOTH:
+        return "Both QQQ spreads'"
+    if key in _LABEL:
+        return _LABEL[key]
+    from app.strategies.registry import get_strategy
+    strat = get_strategy(key)
+    return strat.name if strat is not None else key
+
+
+def in_force(key: str, rows: dict[str, int] | None = None) -> int | None:
+    """The cap in force. The limit for both QQQ spreads: the saved one, None when it was never
+    saved (it then follows main's cap, services/qqq_pair)."""
+    if key == QQQ_BOTH:
+        from app.services.qqq_pair import saved_limit
+        return saved_limit(account_mode.db_caps() if rows is None else rows)
+    return account_mode.strategy_cap(key, saved=rows)
 
 
 async def _ensure_tables() -> None:
@@ -59,7 +81,8 @@ async def refresh() -> dict[str, int] | None:
             await _ensure_tables()
         async with SessionLocal() as db:
             rows = (await db.execute(select(StrategyCap))).scalars().all()
-        caps = {r.key: int(r.cap) for r in rows if r.key in account_mode.CAP_KEYS}
+        caps = {r.key: int(r.cap) for r in rows
+                if r.key in (*account_mode.CAP_KEYS, QQQ_BOTH)}
     except Exception:  # noqa: BLE001
         logger.exception("Reading the live caps failed; keeping the last good copy")
         return account_mode.db_caps()
@@ -79,7 +102,11 @@ def _now_et() -> datetime:
 
 
 async def applies(key: str) -> str:
-    """"today's entry" when a change would still size today's entry, else "next entry"."""
+    """"today's entry" when a change would still size today's entry, else "next entry".
+    The limit for both QQQ spreads sizes the ones after main."""
+    if key == QQQ_BOTH:
+        each = [await applies(k) for k in qqq_keys.QQQ_KEYS[1:]]
+        return "today's entry" if "today's entry" in each else "next entry"
     from app.services import market
     now = _now_et()
     day = now.date()
@@ -148,7 +175,7 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
     async with _lock:
         await _ensure_tables()
         await refresh()
-        old = account_mode.strategy_cap(key)
+        old = in_force(key)
         if expected != old:
             raise CapConflict(old)
         if cap == old:
@@ -188,7 +215,7 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
                            key, current)
             raise CapConflict(current) from None
         await refresh()
-    message = (f"{LABEL[key]} cap {old if old is not None else 'none'} → {cap} a day "
+    message = (f"{label(key)} cap {old if old is not None else 'none'} → {cap} a day "
                f"(dashboard; applies at the next sizing, open positions unchanged)")
     logger.warning("Live cap changed: %s", message)
     from app.services.journal import log_event
@@ -207,7 +234,7 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
 
 async def _current(key: str) -> int | None:
     await refresh()
-    return account_mode.strategy_cap(key)
+    return in_force(key)
 
 
 def reset_state() -> None:
