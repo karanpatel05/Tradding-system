@@ -2,7 +2,7 @@
 import { NOT_KNOWN, heldContracts } from "./contracts.js";
 
 export default function HeldContracts({ name, openLegs, row, loading, asOf = null }) {
-  const held = heldContracts({ openLegs, row, loading });
+  const held = heldContracts({ openLegs, row, loading, stale: Boolean(asOf) });
   if (!held) return null;
   if (held.loading) return <p className="sr-desc" role="status">Reading what it holds…</p>;
   if (held.unknown) return <p className="re-warn sr-held-unknown" role="alert">{NOT_KNOWN}</p>;

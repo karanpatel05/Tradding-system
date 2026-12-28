@@ -18,10 +18,10 @@ export const sideWord = (leg) => (parseContract(leg.symbol) ? (leg.side === "sho
 
 export const NOT_KNOWN = "The app can't tell right now what this strategy holds. Check Alpaca.";
 
-// What a strategy holds, for its card: {lines: [{side, quantity, name, expiry, symbol}]},
+// What a strategy holds, for its card: {lines: [{side, quantity, name, expiry, symbol}], advice},
 // {unknown: true}, {loading: true}, or null when it surely holds nothing. `openLegs` is the
 // strategy list's own count: an empty answer that contradicts it is unknown, never "nothing".
-export function heldContracts({ openLegs, row, loading = false }) {
+export function heldContracts({ openLegs, row, loading = false, stale = false }) {
   const legs = row?.positions;
   if (Array.isArray(legs) && legs.length) {
     // The sold option first: it is the one that must never be left alone.
@@ -29,10 +29,20 @@ export function heldContracts({ openLegs, row, loading = false }) {
     return { lines: [...legs].sort((a, b) => sold(a) - sold(b)).map((leg) => {
       const c = parseContract(leg.symbol);
       return { side: sideWord(leg), quantity: leg.quantity ?? "?", name: c ? contractName(c) : String(leg.symbol), expiry: c?.expiry || null, symbol: c?.symbol || String(leg.symbol) };
-    }), advice: pairAdvice(legs) };
+    }), advice: closeAdvice({ openLegs, legs, stale }) };
   }
   if (openLegs === 0 && (legs === undefined || Array.isArray(legs))) return null;
   return loading ? { loading: true } : { unknown: true };
+}
+
+// The list's count and the live answer are read at different moments; whichever is right,
+// a trade they don't agree on is no trade to close by this page.
+export const disagree = (openLegs, legs) => Array.isArray(legs) && openLegs !== legs.length;
+export function closeAdvice({ openLegs, legs, stale = false }) {
+  const advice = pairAdvice(legs);
+  if (!advice || stale) return null; // when it is stale, the card says from when it is
+  if (disagree(openLegs, legs)) return { ok: false, text: "The app's own records don't agree on this right now. Check Alpaca before you close anything." };
+  return advice;
 }
 
 // What to do with the options one strategy holds: a complete pair (as many sold as bought,
@@ -43,7 +53,7 @@ export function pairAdvice(legs) {
   const sold = options.filter((x) => x.l.side === "short"), bought = options.filter((x) => x.l.side !== "short");
   const [a, b] = [sold[0], bought[0]];
   if (options.length === 2 && a && b && a.l.quantity > 0 && a.l.quantity === b.l.quantity
-    && a.c.expiry === b.c.expiry && a.c.right === b.c.right && a.c.root === b.c.root) return { ok: true, text: "Close these two as one order." };
+    && a.c.expiry === b.c.expiry && a.c.right === b.c.right && a.c.root === b.c.root) return { ok: true, text: "If Alpaca still shows both, close these two as one order." };
   return { ok: false, text: sold.length ? "This isn't a complete pair: a sold option may be without its protection. Check Alpaca."
     : "This isn't a complete pair: only bought options are held. Check Alpaca." };
 }

@@ -9,7 +9,8 @@ import StrategyListCard from "./StrategyListCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
 import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
-import { countedStrategies, executionsOf, isQqqSpread } from "./rangeEdge.js";
+import { disagree } from "./contracts.js";
+import { countedStrategies, executionsOf, isQqqSpread, mayHold } from "./rangeEdge.js";
 import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
@@ -30,8 +31,20 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   // Above the detail view's early return: hooks must run on every render (React #300).
   const mode = useAccountMode();
   const ready = strategies.filter((s) => s.ready && !s.archived);
-  // What the QQQ strategies hold, read only while one of them may hold something.
-  const live = useLiveStrategyPositions(ready.some((s) => isQqqSpread(s.key) && s.holdings && s.holdings.open_legs !== 0), directory.data?.session_date);
+  // What the QQQ strategies hold, read while one of them is on or may hold something.
+  const live = useLiveStrategyPositions(ready.some(mayHold), directory.data?.session_date);
+  // The list is read less often than the contracts. When they don't agree, read it again,
+  // at most every 10 seconds.
+  const outOfStep = !live.error && ready.some((s) => isQqqSpread(s.key) && s.holdings
+    && disagree(s.holdings.open_legs, live.snapshot?.strategies?.[s.key]?.positions));
+  const refreshList = directory.refresh;
+  useEffect(() => {
+    if (!outOfStep) return undefined;
+    const again = () => refreshList({ force: true }).catch(() => {});
+    again();
+    const id = setInterval(again, 10000);
+    return () => clearInterval(id);
+  }, [outOfStep, refreshList]);
   const records = useStrategyRecords(ready.map((s) => s.key), reloads);
 
   // Explicit reloads (Refresh, after on/off) bypass the cache.

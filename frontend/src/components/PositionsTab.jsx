@@ -2,7 +2,7 @@
 // Today only (one home per figure): month/year are on Overview, rules and history on
 // Strategies. Broker stops come from today's session (/sessions); today's orders from
 // /api/orders/today once the server has it.
-import { pairAdvice } from "./contracts.js";
+import { closeAdvice } from "./contracts.js";
 import { isQqqSpread, movedText } from "./rangeEdge.js";
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
@@ -112,7 +112,8 @@ export function UnpricedLine({ data }) {
   return <p className="unpriced-note">Realized today: {unpricedNote(n, data.realized_pnl != null)}</p>;
 }
 
-function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUnread }) {
+function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, brokerUnread }) {
+  const advice = isQqqSpread(s.key) && s.holdings ? closeAdvice({ openLegs: s.holdings.open_legs, legs: data?.positions, stale }) : null;
   const credit = netCreditParts(s.session?.entry_credit);
   const held = heldToExpiry(s.session);
   const f = fundSizing(s);
@@ -139,7 +140,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
         <UnpricedLine data={data} />
         <FeesLine data={data} />
         {data?.positions?.length > 0 && <p className="strat-expiry-note">{closeByHand(s)}</p>}
-        {isQqqSpread(s.key) && pairAdvice(data?.positions) && <p className={pairAdvice(data.positions).ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {pairAdvice(data.positions).text.replace(/^./, (c) => c.toLowerCase())}</p>}
+        {advice && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
@@ -192,6 +193,7 @@ export default function PositionsTab({ onOpenStrategy }) {
         <StrategyGroup key={s.key} s={s}
           data={live.snapshot?.strategies?.[s.key]}
           loading={!live.snapshot && !live.error}
+          stale={live.error}
           stops={stops[s.key]}
           risk={risks[s.key]}
           brokerUnread={broker.positions === null || orders === "error"}

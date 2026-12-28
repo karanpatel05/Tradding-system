@@ -4,6 +4,10 @@ import { usd } from "./money.js";
 
 export const RANGE_EDGE_KEY = "qqq_range_edge";
 export const BOTH_KEY = "qqq_both";
+// Whether a QQQ strategy may hold something now, so that its contracts are read live: it is
+// on, still managed after a pause, counts open legs, or its count isn't known.
+export const mayHold = (s) => isQqqSpread(s?.key) && (Boolean(s.controls?.running ?? s.running) || s.controls?.state === "managing_exits"
+  || (s.holdings != null && s.holdings.open_legs !== 0));
 // The two strategies that can hold QQQ options on the same day.
 export const isQqqSpread = (key) => key === RANGE_EDGE_KEY || key === "qqq_credit_spread";
 

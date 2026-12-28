@@ -73,7 +73,7 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       const card = (row, live) => render("/src/components/StrategyListCard.jsx", { s: row, record: null, onTurnOn: noop, onTurnOff: noop, live }).then((h) => h.replace(/<!-- -->/g, ""));
       const rows = { qqq_range_edge: { positions: [leg(517, "long"), leg(518, "short")] } };
       const html = await card(s, { snapshot: { strategies: rows }, error: false, receivedAt: 1 });
-      assert.match(html, /QQQ range-edge holds now.*<b>Sold 1<\/b> QQQ 518 put.*expires Dec 28, 2026.*<b>Bought 1<\/b> QQQ 517 put.*Close these two as one order/s);
+      assert.match(html, /QQQ range-edge holds now.*<b>Sold 1<\/b> QQQ 518 put.*expires Dec 28, 2026.*<b>Bought 1<\/b> QQQ 517 put.*close these two as one order/s);
       assert.doesNotMatch(html, /can&#x27;t update/);
       assert.match(await card(s, { snapshot: { strategies: rows }, error: true, receivedAt: Date.parse("2026-12-28T15:31:00Z") }), /Sold 1.*from 10:31 ET/s);
       assert.match(await card(s, { snapshot: { strategies: {} }, error: false }), /can&#x27;t tell right now what this strategy holds/);

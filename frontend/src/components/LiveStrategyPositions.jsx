@@ -14,10 +14,17 @@ const optionPrice = new Intl.NumberFormat("en-US", {
 });
 const premium = (value) => Number.isFinite(value) ? optionPrice.format(value) : "—";
 
+const NOTHING_READ = { snapshot: null, receivedAt: null, error: false };
+// While nothing is read, there is no answer: an old one must never pass for what is held now.
+export const shownLive = (enabled, state) => (enabled ? state : NOTHING_READ);
+
 export function useLiveStrategyPositions(enabled, refreshKey) {
-  const [state, setState] = useState({ snapshot: null, receivedAt: null, error: false });
+  const [state, setState] = useState(NOTHING_READ);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setState(NOTHING_READ);
+      return undefined;
+    }
     let active = true;
     let timer;
     let controller;
@@ -41,7 +48,7 @@ export function useLiveStrategyPositions(enabled, refreshKey) {
       controller.abort();
     };
   }, [enabled, refreshKey]);
-  return state;
+  return shownLive(enabled, state);
 }
 
 export function pnlAwaitingExpiry(strategy) {
