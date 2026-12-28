@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.broker import ledger
 from app.db.base import session_scope
-from app.db.models import TradeRecord
+from app.db.models import QqqSpreadSession, TradeRecord
 from tests.qqq_two_day import E_LONG, E_SHORT, EDGE, LEGS, MAIN, two_day
 from tests.test_qqq_spread_runner import LONG, PLAN, SHORT
 
@@ -125,6 +125,33 @@ async def test_main_paused_before_its_entry_never_started_or_off(both):
     day = await both(script)
     assert await day.status() == {"main": None, "edge": "open"}
     assert entered(day, "edge")[0][:5] == _utc("10:40")
+
+
+@pytest.mark.asyncio
+async def test_the_first_hours_last_price_is_only_used_once_it_is_settled(monkeypatch, tmp_path):
+    """Main's day ends at 10:30:00 without strikes (its cap is 0), so range-edge reads the first hour
+    itself. Until 10:30:04 the 10:29 price is still one of a falling hour, which would sell calls."""
+    day = await two_day(monkeypatch, tmp_path, who=("edge",))
+    async with session_scope() as db:
+        db.add(QqqSpreadSession(strategy_key=MAIN, session_date=PLAN.day, status="skipped", data={}))
+    try:
+        day.start()
+        await day.until(10, 29)
+        feed, last = day.feeds["edge"], int((PLAN.entry - timedelta(minutes=1)).timestamp() * 1000)
+        real = feed.minute_bars
+
+        async def moving(start, end):
+            bars = [dict(b) for b in await real(start, end)]
+            for b in bars:
+                if b["time"] == last and day.clock.now() < PLAN.entry + timedelta(seconds=4):
+                    b.update(close=640.0, low=640.0)
+            return bars
+        feed.minute_bars = moving
+        await day.until(10, 45)
+        row = await day.row("edge")
+        assert row["status"] == "open" and row["data"]["signal"]["right"] == "P"
+    finally:
+        await day.stop()
 
 
 @pytest.mark.asyncio

@@ -650,7 +650,7 @@ async def test_a_wait_after_a_refusal_that_lasts_to_the_end_is_said_once():
 async def test_what_the_working_entry_has_filled_counts_as_its_own():
     r, clock, feed, broker = a_day(size=2)
     r._gate_ids, r._gate_fills = set(), 1
-    sess = {"id": 1, "session_date": DAY, "data": {"signal": SIGNAL.to_dict(), "entry_late_fills": [{"n": 1}]}}
+    sess = {"id": 1, "session_date": DAY, "data": {"signal": SIGNAL.to_dict(), "entry_late_fills": [{"id": "x1", "n": 1}]}}
     assert r._own(sess).held == {SHORT: -2, LONG: 2}
 
 
