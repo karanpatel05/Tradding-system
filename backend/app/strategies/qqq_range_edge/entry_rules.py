@@ -124,15 +124,19 @@ class Main:
         """How many of its spreads can still need money, or None when that isn't known. Its day
         can be saved late, but only ever shows too few filled. When its worker isn't running,
         nothing keeps the day up to date, so an unfinished entry counts in full."""
+        filled = spread_count(self.data.get("entry_quantity", 0))
         if self.finished(now):
-            return spread_count(self.data.get("sized_qty")) if self.lost else 0
+            if not self.lost:
+                return 0
+            # What it holds has used up its money already: the order can have landed right then.
+            size = spread_count(self.data.get("sized_qty"))
+            return None if size is None or filled is None else max(0, size - filled)
         wanted = self.data.get("entry_target")          # there once an entry is booked in parts
         size = spread_count(self.data.get("sized_qty") if wanted is None else wanted)
         if not size or self.status not in _SENT | {"pending"}:
             return None
         if self.status in ("pending", "entering") or not self.running:
             return size
-        filled = spread_count(self.data.get("entry_quantity", 0))
         return None if filled is None else max(0, size - filled)
 
 
