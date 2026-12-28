@@ -90,12 +90,18 @@ def quiet(monkeypatch):
     asyncio.run(_state(None))
 
 
+@pytest.fixture
+def missing(monkeypatch):
+    """As before its switch: something it needs isn't in this version yet."""
+    monkeypatch.setattr(S, "NOT_READY", ("a made-up thing", "another one"))
+
+
 def nothing_happened(asked) -> None:
     assert asked == [] and asyncio.run(_left_behind()) == [0, 0, 0]
     assert not engine_manager.is_running(EDGE)
 
 
-# --- it can't start -----------------------------------------------------------------------------
+# --- while something is missing it can't start (the switch itself: test_range_edge_switch.py) -----
 # Every address that writes for one strategy: (method, path, body, the answer for range-edge).
 WRITES = [("post", "/{key}/activate", None, 409), ("post", "/{key}/stop", None, 200),
           ("put", "/{key}/allocation", {"amount": 5000}, 409),
@@ -110,7 +116,7 @@ def test_every_address_that_writes_is_in_the_list_above():
     assert writes == {(m, p) for m, p, *_ in WRITES}
 
 
-@pytest.mark.usefixtures("armed")
+@pytest.mark.usefixtures("armed", "missing")
 @pytest.mark.parametrize("method, path, body, answer", WRITES)
 @pytest.mark.parametrize("status", STATUSES)
 def test_no_address_starts_it(quiet, status, method, path, body, answer):
@@ -124,7 +130,7 @@ def test_no_address_starts_it(quiet, status, method, path, body, answer):
     nothing_happened(quiet)
 
 
-@pytest.mark.usefixtures("armed")
+@pytest.mark.usefixtures("armed", "missing")
 @pytest.mark.parametrize("status", STATUSES)
 def test_no_saved_status_starts_it_at_boot(quiet, status):
     asyncio.run(_state(status))
@@ -140,7 +146,7 @@ def test_no_saved_status_starts_it_at_boot(quiet, status):
     nothing_happened(quiet)
 
 
-@pytest.mark.usefixtures("armed")
+@pytest.mark.usefixtures("armed", "missing")
 def test_even_a_direct_start_ends_at_once(quiet):
     async def go():
         await engine_manager.start_worker(EDGE, run_strategy(registry.get_strategy(EDGE)))
@@ -153,11 +159,12 @@ def test_even_a_direct_start_ends_at_once(quiet):
     nothing_happened(quiet)
 
 
-def test_what_it_is_and_that_only_the_code_can_make_it_ready():
+def test_what_it_is_and_that_only_the_code_can_make_it_ready(monkeypatch):
     edge = registry.get_strategy(EDGE)
     assert (edge.key, edge.ready) == ("qqq_range_edge", True)        # #295 hides its card by this key
     assert edge.managed_exit and edge.off_by_default and not (edge.archived or edge.external_runner)
-    assert isinstance(S.NOT_READY, tuple) and len(S.NOT_READY) == 5
+    assert S.NOT_READY == () and edge.not_ready() is None and edge.resume_block_reason() is None
+    monkeypatch.setattr(S, "NOT_READY", ("a made-up thing",))
     assert edge.activation_block_reason() == edge.resume_block_reason() == edge.not_ready()
     assert all(missing in edge.not_ready() for missing in S.NOT_READY)
     assert edge.backfill_specs("QQQ") == [] and edge not in kill_followup._hooks()
@@ -165,8 +172,7 @@ def test_what_it_is_and_that_only_the_code_can_make_it_ready():
 
 @pytest.fixture
 def ready(monkeypatch):
-    """As in phase 5: nothing is missing any more."""
-    monkeypatch.setattr(S, "NOT_READY", ())
+    """Nothing is missing, and Alpaca is set up."""
     monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
     monkeypatch.setattr(am, "is_live", lambda: True)
 
@@ -247,7 +253,7 @@ print("LOADED", sorted(m for m in sys.modules
 
 
 # --- what the dashboard gets ------------------------------------------------------------------------
-def test_the_card_says_why_it_is_off_and_offers_nothing(quiet):
+def test_the_card_says_why_it_is_off_and_offers_nothing(quiet, missing):
     client = TestClient(main.app)
     listed = {s["key"]: s for s in client.get("/api/strategies").json()["strategies"]}
     quiet.clear()                        # the page asks for the account, for the others' sizes
@@ -326,8 +332,12 @@ def mains_day(request, monkeypatch):
 
 
 @pytest.mark.parametrize("mains_day", MAINS_DAY, indirect=True)
-def test_the_strategies_page_says_the_same_about_the_others(quiet, mains_day, without):
+def test_the_strategies_page_says_the_same_about_the_others(quiet, monkeypatch, mains_day, without):
     """Only two things may differ: its own row, and the count of strategies."""
+    async def equity():
+        quiet.append("the account's value")
+        return 54321.0
+    monkeypatch.setattr(fa, "read_equity", equity)      # read once for all; a failed read is tried per strategy
     def answers():
         client = TestClient(main.app)
         quiet.clear()

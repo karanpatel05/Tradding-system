@@ -1,0 +1,249 @@
+"""Range-edge's switch once nothing is missing any more (ADR-0032): it stays off until the user
+turns it on, needs a cap and a share for that, and its Start, Pause and restarts leave main alone.
+The days are made up (tests/qqq_two_day.py), with the real routes, engine and Pause."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import delete
+
+from app import main as app_main
+from app.broker import account_mode as am
+from app.db import base
+from app.db.models import StrategyState
+from app.engine import entry_block, trader_lock
+from app.engine.manager import engine_manager
+from app.routers import strategies as routes
+from app.services import fund_allocation as fa
+from app.strategies import registry
+from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+from app.strategies.qqq_range_edge import gate as G
+from app.strategies.qqq_range_edge import strategy as S
+from tests.qqq_two_day import _who, two_day
+
+pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
+KEYS = {"main": "qqq_credit_spread", "edge": "qqq_range_edge"}
+EDGE = KEYS["edge"]
+
+
+async def status(who="edge"):
+    async with base.session_scope() as db:
+        row = await db.get(StrategyState, KEYS[who])
+        return row and row.status
+
+
+def new_process():
+    """What only lives in memory is gone after a restart."""
+    entry_block._blocked.clear()
+    entry_block._numbers.clear()
+
+
+async def boot():
+    await registry.seed_strategy_state()
+    await app_main._resume_active_workers()
+
+
+@pytest.fixture
+def day(monkeypatch, tmp_path):
+    """A two-strategy day whose workers are started and paused by the app's own routes."""
+    before = am.db_caps()
+    made = []
+
+    async def open_(**kw):
+        two = await two_day(monkeypatch, tmp_path, **kw)
+        made.append(two)
+        new_process()
+        monkeypatch.setattr(trader_lock, "is_observer", lambda: False)
+        monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
+        monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
+        monkeypatch.setattr(fa, "_known", {EDGE: 40.0})
+        am.set_db_caps({KEYS["main"]: 1, EDGE: 1})
+        async with base.session_scope() as db:       # only what a Start saves counts here
+            await db.execute(delete(StrategyState))
+        await registry.seed_strategy_state()
+
+        def build(who):
+            def runner(self):
+                r = two.runners[who]()
+                r.entries_paused_fn = self._entries_paused
+                if who == "edge":
+                    r.gate.facts = G.Facts()           # the real ones: who runs, who is paused
+                loop = r.run_forever
+
+                async def run_forever(**kw):
+                    _who.set(who)
+                    two.clock.tasks[who] = asyncio.current_task()
+                    await loop(**kw)
+                r.run_forever = run_forever
+                return r
+            return runner
+        monkeypatch.setattr(QqqCreditSpreadStrategy, "build_runner", build("main"))
+        monkeypatch.setattr(S.QqqRangeEdgeStrategy, "build_runner", build("edge"))
+        return two
+    yield open_
+    am.set_db_caps(before)
+    new_process()
+
+
+async def on(two, *who):
+    for w in who:
+        two.clock.tasks.pop(w, None)
+        await routes.activate(KEYS[w])
+        await begun(two, w)
+
+
+async def begun(two, w):
+    for _ in range(1000):
+        if w in two.clock.tasks:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"{w} never began")
+
+
+async def pause(two, w, *until):
+    two.clock.start("pause", routes.stop(KEYS[w]))
+    await two.until(*until)
+    task = two.clock.tasks.pop("pause")
+    assert task.done(), "the pause takes too long"
+    return task.result()
+
+
+async def off(two):
+    for w in ("edge", "main"):
+        await engine_manager.stop_worker(KEYS[w])
+        two.clock.tasks.pop(w, None)
+
+
+# --- off until the user turns it on --------------------------------------------------------------
+@pytest.mark.parametrize("saved", [None, "idle", "stopped"])
+async def test_it_is_off_after_the_update_and_after_every_restart(day, saved):
+    """With a cap and a share it could trade; still only a Start turns it on."""
+    two = await day()
+    async with base.session_scope() as db:
+        await db.execute(delete(StrategyState).where(StrategyState.key == EDGE))
+        if saved:
+            db.add(StrategyState(key=EDGE, name="old name", ready=True, status=saved))
+    for _ in range(2):
+        await boot()
+        assert not engine_manager.is_running(EDGE) and await status() == (saved or "idle")
+    assert two.alpaca.seen == []
+
+
+@pytest.mark.parametrize("caps, share, why", [
+    ({EDGE: 0}, 40.0, "Its cap is 0"), ({}, 40.0, "Its cap is 0"), (None, 40.0, "Its cap is 0"),
+    ({EDGE: 1}, 0.0, "is 0%"), ({EDGE: 1}, None, "can't be read yet")])
+async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_read(
+        day, monkeypatch, caps, share, why):
+    two = await day()
+    monkeypatch.setattr(am, "is_live", lambda: True)      # paper has no caps
+    am.set_db_caps(caps)
+    monkeypatch.setattr(fa, "_known", None if share is None else {EDGE: share})
+    with pytest.raises(HTTPException) as err:
+        await routes.activate(EDGE)
+    assert err.value.status_code == 409 and why in err.value.detail
+    assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
+
+
+# --- on, traded, paused, on again ------------------------------------------------------------------
+async def test_on_traded_paused_and_on_again(day):
+    two = await day()
+    try:
+        await on(two, "main", "edge")
+        await two.until(10, 40)
+        assert await two.status() == {"main": "open", "edge": "open"}
+        out = await pause(two, "edge", 10, 41)
+        assert out["status"] == "exiting" and await status() == "exiting"       # it holds a spread
+        with pytest.raises(HTTPException) as err:
+            await routes.activate(EDGE)
+        assert err.value.status_code == 409 and "Finishing" in err.value.detail
+        for w in ("main", "edge"):
+            two.feeds[w].spot_price = 652.0
+        await two.until(16, 6)
+        assert [o["status"] for o in two.alpaca.ours("edge")] == ["filled"]      # held, never closed
+        assert not engine_manager.is_running(EDGE) and await status() == "stopped"
+        assert engine_manager.is_running(KEYS["main"]) and await status("main") == "scanning"
+        await on(two, "edge")
+        await two.until(16, 30)
+        assert engine_manager.is_running(EDGE) and await status() == "scanning"
+        assert len(two.alpaca.ours("main")) == len(two.alpaca.ours("edge")) == 1
+    finally:
+        await off(two)
+
+
+async def test_paused_before_its_entry_and_on_again_the_same_day_it_trades_once(day):
+    two = await day()
+    try:
+        await on(two, "main", "edge")
+        assert (await pause(two, "edge", 10, 28, 30))["status"] == "stopped"
+        assert engine_manager.is_running(KEYS["main"])
+        await two.until(10, 29)
+        await on(two, "edge")
+        await two.until(10, 40)
+        assert await two.status() == {"main": "open", "edge": "open"}
+        assert len(two.alpaca.ours("main")) == len(two.alpaca.ours("edge")) == 1
+    finally:
+        await off(two)
+
+
+# --- Pause of one leaves the other ------------------------------------------------------------------
+@pytest.mark.parametrize("paused, other", [("edge", "main"), ("main", "edge")])
+async def test_pause_of_one_leaves_the_others_order_and_worker(day, paused, other):
+    two = await day(main=("rest",), edge=("rest",))
+    try:
+        await on(two, "main", "edge")
+        await two.until(10, 33)
+        out = await pause(two, paused, 10, 34)
+        assert out["entry"]["order"] == "cancelled" and not out["entry"]["held"]
+        assert [o["status"] for o in two.alpaca.ours(paused)] == ["canceled"]
+        assert two.alpaca.ours(other)[-1]["status"] == "new"
+        assert engine_manager.is_running(KEYS[other]) and await status(other) == "scanning"
+        assert entry_block.blocked(KEYS[paused]) and not entry_block.blocked(KEYS[other])
+        await two.until(10, 36)
+        assert len(two.alpaca.ours(paused)) == 1 and await status(paused) == "stopped"
+        await on(two, paused)                         # its day is over: on, but no second entry
+        await two.until(10, 50)
+        assert len(two.alpaca.ours(paused)) == 1 and engine_manager.is_running(KEYS[paused])
+    finally:
+        await off(two)
+
+
+# --- a restart while it is on -----------------------------------------------------------------------
+@pytest.mark.parametrize("at", [(10, 28, 30), (10, 30, 40), (10, 33, 0), (11, 0, 0)])
+@pytest.mark.parametrize("plan", ["fill", "rest"])
+async def test_a_restart_while_on_goes_on_and_sends_nothing_twice(day, at, plan):
+    two = await day(edge=(plan,))
+    try:
+        await on(two, "main", "edge")
+        await two.until(*at)
+        await off(two)                                # as a restart: cancelled where they are
+        new_process()
+        await two.until(at[0], at[1], at[2] + 20)
+        await boot()
+        for w in ("main", "edge"):
+            await begun(two, w)
+        assert await status() == await status("main") == "scanning"
+        await two.until(11, 10)
+        working = [o for o in two.alpaca.ours("edge") if o["status"] in ("new", "filled")]
+        assert len(working) <= 1 and len(two.alpaca.ours("main")) == 1
+        if plan == "fill":
+            assert await two.status() == {"main": "open", "edge": "open"} and len(two.alpaca.ours("edge")) == 1
+    finally:
+        await off(two)
+
+
+async def test_a_restart_after_a_pause_leaves_it_off(day):
+    two = await day()
+    try:
+        await on(two, "main", "edge")
+        await pause(two, "edge", 10, 28, 30)
+        await off(two)
+        new_process()
+        await boot()
+        await begun(two, "main")
+        assert not engine_manager.is_running(EDGE) and await status() == "stopped"
+        await two.until(10, 40)
+        assert two.alpaca.ours("edge") == [] and (await two.status())["main"] == "open"
+    finally:
+        await off(two)

@@ -16,15 +16,9 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
-# What must be in the running version before it may be switched on. Emptied by hand, in a
-# change of its own, when each is live; no setting does it.
-NOT_READY: tuple[str, ...] = (
-    "a Pause that stops every new order at once",
-    "records of interrupted or partly filled entries",
-    "booking of a spread closed at Alpaca",
-    "separate records for the two QQQ strategies",
-    "proof that the main QQQ spread doesn't change",
-)
+# What was still missing in the running version; while anything stands here it can't be switched
+# on. Empty: the user can switch it on, once it has a cap and a share.
+NOT_READY: tuple[str, ...] = ()
 
 
 class NotReady(RuntimeError):
