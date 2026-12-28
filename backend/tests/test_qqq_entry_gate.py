@@ -842,3 +842,32 @@ async def test_an_alert_needs_a_wait_without_a_break_and_a_later_one_is_told_aga
         await clock.sleep(1)
         await r._gate_alert(slow)
     assert len(r.alerts) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_open_orders_also_goes_by_when_it_asked():
+    """Asked a second too early, answered 6 s later, and the order landed 3 s after it was asked."""
+    r, clock, feed, broker = a_day(broker=Refuses())
+    sent = clock.now()
+    lands = sent + timedelta(seconds=runner_mod.LANDS_WITHIN + runner_mod.SAVED_BEFORE + 2)
+    sess = {"id": 1, "session_date": DAY, "status": "entering", "data": {
+        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown",
+                                                  "sent_at": sent.isoformat()}]}}
+
+    async def none(*a):
+        return []
+
+    async def look(ref):
+        there = clock.now() >= lands
+        await clock.sleep(6)
+        return ("found", {"id": "o1"}) if there else ("missing", None)
+
+    async def cancel(oid):
+        return {"id": oid, "status": "filled", "filled_qty": "1", "filled_avg_price": "-0.25", "legs": []}
+    broker.working_orders, broker.order_by_ref, broker.cancel_confirmed = none, look, cancel
+    r.store = type("S", (), {"save": staticmethod(none)})()
+    await clock.sleep((lands - sent).total_seconds() - 3)
+    await r._settle_unsettled(sess, adopt=True)
+    assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
+    await r._settle_unsettled(sess, adopt=True)
+    assert sess["data"]["unsettled"] == [] and sess["data"]["entry_late_fills"][0]["id"] == "o1"
