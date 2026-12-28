@@ -542,8 +542,9 @@ async def alert_leftover_switch() -> None:
     try:
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
-            "account_mode_check", f"New entries are blocked: {LEFTOVER_REASON}. Kill, closes "
-            f"and stops still work.", {"mode": mode()}), timeout=10)
+            "account_mode_check", f"New entries are blocked: {LEFTOVER_REASON}. Pause and "
+            f"the app's own stops still work. To get out, close at Alpaca.",
+            {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001 - an alert must never stop startup
         logger.exception("Leftover switch alert failed")
 
@@ -589,8 +590,8 @@ async def morning_recheck(engine=None, sleep=None) -> str | None:
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
             "account_mode_check", f"New live entries are blocked for today: the morning "
-            f"account check failed ({why}). Kill and closes still work.", {"mode": mode()}),
-            timeout=10)
+            f"account check failed ({why}). Pause and the app's own stops still "
+            f"work. To get out, close at Alpaca.", {"mode": mode()}), timeout=10)
     except Exception:  # noqa: BLE001
         logger.exception("Account mode alert failed")
     return why
@@ -627,7 +628,8 @@ async def daily_recheck(now_fn=None, sleep=None) -> None:
                 from app.services.alerts import send_alert
                 await asyncio.wait_for(send_alert(
                     "account_mode_check", f"New live entries are blocked for today: {reason}. "
-                    f"Kill and closes still work.", {"mode": mode()}), timeout=10)
+                    f"Pause and the app's own stops still work. To get out, close at Alpaca.",
+                    {"mode": mode()}), timeout=10)
             except Exception:  # noqa: BLE001
                 logger.exception("Account mode alert failed")
 
@@ -681,7 +683,7 @@ async def refuse_trading(reason: str) -> None:
         from app.services.alerts import send_alert
         await asyncio.wait_for(send_alert(
             "account_mode_check", f"The trader did not start ({mode()} mode): {reason}. "
-            f"Nothing trades and Kill doesn't work until the service is restarted, which is "
+            f"Nothing trades until the service is restarted, which is "
             f"needed once the cause is gone. Close anything still open in Alpaca's own app."
             f"{await unfinished_text()}",
             {"mode": mode()}), timeout=10)

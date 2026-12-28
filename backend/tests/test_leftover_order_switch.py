@@ -224,7 +224,7 @@ def test_the_live_service_alerts_once_at_startup(live_service, quiet_startup, al
         got = [m for k, m in alerts if k == "account_mode_check"]
         assert len(got) == sent
         assert all("Delete the whole line, then restart through SYSTEM MAINTAINENCE" in m
-                   and "Kill, closes and stops still work" in m
+                   and "Pause and the app's own stops still work. To get out, close at Alpaca." in m
                    for m in got)
 
 
