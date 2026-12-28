@@ -13,13 +13,14 @@ from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
+from app.qqq_keys import QQQ_KEYS
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.entry_gate import GO, NO, WAIT, Chosen, Own, Said
 from app.strategies.qqq_range_edge import entry_rules as rules
 
 logger = logging.getLogger("trading.qqq_range_edge.gate")
 
-MAIN, XSP = "qqq_credit_spread", "xsp_iron_fly"
+MAIN, XSP = QQQ_KEYS[0], "xsp_iron_fly"
 AFTER_ENTRY = timedelta(minutes=1)      # range-edge's own start: main's 10:30 plus this
 LIMIT = 3.0                             # seconds for one answer
 ALPACA_REST = 5.0
@@ -74,7 +75,7 @@ class Facts:
         if rows is None and account_mode.is_live():
             return False, None
         saved = strategy_caps.in_force(QQQ_BOTH, rows)
-        return True, account_mode.strategy_cap(MAIN, saved=rows) if saved is None else saved
+        return True, strategy_caps.in_force(MAIN, rows) if saved is None else saved
 
 
 
