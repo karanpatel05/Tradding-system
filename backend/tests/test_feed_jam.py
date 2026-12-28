@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import anyio
@@ -141,7 +141,7 @@ def feed(monkeypatch):
 @pytest.fixture
 def fast(monkeypatch):
     """The same rules with short times."""
-    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_SIDE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_CANDLE_LIMITS": (0.15, 0.3), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
                         "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
     monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
@@ -424,45 +424,42 @@ NO_CANDLES = Server(opens={"Candle": None})
 
 
 @pytest.mark.asyncio
-async def test_candles_go_over_a_spare_connection_while_their_channel_is_dead(feed, fast):
-    """In the same call. Quotes keep their connection, and nothing changes for them."""
+async def test_a_chart_without_candles_costs_nobody_a_price(feed, fast):
+    """It gets no bars, at once after the first miss, and the connection stays."""
     f = feed(NO_CANDLES)
     assert await f.quote("QQQ")
-    assert len(await f.candles("SPY", "1m", START)) == 1 and len(f.made) == 2
-    began = time.monotonic()
-    assert len(await f.candles("QQQ", "1m", START)) == 1    # at once now, over the same spare one
-    assert time.monotonic() - began < 0.1 and len(f.made) == 2
-    assert [m[1] for m in f.made[1].sent if m[0] == "CHANNEL_REQUEST"] == ["Candle"]
-    assert await f.quote("DIA") and ("add", "Quote", "DIA") in f.made[0].sent
-    assert f.wait.failures == 0 and f._too_slow == {}
+    end = time.monotonic() + 0.8
+    assert await f.candles("SPY", "1m", START) == []
+    while time.monotonic() < end:
+        began = time.monotonic()
+        assert await f.candles("SPY", "1m", START) == [] and time.monotonic() - began < 0.05
+        assert await f.quote(f"S{int(began * 1000)}", timeout=0.5)
+    assert len(f.made) == 1 and f.wait.failures == 0
     f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
     await asyncio.sleep(0.02)
-    spare = f._spare
-    assert len(await f.candles("QQQ", "1m", START)) == 1    # the new shared connection has them
-    await asyncio.sleep(0.05)
-    assert f._spare is None and spare._dx is None and len(f.made) == 3
+    assert len(await f.candles("SPY", "1m", START)) == 1    # the next connection is asked again
     await f.teardown()
 
 
 @pytest.mark.asyncio
-async def test_a_dead_candle_channel_everywhere_costs_nobody_a_price(feed, fast):
-    """The spare connections miss too: replaced with waits, while quotes keep the one they had."""
-    f = feed(*[NO_CANDLES] * 30)
-    assert await f.quote("QQQ")
-    end, first = time.monotonic() + 1.5, f._dx
-    while time.monotonic() < end:
-        assert await f.candles("SPY", "1m", START) == []
-        began = time.monotonic()
-        assert await f.quote(f"S{int(began * 1000)}", timeout=0.5) and time.monotonic() - began < 0.2
+async def test_qqqs_first_hour_bars_may_have_the_connection_replaced(feed, fast, monkeypatch):
+    """In the same call, after a chart has already found the channel dead, and with waits."""
+    f = feed(NO_CANDLES)
+    main, _ = two_feeds(monkeypatch, f)
+    assert None not in await bids(main, MAINS)
+    assert await f.candles("SPY", "1m", START) == [] and len(f.made) == 1
+    end = START + timedelta(minutes=61)
+    assert len(await main.minute_bars(START, end)) == 1 and len(f.made) == 2
+    assert None not in await bids(main, MAINS) and f.bars_wait.failures == 0
+    f.servers = [NO_CANDLES] * 90
+    f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.sleep(0.02)
+    before, stop = len(f.made), time.monotonic() + 1.5
+    while time.monotonic() < stop:
+        assert await main.minute_bars(START, end) == []
         await asyncio.sleep(0.02)
-    assert f._dx is first and f.wait.failures == 0
-    assert 3 <= len(f.made) <= 8 and f._spare.wait.failures >= 2
-    f.servers = []
-    while not await f.candles("SPY", "1m", START):
-        assert time.monotonic() < end + 2
-        await asyncio.sleep(0.02)
+    assert 3 <= len(f.made) - before <= 7 and f.wait.failures == 0
     await f.teardown()
-    assert f._spare is None
 
 
 @pytest.mark.asyncio

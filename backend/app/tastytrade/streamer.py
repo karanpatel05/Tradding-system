@@ -123,23 +123,22 @@ class TTStreamer:
     # missing it, or a server that is only slow would be dropped just before every answer. The
     # library itself gives up after 10 s.
     _OPEN_LIMITS = (3.0, 6.0, 10.0)
-    # The browser's tape and the candles get this and no more: the connection goes on without
-    # them. The tape waits for the next one; candles have a spare one of their own (``candles``).
-    _SIDE_LIMIT = 3.0
+    # The connection goes on without these two when they don't open: the browser's tape, until the
+    # next connection, and candles (``candles``), whose second try in a row gets longer.
+    _TAPE_LIMIT = 3.0
+    _CANDLE_LIMITS = (3.0, 6.0)
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
 
-    def __init__(self, spare: bool = False) -> None:
-        """``spare``: only for candles, while the shared connection's candle channel is dead.
-        Nobody else's prices hang on it, so a miss simply replaces it."""
-        self._spare: TTStreamer | None = None
-        self._is_spare = spare
+    def __init__(self) -> None:
         self._dx = None
         self._current: _Link | None = None
         self._connecting: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()      # the streamer's own, so none is lost while it runs
         self._up = self._worked = False             # connected; and a price has come in since
         # Connections that failed although the login works; the login has its own (session.py).
-        self.wait = Wait("DXLink spare connection for candles", 5.0) if spare else Wait("DXLink connect")
+        self.wait = Wait("DXLink connect")
+        # Between connections made only because QQQ needs its bars.
+        self.bars_wait = Wait("DXLink candles", 5.0)
         self._too_slow: dict[str, int] = {}         # per channel: openings missed in a row
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
@@ -278,6 +277,11 @@ class TTStreamer:
         if link is not self._link():
             return
         self._say(what, exc)
+        self._drop(link)
+
+    def _drop(self, link: _Link) -> None:
+        if link is not self._link():
+            return
         runner = self._runner
         self._drop_state()
         if runner is not None:
@@ -320,29 +324,28 @@ class TTStreamer:
                 if link is not self._link() or not self._usable(link, cls):
                     return False
                 name, began = cls.__name__, time.monotonic()
-                side = cls is TimeAndSale or (cls is Candle and not self._is_spare)
+                side = cls in (TimeAndSale, Candle)
                 opening, missed = name not in link.opened, self._too_slow.get(name, 0)
                 if not opening:
                     limit = self._SEND_LIMIT
-                elif side:
-                    limit = self._SIDE_LIMIT
+                elif cls is TimeAndSale:
+                    limit = self._TAPE_LIMIT
+                elif cls is Candle:
+                    limit = self._CANDLE_LIMITS[missed % len(self._CANDLE_LIMITS)]
                 else:
-                    # The spare one starts over after the last: right after the channel is back a
-                    # long limit still waits for an answer to a request from before.
-                    last = len(self._OPEN_LIMITS)
-                    limit = self._OPEN_LIMITS[missed % last if self._is_spare else min(missed, last - 1)]
+                    limit = self._OPEN_LIMITS[min(missed, len(self._OPEN_LIMITS) - 1)]
                 try:
                     async with asyncio.timeout(limit):
                         used = await send(link.dx)
                 except Exception as exc:  # noqa: BLE001 - a dead socket, or no answer in time
                     if opening and isinstance(exc, TimeoutError):
-                        if not side:
+                        if cls is not TimeAndSale:
                             self._too_slow[name] = missed + 1
-                        else:
+                        if side:
                             # Not worth everyone's prices: go on without this channel.
                             logger.warning("DXLink didn't open the %s channel within %.0f s; %s", name, limit,
                                            "the live trade tape is off until the next connection"
-                                           if cls is TimeAndSale else "candles go over a spare one")
+                                           if cls is TimeAndSale else "no candles until the next connection")
                             link.dead.add(name)
                             if cls is TimeAndSale:
                                 self._end_tape()
@@ -495,9 +498,6 @@ class TTStreamer:
     async def _close(self) -> None:
         me, runner, dx = asyncio.current_task(), self._runner, self._dx
         waiting = [t for t in (self._connecting, runner) if t is not None and not t.done()]
-        spare, self._spare = self._spare, None
-        if spare is not None:
-            self._own(spare.teardown(), "DXLink spare connection's end")
         self._drop_state()
         for t in waiting:
             t.cancel()
@@ -548,27 +548,27 @@ class TTStreamer:
                       start: datetime, end: datetime | None = None,
                       idle_seconds: float = 2.0,
                       first_event_timeout: float = 10.0,
-                      max_seconds: float = 30.0) -> list[dict]:
-        """One regular-session candle snapshot, oldest first (``_snapshot``). While the shared
-        connection's candle channel is dead, the same call goes on over a spare connection that
-        is only for candles: quotes don't suffer for candles, nor candles for quotes."""
-        how = (symbol, interval, start, end, idle_seconds, first_event_timeout, max_seconds)
-        link = self._link()
-        if link is None or self._usable(link, Candle):
-            bars = await self._snapshot(*how)
-            link = self._link()
-            if link is None or self._usable(link, Candle):
-                if bars and self._spare is not None:        # not needed any more
-                    spare, self._spare = self._spare, None
-                    self._own(spare.teardown(), "DXLink spare connection's end")
-                return bars
-        if self._spare is None:
-            self._spare = type(self)._new_spare()
-        return await self._spare._snapshot(*how)
+                      max_seconds: float = 30.0, replaces: bool = False) -> list[dict]:
+        """One regular-session candle snapshot, oldest first (``_snapshot``).
 
-    @staticmethod
-    def _new_spare() -> TTStreamer:
-        return TTStreamer(spare=True)
+        When the server doesn't open the candle channel, everybody goes on without candles: the
+        connection has other people's prices. ``replaces`` is for the one reader that can't do
+        without, QQQ before its entry: it may have the connection replaced, and asks the new one
+        in the same call. No QQQ order is working then (``TastytradeSpreadFeed.minute_bars``)."""
+        how = (symbol, interval, start, end, idle_seconds, first_event_timeout, max_seconds)
+        bars = await self._snapshot(*how)
+        link = self._link()
+        if replaces and not bars and link is not None and not self._usable(link, Candle) \
+                and self.bars_wait.left() == 0:
+            logger.log(logging.DEBUG if self.bars_wait.failures else logging.WARNING,
+                       "DXLink: a new connection, for QQQ's first-hour bars")
+            self.bars_wait.failed()
+            self._worked = True                     # our choice: not a connection that failed
+            self._drop(link)
+            bars = await self._snapshot(*how)
+        if bars:
+            self.bars_wait.ok()
+        return bars
 
     async def _snapshot(self, symbol: str, interval: str, start: datetime, end: datetime | None,
                         idle_seconds: float, first_event_timeout: float,
