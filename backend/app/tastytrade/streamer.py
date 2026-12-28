@@ -291,7 +291,7 @@ class TTStreamer:
         the wait after failures they get False at once."""
         if self._alive():
             return True
-        if self._connecting is None:
+        if self._connecting is None or self._connecting.done():     # done: cancelled before it began
             if self.wait.left() > 0:
                 return False
             self._connecting = self._own(self._open(), "DXLink connect")

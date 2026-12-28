@@ -493,6 +493,76 @@ async def test_no_login_isnt_an_outage(monkeypatch, caplog):
     assert f.wait.failures == 0 and not caplog.records
 
 
+# --- both QQQ strategies on the one connection ---------------------------------------------
+
+DAY = date(2026, 12, 23)
+MAINS = {"QQQ261223P00600000": ".QQQ261223P600", "QQQ261223P00599000": ".QQQ261223P599"}
+EDGES = {"QQQ261223P00598000": ".QQQ261223P598", "QQQ261223P00597000": ".QQQ261223P597"}
+
+
+def server_with(shift: float) -> Server:
+    """Every contract has its own price, and every connection too."""
+    return Server(quotes={sym: (round(0.10 * n + shift, 2), round(0.10 * n + shift + 0.02, 2))
+                          for n, sym in enumerate([*MAINS.values(), *EDGES.values()], 1)})
+
+
+def two_feeds(monkeypatch, f: Feed) -> tuple[TastytradeSpreadFeed, TastytradeSpreadFeed]:
+    """Two of QQQ's own feed objects, as the two strategies have them, on the app's one stream."""
+    out = TastytradeSpreadFeed(), TastytradeSpreadFeed()
+    for feed_, contracts in zip(out, (MAINS, EDGES)):
+        feed_._streamer_syms = {DAY: dict(contracts)}
+        monkeypatch.setattr(feed_, "_streamer", lambda: f)
+    return out
+
+
+async def bids(feed_: TastytradeSpreadFeed, contracts: dict) -> list:
+    got = await feed_.option_quotes(list(contracts), DAY, max_age=1.0)
+    return [got[c]["bid"] if c in got else None for c in contracts]
+
+
+@pytest.mark.asyncio
+async def test_two_strategies_each_get_their_own_prices_over_one_connection(feed, fast, monkeypatch):
+    f = feed(server_with(0.0), server_with(1.0))
+    main, edge = two_feeds(monkeypatch, f)
+    assert await asyncio.gather(bids(main, MAINS), bids(edge, EDGES)) == [[0.1, 0.2], [0.3, 0.4]]
+    f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.sleep(1.1)                                # longer than a price may be old
+    assert await asyncio.gather(bids(main, MAINS), bids(edge, EDGES)) == [[1.1, 1.2], [1.3, 1.4]]
+    adds = [m[2] for m in f.made[1].sent if m[0] == "add"]
+    assert len(f.made) == 2 and sorted(adds) == sorted([*MAINS.values(), *EDGES.values()])
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["gives up", "hangs", "fails"])
+async def test_a_read_of_one_that_goes_wrong_leaves_the_other_with_prices(feed, fast, monkeypatch, how):
+    f = feed(server_with(0.0), server_with(1.0))
+    main, edge = two_feeds(monkeypatch, f)
+    assert await bids(main, MAINS) == [0.1, 0.2]
+    real = f._dx.subscribe
+
+    async def subscribe(cls, symbols, **kw):
+        if symbols[0] not in EDGES.values():
+            return await real(cls, symbols, **kw)
+        if how == "fails":
+            raise ConnectionError("broken pipe")
+        await asyncio.sleep(0.05 if how == "gives up" else 60)
+        await real(cls, symbols, **kw)
+    f._dx.subscribe = subscribe
+    if how == "gives up":
+        await give_up(bids(edge, EDGES), 0.02)
+    else:
+        assert await bids(edge, EDGES) == [None, None] or how == "fails"
+    began = time.monotonic()
+    got = await bids(main, MAINS)
+    # Given up, nothing is lost; else the connection was replaced, and main has the new prices.
+    # A price from before it can still be served while it is fresh enough.
+    assert None not in got and time.monotonic() - began < 0.6
+    assert len(f.made) == (1 if how == "gives up" else 2)
+    assert None not in await bids(edge, EDGES)
+    await f.teardown()
+
+
 # --- shutdown -----------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -505,3 +575,18 @@ async def test_teardown_ends_every_task_even_when_its_caller_leaves(feed, server
     assert await asyncio.wait_for(reader, 1) is None
     await asyncio.sleep(0.05)
     assert not f._tasks and f._dx is None and not f._pumps
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steps", range(0, 8))
+async def test_a_teardown_at_any_moment_of_a_connect_leaves_a_feed_that_connects_again(feed, fast, steps):
+    """At 0 the connect is cancelled before its first step, so not even its ``finally`` runs.
+    (CODE REVIEWER's find: the feed then waited for that connect for good.)"""
+    f = feed()
+    reader = asyncio.create_task(f.quote("QQQ", timeout=0.0))
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    await f.teardown()
+    await asyncio.wait_for(reader, 1)
+    assert await price(f)
+    await f.teardown()
