@@ -75,7 +75,7 @@ class Broker:
             return None
         return dict(o) if o else None
 
-    async def transmit(self, body, ref, what):
+    async def transmit(self, body, ref, what, **whose):
         self.market_bodies.append(body)
         sym, qty = body["symbol"], int(body["qty"])
         sign = 1 if body["side"] == "buy" else -1

@@ -96,6 +96,17 @@ def _isolate_qqq_share_evidence(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_pause_left():
+    """Pause's block in memory (engine.entry_block) never carries over to the next test."""
+    from app.engine import entry_block
+    entry_block._blocked.clear()
+    entry_block._numbers.clear()
+    yield
+    entry_block._blocked.clear()
+    entry_block._numbers.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_equity_preview_cache():
     """The sizing preview caches Alpaca equity for 30 s; never carry it between tests."""
     from app.services import fund_allocation
