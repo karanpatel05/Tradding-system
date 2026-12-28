@@ -1143,12 +1143,13 @@ class QqqSpreadRunner:
         self._gate_alerts.clear()
 
     async def _gate_ready(self, ref: str | None, unsent: str | None, qty: int, price: float,
-                          info: dict, deadline: datetime, track, reprice):
+                          info: dict, deadline: datetime, track, reprice, *, new_price=False):
         """Right before an entry order leaves: time left, a price and a "go" that aren't old, and
         no Pause since. (what ``_send`` returns, or None to go on; the price; its info).
-        ``ref``: an earlier order whose reply was lost. ``unsent``: this one's, saved already."""
-        over, rounds, since = None, 0, self.clock.now()
-        if info.get("decided_at"):
+        ``ref``: an earlier order whose reply was lost. ``unsent``: this one's, saved already.
+        ``new_price``: never at the price it has, however young."""
+        over, rounds, since = None, 0, None if new_price else self.clock.now()
+        if since is not None and info.get("decided_at"):
             since = datetime.fromisoformat(info["decided_at"])
         while over is None:
             now, rounds = self.clock.now(), rounds + 1
@@ -1159,7 +1160,7 @@ class QqqSpreadRunner:
                 over = await self._resolve_opening_ref(
                     ref, {"transmitted": False, "too_late": True,
                           "detail": "the entry window closed"}, price, info, track=track)
-            elif (now - since).total_seconds() >= PRICE_OLD:
+            elif since is None or (now - since).total_seconds() >= PRICE_OLD:
                 new, new_info = _pricing(await reprice())
                 if new is not None:
                     price, info, since = new, new_info, self.clock.now()
@@ -1967,10 +1968,12 @@ class QqqSpreadRunner:
                           "detail": "entries paused by Pause/Stop"}, price, info,
                     track=track, opening=opening)
             if gated:
-                over, price, info = await self._gate_ready(ref, None, qty, price, info, deadline,
-                                                           track, lambda: reprice(attempt))
+                over, price, info = await self._gate_ready(
+                    ref, None, qty, price, info, deadline, track, lambda: reprice(attempt),
+                    new_price=priced is None)
                 if over is not None:
                     return over
+                priced = self.clock.now()        # its age is the gate's to check from here on
             if opening and not gated and (
                     priced is None or not just_read and
                     (self.clock.now() - priced).total_seconds() >= PRICE_OLD):

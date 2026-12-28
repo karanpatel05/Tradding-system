@@ -295,6 +295,26 @@ async def test_after_a_refusal_it_asks_again_before_another_order():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["a refusal", "Pause can't be read"])
+async def test_afterwards_the_price_is_read_anew_however_young_it_is(what):
+    broker = Refuses(*[RATE] if what == "a refusal" else [])
+    r, clock, feed, _ = a_day(broker=broker)
+    since, pause = [], r._pause_read
+
+    async def unread():
+        if what != "a refusal" and (await row())["status"] == "entering" and not since:
+            since.append(clock.now())
+            return None
+        return await pause()
+    r._pause_read = unread
+    await run_until(r, clock, after(minutes=2))
+    since = since or broker.sent_at[:1]
+    assert (await row())["status"] == "open"
+    assert broker.sent_at[-1] - since[0] < timedelta(seconds=runner_mod.PRICE_OLD)      # by age alone it would do
+    assert since[0] < feed.reads[-1] <= broker.sent_at[-1]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("landed", [True, False])
 async def test_a_lost_order_is_looked_up_while_it_must_wait(landed):
     broker = Refuses(LOST, landed=landed)
