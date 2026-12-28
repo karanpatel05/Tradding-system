@@ -19,7 +19,8 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
-import { BOTH_KEY, RANGE_EDGE_KEY, movedText, pairView, priceRecordText } from "./rangeEdge.js";
+import { useRangeEdge } from "../hooks/useRangeEdge.js";
+import { BOTH_KEY, LIMIT_WARNING, NO_ROOM, RANGE_EDGE_KEY, movedText, pairView, priceRecordText, switchNote } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
 import { basisText } from "./strategySwitch.js";
@@ -68,6 +69,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   const [loadError, setLoadError] = useState(null);
   const [busy, setBusy] = useState(false);
   const risk = useStrategyRisk([keyName])[keyName];
+  const [capSaved, setCapSaved] = useState(0);
+  const edge = useRangeEdge(keyName, capSaved);
 
   const load = (active = () => true) =>
     api
@@ -172,6 +175,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
             <StrategySwitch
               s={s}
               busy={busy}
+              note={switchNote(s, edge.pair)}
               onTurnOn={() => act(() => api.activate(keyName))}
               onTurnOff={() => act(() => api.stop(keyName).then((r) => r?.note))}
             />
@@ -250,7 +254,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                     onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
                     keyName={keyName}
                     focusCap={focusCap}
-                    onCapSaved={() => load()}
+                    onCapSaved={() => { setCapSaved((n) => n + 1); load(); }}
+                    running={detail.running}
                   />
                 )}
               </aside>}
@@ -332,13 +337,21 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 // How the strategy sizes its positions. QQQ and XSP size from their share of the
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
-function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
+function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap, running }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
   // The limit shared by both QQQ spreads comes with each one's own cap; saving either re-reads the other.
   const [pair, setPair] = useState(null);
   const [capSaves, setCapSaves] = useState({ own: 0, both: 0 });
   const onCapView = useCallback((v) => setPair(v?.pair ?? null), []);
+  if (keyName === RANGE_EDGE_KEY && !fund) {
+    return (
+      <section className="card sd-controls sd-sizing" aria-label="Position sizing">
+        <h2>Sizing</h2>
+        <p className="strat-caption">No share of the account and no cap: it can&apos;t trade yet.</p>
+      </section>
+    );
+  }
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
@@ -363,7 +376,7 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
             onView={onCapView} onSaved={() => { setCapSaves((n) => ({ ...n, own: n.own + 1 })); onCapSaved?.(); }} />
           {pair && <CapEditor key={`both-${capSaves.own}`} keyName={BOTH_KEY} both
             onSaved={() => { setCapSaves((n) => ({ ...n, both: n.both + 1 })); onCapSaved?.(); }} />}
-          {pairView(pair)?.noRoom && keyName === RANGE_EDGE_KEY && <p className="re-warn small">{pairView(pair).noRoom}</p>}
+          {pairView(pair)?.full && keyName === RANGE_EDGE_KEY && <p className={running ? "re-warn small" : "strat-caption"}>{running ? NO_ROOM : LIMIT_WARNING}</p>}
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab

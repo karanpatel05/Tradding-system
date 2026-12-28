@@ -3,17 +3,17 @@ import test from "node:test";
 
 import { confirmText } from "./capEdit.js";
 import { shortName } from "./journalData.js";
-import { movedText, pairView, priceRecordText, stopClosesBoth } from "./rangeEdge.js";
+import { LIMIT_WARNING, movedText, pairView, priceRecordText, stopClosesBoth, switchNote } from "./rangeEdge.js";
 
 const PAIR = { key: "qqq_both", known: true, limit: 3, follows_main: false, used_by_main: 1, room: 2, max_loss_today: 240 };
 
 test("the limit for both: set, following, zero, none, unknown", () => {
   assert.equal(pairView(null), null, "the main spread is the only QQQ strategy");
-  assert.deepEqual(pairView(PAIR), { limit: "At most 3 spreads per day", follows: null, loss: "Most both can lose today: $240.00, before fees", noRoom: null });
+  assert.deepEqual(pairView(PAIR), { limit: "At most 3 spreads per day", follows: null, loss: "Most both can lose today: $240.00, before fees", full: false });
   assert.equal(pairView({ ...PAIR, limit: 1 }).limit, "At most 1 spread per day");
   assert.match(pairView({ ...PAIR, follows_main: true }).follows, /main spread/);
   assert.equal(pairView({ ...PAIR, limit: 0, room: 0 }).limit, "No new entries");
-  assert.equal(pairView({ ...PAIR, limit: 0, room: 0 }).noRoom, null, "a limit of 0 isn't the main spread's doing");
+  assert.equal(pairView({ ...PAIR, limit: 0, room: 0 }).full, false, "a limit of 0 isn't the main spread's doing");
   assert.equal(pairView({ ...PAIR, limit: null, room: null }).limit, "No limit");
   assert.equal(pairView({ ...PAIR, max_loss_today: 0 }).loss, "Most both can lose today: $0.00, before fees");
 });
@@ -22,14 +22,21 @@ test("an unknown number never reads as 0, as no limit or as no room", () => {
   const v = pairView({ key: "qqq_both", known: false, limit: null, follows_main: null, used_by_main: null, room: null, max_loss_today: null });
   assert.match(v.limit, /^Unknown/);
   assert.match(v.loss, /unknown$/);
-  assert.equal(v.noRoom, null);
+  assert.equal(v.full, false);
   assert.equal(v.follows, null);
   assert.match(pairView({ ...PAIR, max_loss_today: null, room: null }).loss, /unknown$/);
 });
 
-test("no room is said only when the main spread uses all of a real limit", () => {
-  assert.equal(pairView({ ...PAIR, limit: 1, room: 0 }).noRoom, "No room today: the main spread uses the whole limit.");
-  assert.equal(pairView({ ...PAIR, limit: 1, room: null }).noRoom, null);
+test("the main spread using all of a real limit, and the warning when switching on", () => {
+  const full = { ...PAIR, limit: 1, room: 0 };
+  assert.equal(pairView(full).full, true);
+  assert.equal(pairView({ ...full, room: null }).full, false);
+  const off = { key: "qqq_range_edge", controls: { running: false } };
+  assert.equal(switchNote(off, full), LIMIT_WARNING);
+  assert.equal(switchNote(off, PAIR), null);
+  assert.equal(switchNote(off, null), null);
+  assert.equal(switchNote({ ...off, controls: { running: true } }, full), null, "not when switching off");
+  assert.equal(switchNote({ ...off, key: "qqq_credit_spread" }, full), null);
 });
 
 test("a moved strike", () => {

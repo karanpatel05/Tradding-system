@@ -5,7 +5,8 @@ import { basisText } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
-import { RANGE_EDGE_KEY } from "./rangeEdge.js";
+import { useRangeEdge } from "../hooks/useRangeEdge.js";
+import { RANGE_EDGE_KEY, cardReason, switchNote } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
@@ -14,7 +15,10 @@ const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.select
 export default function StrategyListCard({ s, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
   const f = fundSizing(s);
   const r = recordFigures(record);
-  const cap = f ? capLine(f.cap, f.unit) : null;
+  const edge = useRangeEdge(s.key, reload);
+  // Range-edge's tiles use the short forms, which fit on a phone.
+  const short = s.key === RANGE_EDGE_KEY;
+  const cap = !f ? null : short && f.cap != null ? String(f.cap) : capLine(f.cap, f.unit);
   return (
     <article className="card sr-card" aria-label={s.name}>
       <div className="sr-card-head">
@@ -25,16 +29,16 @@ export default function StrategyListCard({ s, record, busy, reload, onTurnOn, on
         <div className="sr-card-state">
           <StatusMark s={s} />
           {s.external_runner ? <span className="muted small">Runs externally</span>
-            : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
+            : <StrategySwitch s={s} busy={busy} note={switchNote(s, edge.pair)} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
-      {s.controls?.state === "blocked" && s.controls.blocked_reason && <p className="sr-blocked">{s.controls.blocked_reason}</p>}
+      {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
         {f ? (
           <>
             <div><dt>Fund</dt><dd>{f.amount != null ? usd(f.amount) : "—"}</dd>{f.percent != null && <p>{f.percent}% of account equity</p>}</div>
-            <div><dt>Position</dt><dd>{unitsText(f.units, f.unit)}</dd><p>{basisText(f.basis) || "—"}</p></div>
+            <div><dt>Position</dt><dd>{short && f.units === 0 ? "0" : unitsText(f.units, f.unit)}</dd><p>{basisText(f.basis) || "—"}</p></div>
             <div><dt>Daily cap</dt><dd>{cap || "None"}</dd>
               {onEditCap && <p><button className="strat-inline-link" onClick={onEditCap}>Edit</button></p>}</div>
           </>
@@ -50,7 +54,7 @@ export default function StrategyListCard({ s, record, busy, reload, onTurnOn, on
           {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
         </div>
       </dl>
-      {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} reload={reload} />}
+      {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} />}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}

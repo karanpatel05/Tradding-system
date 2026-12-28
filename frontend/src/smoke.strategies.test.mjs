@@ -60,13 +60,8 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
     await t.test("StrategiesTab (loading)", async () => {
       assert.ok((await render("/src/components/StrategiesTab.jsx", { focus: null, onFocusHandled: noop, onOpenAllocation: noop, onOpenPositions: noop })).length > 0);
     });
-    await t.test("the server's reason a strategy can't be turned on is plain text on its card", async () => {
-      const html = await render("/src/components/StrategyListCard.jsx", { s: ROWS.blocked, record: null, onTurnOn: noop, onTurnOff: noop });
-      assert.match(html, /<p class="sr-blocked">Awaiting settlement<\/p>/);
-      assert.doesNotMatch(await render("/src/components/StrategyListCard.jsx", { s: ROWS.off, record: null, onTurnOn: noop, onTurnOff: noop }), /sr-blocked/);
-    });
     await t.test("range-edge lines: off, on and moved, no room, unknown", async () => {
-      const { RangeEdgeLines } = await vite.ssrLoadModule("/src/components/RangeEdgeNotes.jsx");
+      const { default: RangeEdgeLines } = await vite.ssrLoadModule("/src/components/RangeEdgeNotes.jsx");
       const lines = (props) => renderToString(React.createElement(RangeEdgeLines, props)).replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ");
       const pair = { key: "qqq_both", known: true, limit: 3, follows_main: false, used_by_main: 1, room: 2, max_loss_today: 240 };
       const priceRecord = { days: 7, to: "2027-01-21", gap_cents: 1.4, no_credit_days: 2, not_comparable: 1 };
@@ -74,8 +69,52 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       const on = lines({ s: { ...ROWS.on, session: { moved_by: 1 } }, pair: { ...pair, limit: 1, room: 0 }, priceRecord });
       assert.match(on, /one strike further out.*No room today/s);
       assert.doesNotMatch(on, /Real prices/, "the price record shows only while it is off");
+      const off = lines({ s: ROWS.off, pair: { ...pair, limit: 1, room: 0 }, priceRecord });
+      assert.match(off, /trades only on days the main spread doesn.*raise the limit for both/s);
+      assert.doesNotMatch(off, /No room today/, "no room is said only while it is on");
+      assert.doesNotMatch(lines({ s: ROWS.off, pair, priceRecord }), /raise the limit/);
       assert.match(lines({ s: ROWS.on, pair: { ...pair, known: false, limit: null, room: null, max_loss_today: null } }), /unknown right now.*unknown/s);
       assert.equal(lines({ s: ROWS.on, pair: null, priceRecord: null }), "");
+    });
+    await t.test("range-edge's first version: its reason in plain text, no usable switch, the other cards as before", async () => {
+      const reason = "Not finished: made-up reason.";
+      const edge = { ...ROWS.blocked, key: "qqq_range_edge", name: "QQQ range-edge", execution: "Not connected", month_pnl: 0, year_pnl: 0,
+        controls: { ...ROWS.blocked.controls, blocked_reason: reason },
+        sizing: { method: "none", editable: false, applies_to_allocated_capital: false, amount: 0, units: 0, unit_label: "spread", rule: null } };
+      const card = (s) => render("/src/components/StrategyListCard.jsx", { s, record: null, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop, onOpenPositions: noop });
+      const html = await card(edge);
+      assert.ok(html.includes(`<p class="sr-blocked">${reason}</p>`));
+      assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*disabled=""/);
+      assert.doesNotMatch(html, /Daily cap|Edit</, "no share and no cap to edit");
+      assert.doesNotMatch(await card(ROWS.blocked), /sr-blocked/);
+      const { executionsOf } = await vite.ssrLoadModule("/src/components/rangeEdge.js");
+      assert.deepEqual(executionsOf([ROWS.on, edge]), ["Alpaca live"]);
+      // The page itself: exactly one range-edge card once the server lists it, never none and never two.
+      const { api } = await vite.ssrLoadModule("/src/api.js");
+      const { default: Tab } = await vite.ssrLoadModule("/src/components/StrategiesTab.jsx");
+      const realFetch = globalThis.fetch;
+      const page = async (strategies) => {
+        globalThis.fetch = async () => new Response(JSON.stringify({ strategies }), { headers: { "content-type": "application/json" } });
+        await api.strategiesCache.load({ force: true });
+        return renderToString(React.createElement(Tab, { onOpenAllocation: noop, onOpenPositions: noop })).replace(/<!-- -->/g, "");
+      };
+      const cards = (html) => html.match(/<article.*?<\/article>/gs) || [];
+      try {
+        const qqq = { ...ROWS.on, key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread" };
+        const before = await page([ROWS.off, qqq]);
+        const listed = await page([ROWS.off, qqq, edge]);
+        assert.equal(cards(listed).length, 3);
+        assert.equal(cards(listed).filter((c) => /range-edge/i.test(c)).length, 1);
+        assert.ok(cards(listed)[2].includes(reason));
+        assert.deepEqual(cards(listed).slice(0, 2), cards(before).slice(0, 2), "XSP and QQQ as before");
+        for (const html of [before, listed]) assert.match(html, /1 of 2 on · Alpaca live ·/);
+        assert.match(await page([ROWS.off, qqq, { ...edge, controls: ROWS.off.controls }]), /1 of 3 on/);
+      } finally {
+        globalThis.fetch = realFetch;
+        api.strategiesCache.clear();
+      }
+      const { hasPerformanceOverview } = await vite.ssrLoadModule("/src/components/strategyUi.jsx");
+      assert.ok(hasPerformanceOverview(edge.key), "its Backtests view offers no Run button");
     });
     await t.test("StrategyDetail (loading) and its tab mapping", async () => {
       assert.ok((await render("/src/components/StrategyDetail.jsx", { keyName: "xsp_iron_fly", summary: ROWS.on, record: RECORD, onBack: noop })).length > 0);

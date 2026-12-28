@@ -5,11 +5,26 @@ import { usd } from "./money.js";
 export const RANGE_EDGE_KEY = "qqq_range_edge";
 export const BOTH_KEY = "qqq_both";
 
+// The server's reason it can't be switched on, for its card. The other cards keep theirs
+// as hover text, as before.
+export const cardReason = (s) =>
+  (s?.key === RANGE_EDGE_KEY && s.controls?.state === "blocked" && s.controls.blocked_reason) || null;
+
+// "N of M on" counts the strategies that can be on. Range-edge joins the count when the
+// server lets it be switched on, so nothing looks missing until then.
+export const countedStrategies = (strategies) => strategies.filter((s) => !cardReason(s));
+
+// Where the listed strategies trade, for the page's top line. One that isn't connected
+// says so on its own Details page, not beside "Alpaca live".
+export const NOT_CONNECTED = "Not connected";
+export const executionsOf = (strategies) =>
+  [...new Set(strategies.map((s) => s.execution).filter((e) => e && e !== NOT_CONNECTED))];
+
 const spreads = (n) => `${n} spread${n === 1 ? "" : "s"}`;
 const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
 const whole = (n) => Number.isInteger(n) && n >= 0;
 
-// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, follows, loss, noRoom}
+// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, follows, loss, full}
 // or null when there is none (the main spread is the only QQQ strategy).
 export function pairView(pair) {
   if (!pair) return null;
@@ -22,10 +37,17 @@ export function pairView(pair) {
     limit,
     follows: known && pair.follows_main === true ? "Follows the main spread's limit" : null,
     loss: `Most both can lose today: ${Number.isFinite(pair.max_loss_today) ? `${usd(pair.max_loss_today)}, before fees` : "unknown"}`,
-    noRoom: known && pair.limit > 0 && pair.room === 0
-      ? "No room today: the main spread uses the whole limit." : null,
+    // The main spread uses all of a real limit, so nothing is left for range-edge.
+    full: known && pair.limit > 0 && pair.room === 0,
   };
 }
+
+export const NO_ROOM = "No room today: the main spread uses the whole limit.";
+export const LIMIT_WARNING = "With this limit, range-edge trades only on days the main spread doesn't. To trade both, raise the limit for both.";
+
+// The same warning when it is being switched on; null when it doesn't apply.
+export const switchNote = (s, pair) =>
+  (s?.key === RANGE_EDGE_KEY && !(s.controls?.running ?? s.running) && pairView(pair)?.full ? LIMIT_WARNING : null);
 
 // How far the day's strikes were moved away from the main spread's, or null when they
 // weren't, or aren't set yet.
