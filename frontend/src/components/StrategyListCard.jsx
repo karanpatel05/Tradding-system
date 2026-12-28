@@ -26,7 +26,6 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
             : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
-      {s.holdings?.open_legs > 0 && <p className="sr-desc">{CLOSE_POSITION}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
         {f ? (
@@ -48,6 +47,7 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
           {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
         </div>
       </dl>
+      {s.holdings?.open_legs > 0 && <p className="sr-desc">{CLOSE_POSITION}</p>}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}
