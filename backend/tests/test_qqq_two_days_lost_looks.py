@@ -9,7 +9,8 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from tests.qqq_two_day import WHO, two_day
+from tests.qqq_two_day import E_LONG, E_SHORT, WHO, two_day
+from tests.test_qqq_spread_runner import LONG, SHORT
 
 pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
 
@@ -105,8 +106,9 @@ async def test_every_way_its_entry_can_end_leaves_one_order_at_most(monkeypatch,
         s = await day.row("edge")
         assert s["status"] == "skipped" and len(s["data"]["lost"]) == 1 and not s["data"].get("open_qty")
         told, = given_up_alerts(day)
-        assert told.startswith("QQQ edge: Alpaca never confirmed the QQQ entry order (648/647 put spread, ref ")
-        assert s["data"]["lost"][0]["ref"] in told and "may still fill" in told
+        assert told.startswith("QQQ edge entry: Alpaca never confirmed") and "cancel the order" in told
+        assert s["data"]["lost"][0]["ref"] in told and "1 spread(s) at most" in told
+        assert E_SHORT in told and E_LONG in told and SHORT not in told and LONG not in told
         assert not any("No spread was opened" in a for a in day.alerts)
     finally:
         await day.stop()
@@ -145,7 +147,7 @@ async def test_mains_lost_order_keeps_its_place_in_the_limit(monkeypatch, tmp_pa
         held = sum(o["status"] == "filled" for w in ("main", "edge") for o in day.alpaca.ours(w))
         assert held <= limit
         told, = given_up_alerts(day)
-        assert told.startswith("Alpaca never confirmed the QQQ entry order (650/649 put spread, ref ")
+        assert told.startswith("QQQ entry: Alpaca never confirmed") and SHORT in told and LONG in told
     finally:
         await day.stop()
 

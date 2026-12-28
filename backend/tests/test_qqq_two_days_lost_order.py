@@ -176,7 +176,7 @@ async def test_after_it_was_given_up_no_second_order_goes_out(both, late, restar
     s, main = await day.row("edge"), await day.row("main")
     assert s["status"] == "skipped" and seen["sent"] == 1 and s["data"]["lost"] == [{"ref": s["data"]["lost"][0]["ref"]}]
     assert seen["state"]["order"] == "may_fill" and seen["state"]["lost"] is True
-    assert len(said(day, "QQQ edge: Alpaca never confirmed")) == 1           # not again after the restart
+    assert len(said(day, "QQQ edge entry: Alpaca never confirmed")) == 1           # not again after the restart
     assert main["status"] == "expiry_pending" and main["data"]["open_qty"] == 1
 
 

@@ -14,7 +14,7 @@ from app.engine.manager import engine_manager
 from app.services import strategy_controls
 from app.strategies.qqq_credit_spread import logic as L, runner as run_mod, store
 from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
-from tests.qqq_alpaca_day import DAY, KEY
+from tests.qqq_alpaca_day import DAY, KEY, LONG, SHORT
 from tests.test_pause_stops_entry import _begin, _entries, _finish, _to
 from tests.test_qqq_alpaca_recordings import _never_hangs  # noqa: F401
 
@@ -368,7 +368,7 @@ async def test_a_spread_booked_without_its_orders_price_stops_the_booking(monkey
 
 
 # --- a given-up order is told ------------------------------------------------------------------------
-GIVEN_UP = "never confirmed the QQQ entry order"
+GIVEN_UP = "Alpaca never confirmed an entry order"
 
 
 @pytest.mark.parametrize("how", ["Pause", "a refused resend", "the last entry time", "a restart"])
@@ -399,7 +399,9 @@ async def test_giving_an_order_up_is_told_once(monkeypatch, tmp_path, how, lands
     s = await day.session()
     [m] = s["data"]["lost"]
     [told] = _said(day, GIVEN_UP)
-    assert m["ref"] in told and "may still fill" in told and "Check Alpaca" in told
+    assert m["ref"] in told and told.startswith("QQQ entry: ")
+    assert "may still arrive and fill" in told and "cancel the order if it is open" in told
+    assert SHORT in told and LONG in told and "1 spread(s) at most" in told
     assert not _said(day, "No spread was opened")
     await engine_manager.stop_worker(KEY)
     await _to(day, lambda: not engine_manager.is_running(KEY))

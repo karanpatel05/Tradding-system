@@ -1529,12 +1529,12 @@ class QqqSpreadRunner:
         return True
 
     async def _given_up_alert(self, sess: dict, ref: str) -> None:
-        sig = sess["data"].get("signal") or {}   # its strikes: two QQQ spreads can be there
-        strikes = "/".join(f"{x:g}" for x in (sig.get("short_strike"), sig.get("long_strike")) if x)
-        side = {"P": " put", "C": " call"}.get(sig.get("right"), "")
-        await self._alert(f"Alpaca never confirmed the QQQ entry order ({strikes}{side} spread, "
-                          f"ref {ref}); it may still fill. "
-                          f"Check Alpaca for an open order or a spread")
+        s, l = self._syms(sess)
+        await self._alert(
+            f"QQQ entry: Alpaca never confirmed an entry order of today. It may still arrive and fill. "
+            f"Look in Alpaca in a minute, and again at the close: cancel the order if it is open. The app "
+            f"won't do it. Sell {s}, buy {l}, {sess['data'].get('sized_qty') or 1} spread(s) at most "
+            f"(ref {ref})")
 
     async def _found_alert(self, oid: str) -> None:
         await self._alert(f"QQQ entry order {oid}: Alpaca's reply was lost, but the order arrived; "
