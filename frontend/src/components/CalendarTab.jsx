@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { anyFees, feesText, periodFeesText } from "./feesData.js";
-import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, signedUsdWhole, strategiesIn } from "./journalData.js";
+import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, shortName, signedUsdWhole, strategiesIn, tellApart } from "./journalData.js";
 import { PRICE_UNKNOWN, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./journal.css";
 
@@ -321,6 +321,7 @@ export default function CalendarTab() {
               <table className="table">
                 <thead>
                   <tr>
+                    {tellApart(detail.trades) && <th>Strategy</th>}
                     <th>Symbol</th>
                     <th>Side</th>
                     <th>Qty</th>
@@ -335,6 +336,7 @@ export default function CalendarTab() {
                 <tbody>
                   {detail.trades.map((t) => (
                     <tr key={t.id}>
+                      {tellApart(detail.trades) && <td><b>{t.strategy_key ? shortName(t.strategy_key) : "—"}</b></td>}
                       <td>{t.symbol}</td>
                       <td>{t.side}</td>
                       <td>{t.quantity}</td>

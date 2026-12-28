@@ -2,7 +2,7 @@
 // the fund, the booked net credit, month and year P&L, and the track record.
 // StrategyCard is the compact Overview card; StrategyPanel is the full-width
 // Strategies-page row that adds the rules, controls and today's legs.
-import { capLine, allocationBudget, fundSizing, heldToExpiry, netCreditParts, pnlPercent, recordFigures, riskFigures, sessionDayLabel, todayPnl, todayTitle, unitsText } from "./strategyData.js";
+import { capLine, allocationBudget, fundSizing, heldToExpiry, netCreditParts, pnlPercent, recordFigures, resultOpen, riskFigures, sessionDayLabel, todayPnl, todayTitle, unitsText } from "./strategyData.js";
 import { StatusMark, pct, signedPercent, signedUsd, tone, usd } from "./strategyUi.jsx";
 import "./strategies.css";
 
@@ -29,7 +29,7 @@ export function cardSizing(s) {
 // caller has that row, else the directory's realized figure. `liveFailed` marks a
 // failing live-positions poll, so the tooltip says so instead of "not loaded yet".
 export const todayOf = (s, liveRow, liveFailed = false) => ({
-  ...todayPnl(liveRow, s.session?.realized_pnl ?? s.session_pnl, s.session?.pnl_status === "provisional"),
+  ...todayPnl(liveRow, resultOpen(s.session) ? null : s.session?.realized_pnl ?? s.session_pnl, s.session?.pnl_status === "provisional"),
   liveFailed: Boolean(liveFailed),
 });
 
