@@ -58,6 +58,8 @@ def _hand_closes_forget():
     if (mod := sys.modules.get("app.strategies.qqq_credit_spread.hand_closes")) is not None:
         mod._seen.clear()
         mod._alerted.clear()
+    if (mod := sys.modules.get("app.strategies.qqq_credit_spread.expiry")) is not None:
+        mod._account_seen = None               # the account's shares, as last read for the banner
 
 
 @pytest.fixture(autouse=True)

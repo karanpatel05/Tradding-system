@@ -699,13 +699,32 @@ async def expiry_adjustments(key: str, days: set[date],
     return retired, shares
 
 
-def shares_advice(shares: int) -> str:
-    """What to do about delivered QQQ shares (signed; 0: lots on both sides). The app has no
-    way to close them since the Emergency stop button is gone."""
-    do, by_hand = (("Sell them", "sale") if shares > 0 else ("Buy them back", "purchase")
-                   if shares < 0 else ("Close them", "close"))
-    return (f"The app doesn't {do.lower()}. {do} at Alpaca; Alpaca may also {do.lower()} itself. "
-            f"The app books that when it matches exactly. A {by_hand} by hand isn't booked yet.")
+_BOOKS_SHARES = ("The app books Alpaca's own trade when it matches exactly; a trade by hand "
+                 "isn't booked yet.")
+
+
+def signed(n: float) -> str:
+    return f"{n:+g}" if n else "0"
+
+
+def shares_advice(shares: int = 0, account: float | None = None) -> str:
+    """What to do about delivered QQQ shares. ``shares``: the open days of all QQQ spreads together
+    (signed); ``account``: what Alpaca shows for QQQ now, None when that isn't known. The account is
+    what counts: one spread's shares can offset another's, and what the user or Alpaca has already
+    traded stays on the app's list until it is booked. So a trade is only named when both agree, and
+    then with the number for all of them."""
+    if account is None:
+        return ("The app doesn't trade shares. What is left to buy or sell depends on the whole account, "
+                f"also on the other QQQ spread: check Alpaca before you buy or sell any. {_BOOKS_SHARES}")
+    if account == 0:
+        return ("Alpaca shows no QQQ shares now: there is nothing to buy or sell. The app lists them "
+                "until they are booked; a trade by hand isn't booked yet.")
+    if account != shares:
+        return (f"Alpaca shows {signed(account)} QQQ shares, but the app's open days add up to {signed(shares)}, so the "
+                f"app can't say what is left to trade: check Alpaca before you buy or sell any. {_BOOKS_SHARES}")
+    do = "Sell" if account > 0 else "Buy back"
+    return (f"Alpaca shows {account:+g} QQQ shares in all, and the app doesn't trade them. {do} {abs(account):g} in "
+            f"all at Alpaca, unless an order for them already works there: Alpaca may do it itself. {_BOOKS_SHARES}")
 
 
 def liquidation_note(data: dict) -> str:
