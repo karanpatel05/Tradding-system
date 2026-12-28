@@ -160,26 +160,44 @@ async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_re
     assert not engine_manager.is_running(EDGE) and await status() == "idle" and two.alpaca.seen == []
 
 
-@pytest.mark.parametrize("code, ready", [
-    (None, False),                                                          # no such file
-    ('"""For main alone, as in 7424ba88."""\nCHECKED = ("open", "closing")\n', False),
-    ('BOOKS_CLOSES_FOR = ("qqq_credit_spread",)\n', False),
-    ('# BOOKS_CLOSES_FOR = ("qqq_range_edge",)\n', False), ("BOOKS_CLOSES_FOR = QQQ_RECORD_KEYS\n", False),
-    ("BOOKS_CLOSES_FOR = (\n", False),
-    ('BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")\n', True),
-    ('BOOKS_CLOSES_FOR: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")\n', True)])
-async def test_it_looks_for_the_booking_of_its_own_closes_at_alpaca(tmp_path, code, ready):
-    file = tmp_path / "hand_closes.py"
-    if code is not None:
-        file.write_text(code)
-    assert (S._missing(file) == ()) is ready
+BOTH_BOOKED = 'BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")\n'
+GONE = "EMERGENCY_STOP_REMOVED = True\n"
+
+
+def a_version(folder, books, stop):
+    """An app folder with only the two files the switch looks into; None: the file isn't there."""
+    for name, code in (("strategies/qqq_credit_spread/hand_closes.py", books), ("routers/dashboard.py", stop)):
+        if code is not None:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(code)
+    return folder
+
+
+@pytest.mark.parametrize("books", [
+    None, '"""For main alone, as in 7424ba88."""\nCHECKED = ("open", "closing")\n',
+    'BOOKS_CLOSES_FOR = ("qqq_credit_spread",)\n', '# BOOKS_CLOSES_FOR = ("qqq_range_edge",)\n',
+    'BOOKS_CLOSES_FOR = "qqq_range_edge"\n', "BOOKS_CLOSES_FOR = QQQ_RECORD_KEYS\n", "BOOKS_CLOSES_FOR = (\n"])
+async def test_it_refuses_while_its_own_closes_at_alpaca_arent_booked(tmp_path, books):
+    assert S._missing(a_version(tmp_path, books, GONE)) == ("booking of a spread closed at Alpaca",)
+
+
+@pytest.mark.parametrize("stop", [
+    None, "@router.post('/kill')\nasync def kill_switch(): ...\n", "EMERGENCY_STOP_REMOVED = False\n",
+    "EMERGENCY_STOP_REMOVED = 1\n", "# EMERGENCY_STOP_REMOVED = True\n",
+    "def f():\n    EMERGENCY_STOP_REMOVED = True\n"])
+async def test_it_refuses_while_the_old_emergency_stop_is_there(tmp_path, stop):
+    assert S._missing(a_version(tmp_path, BOTH_BOOKED, stop)) == ("removal of the old Emergency stop on the server",)
+
+
+async def test_with_both_in_the_version_nothing_is_missing(tmp_path):
+    assert S._missing(a_version(tmp_path, BOTH_BOOKED, GONE)) == ()
 
 
 async def test_without_the_booking_of_closes_at_alpaca_it_still_refuses(day, monkeypatch, tmp_path):
     """The switch belongs on top of that part; on a version without it, Start and a saved "on" do nothing."""
     assert S.NOT_READY == S._missing()                  # no other place decides it
     two = await day()
-    monkeypatch.setattr(S, "NOT_READY", S._missing(tmp_path / "missing.py"))
+    monkeypatch.setattr(S, "NOT_READY", S._missing(a_version(tmp_path / "older", None, GONE)))
     with pytest.raises(HTTPException) as err:
         await routes.activate(EDGE)
     assert err.value.status_code == 409 and "booking of a spread closed at Alpaca" in err.value.detail

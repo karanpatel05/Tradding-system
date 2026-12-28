@@ -17,23 +17,32 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
-HAND_CLOSES = Path(__file__).parents[1] / "qqq_credit_spread" / "hand_closes.py"
+APP = Path(__file__).parents[2]
 
 
-def _missing(file: Path = HAND_CLOSES) -> tuple[str, ...]:
-    """What this version still lacks. Read from the file, not imported: that would load the broker.
-    ``BOOKS_CLOSES_FOR`` there names the strategies whose closes at Alpaca it books; a version for
-    main alone hasn't got it. Partly filled entries of several spreads aren't recorded right yet,
-    but can't happen: ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+def _says(file: Path, name: str):
+    """What ``name`` is set to at the top of ``file``, or None. Read, not imported: that would load
+    the broker."""
     try:
         for x in ast.parse(file.read_text()).body:
             names = x.targets if isinstance(x, ast.Assign) else [x.target] if isinstance(x, ast.AnnAssign) else []
-            if any(isinstance(n, ast.Name) and n.id == "BOOKS_CLOSES_FOR" for n in names):
-                if "qqq_range_edge" in ast.literal_eval(x.value):
-                    return ()
+            if any(isinstance(n, ast.Name) and n.id == name for n in names):
+                return ast.literal_eval(x.value)
     except (OSError, SyntaxError, TypeError, ValueError):
         pass                                     # can't be read: it still refuses
-    return ("booking of a spread closed at Alpaca",)
+    return None
+
+
+def _missing(app: Path = APP) -> tuple[str, ...]:
+    """What this version still lacks. ``BOOKS_CLOSES_FOR`` names the strategies whose closes at
+    Alpaca are booked; a version for main alone hasn't got it. The old Emergency stop knew only
+    main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
+    ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+    books = _says(app / "strategies" / "qqq_credit_spread" / "hand_closes.py", "BOOKS_CLOSES_FOR")
+    gone = _says(app / "routers" / "dashboard.py", "EMERGENCY_STOP_REMOVED")
+    return ((() if isinstance(books, (tuple, list)) and "qqq_range_edge" in books else
+             ("booking of a spread closed at Alpaca",))
+            + (() if gone is True else ("removal of the old Emergency stop on the server",)))
 
 
 # While anything stands here it can't be switched on. Empty: the user can switch it on, once it
