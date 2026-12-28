@@ -9,6 +9,7 @@ import math
 import time
 from datetime import datetime, timezone
 
+from app.marketdata.replacing import others_may
 from app.marketdata.sanity import MidSanity
 
 _SOURCE_TIMEOUT = 10.0
@@ -243,15 +244,16 @@ async def vix() -> float | None:
 
 # --- historical bars --------------------------------------------------------
 async def bars(symbol: str, timeframe: str, start, end=None, *, replaces: bool = False) -> list[dict]:
-    """``replaces``: only for a strategy's own bars before its entry (``TTStreamer.candles``)."""
+    """``replaces``: only for a strategy's own bars before its entry (``TTStreamer.candles``);
+    everybody else asks ``others_may`` when it comes to that."""
     if isinstance(start, datetime) and start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
     if isinstance(end, datetime) and end.tzinfo is None:
         end = end.replace(tzinfo=timezone.utc)
 
     async def tt():
-        more = {"replaces": True} if replaces else {}
-        return await _get_streamer().candles(symbol, timeframe, start=start, end=end, **more) or None
+        return await _get_streamer().candles(symbol, timeframe, start=start, end=end,
+                                             replaces=replaces or others_may) or None
 
     # No outer timeout: candle collection is serialized, so a fixed cap would also count
     # the time spent queued behind other symbols and cut the call off with []. The
