@@ -164,3 +164,47 @@ async def test_it_says_whose_days_it_covers():
     lines = [x for x in open(hand_closes.__file__).read().splitlines() if x.startswith("BOOKS_CLOSES_FOR")]
     assert lines == ['BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")']
     assert hand_closes.BOOKS_CLOSES_FOR == QQQ_RECORD_KEYS
+
+
+@pytest.mark.parametrize("how", ["one leg left", "pin"])
+async def test_a_day_without_a_figure_is_unpriced_until_it_is_booked(day, how):
+    """Range-edge goes into its expiry with one leg, or with QQQ between its strikes; main has its
+    provisional figure. No total may pass main's figure off as the whole day."""
+    from app.services import journal, strategy_positions
+    from app.services.unpriced import unpriced_days
+    from app.strategies.registry import get_strategy
+
+    async def look():
+        cal, detail = (await journal.get_calendar(DAY, DAY))[0], await journal.get_day_detail(DAY)
+        assert cal["by_strategy"] == detail["by_strategy"]
+        assert cal["unpriced_count"] == detail["unpriced_count"]
+        return cal, {r["key"]: (r["pnl"], r["unpriced_count"]) for r in cal["by_strategy"]}
+    if how == "one leg left":
+        await day.until(15, 46)
+        oid = by_hand(day, (LEGS[EDGE][0], "buy", 0.16))[0]
+        day.alpaca.orders[oid].update(origin="broker", broker_reason="options_expiration")
+    else:
+        await day.until(15, 0)
+        day.feeds["main"].spot_price, day.feeds["edge"].spot_price = 652.0, 647.5
+    await day.until(16, 10)
+    row = await day.row("edge")
+    assert row["status"] == "expiry_pending" and row["realized_pnl"] is None
+    main = (await day.row("main"))["realized_pnl"]
+    cal, rows = await look()
+    assert rows == {MAIN: (main, 0), EDGE: (None, 1)}
+    assert cal["realized_pnl"] == main and cal["unpriced_count"] == 1
+    assert await unpriced_days(EDGE) == {DAY} and await unpriced_days(MAIN) == set()
+    snap = await strategy_positions.tracked_holdings(get_strategy(EDGE), day.clock.now(L.ET))
+    assert snap["realized_pnl"] is None and snap["unpriced_count"] == 1 and "closed_outside" not in snap
+    if how == "pin":
+        return
+    day.alpaca.gone.add(LEGS[EDGE][1])                       # the long expires worthless
+    day.alpaca.activities.append({"id": "exp-1", "activity_type": "OPEXP", "date": DAY.isoformat(),
+                                  "symbol": LEGS[EDGE][1], "qty": "-1", "net_amount": "0",
+                                  "status": "executed"})
+    day.alpaca.expire_spread("main", "worthless")
+    await day.next_morning()
+    booked_edge = (await day.row("edge"))["realized_pnl"]
+    assert booked_edge is not None
+    cal, rows = await look()
+    assert rows[EDGE] == (booked_edge, 0) and cal["unpriced_count"] == 0

@@ -362,7 +362,7 @@ async def holdings(strat, today: date) -> dict:
             realized = (round(realized + prior_stock_pnl, 2)
                         if realized is not None and prior_stock_pnl is not None else None)
 
-    from app.services.unpriced import (is_unpriced, position_of, unbooked_closes,
+    from app.services.unpriced import (is_unpriced, position_of, unbooked_closes, unsettled_days,
                                        unknown_positions)
     async with session_scope() as db:       # the day's legs, also those closed on another day
         legs = (await db.scalars(select(TradeRecord).where(
@@ -382,6 +382,8 @@ async def holdings(strat, today: date) -> dict:
             p["quantity"] -= min(gone.get(p["side"], 0), p["quantity"])
             if p["quantity"] <= 0:
                 del open_legs[tid]
+    if today in await unsettled_days(strat.key):
+        left.add((strat.key, today))                  # its result comes with the broker's booking
     unpriced_exit = bool(left) or any(p["realized_pnl"] is None and not p.get("outcome") and k not in included_in_session_total
                         for k, p in closed.items())
     return {**snapshot, "positions": list(open_legs.values()) if open_legs is not None else None,

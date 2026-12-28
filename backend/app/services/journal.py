@@ -162,12 +162,13 @@ def _known(closed_trades, unknown: set[tuple]) -> tuple[list, dict[str, int]]:
 
 
 async def _unbooked() -> dict[date, dict[str, int]]:
-    """{day: {strategy: 1}}: closed at Alpaca, not booked yet (services/unpriced)."""
+    """{day: {strategy: 1}}: a result that isn't known although no closed record says so: closed at
+    Alpaca and not booked yet, or gone into the expiry without a figure (services/unpriced)."""
     from app.qqq_keys import QQQ_RECORD_KEYS
-    from app.services.unpriced import unbooked_closes
+    from app.services.unpriced import unbooked_closes, unsettled_days
     out: dict[date, dict[str, int]] = {}
     for key in QQQ_RECORD_KEYS:
-        for d in await unbooked_closes(key):
+        for d in set(await unbooked_closes(key)) | await unsettled_days(key):
             out.setdefault(d, {})[key] = 1
     return out
 

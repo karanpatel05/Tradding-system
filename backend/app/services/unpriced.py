@@ -45,7 +45,17 @@ async def unpriced_days(key: str) -> set[date]:
         rows = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == key, TradeRecord.status == "closed"))).scalars().all()
     return ({et_date(t.entry_time) or et_date(t.exit_time) for t in rows if is_unpriced(t)}
-            | set(await unbooked_closes(key))) - {None}
+            | set(await unbooked_closes(key)) | await unsettled_days(key)) - {None}
+
+
+async def unsettled_days(key: str) -> set[date]:
+    """QQQ days that went into their expiry without a figure, until the broker's booking: a pin, or
+    one leg left over. Their records are open and their result isn't known, so it is never $0."""
+    from app.qqq_keys import QQQ_RECORD_KEYS
+    if key not in QQQ_RECORD_KEYS:
+        return set()
+    from app.strategies.qqq_credit_spread import store
+    return await store.days_without_figure(key)
 
 
 async def unbooked_closes(key: str) -> dict[date, dict]:

@@ -558,6 +558,14 @@ async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
             QqqSpreadSession.reason.startswith(reason)))).all()]
 
 
+async def days_without_figure(key: str) -> set[date]:
+    """Days waiting for the broker's expiry booking that carry no provisional result."""
+    async with session_scope() as db:
+        rows = (await db.execute(select(QqqSpreadSession.session_date, QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status == "expiry_pending"))).all()
+    return {d for d, data in rows if not (data or {}).get("provisional_pnl")}
+
+
 async def mark_hand_close(sess: dict, reason: str, so_far: dict) -> bool:
     """Closed at Alpaca, but not explained: an error day without the result of a held spread. The
     leg records stay open for booking by hand. False when the row changed since it was read."""
