@@ -187,10 +187,14 @@ async def _do_probe(force: bool) -> str | None:
         # Present but unreadable is a broken setting (alerted); never set is just "off".
         return f"rejected: {problem}" if problem and _UNPARSABLE in problem else None
     try:
-        from app.tastytrade.session import get_tt_session
+        from app.tastytrade.session import allow_one_try, get_tt_session
         sess = await get_tt_session()
         if sess is None:
             return None
+        if force:
+            from app.tastytrade.streamer import get_streamer
+            allow_one_try()
+            get_streamer().wait.press()
         await sess.refresh(force=True)
         return "ok"
     except Exception as e:  # noqa: BLE001 — surfaced, not raised

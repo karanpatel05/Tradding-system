@@ -15,7 +15,7 @@ import anyio
 from tastytrade import DXLinkStreamer
 from tastytrade.dxfeed import Candle, Quote, TimeAndSale, Trade
 
-from app.tastytrade.session import get_tt_session
+from app.tastytrade.session import NotConnected, Session, Wait, get_tt_session
 
 logger = logging.getLogger("trading.tt_streamer")
 
@@ -110,6 +110,9 @@ class TTStreamer:
         self._subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
         self._tick_listeners: dict[str, set[TickSubscription]] = {}
         self._runner: asyncio.Task | None = None
+        self._ready: asyncio.Future | None = None       # the runner's: is the connection up?
+        # Connects that failed although the login works; the login has its own (session.py).
+        self.wait = Wait()
         # SDK 12.x race: a channel is marked ready on CHANNEL_OPENED, BEFORE its
         # FEED_SETUP is sent, so a concurrent 2nd subscribe can go out first; the server
         # then answers in FULL format and the SDK reader dies (KeyError: 0). Subscribes
@@ -127,16 +130,21 @@ class TTStreamer:
     _CONNECT_TIMEOUT = 20.0
 
     async def _connect(self) -> bool:
-        session = await get_tt_session()
-        if session is None:
-            return False
-        ready: asyncio.Future = asyncio.get_running_loop().create_future()
-        runner = asyncio.create_task(self._run(session, ready), name="tt-dxlink")
-        self._runner = runner
+        runner, ready = self._runner, self._ready
+        if runner is None or runner.done() or ready is None or ready.done():
+            session = await get_tt_session()
+            if session is None or self.wait.left() > 0:
+                return False
+            if isinstance(session, Session) and session.resting():
+                return False
+            ready = self._ready = asyncio.get_running_loop().create_future()
+            runner = self._runner = asyncio.create_task(self._run(session, ready), name="tt-dxlink")
+        # else the reader that began this one gave up waiting: join it, don't start another
         try:
             return await asyncio.wait_for(asyncio.shield(ready), self._CONNECT_TIMEOUT)
         except asyncio.TimeoutError:
             logger.warning("DXLink connect timed out")
+            self.wait.failed()
             runner.cancel()
             return False
 
@@ -146,16 +154,21 @@ class TTStreamer:
             async with DXLinkStreamer(session) as dx:
                 self._dx = dx
                 self._start_pumps()
+                self.wait.ok()
                 ready.set_result(True)
                 await asyncio.Event().wait()        # until cancelled or the reader dies
         except asyncio.CancelledError:
             pass                                    # teardown() asked us to stop
+        except NotConnected:
+            logger.debug("DXLink: no connection without a login")    # session.py logs and waits
         except BaseException:  # noqa: BLE001 - incl. anyio ExceptionGroups
             if ready.done():
                 logger.warning("DXLink connection dropped; reconnecting on next read",
                                exc_info=True)
             else:
                 logger.warning("DXLink connect failed", exc_info=True)
+                if self._runner is me:
+                    self.wait.failed()
         finally:
             if not ready.done():
                 ready.set_result(False)
