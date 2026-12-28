@@ -180,7 +180,7 @@ def test_until_part_fills_are_recorded_a_qqq_spread_trades_one_at_most(monkeypat
 def test_the_cap_address_refuses_more_than_the_most(client, alerts, edge):        # noqa: F811
     for key, was, most in ((QQQ, 1, 1), (EDGE, 0, 1), (BOTH, None, 2)):
         r = put(client, key, most + 1, was)
-        assert r.status_code == 422 and "isn't live yet" in r.json()["detail"], key
+        assert r.status_code == 422 and r.json()["detail"].startswith(f"At most {most} "), key
     assert put(client, BOTH, 2, None).status_code == 200 == put(client, EDGE, 1, 0).status_code
     assert put(client, XSP, 5, 1).status_code == 200
 
