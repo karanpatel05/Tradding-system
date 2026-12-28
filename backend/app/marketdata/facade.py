@@ -242,14 +242,16 @@ async def vix() -> float | None:
 
 
 # --- historical bars --------------------------------------------------------
-async def bars(symbol: str, timeframe: str, start, end=None) -> list[dict]:
+async def bars(symbol: str, timeframe: str, start, end=None, *, replaces: bool = False) -> list[dict]:
+    """``replaces``: only for a strategy's own bars before its entry (``TTStreamer.candles``)."""
     if isinstance(start, datetime) and start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
     if isinstance(end, datetime) and end.tzinfo is None:
         end = end.replace(tzinfo=timezone.utc)
 
     async def tt():
-        return await _get_streamer().candles(symbol, timeframe, start=start, end=end) or None
+        more = {"replaces": True} if replaces else {}
+        return await _get_streamer().candles(symbol, timeframe, start=start, end=end, **more) or None
 
     # No outer timeout: candle collection is serialized, so a fixed cap would also count
     # the time spent queued behind other symbols and cut the call off with []. The
