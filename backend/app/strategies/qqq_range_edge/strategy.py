@@ -17,6 +17,9 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
+# This version holds, watches and books range-edge's spreads itself, so an app that goes back to it may
+# have some (scripts/range_edge_rollback.py reads this line; tests/test_range_edge_switch.py shows it).
+MANAGES_RANGE_EDGE = True
 APP = Path(__file__).parents[2]
 
 

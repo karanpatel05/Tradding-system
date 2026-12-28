@@ -284,6 +284,16 @@ async def test_pause_of_one_leaves_the_others_order_and_worker(day, paused, othe
         await off(two)
 
 
+async def test_going_back_to_this_version_is_allowed_with_a_spread_held():
+    """The way-back check reads the line from the code; the restarts below show that it is true."""
+    from pathlib import Path
+
+    from scripts import range_edge_rollback as R
+    file, line = R.MANAGES
+    code = (Path(R.__file__).resolve().parents[2] / file).read_text()
+    assert line in (ln.split("#")[0].rstrip() for ln in code.splitlines()) and S.MANAGES_RANGE_EDGE is True
+
+
 # --- a restart while it is on -----------------------------------------------------------------------
 @pytest.mark.parametrize("at", [(10, 28, 30), (10, 30, 40), (10, 33, 0), (11, 0, 0)])
 @pytest.mark.parametrize("plan", ["fill", "rest"])
