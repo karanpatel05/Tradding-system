@@ -47,7 +47,7 @@ def rows(monkeypatch):
     asyncio.run(seed())
 
     async def provisional(start, end):
-        return {D2: -310.0} if start <= D2 <= end else {}
+        return {D2: {"qqq_credit_spread": -310.0}} if start <= D2 <= end else {}
     monkeypatch.setattr(journal, "_provisional", provisional)
     yield
     asyncio.run(_wipe())
