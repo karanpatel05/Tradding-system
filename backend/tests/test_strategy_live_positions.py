@@ -111,7 +111,8 @@ def test_live_legs_and_pnl_follow_partial_fills_and_new_quotes(client, monkeypat
     assert response.status_code == 200
     body = response.json()
     assert body["session_date"] == today.isoformat()
-    assert set(body["strategies"]) == {QQQ, FLY}
+    assert set(body["strategies"]) == {QQQ, FLY, "qqq_range_edge"}
+    assert body["strategies"]["qqq_range_edge"]["positions"] == []       # ADR-0032: can't trade yet
     spread, fly = body["strategies"][QQQ], body["strategies"][FLY]
     assert spread["realized_pnl"] == 20
     assert spread["unrealized_pnl"] == -20
