@@ -211,7 +211,7 @@ async def test_an_observer_refusal_is_not_sent(monkeypatch):
     monkeypatch.setattr(ord_mod, "_observer_blocked", lambda: None)
     real_transmit = ord_mod._transmit_order
 
-    async def refused(body, ref, what):
+    async def refused(body, ref, what, **whose):
         return {"transmitted": False, "detail": "observer", "ref": ref}
     monkeypatch.setattr(ord_mod, "_transmit_order", refused)
     await ord_mod.submit_combo_order("QQQ", _legs(), net_price=1.0)

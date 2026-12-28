@@ -283,7 +283,7 @@ async def execute_pending(now: datetime | None = None) -> str | None:
             await _mark({"status": "sending", "ref": ref}, only={"pending"})
         try:
             out = await orders._transmit(orders._market_body("QQQ", qty, side), ref,
-                                         f"KILL SHARES AT OPEN {side.upper()} QQQ")
+                                         f"KILL SHARES AT OPEN {side.upper()} QQQ", closing=True)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Kill share close at the open failed")
             await _alert(f"kill switch share close at the open failed: {exc}; retrying")

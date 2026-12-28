@@ -21,14 +21,15 @@ from tests.test_qqq_alpaca_recordings import _never_hangs  # noqa: F401
 pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
 
 
-async def _begin(m, path, plan):
+async def _begin(m, path, plan, qty=1):
     """The day at 10:29:59 with the real worker, wired to Pause as in the live app. The price
     falls a cent every 4 s, so a resting order is replaced again and again."""
     path.mkdir(exist_ok=True)
     ledger.reset_history_cache()
     entry_block._blocked.clear()
+    entry_block._numbers.clear()
     m.setattr(trader_lock, "is_observer", lambda: False)
-    day = await open_day(m, path, plan=plan)
+    day = await open_day(m, path, plan=plan, qty=qty)
     day.runner.entries_paused_fn = QqqCreditSpreadStrategy()._entries_paused
     m.setattr(QqqCreditSpreadStrategy, "build_runner", lambda self: day.runner)
     quotes = day.feed.quotes
@@ -64,8 +65,9 @@ async def _finish(day, minutes=5):
 
 # --- Pause at every step ----------------------------------------------------------------------
 @pytest.mark.parametrize("block", range(5))
-@pytest.mark.parametrize("plan, after_orders", [(("fill",), 0), (("rest",), 0), (("rest",), 2)])
-async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_orders, block):
+@pytest.mark.parametrize("plan, after_orders, qty", [
+    (("fill",), 0, 1), (("rest",), 0, 1), (("rest",), 2, 1), ((1, "rest"), 0, 3)])
+async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_orders, qty, block):
     """100 steps before the first order goes out to 50 after it. ``after_orders``: 150 steps from
     there (2: while the third try is being made)."""
     first = 0 if after_orders else await _steps_to_the_first_order(tmp_path, plan) - 100
@@ -73,13 +75,13 @@ async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_ord
         with pytest.MonkeyPatch.context() as m:
             passed, real = [], entry_block.refusal
 
-            def refusal(ref, body):          # a request past this check is on its way
-                out = real(ref, body)
+            def refusal(body, **whose):      # a request past this check is on its way
+                out = real(body, **whose)
                 if out is None:
-                    passed.append(ref)
+                    passed.append(1)
                 return out
             m.setattr(entry_block, "refusal", refusal)
-            day = await _begin(m, tmp_path / str(k), plan)
+            day = await _begin(m, tmp_path / str(k), plan, qty)
             if after_orders:
                 await _to(day, lambda: len(_entries(day)) == after_orders)
             for _ in range(k):
@@ -94,6 +96,8 @@ async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_ord
             assert not working
             held = bool(day.alpaca._net())
             assert entry["order_may_fill"] is False and bool(entry["held"]) == held, (k, entry)
+            assert (entry["order"] == "cancelled") == (
+                not held and "canceled" in [o["status"] for o in _entries(day)]), (k, entry)
             s = await day.session()
             if held:
                 assert s["status"] == "open"
@@ -120,8 +124,11 @@ async def test_a_slow_cancel_is_said(monkeypatch, tmp_path):
     await _to(day, lambda: _entries(day))
     day.alpaca.slow_cancels = 10_000
     out = await strategy_controls.pause(QqqCreditSpreadStrategy())
-    assert out["entry"] == {"order_may_fill": True, "held": 0,
-                            "text": "An entry order may still fill. Check Alpaca."}
+    ids = [o["id"] for o in _entries(day)][-1:]
+    text = f"An entry order may still fill ({ids[0]}). Check Alpaca. No spread is held."
+    assert out["entry"] == {"order": "may_fill", "order_ids": ids, "order_may_fill": True,
+                            "held": 0, "text": text}
+    assert [a for a in day.alerts if a.endswith("paused: " + text)]
     await engine_manager.stop_worker(KEY)
 
 
@@ -131,8 +138,9 @@ async def test_a_held_spread_is_said(monkeypatch, tmp_path):
     for _ in range(200):
         await day.clock.sleep(0)
     out = await strategy_controls.pause(QqqCreditSpreadStrategy())
-    assert out["entry"] == {"order_may_fill": False, "held": 1, "text":
-                            "No entry order is working. 1 spread is held; pausing doesn't close it."}
+    assert out["entry"] == {"order": "none", "order_ids": [], "order_may_fill": False, "held": 1,
+                            "text": "No entry order is working. 1 spread is held; pausing "
+                                    "doesn't close it."}
     await engine_manager.stop_worker(KEY)
 
 
@@ -176,7 +184,7 @@ async def test_a_pause_that_cannot_be_saved_still_holds_the_entry(monkeypatch, t
         raise OSError("database is locked")
     with monkeypatch.context() as m:
         m.setattr(strategy_controls, "session_scope", fails)
-        with pytest.raises(OSError):
+        with pytest.raises(strategy_controls.PauseNotSaved, match="don't restart the app"):
             await strategy_controls.pause(QqqCreditSpreadStrategy())
     await _finish(day, 60)
     assert not _entries(day)
@@ -200,7 +208,7 @@ async def test_a_pause_that_cannot_be_saved_still_cancels_a_resting_order(monkey
         raise OSError("database is locked")
     with monkeypatch.context() as m:
         m.setattr(strategy_controls, "session_scope", fails)
-        with pytest.raises(OSError):
+        with pytest.raises(strategy_controls.PauseNotSaved, match="don't restart the app"):
             await strategy_controls.pause(QqqCreditSpreadStrategy())
     at = day.clock.now().timestamp()
     await _to(day, lambda: _entries(day)[-1]["status"] == "canceled")
@@ -209,23 +217,154 @@ async def test_a_pause_that_cannot_be_saved_still_cancels_a_resting_order(monkey
     assert len(_entries(day)) == 2 and (await day.session())["status"] == "skipped"
 
 
+LEGS = lambda *hows: {"legs": [{"position_intent": how} for how in hows]}
+OPENS = [LEGS("sell_to_open", "buy_to_open"), LEGS("sell_to_open", "buy_to_close"),
+         {"position_intent": "buy_to_open"}]
+CLOSES = [LEGS("buy_to_close", "sell_to_close"),                               # a close, an unwind
+          {"type": "stop", "position_intent": "buy_to_close"},                 # a protective stop
+          {"type": "market", "position_intent": "sell_to_close"}]
+
+
 async def test_only_opening_orders_of_the_paused_strategy_are_held():
-    legs = lambda how: {"legs": [{"position_intent": f"sell_to_{how}"},
-                                 {"position_intent": f"buy_to_{how}"}]}
-    ref = f"{KEY}-QQQ-1a2b3c4d"
-    assert entry_block.refusal(ref, legs("open")) is None
+    for body in OPENS + CLOSES:
+        assert entry_block.refusal(body, strategy=KEY) is None                 # nothing is paused
+        assert entry_block.refusal(body) is None
     entry_block.block(KEY)
-    assert entry_block.refusal(ref, legs("open"))
-    assert entry_block.refusal(ref, {"position_intent": "sell_to_open"})
-    assert entry_block.refusal(ref, legs("close")) is None
-    assert entry_block.refusal(ref, {"side": "sell", "symbol": "QQQ"}) is None
-    assert entry_block.refusal("xsp_iron_fly-XSP-1a2b3c4d", legs("open")) is None
-    assert entry_block.refusal(f"{KEY}_two-QQQ-1a2b3c4d", legs("open")) is None
-    assert entry_block.refusal("-QQQ-1a2b3c4d", legs("close")) is None
+    for body in OPENS:
+        assert entry_block.refusal(body, strategy=KEY)
+        assert entry_block.refusal(body)                   # names no strategy: held while any is
+        assert entry_block.refusal(body, strategy="xsp_iron_fly") is None
+        assert entry_block.refusal(body, strategy=KEY + "_two") is None
+    for body in CLOSES:
+        assert entry_block.refusal(body, strategy=KEY) is None and entry_block.refusal(body) is None
+    shares = {"symbol": "QQQ", "side": "sell", "type": "market"}               # says no intent
+    assert entry_block.refusal(shares) and entry_block.refusal(shares, closing=True) is None
     entry_block.lift(KEY)
-    assert entry_block.refusal(ref, legs("open")) is None
+    for body in OPENS:
+        assert entry_block.refusal(body, strategy=KEY) is None
 
 
+async def test_an_order_prepared_before_a_pause_never_goes_out_after_a_start(monkeypatch, tmp_path):
+    """Pause and Start both land while the first order is being prepared."""
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    new_ref, seen = day.runner.broker.new_ref, []
+
+    async def pressed(opening, qty):
+        ref = await new_ref(opening, qty)
+        entry_block.block(KEY)
+        entry_block.lift(KEY)
+        seen.append(ref)
+        return ref
+    monkeypatch.setattr(day.runner.broker, "new_ref", pressed)
+    await _finish(day, 60)
+    assert len(seen) == 1 and not _entries(day)
+    s = await day.session()
+    assert s["status"] == "skipped" and "paused" in s["reason"]
+
+
+async def test_the_shares_and_other_closes_say_so_to_the_send_function(monkeypatch):
+    """Every order without an intent says whether it closes; every option order names its strategy."""
+    from app.broker import orders
+    from app.engine import kill_share_close
+    import inspect
+    import re
+    source = inspect.getsource(orders) + inspect.getsource(kill_share_close)
+    calls = re.findall(r"await (?:orders\.)?_transmit\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)", source)
+    assert len(calls) == 6
+    assert sum("closing=" in c for c in calls) == 4 and sum("strategy=" in c for c in calls) == 1
+    assert [c for c in calls if "closing=" not in c and "strategy=" not in c][0].count("bracket") == 1
+
+
+# --- a Pause that can't be read ---------------------------------------------------------------
+def _unreadable(day, m, seconds):
+    """The saved status can't be read for ``seconds`` from now on."""
+    until, real, asked = day.clock.now().timestamp() + seconds, day.runner.entries_paused_fn, []
+
+    async def read():
+        if day.clock.now().timestamp() < until:
+            asked.append(1)
+            raise OSError("database is locked")
+        return await real()
+    m.setattr(day.runner, "entries_paused_fn", read)
+    return asked
+
+
+@pytest.mark.parametrize("seconds, alerts", [(60, 1), (1500, 1)])
+async def test_the_database_fails_at_1030_then_one_entry_goes_out(monkeypatch, tmp_path, seconds, alerts):
+    """25 minutes is longer than a late start may be: the wait is saved, so the day still trades."""
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    begin, asked = day.clock.now().timestamp(), _unreadable(day, monkeypatch, seconds)
+    await _to(day, lambda: _entries(day), 3_000_000)
+    assert asked and day.clock.now().timestamp() - begin >= seconds
+    for _ in range(300):
+        await day.clock.sleep(0)
+    assert len(_entries(day)) == 1 and (await day.session())["status"] == "open"
+    assert len([a for a in day.alerts if "can't say whether QQQ is paused" in a]) == alerts
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_a_resting_order_stays_while_pause_cannot_be_read(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("rest",))
+    await _to(day, lambda: len(_entries(day)) == 2)
+    _unreadable(day, monkeypatch, 60)
+    end = day.clock.now().timestamp() + 55
+    await _to(day, lambda: day.clock.now().timestamp() >= end)
+    assert len(_entries(day)) == 2 and _entries(day)[-1]["status"] == "new"    # not re-priced
+    await _to(day, lambda: len(_entries(day)) == 3)                            # then it goes on
+    out = await strategy_controls.pause(QqqCreditSpreadStrategy())
+    assert out["entry"]["order"] == "cancelled"
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_never_readable_ends_at_the_last_entry_time(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    _unreadable(day, monkeypatch, 6 * 3600)
+    await _to(day, lambda: day.clock.now().strftime("%H:%M") >= "15:01", 6_000_000)
+    s = await day.session()
+    assert not _entries(day) and s["status"] == "skipped" and "Pause can't be read" in s["reason"]
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_a_pause_saved_by_another_process_is_seen(monkeypatch, tmp_path):
+    """Pressed in an observer: only the database tells this one."""
+    day = await _begin(monkeypatch, tmp_path, ("rest",))
+    await _to(day, lambda: len(_entries(day)) == 2)
+    async with base.session_scope() as db:
+        (await db.get(StrategyState, KEY)).status = "exiting"
+    await _finish(day)
+    assert [o["status"] for o in _entries(day)] == ["canceled", "canceled"]
+
+
+async def test_a_429_is_not_resent_after_pause(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    refused = []
+
+    def busy(req):
+        refused.append(1)
+        return httpx.Response(429, json={"message": "too many requests"})
+    monkeypatch.setattr(day.alpaca, "_post", busy)
+    await _to(day, lambda: refused)
+    out = await strategy_controls.pause(QqqCreditSpreadStrategy())
+    await _finish(day)
+    assert len(refused) == 1 and out["entry"]["order_may_fill"] is False
+
+
+async def test_a_day_waiting_for_quotes_ends_with_pause(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+
+    async def none(occs, expiry, max_age=30):
+        return {}
+    quotes = day.feed.option_quotes
+    monkeypatch.setattr(day.feed, "option_quotes", none)
+    await _to(day, lambda: day.clock.now().strftime("%H:%M:%S") >= "10:32:00")
+    await strategy_controls.pause(QqqCreditSpreadStrategy())
+    await strategy_controls.pause(QqqCreditSpreadStrategy())                   # pressed twice
+    monkeypatch.setattr(day.feed, "option_quotes", quotes)
+    await _finish(day)
+    assert not _entries(day) and (await day.session())["status"] == "skipped"
+
+
+# --- Start ------------------------------------------------------------------------------------
 @pytest.mark.parametrize("unfinished", [False, True])
 async def test_start_lifts_the_block_but_not_while_a_day_is_being_finished(monkeypatch, unfinished):
     from fastapi import HTTPException

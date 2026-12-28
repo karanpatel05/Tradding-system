@@ -628,18 +628,19 @@ async def activate(key: str) -> dict:
     if (reason := start_refusal(strat, st, engine_manager.is_running(key))):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
     from app.engine import entry_block
-    if (entry_block.blocked(key) and engine_manager.is_running(key)
-            and await strat.has_unfinished_session()):
+    held = entry_block.blocked(key)
+    if held and strat.managed_exit and engine_manager.is_running(key) \
+            and await strat.has_unfinished_session():
         # A pause that couldn't be saved: its worker still finishes the day in flight.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=finishing_reason(strat))
-    entry_block.lift(key)
-    if strat.managed_exit and engine_manager.is_running(key):
+    if strat.managed_exit and engine_manager.is_running(key) and not held:
         return {"key": key, "status": st.status if st else "scanning", "running": True}
     from app.engine.worker import run_strategy  # lazy: engine wiring
 
     async with session_scope() as session:
         st = await session.get(StrategyState, key)
         st.status = "scanning"
+    entry_block.lift(key)                # only now: a Start that fails lifts nothing
     await engine_manager.start_worker(key, run_strategy(strat))
     await log_event("Strategy activated", category="action", strategy_key=key)
     return {"key": key, "status": "scanning", "running": True}
@@ -788,11 +789,15 @@ async def backtest_stream(
 
 @router.post("/{key}/stop")
 async def stop(key: str) -> dict:
-    from app.services.strategy_controls import pause
+    from app.services.strategy_controls import PauseNotSaved, pause
 
     strat = get_strategy(key)
     if strat is None:
         raise HTTPException(status_code=404, detail="Unknown strategy")
     if strat.archived:
         raise HTTPException(status_code=409, detail=strat.activation_block_reason())
-    return await pause(strat)
+    try:
+        return await pause(strat)
+    except PauseNotSaved as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=str(exc)) from exc

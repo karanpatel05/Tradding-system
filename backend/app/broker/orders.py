@@ -170,27 +170,30 @@ async def _resolve_duplicate(ref: str, what: str) -> dict:
     return {"transmitted": True, "order_id": oid, "ref": ref}
 
 
-async def _transmit(body: dict, ref: str, what: str) -> dict:
+async def _transmit(body: dict, ref: str, what: str, **whose) -> dict:
     """``_transmit_order`` with its timing recorded (broker.latency; measurement only)."""
     from app.broker import latency
     latency.on_submit_start(ref, what)
-    out = await _transmit_order(body, ref, what)
+    out = await _transmit_order(body, ref, what, **whose)
     latency.on_submit_done(ref, out)
     return out
 
 
-async def _transmit_order(body: dict, ref: str, what: str) -> dict:
+async def _transmit_order(body: dict, ref: str, what: str, *, strategy: str = "",
+                          prepared: int | None = None, closing: bool = False) -> dict:
     """POST a tagged order. Rejections and transport errors become transmitted: False
     (never paper) so the worker stays flat; the intent row keeps the ref for recon.
     A transport error or 5xx is flagged `unknown_state` (the POST may have landed): retry with
     the same `ref` so the client_order_id is identical; a duplicate-id rejection is then
-    resolved to the existing order."""
+    resolved to the existing order. ``strategy``, ``prepared``, ``closing``: whose order it is and
+    what for, for Pause's block (engine.entry_block); an order it holds answers ``paused``."""
     from app.engine.order_store import mark_perm_id
     if (blocked := _observer_blocked() or _unarmed_blocked()) is not None:
         return {**blocked, "ref": ref}
     from app.engine import entry_block
     body = {**body, "client_order_id": ac.tag(ref)}
-    if (why := entry_block.refusal(ref, body)) is not None:      # nothing awaited from here on
+    if (why := entry_block.refusal(body, strategy=strategy, prepared=prepared,
+                                       closing=closing)) is not None:   # no await from here on
         logger.warning("%s not sent: %s (ref %s)", what, why, ref)
         return {"transmitted": False, "paused": True, "detail": why, "ref": ref}
     try:
@@ -245,7 +248,7 @@ async def submit_equity_order(symbol: str, intent: str, quantity: int, *,
     if not ref:
         ref = await record_intent("", symbol, intent, quantity)   # durable BEFORE transmit
     out = await _transmit(_market_body(symbol, quantity, action.lower()), ref,
-                          f"{action} {symbol}")
+                          f"{action} {symbol}", closing=intent.startswith("exit_"))
     out.setdefault("detail", f"LIVE {action} {symbol} x{quantity}")
     logger.warning("[LIVE] %s %s x%d (%s) -> %s", action, symbol, quantity, reason, out["detail"])
     return out
@@ -371,13 +374,14 @@ def parse_occ(symbol: str) -> tuple[str, "date", str, float] | None:
     return root, _date(2000 + int(yy), int(mm), int(dd)), right, int(k) / 1000.0
 
 
-async def _submit_before_cutoff(body: dict, ref: str, what: str, cutoff: datetime | None) -> dict:
+async def _submit_before_cutoff(body: dict, ref: str, what: str, cutoff: datetime | None,
+                                strategy: str) -> dict:
     # Check after the asynchronous preflight and durable intent write, immediately before submission.
     if cutoff is not None and time.time() >= cutoff.timestamp():
         from app.engine.order_store import set_status
         await set_status(ref, "rejected")
         return {"transmitted": False, "detail": "Session cutoff reached", "ref": ref}
-    return await _transmit(body, ref, what)
+    return await _transmit(body, ref, what, strategy=strategy)
 
 
 @_latency_request
@@ -422,7 +426,8 @@ async def submit_option_order(symbol: str, side: str, quantity: int, *,
     if needs_stop:
         body["stop_price"] = _px(stop_price)
     ref = await record_intent(strategy_key, sym[:16], position_intent, q)
-    out = await _submit_before_cutoff(body, ref, f"OPTION {position_intent} {sym}", submit_before)
+    out = await _submit_before_cutoff(body, ref, f"OPTION {position_intent} {sym}", submit_before,
+                                      strategy_key)
     from app.broker.account_mode import account_label
     logger.warning("[" + account_label().upper() + "] %s %s %s x%d @ %s (%s) -> %s", order_type, position_intent,
                    sym, q, "/".join(body[k] for k in ("stop_price", "limit_price") if k in body) or "MKT",
@@ -519,7 +524,8 @@ async def submit_combo_order(underlying: str, legs: list[dict], *, net_price: fl
         body["limit_price"] = str(net if action.upper() == "BUY" else -net)
     body.update({"time_in_force": "day", "legs": alp_legs})
     ref = await record_intent(strategy_key, underlying, f"combo_{action.lower()}", q)
-    out = await _submit_before_cutoff(body, ref, f"COMBO {action} {underlying}", submit_before)
+    out = await _submit_before_cutoff(body, ref, f"COMBO {action} {underlying}", submit_before,
+                                      strategy_key)
     out["legs"] = len(legs)
     out.setdefault("detail", f"LIVE combo {action} {underlying} {len(legs)} legs")
     logger.warning("[LIVE COMBO] %s %s %d legs net %s (%s) -> %s",
@@ -935,7 +941,8 @@ async def _close_delivered_lot(sym: str, app_qty: int, qty: int, side: str, *,
     qty = min(qty, abs(now_qty))
     try:
         ref = await record_intent("", sym[:16], "exit_long" if app_qty > 0 else "exit_short", qty)
-        out = await _transmit(_market_body(sym, qty, side), ref, f"FLATTEN {side.upper()} {sym}")
+        out = await _transmit(_market_body(sym, qty, side), ref, f"FLATTEN {side.upper()} {sym}",
+                              closing=True)
     except Exception as exc:  # noqa: BLE001 — must attempt every position
         logger.error("Flatten failed for %s: %r", sym, exc)
         failures.append(f"{sym} x{qty} ({exc})")
@@ -1081,7 +1088,7 @@ async def flatten_all() -> str:
                                       qty)
             out = await _transmit(
                 _market_body(sym, qty, side, f"{side}_to_close" if option else None),
-                ref, f"FLATTEN {side.upper()} {sym}")
+                ref, f"FLATTEN {side.upper()} {sym}", closing=True)
         except Exception as exc:  # noqa: BLE001 — must attempt every position
             logger.error("Flatten failed for %s: %r", sym, exc)
             failures.append(f"{sym} x{qty} ({exc})")

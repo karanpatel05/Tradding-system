@@ -100,8 +100,10 @@ def _no_pause_left():
     """Pause's block in memory (engine.entry_block) never carries over to the next test."""
     from app.engine import entry_block
     entry_block._blocked.clear()
+    entry_block._numbers.clear()
     yield
     entry_block._blocked.clear()
+    entry_block._numbers.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -133,23 +133,34 @@ async def _end_entry_wait(strat) -> None:
             logger.exception("journal write failed for %s", strat.key)
 
 
-ENTRY_WAIT, ENTRY_STEP = 8.0, 0.25        # s: how long Pause's answer waits for the cancel
+ENTRY_WAIT, ENTRY_STEP = 10.0, 0.25       # s: how long Pause's answer waits for the cancel
+UNKNOWN = {"order": "unknown", "order_ids": [], "held": None}
+
+
+class PauseNotSaved(Exception):
+    """New orders are held (in memory), but the pause couldn't be saved. The text is for the user."""
 
 
 async def pause(strat) -> dict:
-    """Stop new entries. For a strategy with ``pause_blocks_entry`` no opening order leaves the
-    app from the first line on, whatever fails after it, and the answer's ``entry`` says what is
-    left: an order that may still fill, spreads that are held."""
-    if not getattr(strat, "pause_blocks_entry", False):
-        return await _pause(strat)
+    """Stop new entries. From the first line on no opening order of this strategy leaves the app
+    (engine.entry_block), whatever fails after it. For a strategy with ``entry_state`` the answer's
+    ``entry`` says what is left: an order that may still fill, spreads that are held."""
     entry_block.block(strat.key)
-    out = await _pause(strat)
-    return {**out, "entry": await _entry_left(strat)}
+    try:
+        out = await _pause(strat)
+    except Exception as exc:  # noqa: BLE001 - the block holds; say what is known
+        logger.exception("The pause of %s could not be saved", strat.key)
+        entry = await _entry_left(strat)
+        raise PauseNotSaved("New orders are held, but the pause could not be saved: don't restart "
+                            "the app, and press Pause again. " + entry.get("text", "")) from exc
+    entry = await _entry_left(strat)
+    return {**out, "entry": entry} if entry else out
 
 
 async def _entry_left(strat) -> dict:
     """Wait a few seconds for the worker to cancel its entry order and confirm it."""
-    state = {"order_may_fill": None, "held": None}
+    if not hasattr(strat, "entry_state"):
+        return {}
     for i in range(int(ENTRY_WAIT / ENTRY_STEP) + 1):
         if i:
             await asyncio.sleep(ENTRY_STEP)
@@ -157,22 +168,33 @@ async def _entry_left(strat) -> dict:
             state = await strat.entry_state()
         except Exception:  # noqa: BLE001 - said below as "can't tell"
             logger.exception("The state of %s's entry can't be read", strat.key)
-            state = {"order_may_fill": None, "held": None}
+            state = UNKNOWN
             continue
-        if not state["order_may_fill"]:
+        if state["order"] != "may_fill":
             break
-    may, held = state["order_may_fill"], state["held"]
-    if may is None:
-        text = "The app can't tell whether an entry order is still working. Check Alpaca."
-    elif may:
-        text = "An entry order may still fill. Check Alpaca."
-    else:
-        text = "No entry order is working."
+    order, held = state["order"], state["held"]
+    ids = f" ({', '.join(state['order_ids'])})" if state["order_ids"] else ""
+    text = {"unknown": "The app can't tell whether an entry order is still working. Check Alpaca.",
+            "may_fill": f"An entry order may still fill{ids}. Check Alpaca.",
+            "cancelled": "The entry order was cancelled.",
+            "none": "No entry order is working."}[order]
     if held:
-        text += f" {held} spread{'s are' if held > 1 else ' is'} held; pausing doesn't close {'them' if held > 1 else 'it'}."
-    elif may is False:
+        text += (f" {held} spreads are held; pausing doesn't close them." if held > 1 else
+                 " 1 spread is held; pausing doesn't close it.")
+    elif held == 0:
         text += " No spread is held."
-    return {**state, "text": text}
+    if order in ("unknown", "may_fill"):
+        await _alert(f"{strat.name} paused: {text}")
+    return {**state, "order_may_fill": {"may_fill": True, "unknown": None}.get(order, False),
+            "text": text}
+
+
+async def _alert(message: str) -> None:
+    from app.services.alerts import send_alert
+    try:
+        await asyncio.wait_for(send_alert("pause", message, None), timeout=5)
+    except Exception:  # noqa: BLE001 - Pause's answer never depends on it
+        logger.exception("The pause alert failed")
 
 
 async def _pause(strat) -> dict:
