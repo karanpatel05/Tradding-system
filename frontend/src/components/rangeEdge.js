@@ -37,17 +37,25 @@ const spreads = (n) => `${n} spread${n === 1 ? "" : "s"}`;
 const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
 const whole = (n) => Number.isInteger(n) && n >= 0;
 
-// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, follows, loss, full, tight}
+// This limit only ever holds range-edge back; the server never reduces the main spread by it.
+export const NO_EDGE_ENTRIES = "No range-edge entries";
+export const MAIN_NOT_LIMITED = "The main spread isn't limited by this. To stop it, press Pause on it.";
+export const ZERO_WARNING = "The limit for both is 0, so range-edge won't open a trade.";
+
+// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, zero, follows, loss, full, tight}
 // or null when there is none (the main spread is the only QQQ strategy).
 export function pairView(pair) {
   if (!pair) return null;
   const known = pair.known === true;
+  // While it follows the main spread, 0 is the main spread's own cap: that one does stop both.
+  const saved0 = known && pair.limit === 0 && pair.follows_main !== true;
   const limit = !known ? "Unknown right now"
     : pair.limit == null ? "No limit"
-    : pair.limit === 0 ? "No new entries"
+    : pair.limit === 0 ? (saved0 ? NO_EDGE_ENTRIES : "No new entries")
     : `At most ${spreads(pair.limit)} per day`;
   return {
     limit,
+    zero: saved0 ? MAIN_NOT_LIMITED : null,
     follows: known && pair.follows_main === true ? "Follows the main spread's limit" : null,
     loss: `Most both can lose today: ${Number.isFinite(pair.max_loss_today) ? `${usd(pair.max_loss_today)}, before fees` : "unknown"}`,
     // The main spread uses all of a real limit, so nothing is left for range-edge.
@@ -61,8 +69,11 @@ export const NO_ROOM = "No room today: the main spread uses the whole limit.";
 export const LIMIT_WARNING = "With this limit, range-edge trades only on days the main spread doesn't. To trade both, raise the limit for both.";
 
 // The same warning when it is being switched on; null when it doesn't apply.
-export const switchNote = (s, pair) =>
-  (s?.key === RANGE_EDGE_KEY && !(s.controls?.running ?? s.running) && pairView(pair)?.tight ? LIMIT_WARNING : null);
+export function switchNote(s, pair) {
+  if (s?.key !== RANGE_EDGE_KEY || (s.controls?.running ?? s.running)) return null;
+  if (pair?.known === true && pair.limit === 0) return ZERO_WARNING;
+  return pairView(pair)?.tight ? LIMIT_WARNING : null;
+}
 
 // How far the day's strikes were moved away from the main spread's, or null when they
 // weren't, or aren't set yet.
