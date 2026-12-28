@@ -99,7 +99,8 @@ async def pair(rows: dict[str, int] | None) -> dict | None:
                limit=account_mode.strategy_cap(main, saved=rows) if saved is None else saved)
     try:
         row = await _today(main, day)
-        used = await _units(main, day, rows, row)
+        off = (row is None or row[0] == "pending") and not await _switched_on(main)
+        used = 0 if off else await _units(main, day, rows, row)       # off, and nothing sent
         room = None if used is None or out["limit"] is None else max(0, out["limit"] - used)
         out.update(used_by_main=used, room=room)
         losses = [_largest_loss(row, used)]

@@ -490,7 +490,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         if unpriced:
             await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
-            msg = (f"Delivered {shares:+d} QQQ shares from the {day} spread; {CLOSE_SHARES}. "
+            msg = (f"Delivered {shares:+d} QQQ shares from the {day} {_spread(sess)}; {CLOSE_SHARES}. "
                    f"{XSP_BUYING_POWER_NOTE}")
             await _journal(sess, msg, level="error")
             try:

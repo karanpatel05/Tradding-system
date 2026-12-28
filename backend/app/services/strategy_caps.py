@@ -101,12 +101,29 @@ def _now_et() -> datetime:
     return datetime.now(ZoneInfo("America/New_York"))
 
 
+async def _waits_today(key: str) -> bool:
+    """A QQQ spread's day has begun and has sent nothing yet, with the market still open."""
+    from app.db.base import SessionLocal
+    from app.db.models import QqqSpreadSession as S
+    from app.services import market
+    now = _now_et()
+    close = market.regular_session_close(now.date())
+    if close is None or now >= close:
+        return False
+    async with SessionLocal() as db:
+        return (await db.execute(select(S.status).where(
+            S.strategy_key == key, S.session_date == now.date()))).scalar() == "pending"
+
+
 async def applies(key: str) -> str:
     """"today's entry" when a change would still size today's entry, else "next entry".
     The limit for both QQQ spreads sizes the ones after main."""
     if key == QQQ_BOTH:
-        each = [await applies(k) for k in qqq_keys.QQQ_KEYS[1:]]
-        return "today's entry" if "today's entry" in each else "next entry"
+        for k in qqq_keys.QQQ_KEYS[1:]:
+            # Its gate reads this limit only when its own wait is over, so also after it was sized.
+            if await applies(k) == "today's entry" or await _waits_today(k):
+                return "today's entry"
+        return "next entry"
     from app.services import market
     now = _now_et()
     day = now.date()
@@ -183,6 +200,8 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
         stored = (account_mode.db_caps() or {}).get(key)
         if cap == old and (stored is None or stored == cap):
             return old, cap                   # nothing changes: no row, audit or alert
+        if had_row and key in (*QQQ_KEYS, QQQ_BOTH) and account_mode.is_live():
+            old = stored                      # what is replaced, for the history
         # Atomic in the database, not just in this process (an observer writes the same
         # table): a conditional UPDATE of the row we saw, or an INSERT only one writer can
         # win. The audit row is in the same transaction.

@@ -99,9 +99,17 @@ def test_an_ordinary_expiry_is_allowed_with_a_warning_before_part_2b():
     said = v.text()
     assert v.allowed and said.startswith("ALLOWED WITH A WARNING")
     assert "on 4 days (2027-01-20, 2027-01-21, 2027-01-22 and 1 more)" in said and "nothing needs closing" in said
-    assert "at every start" in said and "never report that everything is flat: check Alpaca after every press" in said
+    assert "at every start" in said and "closed in Alpaca's own app" in said and "Emergency stop" not in said
+    assert "sets the real fees" in said and "range-edge has" not in said
     later = decide("idle", days, [], counts=True)
     assert later.allowed and later.text().startswith("ALLOWED\n") and not later.warnings
+
+
+def test_a_saved_share_is_warned_about_before_part_2a():
+    v = R.decide("idle", [], [], 40.0, counts=False)
+    assert v.allowed and "40% of the money" in v.text() and "Set range-edge's share to 0%" in v.text()
+    assert not R.decide("idle", [], [], 40.0, counts=True).warnings
+    assert not R.decide("idle", [], [], 0.0, counts=False).warnings
 
 
 def test_a_spread_closed_by_hand_at_alpaca_and_booked_counts_like_an_expiry():

@@ -24,6 +24,7 @@ NOT_READY: tuple[str, ...] = (
     "booking of a spread closed at Alpaca",
     "separate records for the two QQQ strategies",
     "proof that the main QQQ spread doesn't change",
+    "Emergency stop's bookkeeping on the server for both QQQ strategies",
 )
 
 
