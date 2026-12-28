@@ -735,6 +735,7 @@ MONITOR_ROUTES = frozenset({
     "/api/strategies/{key}/risk",
     "/api/strategies/xsp_iron_fly/sessions",
     "/api/strategies/qqq_credit_spread/sessions",
+    "/api/strategies/qqq_range_edge/sessions",
     # display-only reads (the PM, 12-23); their cache writes are skipped for the monitor
     # (monitor_request). The cap PUT stays refused.
     "/api/allocation",

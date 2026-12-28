@@ -154,6 +154,15 @@ class QqqRangeEdgeStrategy(QqqCreditSpreadStrategy):
         row = await super().session_today(today)
         return None if row is None else {**row, "moved_by": _moved_by(await store.get_session(self.key, today))}
 
+    def daemon_status(self) -> None:
+        """The outside runner was main's: nothing to look for."""
+        return None
+
+    async def status_view(self) -> dict:
+        view = await super().status_view()
+        view.pop("daemon")
+        return view
+
     async def notices(self) -> list[dict]:
         """The delivered-shares banner is one for all QQQ spreads (main's)."""
         return []
