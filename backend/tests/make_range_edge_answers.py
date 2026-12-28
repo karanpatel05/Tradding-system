@@ -140,6 +140,27 @@ async def test_make(tmp_path):
                 "after it": await _answers(two, ("list",))}
     out["Pause pressed on range-edge before any entry, 10:00"] = await _day(tmp_path / "h", pause_early)
 
+    def short_gone(whose):
+        async def script(two, show):
+            from app.strategies.qqq_credit_spread import expiry
+            from tests.test_qqq_closed_at_alpaca import by_hand
+            two.start()
+            await two.until(15, 46)
+            oid = by_hand(two, (LEGS[EDGE][0], "buy", 0.16))[0]
+            if whose == "Alpaca":
+                two.alpaca.orders[oid].update(origin="broker", broker_reason="options_expiration")
+            await expiry.reconcile_pending_qqq_expiries(now=two.clock.now(timezone.utc))
+            show()
+            during = await _answers(two)
+            await two.until(16, 10)
+            show()
+            return {"15:46": during, "16:10, after the close": await _answers(two)}
+        return script
+    out["both held, then range-edge's sold option was bought back by hand"] = await _day(
+        tmp_path / "i", short_gone("the user"))
+    out["both held, then range-edge's sold option was closed by Alpaca"] = await _day(
+        tmp_path / "j", short_gone("Alpaca"))
+
     def clean(x):
         if isinstance(x, dict):
             return {k: ([] if k == "logs" else clean(v)) for k, v in x.items()}
