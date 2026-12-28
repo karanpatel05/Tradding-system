@@ -138,11 +138,28 @@ def test_when_it_cant_tell_the_users_script_goes_through(tmp_path, broken):
     assert out.returncode == 0, out.stderr
 
 
-def test_a_script_started_by_a_test_is_refused(tmp_path):
-    """The real list of processes: the pytest that runs this test is the parent."""
-    out = _run(SCRIPTS, tmp_path, PYTEST_CURRENT_TEST="tests/test_x.py::test_x (call)")
+def _refused(out: subprocess.CompletedProcess, tmp_path: Path) -> None:
     assert out.returncode == 1 and "Refused: a test" in out.stderr, out.stderr
     assert not (tmp_path / "real").exists()
+
+
+STARTED_BY_A_TEST = {"PYTEST_CURRENT_TEST": "tests/test_x.py::test_x (call)"}
+
+
+def test_a_script_started_by_a_test_is_refused(tmp_path):
+    """The pytest stands further up, with a shell in between."""
+    rows = ("    1     0 /sbin/launchd\n  900     1 python -m pytest -q tests\n{parent}   900 /bin/sh -c x\n"
+            "{me} {parent} python -m scripts.set_password\n")
+    _refused(_run(_processes(rows) + SCRIPTS, tmp_path, **STARTED_BY_A_TEST), tmp_path)
+
+
+def test_a_script_started_by_this_very_test_is_refused(tmp_path):
+    """The same with the real list of processes."""
+    try:
+        subprocess.run(["/bin/ps", "-p", str(os.getpid())], capture_output=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        pytest.skip(f"/bin/ps can't be used here (sandbox-exec refuses it): {exc}")
+    _refused(_run(SCRIPTS, tmp_path, **STARTED_BY_A_TEST), tmp_path)
 
 
 def test_only_the_scripts_say_they_are_the_users():
