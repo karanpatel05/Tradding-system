@@ -59,8 +59,9 @@ class Wait:
     # Connect needn't sit out a wait, but tries no more often than this.
     PRESS_GAP, PRESS_GAP_REFUSED = 5.0, 60.0
 
-    def __init__(self, what: str) -> None:
-        self.what = what
+    def __init__(self, what: str, at_the_entry: float = 10.0) -> None:
+        """``at_the_entry``: the most to wait around QQQ's 10:30 entry (``_cap``)."""
+        self.what, self.at_the_entry = what, at_the_entry
         self.failures = 0           # in a row
         self.refusals = 0           # in a row
         self._since = self._began = 0.0
@@ -91,8 +92,10 @@ class Wait:
             wait = self.STEPS[-1]
         if self._pressed:
             wait = min(wait, self.PRESS_GAP_REFUSED if self.refusals else self.PRESS_GAP)
-        if wait > 10.0 and self.refusals < 2:
+        if wait > self.at_the_entry and self.refusals < 2:
             cap = _cap()
+            if cap == 10.0:
+                cap = self.at_the_entry
             if cap == 30.0 and _now() - self._began >= self.LONG:
                 cap = self.LONG_CAP
             wait = min(wait, cap)

@@ -132,6 +132,7 @@ async def test_candle_snapshot_completes_as_soon_as_transaction_ends(monkeypatch
         bars = await asyncio.wait_for(
             stream.candles("SPY", "1m", start, end=start + timedelta(minutes=5), idle_seconds=20), 2)
         assert [b["time"] for b in bars] == [ms, ms + 120_000]
+        await asyncio.sleep(0.01)                   # sent right after, without holding up the reader
         assert fake.candles_removed == [("SPY", "1m")]
     finally:
         await publisher
@@ -152,6 +153,7 @@ async def test_unfinished_candle_transaction_is_not_returned(monkeypatch):
     await fake._q(Candle).put(event)
     try:
         assert await stream.candles("SPY", "1m", start, max_seconds=0.1) == []
+        await asyncio.sleep(0.01)                   # sent right after, without holding up the reader
         assert fake.candles_removed == [("SPY", "1m")]
     finally:
         await stream.teardown()
@@ -294,25 +296,26 @@ async def test_connect_failure_returns_false_and_retries_after_a_wait(monkeypatc
 async def test_concurrent_subscribes_are_serialized(fake_sdk):
     """SDK 12.x race: a 2nd subscribe on a channel can send FEED_SUBSCRIPTION before the
     1st has sent FEED_SETUP; the server then replies in FULL format and the SDK reader
-    dies (KeyError: 0). The overview subscribes 5 symbols at once, so subscribes must
-    never overlap."""
+    dies (KeyError: 0). The overview subscribes 5 symbols at once, so subscribes of one
+    channel must never overlap. Different channels may: quotes don't wait for candles."""
     s = st_mod.TTStreamer()
     assert await s._ensure()
     dx = fake_sdk.instances[0].dx
-    active = {"now": 0, "max": 0}
+    active, most = {"Quote": 0, "Trade": 0}, {"Quote": 0, "Trade": 0}
 
     async def slow_subscribe(cls, symbols):
-        active["now"] += 1
-        active["max"] = max(active["max"], active["now"])
+        name = cls.__name__
+        active[name] += 1
+        most[name] = max(most[name], active[name])
         await asyncio.sleep(0.02)                  # channel request / feed setup in flight
-        active["now"] -= 1
+        active[name] -= 1
         dx.subscribed.append((cls.__name__, list(symbols)))
     dx.subscribe = slow_subscribe
 
     syms = ["SPY", "QQQ", "DIA", "IWM", "VIXY"]
     await asyncio.gather(*[s.quote(x, timeout=0.05) for x in syms],
                          *[s.trade_price(x, timeout=0.05) for x in syms])
-    assert active["max"] == 1
+    assert most == {"Quote": 1, "Trade": 1}
     assert len(dx.subscribed) == 10
     await s.teardown()
 
