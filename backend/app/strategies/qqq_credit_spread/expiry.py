@@ -1052,12 +1052,14 @@ _account_seen: tuple[float, float | None] | None = None
 
 
 async def _account_shares(*, fresh: bool = False) -> float | None:
-    """The account's QQQ shares at Alpaca now (signed), or None when that can't be read."""
+    """The account's QQQ shares at Alpaca now (signed), or None when that can't be read. The banner is
+    part of the strategy list, so for it a slow Alpaca costs one short wait, then nothing until the kept
+    answer is too old: also "can't be read" is kept."""
     global _account_seen
     if not fresh and _account_seen is not None and time.monotonic() - _account_seen[0] < _ACCOUNT_KEPT:
         return _account_seen[1]
     try:
-        rows = await asyncio.wait_for(ac.request("GET", "/v2/positions"), 5.0)
+        rows = await asyncio.wait_for(ac.request("GET", "/v2/positions"), 5.0 if fresh else 1.5)
         if not isinstance(rows, list):              # an unreadable answer is never "no shares"
             raise ValueError("Alpaca's positions can't be read")
         held: float | None = 0.0

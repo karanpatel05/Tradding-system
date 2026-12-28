@@ -117,7 +117,7 @@ async def test_h5_a_short_only_close_is_a_normal_outcome_unless_the_long_is_itm(
     assert "short leg closed by Alpaca" in sess["reason"]
     assert qexpiry.eligible(sess, PLAN.close + timedelta(minutes=10))   # the reconciler books it
     assert not any("still open after the close" in m for m in r.alerts)
-    assert any("may be exercised into shares" in m and "Buy them back at Alpaca" in m
+    assert any("may be exercised into shares" in m and "check Alpaca before you buy or sell any" in m
                for m in r.alerts) is shares                 # an exercised long put: short shares
     assert sess["data"]["held_to_expiry"]["kind"] == ("pin" if shares else "one_leg")
 
@@ -143,7 +143,8 @@ async def test_h6_h9_the_day_is_classified_from_the_15_59_close(px, kind, pnl):
     assert held["expected_pnl"] == (pytest.approx(pnl) if pnl is not None else None)
     assert ("provisional_pnl" in sess["data"]) is (pnl is not None)
     if kind == "pin":
-        assert any("PIN at the close" in m and "Sell them at Alpaca" in m and "XSP" in m for m in r.alerts)
+        assert any("PIN at the close" in m and "check Alpaca before you buy or sell any" in m and "XSP" in m
+                   for m in r.alerts)
     assert _closes(broker) == []
 
 
@@ -332,7 +333,7 @@ async def test_h17_the_next_entry_alerts_once_and_enters_as_usual():
     clock, feed, broker, r = await _held()
     sess = await store.get_session(KEY, DAY)
     assert sess["data"]["shares_alerted"] is True
-    assert len([m for m in r.alerts if "shares are still open" in m]) == 1
+    assert len([m for m in r.alerts if "shares are still open" in m and "Check Alpaca before" in m]) == 1
     assert [o for o in broker.submits if o["opening"]]                 # entered anyway
 
 
@@ -370,7 +371,8 @@ async def test_h18_one_morning_alert_per_day_and_the_banner_source(monkeypatch, 
     banner = await qexpiry.delivered_shares()
     assert banner == [{"symbol": "QQQ", "quantity": -100, "since": "2026-11-20",
                        "session_date": "2026-11-20", "strategy_key": qexpiry.KEY,
-                       "message": banner[0]["message"]}]
+                       "message": banner[0]["message"], "advice": banner[0]["advice"]}]
+    assert banner[0]["advice"] in banner[0]["message"]
 
 
 @pytest.mark.asyncio

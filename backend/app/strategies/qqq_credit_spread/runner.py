@@ -4016,8 +4016,8 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         what = ", ".join(f"{n:+d} from {d}" for n, d in held)
         await self._alert(f"QQQ entry today while delivered QQQ shares are still open ({what}): "
-                          f"entering as usual - the shares need booking/closing by hand and "
-                          f"can reduce buying power.")
+                          f"entering as usual. Check Alpaca before you buy or sell any of them; they can "
+                          f"reduce buying power.")
 
     async def _book_provisional(self, sess: dict, kind: str = "itm") -> float | None:
         """Book the held spread's max loss as the day's provisional realized P&L: what

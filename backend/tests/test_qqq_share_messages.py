@@ -127,6 +127,35 @@ async def test_open_pages_share_one_look_at_the_account(broker, monkeypatch):   
     assert asked == ["/v2/positions"]
 
 
+async def test_a_slow_alpaca_holds_up_the_list_once_and_never_blanks_it(broker, monkeypatch):   # noqa: F811
+    await lot(MAIN, 100)
+    asked, real_wait = [], expiry.asyncio.wait_for
+
+    async def never(*a, **kw):
+        asked.append(1)
+        await expiry.asyncio.Event().wait()
+
+    async def soon(work, limit):
+        assert limit <= 1.5
+        return await real_wait(work, 0.01)
+    monkeypatch.setattr(expiry.ac, "request", never)
+    monkeypatch.setattr(expiry.asyncio, "wait_for", soon)
+    for _ in range(3):
+        notice, = await QqqCreditSpreadStrategy().notices()
+        assert "check Alpaca before you buy or sell any" in notice["text"]
+    assert asked == [1]
+
+
+async def test_a_lot_the_user_closed_days_ago_beside_a_new_one(broker):                    # noqa: F811
+    """The reviewer's case C: before Alpaca sells the new shares, and after."""
+    await lot(EDGE, -100, DAY - timedelta(days=2))
+    await lot(MAIN, 100)
+    for account, want in ((100, "check Alpaca before you buy or sell any"), (0, "nothing to buy or sell")):
+        shares(broker, account)
+        for text in await texts(broker, NEXT + timedelta(days=0 if account else 3)):
+            assert not DO.search(text) and want in text, text
+
+
 async def test_without_open_shares_the_account_isnt_asked(broker, monkeypatch):            # noqa: F811
     async def request(*a, **kw):
         raise AssertionError("asked")
