@@ -3,6 +3,7 @@
 Whole made-up days against the stand-in Alpaca. The entry sells at 0.73 and buys at 0.40."""
 from __future__ import annotations
 
+import asyncio
 import itertools
 from datetime import datetime
 
@@ -429,3 +430,69 @@ async def test_the_journal_names_it_under_the_days_own_strategy(monkeypatch, tmp
                 if "closed at Alpaca" in r.message]
     assert len(rows) == 1 and rows[0][0] == KEY and rows[0][1] in day.alerts
     assert rows[0][1].startswith(f"QQQ spread {DAY}: closed at Alpaca")
+
+
+# --- the rest of the day, and an interrupted entry -----------------------------------------------------
+@pytest.mark.parametrize("then", ["goes on", "restart", "pause and start"])
+async def test_no_second_entry_that_day(monkeypatch, tmp_path, then):
+    from app.db.models import StrategyState
+    from app.services import strategy_controls
+    from app.strategies.registry import get_strategy
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(11, 0)
+    by_hand(day, BUY, SELL)
+    await day.expiry_pass()
+    booked, sent = await settled(day), set(day.alpaca.orders)
+    if then == "pause and start":
+        await strategy_controls.pause(get_strategy(KEY))
+        async with base.session_scope() as s:
+            state = await s.get(StrategyState, KEY)
+            assert state.status != "scanning"
+            state.status = "scanning"
+    if then != "goes on":
+        go_to(day, 11, 10)
+        restart(day)
+        await day.runner.startup()
+    await day.until(15, 5)
+    assert set(day.alpaca.orders) == sent
+    after = await day.session()
+    assert (after["status"], after["realized_pnl"]) == ("settled", booked["realized_pnl"])
+
+
+@pytest.mark.parametrize("n", [1, 3])
+@pytest.mark.parametrize("back", ["11:00", "17:10", "next morning"])
+async def test_an_interrupted_entry_then_closed_by_hand(monkeypatch, tmp_path, back, n):
+    """The app stopped right after sending; fix 1 (#292) recovers the day's fills. ``back``: when the
+    app runs again. At 11:00 it is before the user closes at 14:00."""
+    day = await open_day(monkeypatch, tmp_path, qty=n)
+    worker = asyncio.ensure_future(day.until(11, 0))
+    while not day.alpaca.orders:
+        await day.clock.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+    assert (await day.session())["status"] == "entering"
+    restart(day)
+    if back == "11:00":
+        go_to(day, 11, 0)
+        await day.runner.startup()
+        await day.until(14, 0)
+        assert (await day.session())["status"] == "open"
+        by_hand(day, BUY, SELL, qty=n)
+    else:
+        go_to(day, 14, 0)
+        by_hand(day, BUY, SELL, qty=n)
+        if back == "17:10":
+            go_to(day, 17, 10)
+            await day.runner.startup()
+            await day.runner.classify_once(DAY)
+        else:
+            nxt = L.next_session_day(DAY)
+            day.clock.t = datetime(nxt.year, nxt.month, nxt.day, 9, 0, tzinfo=L.ET)
+            await day.runner.startup()
+            for old in await store.unresolved_before(KEY, nxt):
+                await day.runner._resolve_stale(old)
+    for _ in range(2):
+        await day.expiry_pass()
+    sess = await settled(day, n)
+    assert sess["data"]["fees"] == pytest.approx(0.16 * n) and sess["data"]["hand_close"]["qty"] == n
+    assert len([a for a in day.alerts if "closed at Alpaca" in a]) == 1
