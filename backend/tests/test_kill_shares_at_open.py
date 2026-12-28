@@ -246,7 +246,7 @@ async def test_the_ref_is_persisted_before_the_send_and_reused(broker, monkeypat
     _at(monkeypatch, OPEN_05)
     seen = []
 
-    async def crash(body, ref, what):
+    async def crash(body, ref, what, **whose):
         seen.append(ref)
         state = await ksc._state()
         assert (state["status"], state["ref"]) == ("sending", ref)    # saved before the POST
@@ -259,7 +259,7 @@ async def test_the_ref_is_persisted_before_the_send_and_reused(broker, monkeypat
     monkeypatch.setattr(ksc, "_lookup_ref", not_landed)
     real = []
 
-    async def transmit(body, ref, what):
+    async def transmit(body, ref, what, **whose):
         real.append(ref)
         return {"transmitted": True, "order_id": "alp-1", "ref": ref}
     monkeypatch.setattr(orders, "_transmit", transmit)
@@ -276,7 +276,7 @@ async def test_send_outcomes(broker, monkeypatch, out, result, status):  # noqa:
     await premarket_kill(broker, monkeypatch)
     _at(monkeypatch, OPEN_05)
 
-    async def transmit(body, ref, what):
+    async def transmit(body, ref, what, **whose):
         return {**out, "ref": ref}
     monkeypatch.setattr(orders, "_transmit", transmit)
     assert await ksc.execute_pending(OPEN_05) == result
@@ -608,7 +608,7 @@ async def test_a_retry_alerts_once_after_thirty_minutes(broker, monkeypatch):  #
     """r11: 429s every pass: one alert after 30 minutes, not before, not repeated."""
     await premarket_kill(broker, monkeypatch)
 
-    async def limited(body, ref, what):
+    async def limited(body, ref, what, **whose):
         return {"transmitted": False, "http_status": 429, "detail": "rate", "ref": ref}
 
     async def nothing(ref):
@@ -772,10 +772,10 @@ async def test_the_kill_waits_for_the_open_send_holding_the_lock(broker, monkeyp
     gate, entered = asyncio.Event(), asyncio.Event()
     real = orders._transmit
 
-    async def slow(body, ref, what):
+    async def slow(body, ref, what, **whose):
         entered.set()
         await gate.wait()
-        return await real(body, ref, what)
+        return await real(body, ref, what, **whose)
     monkeypatch.setattr(orders, "_transmit", slow)
     sending = asyncio.create_task(ksc.execute_pending(OPEN_05))
     await entered.wait()

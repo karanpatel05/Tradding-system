@@ -24,7 +24,7 @@ from app.engine import kill_followup
 from app.engine.manager import engine_manager
 from app.engine.worker import run_strategy
 from app.services import fund_allocation as fa
-from app.services import strategy_caps, strategy_positions
+from app.services import strategy_caps, strategy_controls, strategy_positions
 from app.strategies import registry
 from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 from app.strategies.qqq_range_edge import strategy as S
@@ -234,6 +234,55 @@ def test_its_card_fields(quiet, tmp_path, monkeypatch):
         async with session_scope() as db:
             await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.strategy_key == EDGE))
     asyncio.run(gone())
+
+
+def test_its_texts_say_which_of_the_two_it_is():
+    edge, main_ = registry.get_strategy(EDGE), registry.get_strategy(QQQ)
+    assert strategy_controls.finishing_reason(edge) == "Finishing the existing QQQ edge session"
+    assert strategy_controls.finishing_reason(main_) == "Finishing the existing QQQ session"
+    own, mains = edge.schedule(DAY), main_.schedule(DAY)
+    assert (own[0]["label"], mains[0]["label"]) == ("Sell the range-edge spread", "Sell the first-hour spread")
+    assert own[1:] == mains[1:] and own[0]["at"] == mains[0]["at"]
+
+
+@pytest.mark.usefixtures("armed")
+def test_with_both_held_a_pause_answers_for_its_own_spread_only(monkeypatch, quiet):
+    """Main holds 2 and range-edge 1; only range-edge is paused."""
+    from app.engine import entry_block
+    from app.services.strategy_summary import today_et
+    today, logged = today_et(), []
+
+    async def go():
+        async with session_scope() as db:
+            for key, n in ((QQQ, 2), (EDGE, 1)):
+                await db.execute(delete(QqqSpreadSession).where(
+                    QqqSpreadSession.strategy_key == key, QqqSpreadSession.session_date == today))
+                db.add(QqqSpreadSession(strategy_key=key, session_date=today, status="open", data={"open_qty": n}))
+                (await db.get(StrategyState, key)).status = "scanning"
+        try:
+            for key in (QQQ, EDGE):
+                await engine_manager.start_worker(key, asyncio.sleep(60))
+            out = await strategy_controls.pause(registry.get_strategy(EDGE))
+            async with session_scope() as db:
+                saved = {k: (await db.get(StrategyState, k)).status for k in (QQQ, EDGE)}
+            return (out, saved, engine_manager.is_running(QQQ), entry_block.blocked(QQQ),
+                    await registry.get_strategy(QQQ).entry_state())
+        finally:
+            for key in (QQQ, EDGE):
+                await engine_manager.stop_worker(key)
+            entry_block._blocked.clear()
+            entry_block._numbers.clear()
+            async with session_scope() as db:
+                await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.session_date == today))
+
+    async def log(message, **kw):
+        logged.append(message)
+    monkeypatch.setattr(strategy_controls, "log_event", log)
+    out, saved, main_runs, main_blocked, main_state = asyncio.run(go())
+    assert out["status"] == "exiting" and out["entry"]["held"] == 1 and "1 spread is held" in out["entry"]["text"]
+    assert saved == {QQQ: "scanning", EDGE: "exiting"} and main_runs and not main_blocked
+    assert main_state["held"] == 2
+    assert logged == ["QQQ edge entries paused; managing the existing session"]
 
 
 def test_loading_it_loads_nothing_that_trades_or_reads_prices(tmp_path):

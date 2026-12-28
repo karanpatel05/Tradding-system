@@ -349,6 +349,30 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         await self.build_runner().run_forever(manage_only=True)
         await self._finish_pause()
 
+    async def entry_state(self) -> dict:
+        """What is left of today's entry, for Pause's answer: ``order``: "may_fill" (one is on its
+        way, working, or its end isn't confirmed), "cancelled" or "none"; ``order_ids``: the ones
+        that may fill, as far as known; ``held``: the spreads held, None while that isn't known
+        (an order whose end is open may have filled already)."""
+        from app.services.strategy_summary import today_et
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, today_et())
+        data = (sess or {}).get("data") or {}
+        status = (sess or {}).get("status")
+        left = data.get("unsettled") or []
+        order = ("may_fill" if status == "entering" or left else
+                 "cancelled" if status == "skipped" and
+                 (data.get("entry_order") or {}).get("order_ids") else "none")
+        if left:
+            held = None
+        elif status in ("open", "closing", "expiry_pending"):
+            held = int(data.get("open_qty") or 0)
+        else:
+            held = 0 if status in (None, "pending", "skipped", "missed", "failed", "closed",
+                                   "settled") else None
+        return {"order": order, "order_ids": [str(m["id"]) for m in left if m.get("id")],
+                "held": held}
+
     async def _finish_pause(self) -> None:
         from sqlalchemy import update
         from app.db.base import session_scope

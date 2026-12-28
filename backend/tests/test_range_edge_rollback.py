@@ -104,6 +104,24 @@ def test_an_ordinary_expiry_is_allowed_with_a_warning_before_part_2b():
     assert later.allowed and later.text().startswith("ALLOWED\n") and not later.warnings
 
 
+def test_a_spread_closed_by_hand_at_alpaca_and_booked_counts_like_an_expiry():
+    """As ``store.book_hand_close`` saves it: the contracts stand in ``data.expiry``."""
+    data = expiry(source="hand_close") | {"hand_close": {"qty": 1, "debit": 0.07}, "open_qty": 0}
+    closed = [("QQQ270120P00498000", "closed"), ("QQQ270120P00497000", "closed")]
+    v = decide("idle", [day("settled", data)], closed)
+    assert v.allowed and v.text().startswith("ALLOWED WITH A WARNING") and "closed at Alpaca, on 1 days" in v.text()
+    later = decide("idle", [day("settled", data)], closed, counts=True)
+    assert later.allowed and not later.warnings
+
+
+@pytest.mark.parametrize("counts", [False, True])
+def test_a_spread_closed_by_hand_at_alpaca_and_only_marked_is_refused(counts):
+    """As ``store.mark_hand_close`` saves it: an error day, no result, its trade records still open."""
+    v = decide("idle", [day("error", {"hand_close_so_far": {"short": 1, "long": 0}}, None)],
+               [("QQQ270120P00498000", "open"), ("QQQ270120P00497000", "open")], counts)
+    assert not v.allowed and v.steps == [R.LET_IT_FINISH] and len(v.reasons) == 2
+
+
 def test_every_reason_is_said_and_each_step_once():
     v = decide("active", [day("open"), day("settled", expiry(shares=100), None, on="2027-01-19")],
                  [("QQQ270120P00498000", "open")])

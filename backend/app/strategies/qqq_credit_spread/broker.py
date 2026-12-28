@@ -108,6 +108,8 @@ class AlpacaSpreadBroker:
 
     def __init__(self, strategy_key: str) -> None:
         self.key = strategy_key
+        from app.engine import entry_block
+        self.pause_number = entry_block.number(strategy_key)   # a later Pause ends this worker
         # The day's entry order ids, as the runner knows them (U, the entry record):
         # marked opening in a listing whatever Alpaca's response shape is.
         self.entry_ids: set[str] = set()
@@ -142,7 +144,7 @@ class AlpacaSpreadBroker:
             ref = await record_intent(self.key, "QQQ",
                                       "spread_open" if opening else "spread_close", int(qty))
         what = f"QQQ spread {'open' if opening else 'close'} x{qty} @ {body['limit_price']}"
-        out = await _transmit(body, ref, what)
+        out = await _transmit(body, ref, what, strategy=self.key, prepared=self.pause_number)
         from app.broker.account_mode import account_label
         logger.warning("[%s] %s -> %s", account_label().upper(), what, out)
         return out

@@ -6,10 +6,12 @@ client never has to infer them from strategy names.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from app.db.base import session_scope
 from app.db.models import StrategyState
+from app.engine import entry_block
 from app.engine.manager import engine_manager
 from app.services.journal import log_event
 
@@ -38,9 +40,13 @@ def external_reason(strat, blocked=None) -> str:
     return f"{strat.name} runs outside this app; {blocked or 'it is not controlled here.'}"
 
 
+def called(strat) -> str:
+    """Its name in short texts: its own (``called``) where two strategies trade one underlying."""
+    return getattr(strat, "called", None) or (strat.universe[0] if strat.universe else strat.name)
+
+
 def finishing_reason(strat) -> str:
-    underlying = strat.universe[0] if strat.universe else strat.name
-    return f"Finishing the existing {underlying} session"
+    return f"Finishing the existing {called(strat)} session"
 
 
 def operational_state(strat, status: str, running: bool, blocked: str | None) -> str:
@@ -131,12 +137,93 @@ async def _end_entry_wait(strat) -> None:
             logger.exception("journal write failed for %s", strat.key)
 
 
+ENTRY_WAIT, ENTRY_STEP = 10.0, 0.25       # s: how long Pause's answer waits for the cancel
+UNKNOWN = {"order": "unknown", "order_ids": [], "held": None}
+
+
+_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def control_lock(key: str) -> asyncio.Lock:
+    """One Pause or Start of a strategy at a time. A Pause sets its block before it waits here."""
+    return _locks.setdefault((id(asyncio.get_running_loop()), key), asyncio.Lock())
+
+
+class PauseNotSaved(Exception):
+    """New orders are held (in memory), but the pause couldn't be saved. The text is for the user."""
+
+
 async def pause(strat) -> dict:
-    """Stop new entries. A managed-exit strategy with an unfinished session keeps a
+    """Stop new entries. From the first line on no opening order of this strategy leaves the app
+    (engine.entry_block), whatever fails after it. For a strategy with ``entry_state`` the answer's
+    ``entry`` says what is left: an order that may still fill, spreads that are held."""
+    entry_block.block(strat.key)
+    async with control_lock(strat.key):
+        return await _paused(strat)
+
+
+async def _paused(strat) -> dict:
+    try:
+        out = await _pause(strat)
+    except Exception as exc:  # noqa: BLE001 - the block holds; say what is known
+        logger.exception("The pause of %s could not be saved", strat.key)
+        entry = await _entry_left(strat)
+        raise PauseNotSaved("New orders are held, but the pause could not be saved: don't restart "
+                            f"the app, and press Pause again. If the app restarts, {strat.name} runs "
+                            "again. " + entry.get("text", "")) from exc
+    entry = await _entry_left(strat)
+    return {**out, "entry": entry} if entry else out
+
+
+async def _entry_left(strat) -> dict:
+    """Wait a few seconds for the worker to cancel its entry order and confirm it."""
+    if not hasattr(strat, "entry_state"):
+        return {}
+    for i in range(int(ENTRY_WAIT / ENTRY_STEP) + 1):
+        if i:
+            await asyncio.sleep(ENTRY_STEP)
+        try:
+            state = await strat.entry_state()
+        except Exception:  # noqa: BLE001 - said below as "can't tell"
+            logger.exception("The state of %s's entry can't be read", strat.key)
+            state = UNKNOWN
+            continue
+        if state["order"] != "may_fill":
+            break
+    order, held = state["order"], state["held"]
+    ids = f" ({', '.join(state['order_ids'])})" if state["order_ids"] else ""
+    text = {"unknown": "The app can't tell whether an entry order is still working or a spread is "
+                       "held. Check Alpaca.",
+            "may_fill": f"An entry order may still fill{ids}. Check Alpaca.",
+            "cancelled": "The entry order was cancelled.",
+            "none": "No entry order is working."}[order]
+    if held:
+        text += (f" {held} spreads are held; pausing doesn't close them." if held > 1 else
+                 " 1 spread is held; pausing doesn't close it.")
+    elif held == 0:
+        text += " No spread is held."
+    elif order != "unknown":
+        text += " The app can't tell yet whether a spread is held."
+    if order in ("unknown", "may_fill"):
+        await _alert(f"{strat.name} paused: {text}")
+    return {**state, "order_may_fill": {"may_fill": True, "unknown": None}.get(order, False),
+            "text": text}
+
+
+async def _alert(message: str) -> None:
+    from app.services.alerts import send_alert
+    try:
+        await asyncio.wait_for(send_alert("pause", message, None), timeout=5)
+    except Exception:  # noqa: BLE001 - Pause's answer never depends on it
+        logger.exception("The pause alert failed")
+
+
+async def _pause(strat) -> dict:
+    """A managed-exit strategy with an unfinished session keeps a
     worker managing that session (status ``exiting``); otherwise the worker stops."""
     key = strat.key
-    underlying = strat.universe[0] if strat.universe else strat.name
-    managing = f"{underlying} entries paused; managing the existing session"
+    name = called(strat)
+    managing = f"{name} entries paused; managing the existing session"
     if strat.managed_exit:
         # Persist exit-only intent first. A restart during cancellation must never re-arm entries.
         async with session_scope() as session:
@@ -155,7 +242,7 @@ async def pause(strat) -> dict:
         from app.engine import order_arming
         if (why := order_arming.block_reason()) is not None:
             # "exiting" stays saved, for whichever process next trades this database.
-            note = f"{underlying} entries paused, but the open session is NOT managed here: {why}"
+            note = f"{name} entries paused, but the open session is NOT managed here: {why}"
             await log_event(note, level="error", category="action", strategy_key=key)
             return {"key": key, "status": "exiting", "was_running": stopped, "note": note}
         await engine_manager.start_worker(key, strat.manage_existing())

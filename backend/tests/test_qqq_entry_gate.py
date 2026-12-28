@@ -429,3 +429,102 @@ async def test_while_an_order_rests_an_unanswered_question_is_not_waited_for_aga
         runner_mod.GATE_LIMIT = limit
         day.cancel()
         await asyncio.gather(day, return_exceptions=True)
+
+
+# --- Pause can't be read, and the gate ------------------------------------------------------------------
+def unreadable(r, clock, start, end):
+    async def paused():
+        if start <= clock.now() < end:
+            raise OSError("database is locked")
+        return False
+    r.entries_paused_fn = paused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_until, unread_until", [(90, 60), (30, 60)])
+async def test_an_order_rests_while_pause_cant_be_read_and_the_gate_says_wait(wait_until, unread_until):
+    """Both at once: the order stays until both allow a new price, whichever comes last."""
+    r, clock, feed, broker = a_day(may_replace=[(PLAN.open, WAIT("no money")),
+                                               (after(seconds=wait_until), GO())])
+    broker.fill_open = False
+    moving(feed, clock)
+    unreadable(r, clock, after(seconds=8), after(seconds=unread_until))
+    task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
+    last = max(wait_until, unread_until)
+    while clock.now() < after(seconds=last - 1):
+        await asyncio.sleep(0)
+    assert broker.cancels == [] and len(broker.submits) == 1
+    assert all(t >= after(seconds=unread_until) for t in r.gate.times("may_replace"))   # Pause first
+    while clock.now() < after(seconds=last + 30):
+        await asyncio.sleep(0)
+    assert broker.cancels == ["o1"] and [o["price"] for o in broker.submits] == [0.25, 0.2]
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_an_order_rests_when_pause_stops_being_readable_while_the_gate_answers():
+    r, clock, feed, broker = a_day()
+    broker.fill_open = False
+    moving(feed, clock)
+    asked = []
+
+    async def slow_go(*args):
+        asked.append(clock.now())
+        await asyncio.sleep(0.4)                      # real time: Pause is looked for meanwhile
+        return GO()
+
+    async def paused():
+        if asked:
+            raise OSError("database is locked")
+        return False
+    r.gate.may_replace, r.entries_paused_fn = slow_go, paused
+    task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
+    while not asked:
+        await asyncio.sleep(0.001)
+    await asyncio.sleep(0.6)
+    assert len(asked) == 1 and broker.cancels == [] and len(broker.submits) == 1
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [1, 2])
+@pytest.mark.parametrize("fails", [False, True])
+async def test_after_a_long_read_of_pause_the_gate_is_asked_again(read, fails):
+    """The reads of Pause right before the first order (1: the day's, 2: the order's own)."""
+    r, clock, feed, broker = a_day(may_send=[(PLAN.open, GO()), (after(seconds=5), WAIT("no money")),
+                                            (after(seconds=60), GO())])
+    reads = []
+
+    async def paused():
+        if r.gate.times("may_send"):
+            reads.append(clock.now())
+            if len(reads) == read:
+                await clock.sleep(30)                 # the database answers late
+                if fails:
+                    raise OSError("database is locked")
+        return False
+    r.entries_paused_fn = paused
+    sent, submit = [], broker.submit_spread
+
+    async def submit_at(*args, **kw):
+        sent.append(clock.now())
+        return await submit(*args, **kw)
+    broker.submit_spread = submit_at
+    await run_until(r, clock, after(minutes=11))
+    assert (await row())["status"] == "open" and len(sent) == 1 and sent[0] >= after(seconds=60)
+    assert feed.reads[-1] >= after(seconds=59)        # at a fresh price
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_pause_that_is_always_slow_ends_the_day_without_an_order():
+    r, clock, feed, broker = a_day()
+
+    async def paused():
+        if r.gate.times("may_send"):
+            await clock.sleep(120)
+        return False
+    r.entries_paused_fn = paused
+    await run_until(r, clock, PLAN.close)
+    assert (await row())["status"] == "skipped" and broker.submits == []
