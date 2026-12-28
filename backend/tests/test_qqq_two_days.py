@@ -12,8 +12,9 @@ from sqlalchemy import select
 from app.broker import ledger
 from app.db.base import session_scope
 from app.db.models import QqqSpreadSession, TradeRecord
+from app.strategies.qqq_credit_spread.logic import first_hour_signal, occ_symbol
 from tests.qqq_two_day import E_LONG, E_SHORT, EDGE, LEGS, MAIN, two_day
-from tests.test_qqq_spread_runner import LONG, PLAN, SHORT
+from tests.test_qqq_spread_runner import LONG, PLAN, SHORT, day_bars
 
 pytestmark = pytest.mark.usefixtures("armed")
 
@@ -130,7 +131,7 @@ async def test_main_paused_before_its_entry_never_started_or_off(both):
 @pytest.mark.asyncio
 async def test_the_first_hours_last_price_is_only_used_once_it_is_settled(monkeypatch, tmp_path):
     """Main's day ends at 10:30:00 without strikes (its cap is 0), so range-edge reads the first hour
-    itself. Until 10:30:04 the 10:29 price is still one of a falling hour, which would sell calls."""
+    itself. Until 10:30:20 the 10:29 price is still one of a falling hour, which would sell calls."""
     day = await two_day(monkeypatch, tmp_path, who=("edge",))
     async with session_scope() as db:
         db.add(QqqSpreadSession(strategy_key=MAIN, session_date=PLAN.day, status="skipped", data={}))
@@ -143,15 +144,45 @@ async def test_the_first_hours_last_price_is_only_used_once_it_is_settled(monkey
         async def moving(start, end):
             bars = [dict(b) for b in await real(start, end)]
             for b in bars:
-                if b["time"] == last and day.clock.now() < PLAN.entry + timedelta(seconds=4):
+                if b["time"] == last and day.clock.now() < PLAN.entry + timedelta(seconds=20):
                     b.update(close=640.0, low=640.0)
             return bars
         feed.minute_bars = moving
         await day.until(10, 45)
         row = await day.row("edge")
         assert row["status"] == "open" and row["data"]["signal"]["right"] == "P"
+        assert entered(day, "edge")[0] >= _utc("10:31")
     finally:
         await day.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal_saved", [False, True])
+async def test_main_paused_at_once_and_started_again_after_its_time(both, signal_saved):
+    """Paused at 10:30:05, before it waits for anything, and on again at 10:45: range-edge has its
+    trade, and main's late day is saved as missed. A signal left on that day changes nothing."""
+    async def script(day, with_edge):
+        day.start()
+        await day.until(10, 30, 5)
+        day.paused.add("main")
+        await day.stop("main")
+        if signal_saved:
+            async with session_scope() as db:
+                row = (await db.execute(select(QqqSpreadSession).where(
+                    QqqSpreadSession.strategy_key == MAIN))).scalar_one()
+                assert row.status == "pending" and not row.data.get("entry_waiting")
+                old = first_hour_signal([b for b in day_bars() if b["time"] < PLAN.entry.timestamp() * 1000], PLAN)[0]
+                row.data = {**row.data, "sized_qty": 1, "signal": {
+                    **old.to_dict(), "right": "C", "short_strike": 652.0, "long_strike": 653.0,
+                    "short_symbol": occ_symbol(PLAN.day, "C", 652.0), "long_symbol": occ_symbol(PLAN.day, "C", 653.0)}}
+        await day.until(10, 45)
+        day.paused.discard("main")
+        day.start("main")
+        await day.until(11, 0)
+    day = await both(script)
+    assert await day.status() == {"main": "missed", "edge": "open"}
+    assert (len(day.alpaca.ours("main")), len(day.alpaca.ours("edge"))) == (0, 1)
+    assert (await day.row("edge"))["data"]["signal"]["right"] == "P"
 
 
 @pytest.mark.asyncio

@@ -664,10 +664,29 @@ async def test_the_first_hour_is_only_given_once_its_last_close_is_settled():
     async def bars(start, end):
         return now
     feed.minute_bars = bars
-    now[:] = hour
-    assert await r._settled_first_hour(PLAN) == []                       # its last close can still change
     now[:] = hour + late[:1]
-    assert await r._settled_first_hour(PLAN) == hour                     # the 10:30 bar has begun
-    now[:] = hour
-    await clock.sleep(runner_mod.BAR_SETTLE)
+    assert await r._settled_first_hour(PLAN) == []                       # its last close can still change
+    await clock.sleep(59)
+    assert await r._settled_first_hour(PLAN) == []
+    await clock.sleep(1)
     assert await r._settled_first_hour(PLAN) == hour
+
+
+@pytest.mark.asyncio
+async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either():
+    """One failed lookup leaves it unsettled; the next check says "not there" 3 s after its request."""
+    r, clock, feed, broker = a_day(broker=Refuses())
+    r._note_post("R7", clock.now(), 0.25, {})
+    sess = {"id": 1, "session_date": DAY, "status": "entering", "data": {
+        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown"}]}}
+
+    async def none(*a):
+        return []
+    broker.working_orders = none
+    r.store = type("S", (), {"save": staticmethod(none)})()
+    await clock.sleep(3)
+    await r._settle_unsettled(sess, adopt=True)
+    assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
+    await clock.sleep(runner_mod.LANDS_WITHIN)
+    await r._settle_unsettled(sess, adopt=True)
+    assert sess["data"]["unsettled"] == []

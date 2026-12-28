@@ -240,6 +240,7 @@ GATE_LIMIT = 5.0                # an answer later than this counts as "wait"
 GATE_LOOK = 0.25                # seconds between two looks for a Pause while it is asked
 GATE_OLD = 2.0                  # an order leaves on a "go" younger than this, or it is asked again
 GATE_PRICE_OLD = 5.0            # and at a price younger than this
+GATE_BARS_AFTER = timedelta(minutes=1)      # after 10:30, before it works the first hour out itself
 # A lost order can land seconds after its request: only then does "not there" mean it never will.
 LANDS_WITHIN = 20.0
 # How long a reason that asks for a person lasts before the alert, in seconds. Longer once it
@@ -1194,6 +1195,12 @@ class QqqSpreadRunner:
         self._posted["at"] = at
         self._posted["tries"].append((price, info))
 
+    def _may_land(self, ref: str | None) -> bool:
+        """An entry request so recent that "not there" doesn't mean it never lands."""
+        p = self._posted
+        return (p is not None and ref is not None and p["ref"] == ref
+                and (self.clock.now() - p["at"]).total_seconds() < LANDS_WITHIN)
+
     def _as_posted(self, o: dict | None) -> tuple[float, dict]:
         """The price of the request that became this order: the same ref can go out at two."""
         tries = self._posted["tries"]
@@ -1297,13 +1304,12 @@ class QqqSpreadRunner:
             await self.clock.sleep(BAR_WAIT_STEP)
 
     async def _settled_first_hour(self, plan: L.SessionPlan) -> list[dict]:
-        """One read of the first hour, for the gate; empty while its last close can still change
-        (as in ``_first_hour_bars``). The gate asks again."""
-        after = int(plan.entry.timestamp() * 1000)
-        settled = self.clock.now() >= plan.entry + timedelta(seconds=BAR_SETTLE)
-        bars = await self.feed.minute_bars(plan.open, plan.entry + timedelta(minutes=1)) or []
-        if not settled and not any(int(b["time"]) >= after for b in bars):
+        """One read of the first hour, for the gate, which asks again. Empty until 10:31: its last
+        close can still change in the first seconds after the hour, and with it the side."""
+        if self.clock.now() < plan.entry + GATE_BARS_AFTER:
             return []
+        after = int(plan.entry.timestamp() * 1000)
+        bars = await self.feed.minute_bars(plan.open, plan.entry + timedelta(minutes=1)) or []
         return [b for b in bars if int(b["time"]) < after]
 
     async def _settle_entry(self, sess: dict, work: dict) -> None:
@@ -1502,7 +1508,7 @@ class QqqSpreadRunner:
         for m in list(u):
             if not m.get("id"):
                 state, o = await self.broker.order_by_ref(m["ref"])
-                if state == "missing":
+                if state == "missing" and not self._may_land(m["ref"]):
                     u.remove(m)                  # confirmed: it never landed
                     continue
                 if state != "found" or not (o or {}).get("id"):
@@ -1983,8 +1989,8 @@ class QqqSpreadRunner:
         if ref is None:
             return sent, price, info
         state, o = await self.broker.order_by_ref(ref)
-        if (posted := self._posted) is not None and posted["ref"] == ref:      # only with a gate
-            while state == "missing" and (self.clock.now() - posted["at"]).total_seconds() < LANDS_WITHIN:
+        if self._posted is not None and self._posted["ref"] == ref:            # only with a gate
+            while state == "missing" and self._may_land(ref):
                 await self.clock.sleep(GATE_STEP)
                 state, o = await self.broker.order_by_ref(ref)
             price, info = self._as_posted(o)
