@@ -67,14 +67,14 @@ async def _finish(day, minutes=5):
 
 
 # --- Pause at every step ----------------------------------------------------------------------
-@pytest.mark.parametrize("block", range(5))
+@pytest.mark.parametrize("block", range(10))
 @pytest.mark.parametrize("plan, after_orders, qty", [
     (("fill",), 0, 1), (("rest",), 0, 1), (("rest",), 2, 1), ((1, "rest"), 0, 3)])
 async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_orders, qty, block):
     """100 steps before the first order goes out to 50 after it. ``after_orders``: 150 steps from
     there (2: while the third try is being made)."""
     first = 0 if after_orders else await _steps_to_the_first_order(tmp_path, plan) - 100
-    for k in range(first + block * 30, first + block * 30 + 30):
+    for k in range(first + block * 15, first + block * 15 + 15):
         with pytest.MonkeyPatch.context() as m:
             passed, real = [], entry_block.refusal
 
@@ -129,9 +129,10 @@ async def test_a_slow_cancel_is_said(monkeypatch, tmp_path):
     day.alpaca.slow_cancels = 10_000
     out = await strategy_controls.pause(QqqCreditSpreadStrategy())
     ids = [o["id"] for o in _entries(day)][-1:]
-    text = f"An entry order may still fill ({ids[0]}). Check Alpaca. No spread is held."
+    text = (f"An entry order may still fill ({ids[0]}). Check Alpaca. The app can't tell yet whether "
+            f"a spread is held.")
     assert out["entry"] == {"order": "may_fill", "order_ids": ids, "order_may_fill": True,
-                            "held": 0, "text": text}
+                            "held": None, "text": text}
     assert [a for a in day.alerts if a.endswith("paused: " + text)]
     await engine_manager.stop_worker(KEY)
 
@@ -146,6 +147,49 @@ async def test_a_held_spread_is_said(monkeypatch, tmp_path):
                             "text": "No entry order is working. 1 spread is held; pausing "
                                     "doesn't close it."}
     await engine_manager.stop_worker(KEY)
+
+
+async def test_a_spread_the_app_does_not_know_yet_is_never_denied(monkeypatch, tmp_path):
+    """The first order filled, its reply was lost, and Alpaca can't be reached since."""
+    day = await _begin(monkeypatch, tmp_path, ("lost",))
+    answer = day.alpaca._answer
+
+    def gone(req):
+        if _entries(day):
+            raise httpx.ConnectError("Alpaca can't be reached", request=req)
+        return answer(req)
+    monkeypatch.setattr(day.alpaca, "_answer", gone)
+    await _to(day, lambda: _entries(day))
+    out = await strategy_controls.pause(QqqCreditSpreadStrategy())
+    assert day.alpaca._net()                                         # it is held
+    assert out["entry"]["held"] is None and out["entry"]["order_may_fill"] is True
+    assert "No spread" not in out["entry"]["text"] and "can't tell yet" in out["entry"]["text"]
+    await engine_manager.stop_worker(KEY)
+
+
+async def test_a_spread_held_to_expiry_is_said_after_the_close(monkeypatch, tmp_path):
+    day = await _begin(monkeypatch, tmp_path, ("fill",))
+    await engine_manager.stop_worker(KEY)
+    await day.until(16, 6)
+    day.clock.t = day.start.replace(hour=16, minute=6)       # the worker slept on to the next day
+    assert (await day.session())["status"] == "expiry_pending"
+    out = await strategy_controls.pause(QqqCreditSpreadStrategy())
+    assert out["entry"]["held"] == 1 and "1 spread is held" in out["entry"]["text"]
+
+
+@pytest.mark.parametrize("status, data, held", [
+    (None, {}, 0), ("pending", {}, 0), ("skipped", {}, 0), ("missed", {}, 0), ("closed", {}, 0),
+    ("settled", {}, 0), ("open", {"open_qty": 2}, 2), ("expiry_pending", {"open_qty": 2}, 2),
+    ("entering", {}, None), ("error", {"open_qty": 1}, None), ("shares_open", {}, None),
+    ("open", {"open_qty": 1, "unsettled": [{"id": "a"}]}, None),
+    ("skipped", {"unsettled": [{"ref": "r"}]}, None), ("something new", {}, None)])
+async def test_held_is_a_number_only_when_it_is_known(monkeypatch, status, data, held):
+    from app.strategies.qqq_credit_spread import store
+
+    async def row(key, day):
+        return None if status is None else {"status": status, "data": data}
+    monkeypatch.setattr(store, "get_session", row)
+    assert (await QqqCreditSpreadStrategy().entry_state())["held"] == held
 
 
 async def test_an_unreadable_state_is_said(monkeypatch, tmp_path):
@@ -192,8 +236,7 @@ async def test_a_pause_that_cannot_be_saved_still_holds_the_entry(monkeypatch, t
             await strategy_controls.pause(QqqCreditSpreadStrategy())
     await _finish(day, 60)
     assert not _entries(day)
-    async with base.session_scope() as db:
-        assert (await db.get(StrategyState, KEY)).status == "scanning"
+    assert await _saved() == "scanning"
 
 
 async def test_a_pause_that_cannot_be_saved_still_cancels_a_resting_order(monkeypatch, tmp_path):

@@ -165,7 +165,8 @@ async def _paused(strat) -> dict:
         logger.exception("The pause of %s could not be saved", strat.key)
         entry = await _entry_left(strat)
         raise PauseNotSaved("New orders are held, but the pause could not be saved: don't restart "
-                            "the app, and press Pause again. " + entry.get("text", "")) from exc
+                            f"the app, and press Pause again. If the app restarts, {strat.name} runs "
+                            "again. " + entry.get("text", "")) from exc
     entry = await _entry_left(strat)
     return {**out, "entry": entry} if entry else out
 
@@ -187,7 +188,8 @@ async def _entry_left(strat) -> dict:
             break
     order, held = state["order"], state["held"]
     ids = f" ({', '.join(state['order_ids'])})" if state["order_ids"] else ""
-    text = {"unknown": "The app can't tell whether an entry order is still working. Check Alpaca.",
+    text = {"unknown": "The app can't tell whether an entry order is still working or a spread is "
+                       "held. Check Alpaca.",
             "may_fill": f"An entry order may still fill{ids}. Check Alpaca.",
             "cancelled": "The entry order was cancelled.",
             "none": "No entry order is working."}[order]
@@ -196,6 +198,8 @@ async def _entry_left(strat) -> dict:
                  " 1 spread is held; pausing doesn't close it.")
     elif held == 0:
         text += " No spread is held."
+    elif order != "unknown":
+        text += " The app can't tell yet whether a spread is held."
     if order in ("unknown", "may_fill"):
         await _alert(f"{strat.name} paused: {text}")
     return {**state, "order_may_fill": {"may_fill": True, "unknown": None}.get(order, False),
