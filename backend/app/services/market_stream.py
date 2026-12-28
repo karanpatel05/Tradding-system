@@ -35,7 +35,6 @@ class MarketStream:
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
-        self._on = None                 # the connection the overview symbols are subscribed on
 
     # --- lifecycle -------------------------------------------------------
     def ensure_started(self) -> None:
@@ -47,9 +46,10 @@ class MarketStream:
         """Called every WS tick. After a DXLink drop the shared streamer clears its
         connection and subscriptions; re-reading the overview symbols reconnects and
         resubscribes them, so the board recovers without a page reload. The new connection can
-        be there before the next tick, so it is the connection itself that counts."""
-        dx = getattr(_streamer(), "_dx", None)
-        if dx is None or (self._on is not None and dx is not self._on):
+        be there before the next tick, made by another reader, or have only some of the symbols:
+        so it asks for each of them."""
+        streamer = _streamer()
+        if not all(streamer.subscribed(s, quote=s not in CASH_INDICES) for s in _SYMBOLS):
             self.ensure_started()
 
     async def stop(self) -> None:
@@ -112,7 +112,6 @@ class MarketStream:
         """Subscribe every overview symbol on the shared DXLink streamer once, then
         exit — the streamer's own pumps keep the caches fresh from here on."""
         streamer = _streamer()
-        first = None
         for sym in _SYMBOLS:
             try:
                 if sym in CASH_INDICES:          # an index has no Quote: never wait for one
@@ -121,9 +120,6 @@ class MarketStream:
                     await asyncio.gather(streamer.quote(sym), streamer.trade_price(sym))
             except Exception as exc:  # noqa: BLE001 - best-effort; overview() degrades
                 logger.warning("Market stream subscribe failed for %s: %s", sym, exc)
-            first = first or getattr(streamer, "_dx", None)
-        # Replaced in between: ``first`` isn't the current one, and the next tick starts again.
-        self._on = first
 
 
 # Module-level singleton.

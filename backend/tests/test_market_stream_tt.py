@@ -25,14 +25,21 @@ class _DropStreamer:
     def __init__(self, connected):
         self._dx = object() if connected else None
         self._quotes, self._trades = {}, {}
-        self.reads = []
+        self.reads, self.on = [], set()
+        if connected:
+            self.on = {(what, s) for what in ("quote", "trade") for s in ms._SYMBOLS}
+
+    def subscribed(self, sym, quote=True):
+        return self._dx is not None and ("trade", sym) in self.on and (not quote or ("quote", sym) in self.on)
 
     async def quote(self, sym):
         self.reads.append(("quote", sym))
+        self.on.add(("quote", sym))
         self._dx = object()                        # a read reconnects (TTStreamer._ensure)
 
     async def trade_price(self, sym):
         self.reads.append(("trade", sym))
+        self.on.add(("trade", sym))
 
 
 @pytest.mark.asyncio
@@ -60,27 +67,32 @@ async def test_keep_alive_is_a_noop_while_connected(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_keep_alive_sees_a_connection_that_was_replaced_between_two_ticks(monkeypatch):
-    fake = _DropStreamer(connected=True)
+@pytest.mark.parametrize("how", ["replaced", "never there", "only some"])
+async def test_keep_alive_asks_until_every_symbol_is_on_the_connection_there_is(monkeypatch, how):
+    """Whoever made that connection, and however fast. Else the board would freeze and still say
+    that it is streaming."""
+    fake = _DropStreamer(connected=how == "replaced")
     monkeypatch.setattr(ms, "_streamer", lambda: fake)
-
-    async def quote(sym):
-        fake.reads.append(("quote", sym))
-    fake.quote = quote
     stream = ms.MarketStream()
-    stream.ensure_started()
-    await stream._task
+    if how == "never there":                        # an outage: the reads come to nothing
+        async def nothing(_sym):
+            return None
+        fake.quote, real = nothing, fake.quote
+        fake.trade_price, real_trade = nothing, fake.trade_price
+        stream.keep_alive()
+        await stream._task
+        fake.quote, fake.trade_price = real, real_trade
+    fake._dx, fake.on = object(), set()             # another reader's connection
+    if how == "only some":
+        fake.on = {("quote", "SPY"), ("trade", "SPY")}
+    for _ in range(2):
+        stream.keep_alive()
+        await stream._task
+    assert {("trade", s) for s in ms._SYMBOLS} <= fake.on
     asked = len(fake.reads)
     stream.keep_alive()
     await stream._task
-    assert len(fake.reads) == asked                 # the same connection: nothing to do
-    fake._dx = object()
-    stream.keep_alive()
-    await stream._task
-    assert len(fake.reads) == 2 * asked
-    stream.keep_alive()
-    await stream._task
-    assert len(fake.reads) == 2 * asked
+    assert len(fake.reads) == asked                 # all there: nothing more to do
 
 
 def test_overview_day_change_from_prev_close(monkeypatch):
