@@ -241,6 +241,30 @@ async def test_the_room_is_what_main_leaves(limit, facts, qty, want):
 
 
 @pytest.mark.asyncio
+async def test_a_lost_order_of_mains_keeps_its_money_and_its_place():
+    """Given up 20 s after it was sent; it may land until the close."""
+    s = await mine()
+
+    def after(**data):
+        return Facts("skipped", entry_quantity=0, **data)
+    lost = [{"ref": "x"}]
+    for data, room, power, go in (({"lost": lost}, 1, 200.16, True), ({"lost": lost}, 1, 200.15, False),
+                                  ({"late_filled": 1}, 1, 100.08, True), ({"late_filled": 0}, 2, 100.08, True)):
+        f = after(**data)
+        assert (await make(f).room(PLAN, 5))[0] == room
+        f.power = power
+        assert (await make(f).may_send(PLAN, s, 1, Own())).decision == (GO if go else WAIT)
+    f = after(lost=lost)
+    f.limit = (True, 1)
+    assert (await make(f).room(PLAN, 1))[0] == 0
+    f.power = 102.07                                        # 100.08 for main's order, 2.00 more for its own
+    assert (await make(f).may_replace(PLAN, s, 1, 2.0)).decision == WAIT
+    f.power = 102.08
+    assert (await make(f).may_replace(PLAN, s, 1, 2.0)).decision == GO
+    assert (await make(f, 0.7).signal(PLAN, no_bars)).said.decision == GO       # no waiting for it
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_limit_or_size_is_a_wait():
     f = Facts()
     f.limit = (False, None)

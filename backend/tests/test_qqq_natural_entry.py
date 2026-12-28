@@ -639,24 +639,32 @@ class _Once429Broker(FakeBroker):
 
 
 @pytest.mark.asyncio
-async def test_a_429_resend_during_a_stub_keeps_the_last_real_limit():
+async def test_a_429_resend_during_a_stub_waits_for_a_real_price():
     """The first replacement (at the real natural 0.20) is refused with a 429 and the
-    book stubs during the backoff: the resend's re-price is held (None), so it goes out at
-    0.20 - never at the stub natural 0.08."""
+    book stubs during the backoff: nothing goes out until the book is real again - never at
+    the stub natural 0.08, and never at a price that is no longer the market's."""
     clock = FakeClock(PLAN.entry + timedelta(seconds=5))
     feed = _ScheduleFeed(clock, day_bars(), [(10**9, AFTER)])
-    broker = _Once429Broker(feed, fill_open=False)
+    broker, at = _Once429Broker(feed, fill_open=False), []
     broker.feed = feed
 
     def first_sent(n):
+        at.append(clock.now())
         if feed.sent_at is None:
             feed.sent_at = clock.now()
     broker.on_submit = first_sent
+    real, read = PLAN.entry + timedelta(minutes=1), feed.option_quotes
+
+    async def quotes(*a, **kw):
+        if clock.now() >= real:
+            feed.override = None
+        return await read(*a, **kw)
+    feed.option_quotes = quotes
     r = make(clock, feed, broker, entry_price="natural")
-    await run_until(r, clock, PLAN.entry + timedelta(minutes=1), max_steps=400)
+    await run_until(r, clock, PLAN.entry + timedelta(minutes=2), max_steps=400)
     entries = [o["price"] for o in broker.submits if o["opening"]]
-    assert broker.refused == [0.20]
-    assert entries[:2] == [0.22, 0.20] and 0.08 not in entries
+    assert broker.refused == [0.20] and entries[:2] == [0.22, 0.20]
+    assert at[1] >= real and 0.08 not in entries
 
 
 # --- review of the waits (2026-12-15): chained, edge, restart, half day, guards ----------

@@ -140,11 +140,9 @@ class RangeEdgeGate:
             if limit is None:
                 return qty, "no limit for both QQQ spreads"
             main, _ = await self._day(plan, xsp=False)
-            used = 0
-            if main.status not in rules.NOT_SENT and not main.never_starts(self.clock.now()):
-                used = rules.spread_count(main.data.get("sized_qty"))
-                if used is None:
-                    return None, "the main spread's size isn't known yet"
+            used = main.uses(self.clock.now())
+            if used is None:
+                return None, "the main spread's size isn't known yet"
             left = max(0, limit - used)
             return min(qty, left), (f"the limit for both QQQ spreads is {limit}, "
                                     f"the main spread uses {used}")
@@ -178,7 +176,7 @@ class RangeEdgeGate:
         async def ask(_until: float) -> Said:
             main, _ = await self._day(plan, xsp=False)
             now = self.clock.now()
-            if main.finished(now):
+            if main.finished(now) and not main.lost:
                 return Said(GO, "the main spread's entry is over")
 
             async def alpaca() -> Said:

@@ -391,7 +391,10 @@ RECOVERY = {   # row: (_U kwargs, orders {id: (fill n, ref)}, U, quantity, expec
            "skipped", None),
     "R5": ({"lookup": "found", "listed": False}, {"o2": (1, "r1")}, [{"ref": "r1"}], 1,
            "open", 1),
-    "R6": ({"lookup": "missing"}, {}, [{"ref": "r1"}], 1, "skipped", None),
+    "R6": ({"lookup": "missing"}, {}, [{"ref": "r1", "sent_at": PLAN.entry.isoformat()}], 1,
+           "skipped", None),
+    # Without the time of its request it may still land: it counts from this first look.
+    "R6-new": ({"lookup": "missing"}, {}, [{"ref": "r1"}], 1, "entering", None),
     "R7": ({"lookup": "error", "listed": False}, {"o2": (1, "r1")}, [{"ref": "r1"}], 1,
            "open", 1),
     "R8": ({"lookup": "error", "listed": False}, {"o2": (1, "r1")}, [{"ref": "r1"}], 2,
@@ -431,7 +434,7 @@ async def test_recovery_of_an_entering_day(row):
     if row in ("R7", "R8", "R8b"):                             # I1: error keeps it in U
         assert [m["ref"] for m in sess["data"]["unsettled"]] == ["r1"]
     if want == "entering":
-        assert any("not settled" in m for m in r.alerts)
+        assert any("not settled" in m for m in r.alerts) == (row != "R6-new")
     if row == "R2p":
         assert len([m for m in r.alerts if "still unresolved" in m]) == 1     # I7, once
     if want == "open" and row == "R2p":

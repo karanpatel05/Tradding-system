@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -650,7 +650,7 @@ async def test_an_order_never_leaves_on_an_old_go(where):
     await run_until(r, clock, after(minutes=5))
     assert slowed and len(sent) == 1 and (await row())["status"] == "open"
     assert sent[0] - gave[-1] < timedelta(seconds=runner_mod.GATE_OLD)
-    assert sent[0] - feed.reads[-1] < timedelta(seconds=runner_mod.GATE_PRICE_OLD)
+    assert sent[0] - feed.reads[-1] < timedelta(seconds=runner_mod.PRICE_OLD)
 
 
 @pytest.mark.asyncio
@@ -887,3 +887,31 @@ async def test_the_check_of_open_orders_also_goes_by_when_it_asked():
     assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
     await r._settle_unsettled(sess, adopt=True)
     assert sess["data"]["unsettled"] == [] and sess["data"]["entry_late_fills"][0]["id"] == "o1"
+
+
+@pytest.mark.asyncio
+async def test_the_saved_time_is_never_far_from_the_request():
+    """A save of 9 s and then a gate of 4 s: together too long for the saved time, so it is saved again."""
+    r, clock, feed, broker = a_day()
+    saved, sent, submit, track = [], [], broker.submit_spread, r._track
+
+    async def new_ref(opening, qty):
+        return "R1"
+
+    async def slow(sess, m):
+        if m.get("sent_at") and not sent:
+            saved.append(datetime.fromisoformat(m["sent_at"]))
+            await clock.sleep(9 if len(saved) == 1 else 0)
+        return await track(sess, m)
+
+    async def slow_go(*a):
+        await clock.sleep(4 if len(saved) == 1 else 0)
+        return GO()
+
+    async def plain(*a, ref=None, **kw):
+        sent.append(clock.now())
+        return await submit(*a, **kw)
+    broker.new_ref, broker.submit_spread, r._track, r.gate.may_send = new_ref, plain, slow, slow_go
+    await run_until(r, clock, after(minutes=5))
+    assert len(saved) == 2 and len(sent) == 1
+    assert sent[0] - saved[-1] < timedelta(seconds=runner_mod.SAVED_BEFORE)

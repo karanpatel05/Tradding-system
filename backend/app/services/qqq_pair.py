@@ -55,8 +55,10 @@ async def _switched_on(key: str) -> bool:
 async def _units(key: str, day: date, rows: dict[str, int], row) -> int | None:
     """What it sized today; before that, what it would size. None: can't be worked out."""
     status, data = row or ("pending", {})
-    if status in NOT_ENTERED and not data.get("entry_quantity"):
-        return 0
+    if status in NOT_ENTERED and not data.get("entry_quantity") and not data.get("lost"):
+        # An order given up as lost still counts in full (``data.lost``), and one found filled
+        # after all with what it filled (``data.late_filled``), as for the gate.
+        return int(data.get("late_filled") or 0)
     if data.get("sized_qty") is not None:
         return int(data["sized_qty"])
     from app.services import fund_allocation
@@ -77,8 +79,10 @@ def _largest_loss(row, units: int | None) -> float | None:
     if units is None or (filled and credit is None):
         return None
     entering = (status in ("pending", "entering") or data.get("entry_working")
-                or data.get("unsettled"))
-    left = max(0, units - filled) if entering else 0
+                or data.get("unsettled") or data.get("lost"))
+    left = max(0, units - filled)
+    if not entering:                    # a late fill, but never one that is booked as held already
+        left = min(left, int(data.get("late_filled") or 0))
     return round((filled * (width - float(credit or 0)) + left * width) * 100, 2)
 
 

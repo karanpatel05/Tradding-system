@@ -102,12 +102,30 @@ class Main:
         return (self.status in NOT_SENT | _SENT - {"entering"}
                 and not self.data.get("entry_working") and not self.data.get("unsettled"))
 
+    @property
+    def lost(self) -> bool:
+        """An entry order it gave up as lost can still land and fill, until the close. Range-edge
+        doesn't wait for that, but leaves it its money and its place. What can't be read counts as
+        such an order."""
+        return bool(self.data.get("lost"))
+
+    def uses(self, now: datetime) -> int | None:
+        """How many spreads of the limit for both are main's today; None when that isn't known.
+        A lost order found filled later (``late_filled``, when something looks for it) counts with
+        what it filled."""
+        ended = self.status in NOT_SENT or self.never_starts(now)
+        if ended and not self.lost:
+            late = self.data.get("late_filled", 0)
+            if (filled := spread_count(late)) is not None:
+                return filled
+        return spread_count(self.data.get("sized_qty"))
+
     def unfilled(self, now: datetime) -> int | None:
         """How many of its spreads can still need money, or None when that isn't known. Its day
         can be saved late, but only ever shows too few filled. When its worker isn't running,
         nothing keeps the day up to date, so an unfinished entry counts in full."""
         if self.finished(now):
-            return 0
+            return spread_count(self.data.get("sized_qty")) if self.lost else 0
         wanted = self.data.get("entry_target")          # there once an entry is booked in parts
         size = spread_count(self.data.get("sized_qty") if wanted is None else wanted)
         if not size or self.status not in _SENT | {"pending"}:

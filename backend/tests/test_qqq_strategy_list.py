@@ -415,6 +415,29 @@ def test_main_switched_off_uses_nothing_unless_it_sent_something(monkeypatch, ed
     assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 140)
 
 
+@pytest.mark.parametrize("data, used, room, loss", [
+    ({"lost": [{"ref": "R1"}]}, 2, 0, 200),                  # may still turn up: it counts in full
+    ({"late_filled": 1}, 1, 1, 100),                          # turned up filled: held at Alpaca
+    ({}, 0, 2, 0)])                                           # never came, or cancelled without a fill
+def test_a_lost_order_of_main_counts_as_long_as_it_may_be_held(monkeypatch, edge, no_most, data, used, room, loss):
+    day(QQQ, "skipped", sized_qty=2, **data)
+    assert numbers(pair(monkeypatch, {QQQ: 2, BOTH: 2}, {QQQ: 5})) == (2, used, room, loss)
+
+
+@pytest.mark.parametrize("sized, held, late, used, loss", [
+    (1, 1, 1, 1, 70),              # the one spread is booked as held AND was found late: it is one
+    (2, 1, 1, 2, 170), (2, 2, 1, 2, 140)])
+def test_a_spread_booked_as_held_and_found_late_counts_once(monkeypatch, edge, no_most, sized, held, late, used, loss):
+    from app.strategies.qqq_range_edge import entry_rules
+    data = {"sized_qty": sized, "entry_quantity": held, "filled_credit": 0.30, "late_filled": late}
+    day(QQQ, "open", **data)
+    p = pair(monkeypatch, {QQQ: 2, BOTH: 4}, {QQQ: 5})
+    assert (p["used_by_main"], p["max_loss_today"]) == (used, loss)
+    now = datetime(TODAY.year, TODAY.month, TODAY.day, 11, 0, tzinfo=ET)
+    main = entry_rules.Main("open", data, True, now)
+    assert main.uses(now) == used and main.unfilled(now) == 0        # the gate: the limit, and the money
+
+
 def test_the_largest_loss_follows_the_spreads_width(monkeypatch, edge, no_most):
     wide = {"short_strike": 650, "long_strike": 648}
     day(QQQ, "entering", sized_qty=3, entry_quantity=1, filled_credit=0.30, signal=wide)

@@ -42,6 +42,15 @@ def _never_armed(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def _the_runners_test_key(monkeypatch):
+    """The QQQ runner's own tests trade as "qqq_test", which its line of strategies doesn't name.
+    Only where the runner is loaded already."""
+    import sys
+    if (runner := sys.modules.get("app.strategies.qqq_credit_spread.runner")) is not None:
+        monkeypatch.setattr(runner, "LOST_ORDERS_FOR", (*runner.LOST_ORDERS_FOR, "qqq_test"))
+
+
+@pytest.fixture(autouse=True)
 def _no_live_key_file(monkeypatch, tmp_path):
     """No test reads the user's live keys, whatever the account mode (ADR-0029)."""
     from app.broker import account_mode

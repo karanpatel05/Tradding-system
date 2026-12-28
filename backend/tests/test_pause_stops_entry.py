@@ -20,6 +20,7 @@ from app.engine import entry_block, trader_lock
 from app.engine.manager import engine_manager
 from app.services import strategy_controls
 from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+from app.strategies.registry import get_strategy
 from tests.qqq_alpaca_day import KEY, SHORT, Clock, StandIn, open_day
 from tests.test_qqq_spread_runner import DAY
 from tests.test_qqq_alpaca_recordings import _never_hangs  # noqa: F401
@@ -519,7 +520,8 @@ async def routes(monkeypatch):
         started.append(entry_block.blocked(key))
     monkeypatch.setattr(strategies.engine_manager, "start_worker", start)
     monkeypatch.setattr(strategies.engine_manager, "is_running", lambda key: bool(running))
-    monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
+    # On the registered strategy itself: another test may have left one of its own there.
+    monkeypatch.setattr(get_strategy(KEY), "activation_block_reason", lambda: None)
     monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
     await base.init_db()
     await _save("stopped")
