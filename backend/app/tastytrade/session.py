@@ -54,7 +54,8 @@ class Wait:
     blocks an address for hours after many of those. New credentials start a new session."""
     STEPS = (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
     LONG, LONG_CAP = 3600.0, 120.0  # an outage this long is asked less often while QQQ may enter
-    PRESS_GAP = 5.0                 # Connect needn't sit out a wait, but tries no more often
+    # Connect needn't sit out a wait, but tries no more often than this.
+    PRESS_GAP, PRESS_GAP_REFUSED = 5.0, 60.0
 
     def __init__(self, what: str) -> None:
         self.what = what
@@ -86,7 +87,7 @@ class Wait:
         if self.refused and self.failures >= 2:
             wait = self.STEPS[-1]
         if self._pressed:
-            wait = min(wait, self.PRESS_GAP)
+            wait = min(wait, self.PRESS_GAP_REFUSED if self.refused else self.PRESS_GAP)
         if wait > 10.0 and not self.refused:
             cap = _cap()
             if cap == 30.0 and _now() - self._began >= self.LONG:
@@ -141,7 +142,8 @@ class Session(_SdkSession):
             async with asyncio.timeout(self.LOGIN_LIMIT):
                 await super().refresh(force=True)
         except Exception as exc:  # noqa: BLE001 - whatever it is, the callers get "not connected"
-            self._error = str(exc) or type(exc).__name__
+            # "timeout" is the word the status check knows: it asks again soon after one.
+            self._error = "timeout" if isinstance(exc, TimeoutError) else str(exc) or type(exc).__name__
             if not self.wait.failures:              # one line for an outage, not one for each try
                 logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
             self.tries += 1

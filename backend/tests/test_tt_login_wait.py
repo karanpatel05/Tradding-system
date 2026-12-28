@@ -139,8 +139,12 @@ async def test_a_refused_login_is_left_alone_at_any_hour(server, monkeypatch):
     await open_for(server, 700)
     assert [t - began for t in server.logins] == [0, 0, 300, 600]
     assert "invalid_grant" in status._cache["result"]
-    await status.probe(force=True)                          # a press still may
+    await status.probe(force=True)                          # a press still may, once a minute
     assert len(server.logins) == 5
+    for _ in range(300):
+        await status.probe(force=True)
+        server.now += 1.0
+    assert len(server.logins) == 9
     tt.reset_tt_session()                                   # and new credentials start afresh
     server.refuses, server.up = False, True
     await (await tt.get_tt_session()).refresh()
@@ -250,6 +254,31 @@ async def test_a_failed_check_while_the_login_is_valid_holds_up_nobody(server, c
 
 
 @pytest.mark.asyncio
+async def test_ten_presses_after_a_refusal_and_then_new_credentials(server):
+    server.refuses = True
+    for _ in range(10):
+        await status.probe(force=True)
+        server.now += 1.0
+    assert len(server.logins) == 2                          # the first, and once more at once
+    server.refuses, server.up = False, True
+    tt.reset_tt_session()                                   # as saving new credentials does
+    assert await status.probe(force=True) == "ok" and len(server.logins) == 3
+
+
+@pytest.mark.asyncio
+async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch):
+    """Its result is asked for again at every look, not kept for five minutes; the wait decides."""
+    server.delay = 60.0
+    session = await tt.get_tt_session()
+    monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
+    assert await status.probe(force=True) == status.TIMEOUT_RESULT
+    server.delay, server.up, server.now = 0.0, True, server.now + 60.0
+    assert await status.probe() == status.TIMEOUT_RESULT    # the last known, and a check begins
+    await status._inflight
+    assert await status.probe() == "ok"
+
+
+@pytest.mark.asyncio
 async def test_new_credentials_are_tried_at_once(server):
     await open_for(server, 100)
     tt.reset_tt_session()
@@ -271,7 +300,7 @@ async def test_a_login_that_never_answers_ends_and_counts(server, monkeypatch):
     server.delay = 60.0
     session = await tt.get_tt_session()
     monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
-    with pytest.raises(NotConnected, match="TimeoutError"):
+    with pytest.raises(NotConnected, match="^timeout$"):
         await session.refresh()
     for _ in range(3):
         with pytest.raises(NotConnected):
@@ -450,6 +479,26 @@ async def test_another_readers_failed_login_holds_up_the_entry_10_seconds_at_mos
         await clock.sleep(1.0)
     assert clock.t <= et(ready_by)
     await st_mod.get_streamer().teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_day_that_is_down_from_0915_to_1500(server, clock):
+    """With a reader every second, on an app that had no trouble before."""
+    clock.t, session, tries = et("09:15:00"), await tt.get_tt_session(), []
+    while clock.t < et("15:00:00"):
+        if not session.resting():
+            with pytest.raises(NotConnected):
+                await session.refresh()
+            tries.append(clock.t)
+        await clock.sleep(1.0)
+
+    def between(a, b):
+        return len([t for t in tries if et(a) <= t < et(b)])
+    print("tries", len(tries), between("09:15:00", "10:15:00"), between("10:25:00", "10:40:00"))
+    assert between("09:15:00", "10:15:00") <= 126           # every 30 s, and a few at the start
+    assert 85 <= between("10:25:00", "10:40:00") <= 91      # every 10 s
+    assert between("10:40:00", "15:00:00") <= 131           # every 2 minutes
+    assert len(tries) == len(server.logins) <= 360
 
 
 @pytest.mark.asyncio
