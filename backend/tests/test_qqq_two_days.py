@@ -157,6 +157,48 @@ async def test_the_first_hours_last_price_is_only_used_once_it_is_settled(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mains, reads", [
+    ("fills", False), ("works its order", False), ("is paused with an order", False),
+    ("never starts", True), ("is paused at once", True), ("ends without strikes", True)])
+async def test_range_edge_reads_the_first_hour_only_when_main_sends_no_order_any_more(
+        monkeypatch, tmp_path, mains, reads):
+    """That read may replace the shared price connection, so main must have no order working then
+    and send none after it."""
+    who = ("edge",) if mains in ("never starts", "ends without strikes") else ("main", "edge")
+    day = await two_day(monkeypatch, tmp_path, who=who, main=("fill",) if mains == "fills" else ("rest",))
+    if mains == "ends without strikes":
+        async with session_scope() as db:
+            db.add(QqqSpreadSession(strategy_key=MAIN, session_date=PLAN.day, status="skipped", data={}))
+    at, make = [], day.runners["edge"]
+
+    def noted():
+        r = make()
+        real = r.feed.minute_bars
+
+        async def minute_bars(start, end):
+            at.append((day.clock.now(), [o["id"] for o in day.alpaca.ours("main") if o["status"] == "new"]))
+            return await real(start, end)
+        r.feed.minute_bars = minute_bars
+        return r
+    day.runners["edge"] = noted
+    try:
+        day.start()
+        await day.until(10, 30, 5)
+        if mains == "is paused at once":
+            day.paused.add("main")
+            await day.stop("main")
+        await day.until(10, 33)
+        if mains == "is paused with an order":
+            assert day.alpaca.ours("main")[-1]["status"] == "new"
+            day.paused.add("main")
+        await day.until(11, 0)
+        assert bool(at) is reads and all(not working for _, working in at)
+        assert not reads or day.alpaca.ours("main") == []
+    finally:
+        await day.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("signal_saved", [False, True])
 async def test_main_paused_at_once_and_started_again_after_its_time(both, signal_saved):
     """Paused at 10:30:05, before it waits for anything, and on again at 10:45: range-edge has its
