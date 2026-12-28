@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from app.broker import account_mode
+from app import qqq_keys
 from app.qqq_keys import QQQ_BOTH
 from app.services import qqq_pair, strategy_caps
 
@@ -57,6 +58,12 @@ async def _fund_units(key: str) -> int | None:
     except Exception:  # noqa: BLE001 - context only, never blocks a change
         logger.warning("Fund sizing for the cap view failed", exc_info=True)
         return None
+
+
+def _most(key: str) -> int | None:
+    if key == QQQ_BOTH:
+        return qqq_pair.most()
+    return qqq_keys.QQQ_MOST if key in qqq_keys.QQQ_KEYS else None
 
 
 async def _view(key: str) -> dict:
@@ -107,6 +114,12 @@ async def put_cap(key: str, request: Request):
         return JSONResponse({"detail": "Caps are set from the dashboard in live mode only; "
                                        "paper uses XSP_FLY_MAX_FLIES / "
                                        "QQQ_SPREAD_MAX_SPREADS"}, status_code=400)
+    if (most := _most(key)) is not None and body.cap > most:
+        logger.info("Cap change for %s refused: %s is more than %s", key, body.cap, most)
+        return JSONResponse({"detail": "More than 1 spread needs a fix that isn't live yet"
+                             if key != QQQ_BOTH else
+                             f"More than {most} spreads for both need a fix that isn't live yet"},
+                            status_code=422)
     from app.auth import session as app_login
     sid = request.cookies.get(app_login.COOKIE) or ""
     fund = await _fund_units(key)

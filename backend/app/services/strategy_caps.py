@@ -178,21 +178,23 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
         old = in_force(key)
         if expected != old:
             raise CapConflict(old)
-        if cap == old:
+        had_row = key in (account_mode.db_caps() or {})
+        # The stored number can be higher than the one in force (qqq_keys.QQQ_MOST).
+        stored = (account_mode.db_caps() or {}).get(key)
+        if cap == old and (stored is None or stored == cap):
             return old, cap                   # nothing changes: no row, audit or alert
         # Atomic in the database, not just in this process (an observer writes the same
         # table): a conditional UPDATE of the row we saw, or an INSERT only one writer can
         # win. The audit row is in the same transaction.
         from sqlalchemy import update
         from sqlalchemy.exc import IntegrityError
-        had_row = key in (account_mode.db_caps() or {})
         now = datetime.now(timezone.utc)
         try:
             async with SessionLocal() as db:
                 if had_row:
                     done = (await db.execute(
                         update(StrategyCap)
-                        .where(StrategyCap.key == key, StrategyCap.cap == old)
+                        .where(StrategyCap.key == key, StrategyCap.cap == stored)
                         .values(cap=cap, updated_at=now))).rowcount == 1
                 else:
                     db.add(StrategyCap(key=key, cap=cap, updated_at=now))
@@ -207,7 +209,7 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
                 await db.commit()
         except IntegrityError as exc:
             current = await _current(key)
-            if current == expected:
+            if current == expected and (had_row or key not in (account_mode.db_caps() or {})):
                 # Not another writer's change: a real failure (e.g. the audit insert)
                 logger.error("Saving the %s cap failed: %s", key, type(exc).__name__)
                 raise

@@ -53,6 +53,12 @@ def _clean(monkeypatch):
 
 
 @pytest.fixture
+def no_most(monkeypatch):
+    """As once an entry that fills in parts is recorded part by part."""
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
+
+
+@pytest.fixture
 def edge(monkeypatch):
     """Range-edge with a cap and a share, off by default, as when it is finished."""
     made = ComingSoonStrategy(key=EDGE, name="Made-up edge")
@@ -97,7 +103,7 @@ def either(request):
         request.getfixturevalue("edge")
 
 
-def test_mains_and_xsps_caps_are_what_they_were(monkeypatch, either):
+def test_mains_and_xsps_caps_are_what_they_were(monkeypatch, either, no_most):
     """The answers were written down with the code before this change."""
     s, now = get_settings(), {}
     for mode, (cn, caps), (en, env) in product((True, False), CAPS.items(), ENV.items()):
@@ -111,7 +117,7 @@ def test_mains_and_xsps_caps_are_what_they_were(monkeypatch, either):
 
 
 @pytest.mark.parametrize("name", SHARES)
-def test_mains_and_xsps_shares_and_sizes_are_what_they_were(monkeypatch, either, name):
+def test_mains_and_xsps_shares_and_sizes_are_what_they_were(monkeypatch, either, name, no_most):
     monkeypatch.setattr(am, "is_live", lambda: True)
     monkeypatch.setattr(get_settings(), "xsp_fly_max_flies", None)
     monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
@@ -144,9 +150,54 @@ def test_mains_and_xsps_shares_and_sizes_are_what_they_were(monkeypatch, either,
     asyncio.run(go())
 
 
+def test_until_part_fills_are_recorded_a_qqq_spread_trades_one_at_most(monkeypatch, edge):
+    """Every answer from before, with QQQ's live cap cut to 1. Main's is 1 at most today, so
+    nothing changes for it; XSP and paper aren't touched."""
+    assert qqq_keys.QQQ_MOST == 1
+    s = get_settings()
+    for mode, (cn, caps), (en, env) in product((True, False), CAPS.items(), ENV.items()):
+        monkeypatch.setattr(am, "is_live", lambda mode=mode: mode)
+        monkeypatch.setattr(s, "xsp_fly_max_flies", env[0])
+        monkeypatch.setattr(s, "qqq_spread_max_spreads", env[1])
+        am.set_db_caps(caps)
+        xsp, qqq, xsp7, qqq7 = BEFORE["caps"][f"{'live' if mode else 'paper'} | {cn} | {en}"]
+        if mode:
+            qqq, qqq7 = min(qqq, 1), min(qqq7, 1)
+        assert [am.strategy_cap(XSP), am.strategy_cap(QQQ), am.capped(XSP, 7), am.capped(QQQ, 7)] == [
+            xsp, qqq, xsp7, qqq7]
+    monkeypatch.setattr(am, "is_live", lambda: True)
+    am.set_db_caps({EDGE: 5, BOTH: 9})
+    assert am.strategy_cap(EDGE) == 1 and qqq_pair.saved_limit(am.db_caps()) == 2
+
+
+def test_the_cap_address_refuses_more_than_the_most(client, alerts, edge):        # noqa: F811
+    for key, was, most in ((QQQ, 1, 1), (EDGE, 0, 1), (BOTH, None, 2)):
+        r = put(client, key, most + 1, was)
+        assert r.status_code == 422 and "isn't live yet" in r.json()["detail"], key
+    assert put(client, BOTH, 2, None).status_code == 200 == put(client, EDGE, 1, 0).status_code
+    assert put(client, XSP, 5, 1).status_code == 200
+
+
+@pytest.mark.parametrize("cap", [0, 1])
+def test_a_higher_cap_saved_before_can_still_be_changed(client, alerts, cap):      # noqa: F811
+    """Shown and used as 1. Saving 0 must work at once, and saving 1 must replace the stored
+    number, or it would come back when the limit is lifted."""
+    async def saved(value=None):
+        async with session_scope() as db:
+            if value is not None:
+                db.add(StrategyCap(key=QQQ, cap=value))
+                return None
+            return (await db.get(StrategyCap, QQQ)).cap
+    asyncio.run(saved(10))
+    assert client.get(f"/api/strategies/{QQQ}/cap").json()["cap"] == 1
+    r = put(client, QQQ, cap, 1)
+    assert r.status_code == 200 and r.json()["cap"] == cap and am.strategy_cap(QQQ) == cap
+    assert asyncio.run(saved()) == cap
+
+
 # --- off by default, and unknown -------------------------------------------------------------------
 @pytest.mark.parametrize("is_live", [True, False])
-def test_off_by_default_has_no_cap_and_no_share_until_the_user_saves_them(monkeypatch, edge, is_live):
+def test_off_by_default_has_no_cap_and_no_share_until_the_user_saves_them(monkeypatch, edge, no_most, is_live):
     monkeypatch.setattr(am, "is_live", lambda: is_live)
     for caps in ({}, {XSP: 4, QQQ: 10}, None):
         am.set_db_caps(caps)
@@ -180,7 +231,7 @@ def test_range_edge_has_nothing_yet_but_its_saved_days_will_count(monkeypatch):
         assert am.strategy_cap(EDGE) == 0
 
 
-def test_after_a_restart_the_second_cap_is_0_until_its_saved_row_is_read(live, edge):   # noqa: F811
+def test_after_a_restart_the_second_cap_is_0_until_its_saved_row_is_read(live, edge, no_most):   # noqa: F811
     async def go():
         async with session_scope() as db:
             db.add(StrategyCap(key=EDGE, cap=2))
@@ -202,6 +253,7 @@ import sys
 from app import qqq_keys
 print("ALONE", sorted(m for m in sys.modules if m.startswith("app")))
 qqq_keys.QQQ_KEYS = ("qqq_credit_spread", "made_up")
+from app.auth import session as auth
 from app.broker import account_mode as am
 from app.main import _CAP_PATH
 from app.services import fee_display, fund_allocation as fa, strategy_caps as sc, strategy_positions as sp
@@ -249,7 +301,7 @@ def test_while_only_main_trades_there_is_no_limit_for_both(client):       # noqa
     assert put(client, BOTH, 3, None).status_code == 404
 
 
-def test_the_limit_follows_main_until_it_is_saved(client, alerts, edge):          # noqa: F811
+def test_the_limit_follows_main_until_it_is_saved(client, alerts, edge, no_most):          # noqa: F811
     assert put(client, QQQ, 3, 1).status_code == 200
     first = client.get(f"/api/strategies/{BOTH}/cap").json()
     assert (first["cap"], first["source"], first["fund_units"], first["unit"]) == (
@@ -274,7 +326,7 @@ def test_the_limit_never_changes_a_strategys_own_cap(client, alerts, edge):     
     assert am.strategy_cap(QQQ) == 1 and am.strategy_cap(XSP) == 1 and am.strategy_cap(EDGE) == 0
 
 
-def test_the_second_spread_starts_at_0_and_is_saved_like_any_cap(client, alerts, edge):   # noqa: F811
+def test_the_second_spread_starts_at_0_and_is_saved_like_any_cap(client, alerts, edge, no_most):   # noqa: F811
     first = client.get(f"/api/strategies/{EDGE}/cap").json()
     assert (first["cap"], first["source"]) == (0, "default")
     assert put(client, EDGE, 2, 0).json()["cap"] == 2 and am.strategy_cap(EDGE) == 2
@@ -301,7 +353,7 @@ def numbers(p):
     return p["limit"], p["used_by_main"], p["room"], p["max_loss_today"]
 
 
-def test_the_pairs_numbers_through_a_day(monkeypatch, edge):
+def test_the_pairs_numbers_through_a_day(monkeypatch, edge, no_most):
     caps, units = {QQQ: 2, EDGE: 3, BOTH: 4}, {QQQ: 5, EDGE: 5}
     # before the entry, the second one off: main can lose both spreads' whole width
     assert numbers(pair(monkeypatch, caps, units)) == (4, 2, 2, 200)
@@ -325,13 +377,13 @@ def test_the_pairs_numbers_through_a_day(monkeypatch, edge):
     assert numbers(pair(monkeypatch, caps, units)) == (4, 0, 4, 95)
 
 
-def test_main_alone_can_use_up_the_limit_but_is_never_reduced(monkeypatch, edge):
+def test_main_alone_can_use_up_the_limit_but_is_never_reduced(monkeypatch, edge, no_most):
     state(EDGE, "scanning")
     p = pair(monkeypatch, {QQQ: 3, EDGE: 3, BOTH: 2}, {QQQ: 9, EDGE: 9})
     assert numbers(p) == (2, 3, 0, 300)
 
 
-def test_the_largest_loss_follows_the_spreads_width(monkeypatch, edge):
+def test_the_largest_loss_follows_the_spreads_width(monkeypatch, edge, no_most):
     wide = {"short_strike": 650, "long_strike": 648}
     day(QQQ, "entering", sized_qty=3, entry_quantity=1, filled_credit=0.30, signal=wide)
     assert numbers(pair(monkeypatch, {QQQ: 3}))[3] == 570                    # 170 + 2 x 200
@@ -348,7 +400,7 @@ def test_when_the_caps_cant_be_read_nothing_is_sized(monkeypatch, edge):
     assert am.strategy_cap(EDGE) == 0 == am.capped(EDGE, 5) == am.strategy_cap(QQQ)
 
 
-def test_what_isnt_known_is_null_never_0(monkeypatch, edge):
+def test_what_isnt_known_is_null_never_0(monkeypatch, edge, no_most):
     p = pair(monkeypatch, None)                                              # caps not readable
     assert p == {"key": BOTH, "known": False, "limit": None, "follows_main": None,
                  "used_by_main": None, "room": None, "max_loss_today": None}
@@ -363,7 +415,7 @@ def test_what_isnt_known_is_null_never_0(monkeypatch, edge):
     assert numbers(pair(monkeypatch, {QQQ: 2}, {})) == (2, None, None, None)
 
 
-def test_paper_has_no_saved_limit(monkeypatch, edge):
+def test_paper_has_no_saved_limit(monkeypatch, edge, no_most):
     monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
     p = pair(monkeypatch, {BOTH: 3}, {QQQ: 4}, is_live=False)
     assert p["known"] and p["follows_main"] and numbers(p)[:3] == (None, 4, None)

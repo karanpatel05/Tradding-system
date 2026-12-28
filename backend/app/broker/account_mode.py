@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app import qqq_keys
 from app.qqq_keys import QQQ_KEYS
 
 logger = logging.getLogger("trading.account_mode")
@@ -283,6 +284,7 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
     QQQ_SPREAD_MAX_SPREADS when set (a starting value, never a ceiling); else 1. If the
     saved caps could not be read yet, 0: nothing is sized from an unknown cap.
     Paper: the environment value when set, else no cap (the table is ignored).
+    A QQQ spread never gets more than ``qqq_keys.QQQ_MOST``.
     A strategy that is off by default has 0 where the others have 1 or no cap, and a key that
     isn't listed always has 0."""
     global _caps_unread_warned
@@ -298,11 +300,17 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
             logger.error("Live caps not read from the database yet: entries size to 0")
         return 0
     if key in caps:
-        return max(0, int(caps[key]))
+        return _most(key, max(0, int(caps[key])))
     configured = env_cap(key)
     if configured is not None:
-        return configured
+        return _most(key, configured)
     return 0 if off_by_default(key) else DEFAULT_LIVE_CAP
+
+
+def _most(key: str, cap: int) -> int:
+    """Never more than ``QQQ_MOST`` for a QQQ spread, also with a higher cap saved before."""
+    most = qqq_keys.QQQ_MOST if key in qqq_keys.QQQ_KEYS else None
+    return cap if most is None else min(cap, most)
 
 
 def note_entry_sized(key: str, day: date) -> None:
