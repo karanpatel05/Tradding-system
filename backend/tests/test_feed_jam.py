@@ -579,6 +579,43 @@ async def test_a_server_slow_on_every_channel_gives_bars_and_quotes_on_the_third
 
 
 @pytest.mark.asyncio
+async def test_a_server_that_ends_every_connection_asked_for_candles_gets_no_storm(feed, fast, monkeypatch):
+    """Each brings a price first, so none counts as failed: only QQQ's own wait slows it down."""
+    f = feed()
+    main, _ = two_feeds(monkeypatch, f)
+    assert None not in await bids(main, MAINS)
+    real = f._call
+
+    def call(link, cls, what, send):
+        if what.startswith("subscribe candles"):
+            for sock in f.made:
+                if sock is not None and sock.dx is link.dx:
+                    asyncio.get_running_loop().call_later(
+                        0.01, sock.inbox.put_nowait, ConnectionError("socket closed by server"))
+            return real(link, cls, what, lambda _dx: asyncio.sleep(9))
+        return real(link, cls, what, send)
+    f._call = call
+    asked, end = 0, time.monotonic() + 2.0
+    while time.monotonic() < end:                           # every 5 s in real time
+        assert await main.minute_bars(START, START + timedelta(minutes=61)) == []
+        asked += 1
+        await asyncio.sleep(0.25)
+    assert len(f.made) <= 2 * asked + 1 and asked >= 6, (len(f.made), asked)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_bar_read_ends_with_a_teardown(feed, fast, monkeypatch):
+    f = feed(*[NO_CANDLES] * 9)
+    main, _ = two_feeds(monkeypatch, f)
+    reading = asyncio.create_task(main.minute_bars(START, START + timedelta(minutes=61)))
+    while not any(m[1] == "Candle" for m in f.sent):
+        await asyncio.sleep(0)
+    await f.teardown()
+    assert await asyncio.wait_for(reading, 1) == [] and len(f.made) == 1 and f._dx is None
+
+
+@pytest.mark.asyncio
 async def test_a_channel_the_server_closed_is_opened_anew(feed, fast):
     """A closed candle channel that doesn't open again is a dead one, not a dead connection; and a
     closed quote channel is asked for its symbols again."""

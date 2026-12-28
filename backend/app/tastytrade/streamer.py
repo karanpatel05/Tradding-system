@@ -158,6 +158,7 @@ class TTStreamer:
         self._too_slow: dict[str, int] = {}
         # Prices the connections had that QQQ's bars had replaced; until it has its bars.
         self._had: set[tuple[type, str]] = set()
+        self._closes = 0                            # teardowns: a call under way ends with one
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
         self._quotes: dict[str, dict] = {}
@@ -524,6 +525,7 @@ class TTStreamer:
         await asyncio.wait({self._own(self._close(), "DXLink teardown")})
 
     async def _close(self) -> None:
+        self._closes += 1
         me, runner, dx = asyncio.current_task(), self._runner, self._dx
         waiting = [t for t in (self._connecting, runner) if t is not None and not t.done()]
         self._drop_state()
@@ -539,6 +541,12 @@ class TTStreamer:
                 pass
 
     # --- reads ------------------------------------------------------------
+    def subscribed(self, symbol: str, quote: bool = True) -> bool:
+        """Whether the current connection sends this symbol's trades (and quotes). Sync."""
+        link = self._link()
+        return link is not None and symbol in link.subscribed["Trade"] and (
+            not quote or symbol in link.subscribed["Quote"])
+
     def prev_close(self, symbol: str) -> float | None:
         """Previous session close (from the latest Trade), or None. Sync cache read."""
         return self._prev_close.get(symbol)
@@ -586,9 +594,10 @@ class TTStreamer:
         (``TastytradeSpreadFeed.minute_bars``); a question to ask at that moment for all others
         (``marketdata.replacing``)."""
         how = (symbol, interval, start, end, idle_seconds, first_event_timeout, max_seconds)
-        until = time.monotonic() + self._BARS_FOR
+        until, closes = time.monotonic() + self._BARS_FOR, self._closes
         bars, link = await self._snapshot(*how)
-        while replaces and not bars and link is not None and time.monotonic() < until:
+        while replaces and not bars and link is not None and time.monotonic() < until \
+                and closes == self._closes:
             if link is self._link():
                 if self._usable(link, Candle):
                     break                           # the channel is fine: there are no bars
@@ -603,8 +612,12 @@ class TTStreamer:
                 self.bars_wait.failed()
                 self._worked = True                 # our choice: not a connection that failed
                 self._drop(link)
-            elif replaces is not True:
-                break                               # somebody else's drop: a chart just asks again
+            elif replaces is not True or self.bars_wait.left() > 0:
+                break                               # somebody else's drop: ask again later
+            else:
+                # Counted too: a server that ends each connection when it is asked for candles
+                # would else get one after the other, as fast as they come up.
+                self.bars_wait.failed()
             self._had |= {(cls, s) for cls in (Quote, Trade) for s in link.subscribed[cls.__name__]}
             self._own(self._take_over(), "DXLink subscribe again")
             bars, link = await self._snapshot(*how)
