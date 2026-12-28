@@ -18,7 +18,7 @@ export const OFF_TEXT = "Stops new trades. An order that is already on its way c
 export const STAYS_OPEN = "An open trade stays open and is managed as usual (QQQ holds to expiry).";
 const NOT_NOTICED = "The app doesn't notice that yet: it keeps showing the trade, and its profit here will be wrong until it's corrected.";
 // The two QQQ strategies: a whole spread is booked, nothing less.
-const BOOKED = "The app books that within about five minutes. If you close only a part or one leg, or sell shares you were given, it isn't booked: the result here isn't right until it's corrected.";
+const BOOKED = "The app books that within about five minutes while it is running. If you close only a part or one leg, or sell shares you were given, it isn't booked: the result here isn't right until it's corrected.";
 export const closeByHand = (s) => `${isPausing(s) ? "It is paused. To close it," : "To close it, press Pause first, then"} close all its legs together at Alpaca. ${isQqqSpread(s?.key) ? BOOKED : NOT_NOTICED}`;
 
 // {on, enabled, title, confirm: {lines, label, realMoney}} for a directory or detail row.

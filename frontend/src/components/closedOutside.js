@@ -14,7 +14,7 @@ export function closedOutsideText(row, openLegs = 0) {
   if (state === "booked") return "Closed at Alpaca, and booked at the prices Alpaca reports.";
   return openLegs > 0
     ? "Partly closed at Alpaca, not booked yet. The result isn't known. What is listed here is still held; check Alpaca."
-    : "Closed at Alpaca, not booked yet. The result isn't known. A whole spread closed together is booked within about five minutes; a part or one leg isn't booked by itself.";
+    : "Closed at Alpaca, not booked yet. The result isn't known. A whole spread closed together is booked within about five minutes while the app is running; a part or one leg isn't booked by itself.";
 }
 
 // Journal: the QQQ strategies whose trade of that day has no booked result. Its trades are

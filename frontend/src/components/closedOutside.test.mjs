@@ -17,7 +17,7 @@ test("closed at Alpaca: waiting only while the server says it isn't booked", () 
 });
 
 test("the words: no figure while it isn't booked, and what is still held stays said", () => {
-  assert.match(closedOutsideText(waiting, 0), /^Closed at Alpaca, not booked yet\. The result isn't known\..*about five minutes; a part or one leg isn't booked by itself\.$/);
+  assert.match(closedOutsideText(waiting, 0), /^Closed at Alpaca, not booked yet\. The result isn't known\..*about five minutes while the app is running; a part or one leg isn't booked by itself\.$/);
   assert.match(closedOutsideText(waiting, 1), /^Partly closed at Alpaca.*still held; check Alpaca\.$/);
   assert.match(closedOutsideText(booked, 0), /^Closed at Alpaca, and booked/);
 });
@@ -25,7 +25,7 @@ test("the words: no figure while it isn't booked, and what is still held stays s
 test("how to close it: booking is promised for the two QQQ strategies only", () => {
   for (const key of ["qqq_credit_spread", "qqq_range_edge"]) for (const state of ["running", "managing_exits"]) {
     const text = closeByHand({ key, controls: { state } });
-    assert.match(text, /all its legs together at Alpaca\. The app books that within about five minutes\. If you close only a part/);
+    assert.match(text, /all its legs together at Alpaca\. The app books that within about five minutes while it is running\. If you close only a part/);
     assert.equal(/press Pause/.test(text), state === "running");
     assert.doesNotMatch(text, /doesn't notice/);
   }
