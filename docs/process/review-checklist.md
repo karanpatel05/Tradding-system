@@ -51,7 +51,7 @@ On 2026-11-25 an XSP short-call stop fired 3 s after entry, on a quote of **bid 
 - [ ] In `broker/orders.py:flatten_all`, cash-settled index **longs are held unless every index short was attempted and fully closed**.
 - [ ] A short whose close was capped by a lagging account read (account shows fewer contracts than the app holds) still counts as **open**.
 - [ ] Any change to the kill switch or flatten keeps this order: cancel resting orders (broker stops included, #43), confirm the cancel within a time bound, close the shorts, and only then the longs.
-- [ ] `/api/kill` with Alpaca unconfigured leaves transmitted legs open. It doesn't mark them closed.
+- [ ] `/api/kill` answers 410 and does nothing (2026-12-27). No route or job may call `kill_all` or `flatten_all`.
 - [ ] Tests cover a skipped short, a lagging account read and a missing quote. Each one holds the longs.
 
 ## 3. No double orders, no double closes (#22 lock)
