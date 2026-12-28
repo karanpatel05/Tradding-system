@@ -221,7 +221,8 @@ async def test_an_unknown_limit_or_size_is_a_wait():
 async def test_a_first_order_may_go_when_everything_is_read_and_fits():
     f, s = Facts(), await mine()
     assert (await make(f).may_send(PLAN, s, 1, Own())).decision == GO
-    assert f.asked[-3:] == ["power", "orders", "positions"]     # orders before positions
+    assert sorted(f.asked[-3:]) == ["orders", "positions", "power"]
+    assert f.asked.index("orders") < f.asked.index("positions")
 
 
 @pytest.mark.asyncio
@@ -310,6 +311,27 @@ async def test_a_failed_or_hanging_read_is_a_wait_in_time(monkeypatch, read, wai
 
 
 @pytest.mark.asyncio
+async def test_slow_answers_from_alpaca_still_fit_the_limit(monkeypatch):
+    """1.1 s for each of the three, in real time: one after the other they never would."""
+    monkeypatch.setattr(G, "LIMIT", 0.3)
+    f, s = Facts(), await mine()
+    f.fail = {"power": 0.11, "orders": 0.11, "positions": 0.11}
+    assert (await make(f).may_send(PLAN, s, 1, Own())).decision == GO
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", [RuntimeError("no answer"), 9.0], ids=["fails", "hangs"])
+@pytest.mark.parametrize("read", ["power", "orders", "positions", "main"])
+async def test_what_cannot_be_read_asks_for_a_person(monkeypatch, read, how):
+    """The runner alerts only when it lasts."""
+    monkeypatch.setattr(G, "LIMIT", 0.25)
+    f, s = Facts(), await mine()
+    f.fail[read] = how
+    said = await make(f).may_send(PLAN, s, 1, Own())
+    assert said.decision == WAIT and said.alert
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("data", [{"signal": "x"}, {"signal": {"right": "P"}}, {"signal": signal(right="Q")},
                                   {"signal": signal(session_date="2026-11-20")}, {"signal": 7}])
 async def test_a_saved_day_it_cannot_read_is_a_wait(data):
@@ -334,6 +356,17 @@ async def test_the_real_reads_ask_only_with_get(monkeypatch):
     assert [o["id"] for o in await f.open_orders()] == ["o1"]
     assert (await f.positions())["QQQ261123P00646000"]["qty"] == -1
     assert calls == [("GET", "/v2/account", None), ("GET", "/v2/orders", "open"), ("GET", "/v2/positions", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [None, {}, [{"id": "x"}] * 500])
+async def test_an_empty_reply_is_not_an_empty_account(monkeypatch, reply):
+    async def request(*_a, **_kw):
+        return reply
+    monkeypatch.setattr(alpaca_client, "request", request)
+    for read in (G.Facts().open_orders, G.Facts().positions):
+        with pytest.raises(ValueError):
+            await read()
 
 
 @pytest.mark.asyncio

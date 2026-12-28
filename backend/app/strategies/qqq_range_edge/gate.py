@@ -31,6 +31,8 @@ _BARS_MAY_COME = ("incomplete_first_hour", "missing_first_or_last_hour_minute", 
 class Facts:
     """Everything the gate reads. None: it isn't there; a failed read raises."""
 
+    MOST_ORDERS = 500                   # Alpaca's largest page
+
     async def main_day(self, day: date) -> dict | None:
         from app.strategies.qqq_credit_spread import store
         return await store.get_session(MAIN, day)
@@ -58,12 +60,25 @@ class Facts:
         return None if value is None else float(value)
 
     async def open_orders(self) -> list[dict]:
-        from app.broker.ledger import account_open_orders
-        return await account_open_orders()
+        return await self._rows("/v2/orders", status="open", nested="true", limit=self.MOST_ORDERS)
 
     async def positions(self) -> dict[str, dict]:
-        from app.broker.ledger import account_positions
-        return await account_positions()
+        from app.broker.ledger import occ_unpadded
+        return {occ_unpadded(p.get("symbol") or ""): {"qty": self._signed(p)}
+                for p in await self._rows("/v2/positions")}
+
+    @staticmethod
+    def _signed(position: dict) -> int:
+        n = int(float(position["qty"]))
+        return -abs(n) if position.get("side") == "short" else n
+
+    async def _rows(self, path: str, **params) -> list[dict]:
+        """A list from Alpaca. An empty reply isn't an empty list, and a full page isn't all."""
+        from app.broker.alpaca_client import request
+        rows = await request("GET", path, params=params or None)
+        if not isinstance(rows, list) or len(rows) >= self.MOST_ORDERS:
+            raise ValueError(f"{path} can't be read in full")
+        return rows
 
     async def both_limit(self) -> tuple[bool, int | None]:
         """(could it be read, the most spreads of both strategies together). None: no limit,
@@ -144,12 +159,14 @@ class RangeEdgeGate:
                 return _said(turn)
 
             async def alpaca() -> Said:
-                enough = rules.money(await self.facts.buying_power(), qty, main.unfilled(self.clock.now()))
+                async def account() -> tuple[list[dict], dict[str, dict]]:
+                    # Orders first: one that fills between the two then shows in at least one.
+                    return await self.facts.open_orders(), await self.facts.positions()
+                # The money beside them: three slow answers in a row would never fit the limit.
+                power, (orders, positions) = await asyncio.gather(self.facts.buying_power(), account())
+                enough = rules.money(power, qty, main.unfilled(self.clock.now()))
                 if not enough.go:
                     return _said(enough)
-                # Orders first: one that fills between the two reads then shows in at least one.
-                orders = await self.facts.open_orders()
-                positions = await self.facts.positions()
                 return _said(rules.account((signal.short_symbol, signal.long_symbol), positions,
                                            orders, own.order_ids, own.held))
             return await self._rested(("send", plan.day, qty, own.order_ids, tuple(sorted(own.held.items()))),
@@ -239,9 +256,9 @@ class RangeEdgeGate:
         task.add_done_callback(self._finished)
         await asyncio.wait({task}, timeout=LIMIT)
         if not task.done():
-            return wait(Said(WAIT, f"{what} can't be read in time"))
+            return wait(Said(WAIT, f"{what} can't be read in time", alert=True))
         if task.cancelled() or task.exception() is not None:
-            return wait(Said(WAIT, f"{what} can't be read"))
+            return wait(Said(WAIT, f"{what} can't be read", alert=True))
         return task.result()
 
     def _finished(self, task: asyncio.Task) -> None:

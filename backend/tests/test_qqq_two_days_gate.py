@@ -49,6 +49,23 @@ async def test_main_reprices_between_the_gates_read_and_range_edges_order(both, 
 
 
 @pytest.mark.asyncio
+async def test_main_paused_seconds_after_half_past_ten(both):  # noqa: F811
+    """Before it has begun to wait or sent anything: its day stays "pending". Range-edge enters
+    once main can't start any more, not never."""
+    async def script(day, _both):
+        day.start()
+        await day.until(10, 30, 5)
+        row = await day.row("main")
+        assert row["status"] == "pending" and not row["data"].get("entry_waiting")
+        day.paused.add("main")
+        await day.stop("main")
+        await day.until(10, 45)
+    day = await both(script)
+    assert await day.status() == {"main": "pending", "edge": "open"} and day.alpaca.ours("main") == []
+    assert _utc("10:40") <= entered(day, "edge")[0][:5] <= _utc("10:41")
+
+
+@pytest.mark.asyncio
 async def test_the_xsp_fly_goes_first(both):  # noqa: F811
     async def script(day, _both):
         async def xsp_status(_day):
