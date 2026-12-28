@@ -576,7 +576,7 @@ def shares_advice(shares: int) -> str:
     do, by_hand = (("Sell them", "sale") if shares > 0 else ("Buy them back", "purchase")
                    if shares < 0 else ("Close them", "close"))
     return (f"The app doesn't {do.lower()}. {do} at Alpaca; Alpaca may also {do.lower()} itself. "
-            f"A {by_hand} by hand isn't booked yet.")
+            f"The app books that when it matches exactly. A {by_hand} by hand isn't booked yet.")
 
 
 def liquidation_note(data: dict) -> str:

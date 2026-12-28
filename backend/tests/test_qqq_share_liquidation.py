@@ -569,10 +569,10 @@ def test_the_texts_about_delivered_shares_send_the_user_to_alpaca():
     """The Emergency stop button is gone: no text may promise that the app closes them."""
     assert store.shares_advice(100) == (
         "The app doesn't sell them. Sell them at Alpaca; Alpaca may also sell them itself. "
-        "A sale by hand isn't booked yet.")
+        "The app books that when it matches exactly. A sale by hand isn't booked yet.")
     assert store.shares_advice(-100) == (
         "The app doesn't buy them back. Buy them back at Alpaca; Alpaca may also buy them back "
-        "itself. A purchase by hand isn't booked yet.")
+        "itself. The app books that when it matches exactly. A purchase by hand isn't booked yet.")
     assert store.shares_advice(0).startswith("The app doesn't close them. Close them at Alpaca;")
     for n in (100, -100):
         assert store.shares_advice(n) in expiry._lot_message(n, DEC2)
