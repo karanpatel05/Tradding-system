@@ -8,6 +8,7 @@ import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
+import { executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
 import "./strategies.css";
@@ -68,7 +69,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const archive = strategies.filter((s) => s.archived);
   const placeholders = strategies.filter((s) => !s.ready);
   const on = ready.filter(isOn);
-  const executions = [...new Set(ready.map((s) => s.execution).filter(Boolean))];
+  const executions = executionsOf(ready);
 
   // On = start (api.activate); Off = the existing pause (api.stop).
   const setOn = async (s, turnOn) => {
