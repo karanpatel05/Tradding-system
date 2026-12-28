@@ -183,7 +183,7 @@ def test_flat_strategies_show_zero_open_pnl(client):
     response = client.get(URL)
     assert response.status_code == 200
     by_key = response.json()["strategies"]
-    assert set(by_key) == {QQQ, FLY}
+    assert set(by_key) == {QQQ, FLY, "qqq_range_edge"}
     for snapshot in by_key.values():
         assert snapshot["positions"] == []
         assert snapshot["closed_positions"] == []

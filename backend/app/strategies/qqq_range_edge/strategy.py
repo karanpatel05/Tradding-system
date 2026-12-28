@@ -47,6 +47,10 @@ class QqqRangeEdgeStrategy(BaseStrategy):
                 "source": "nothing yet: the strategy isn't finished",
                 "units": 0, "unit_label": "spread", "rule": None}
 
+    async def booked_fees(self, day) -> float:
+        """Known to be none: an unknown one would mark the account's fees as incomplete."""
+        return 0.0
+
     async def run_live(self) -> None:
         raise NotFinished
 

@@ -174,6 +174,7 @@ print("LOADED", sorted(m for m in sys.modules
 def test_the_card_says_why_it_is_off_and_offers_nothing(quiet):
     client = TestClient(main.app)
     listed = {s["key"]: s for s in client.get("/api/strategies").json()["strategies"]}
+    quiet.clear()                        # the page asks for the account, for the others' sizes
     detail = client.get(f"/api/strategies/{EDGE}").json()
     for card in (listed[EDGE], detail):
         assert card["controls"]["blocked_reason"] == NOT_FINISHED
@@ -210,7 +211,9 @@ def test_it_is_last_in_the_list_and_in_no_list_that_sizes(without):
 
 
 MAINS_DAY = {"no trade": None, "zero": ("closed", 0.0, {}), "a gain": ("closed", 41.5, {}),
-             "provisional": ("expiry_pending", -75.08, {"provisional_pnl": {"pnl": -75.08}}),
+             "provisional": ("expiry_pending", -75.08, {
+                 "provisional_pnl": {"pnl": -75.08, "base": None, "status": "provisional", "reason": "made up"},
+                 "held_to_expiry": {"expected_pnl": -75.08, "reason": "made up"}}),
              "unreadable": ("closed", 41.5, {})}
 
 
@@ -250,12 +253,17 @@ def test_the_strategies_page_says_the_same_about_the_others(quiet, mains_day, wi
     """Only two things may differ: its own row, and the count of strategies."""
     def answers():
         client = TestClient(main.app)
+        quiet.clear()
+        fa.reset_equity_cache()
         listed = client.get("/api/strategies").json()
+        asked.append(list(quiet))
         live = client.get("/api/strategies/live-positions").json()
         return listed, live["strategies"]
+    asked = []
     after, positions = answers()
     without()
     before, positions_before = answers()
+    assert asked[0] == asked[1]                      # not one request more to Alpaca
     # the case is the one it says it is, so the comparison isn't between two empty pages
     totals = {"no trade": (0, 0), "zero": (0, 0), "a gain": (41.5, 0), "provisional": (-75.08, 0),
               "unreadable": (None, None)}[mains_day]
@@ -265,7 +273,10 @@ def test_the_strategies_page_says_the_same_about_the_others(quiet, mains_day, wi
     assert own["key"] == EDGE and after["totals"].pop("ready") == before["totals"].pop("ready") + 1
     assert after == before
     held = positions.pop(EDGE)
-    assert (held["positions"], held["realized_pnl"], held["unrealized_pnl"]) == ([], 0, 0)
+    assert held["positions"] == held["closed_positions"] == []
+    assert not [k for k, v in held.items() if v is None]
+    assert {held[k] for k in ("realized_pnl", "unrealized_pnl", "fees", "gross_realized",
+                              "fees_to_close_est")} == {0}
     assert positions.keys() == positions_before.keys()
     # Zero, not unknown: one unknown figure would blank the totals of all strategies.
     assert (own["session_pnl"], own["month_pnl"], own["year_pnl"]) == (0, 0, 0)
@@ -350,6 +361,6 @@ def test_the_version_before_runs_with_the_row_this_one_saved(quiet, without):
         await main._resume_active_workers()
         return engine_manager.running_workers()
     assert asyncio.run(boot()) == [] and asyncio.run(_status()) == "scanning"
+    nothing_happened(quiet)
     listed = TestClient(main.app).get("/api/strategies").json()["strategies"]
     assert EDGE not in [s["key"] for s in listed]
-    nothing_happened(quiet)
