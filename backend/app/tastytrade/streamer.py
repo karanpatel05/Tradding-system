@@ -94,7 +94,6 @@ class TickSubscription:
 class TTStreamer:
     def __init__(self) -> None:
         self._dx = None
-        self._lock = asyncio.Lock()
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
         self._quotes: dict[str, dict] = {}
@@ -110,9 +109,10 @@ class TTStreamer:
         self._subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
         self._tick_listeners: dict[str, set[TickSubscription]] = {}
         self._runner: asyncio.Task | None = None
-        self._ready: asyncio.Future | None = None       # the runner's: is the connection up?
+        self._attempt: asyncio.Task | None = None       # the connect everybody waits for
+        self._up = self._worked = False                 # connected; and a price has come in
         # Connects that failed although the login works; the login has its own (session.py).
-        self.wait = Wait()
+        self.wait = Wait("DXLink connect")
         # SDK 12.x race: a channel is marked ready on CHANNEL_OPENED, BEFORE its
         # FEED_SETUP is sent, so a concurrent 2nd subscribe can go out first; the server
         # then answers in FULL format and the SDK reader dies (KeyError: 0). Subscribes
@@ -130,16 +130,14 @@ class TTStreamer:
     _CONNECT_TIMEOUT = 20.0
 
     async def _connect(self) -> bool:
-        runner, ready = self._runner, self._ready
-        if runner is None or runner.done() or ready is None or ready.done():
-            session = await get_tt_session()
-            if session is None or self.wait.left() > 0:
-                return False
-            if isinstance(session, Session) and session.resting():
-                return False
-            ready = self._ready = asyncio.get_running_loop().create_future()
-            runner = self._runner = asyncio.create_task(self._run(session, ready), name="tt-dxlink")
-        # else the reader that began this one gave up waiting: join it, don't start another
+        session = await get_tt_session()
+        if session is None or self.wait.left() > 0:
+            return False
+        if isinstance(session, Session) and session.resting():
+            return False
+        ready: asyncio.Future = asyncio.get_running_loop().create_future()
+        runner = asyncio.create_task(self._run(session, ready), name="tt-dxlink")
+        self._runner = runner
         try:
             return await asyncio.wait_for(asyncio.shield(ready), self._CONNECT_TIMEOUT)
         except asyncio.TimeoutError:
@@ -154,7 +152,7 @@ class TTStreamer:
             async with DXLinkStreamer(session) as dx:
                 self._dx = dx
                 self._start_pumps()
-                self.wait.ok()
+                self._up, self._worked = True, False
                 ready.set_result(True)
                 await asyncio.Event().wait()        # until cancelled or the reader dies
         except asyncio.CancelledError:
@@ -166,7 +164,8 @@ class TTStreamer:
                 logger.warning("DXLink connection dropped; reconnecting on next read",
                                exc_info=True)
             else:
-                logger.warning("DXLink connect failed", exc_info=True)
+                if not self.wait.failures:          # one traceback for an outage
+                    logger.warning("DXLink connect failed", exc_info=True)
                 if self._runner is me:
                     self.wait.failed()
         finally:
@@ -176,6 +175,9 @@ class TTStreamer:
                 self._drop_state()
 
     def _drop_state(self) -> None:
+        if self._up and not self._worked:
+            self.wait.failed()                      # up, but it never brought a price
+        self._up = False
         if self._candle_events is not None:
             self._candle_events.put_nowait(None)
         for t in self._pumps:
@@ -193,12 +195,15 @@ class TTStreamer:
         return self._dx is not None and (self._runner is None or not self._runner.done())
 
     async def _ensure(self) -> bool:
+        """A connection, or False: at once during the wait after failures. Readers that come
+        while one is being made share its result; one that gives up doesn't end it."""
         if self._alive():
             return True
-        async with self._lock:
-            if self._alive():
-                return True
-            return await self._connect()
+        attempt = self._attempt
+        if attempt is None or attempt.done() or attempt.get_loop() is not asyncio.get_running_loop():
+            attempt = self._attempt = asyncio.create_task(self._connect(), name="tt-connect")
+        await asyncio.wait({attempt})
+        return not attempt.cancelled() and attempt.result() and self._alive()
 
     async def _subscribe(self, cls, symbol: str) -> bool:
         """Subscribe once per symbol. A failure means the socket is dead: drop the
@@ -232,6 +237,9 @@ class TTStreamer:
     async def _pump(self, cls) -> None:
         try:
             async for ev in self._dx.listen(cls):
+                if not self._worked and cls is not TimeAndSale:
+                    self._worked = True
+                    self.wait.ok()
                 if cls is Quote:
                     self._quotes[ev.event_symbol] = {
                         "bid": _num(ev.bid_price), "ask": _num(ev.ask_price),

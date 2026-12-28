@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -17,7 +18,11 @@ from app.marketdata import facade
 from app.tastytrade import session as tt
 from app.tastytrade import streamer as st_mod
 from app.tastytrade.session import NotConnected, Wait
+from tests.test_qqq_spread_runner import (KEY, PLAN, FakeBroker, FakeClock, FakeFeed, day_bars,
+                                          make, run_until, store)
+from tests.test_qqq_spread_runner import clean_db  # noqa: F401  (autouse: fresh rows)
 
+REAL_CAP = tt._cap
 HTML = "<html><body>Service unavailable</body></html>"
 
 
@@ -26,6 +31,7 @@ class Tastytrade:
 
     def __init__(self) -> None:
         self.now, self.up, self.delay = 1000.0, False, 0.0
+        self.connects_up = False
         self.logins: list[float] = []
         self.connects: list[float] = []
 
@@ -37,14 +43,16 @@ class Tastytrade:
                 return httpx.Response(200, json={"access_token": "made-up", "expires_in": 900})
         elif request.url.path == "/api-quote-tokens":
             self.connects.append(self.now)
-        return httpx.Response(503, text=HTML)       # also every connect: only logins can work
+            if self.connects_up:
+                return httpx.Response(200, json={"data": {}})
+        return httpx.Response(503, text=HTML)
 
 
 @pytest.fixture
 def server(monkeypatch):
     s = Tastytrade()
     monkeypatch.setattr(tt, "_now", lambda: s.now)
-    monkeypatch.setattr(tt, "_entry_hours", lambda: False)
+    monkeypatch.setattr(tt, "_cap", lambda: 300.0)
     monkeypatch.setattr(tt, "Session", functools.partial(tt.Session, transport=httpx.MockTransport(s)))
     # allow_one_try() asks isinstance(): the partial isn't a class
     monkeypatch.setattr(tt, "allow_one_try", lambda: tt._session and tt._session.wait.press())
@@ -86,19 +94,23 @@ async def test_an_open_dashboard_costs_a_handful_of_logins_in_an_hour(server, ca
     began = server.now
     await open_for(server, 3600)
     after = [t - began for t in server.logins]
-    assert after[:5] == [0, 5, 20, 80, 380]                 # then every 5 minutes
-    assert len(after) == 15 and server.connects == []
+    assert after[:11] == [0, 0, 1, 3, 8, 18, 38, 68, 128, 248, 548]     # then every 5 minutes
+    assert len(after) == 21 and server.connects == []
     said = [r for r in caplog.records if r.levelno >= logging.WARNING and r.name.startswith("trading.t")]
-    assert len(said) == len(after)                          # one line for each, no more
+    assert len(said) == 2 and "waiting between tries" in said[1].getMessage(), said
+    server.up = True
+    server.now += 300.0
+    await dashboard()
+    assert any("login works again after 21 failures" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.asyncio
 async def test_while_qqq_may_enter_the_wait_stays_short(server, monkeypatch):
-    monkeypatch.setattr(tt, "_entry_hours", lambda: True)
+    monkeypatch.setattr(tt, "_cap", lambda: 30.0)
     began = server.now
     await open_for(server, 600)
-    assert [t - began for t in server.logins][:5] == [0, 5, 20, 50, 80]
-    assert len(server.logins) == 22
+    assert [t - began for t in server.logins][:9] == [0, 0, 1, 3, 8, 18, 38, 68, 98]
+    assert len(server.logins) == 25
     server.up, back = True, server.now
     for _ in range(31):
         await dashboard()
@@ -111,10 +123,10 @@ async def test_while_qqq_may_enter_the_wait_stays_short(server, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_long_wait_from_the_night_ends_in_the_morning(server, monkeypatch):
     await open_for(server, 400)
-    asked = len(server.logins)                              # at 380 s: next one is due at 680 s
+    asked = len(server.logins)                              # the last at 248 s, the next due at 548 s
     await open_for(server, 20)
     assert len(server.logins) == asked
-    monkeypatch.setattr(tt, "_entry_hours", lambda: True)   # 09:15
+    monkeypatch.setattr(tt, "_cap", lambda: 30.0)           # 09:15
     await dashboard()
     assert len(server.logins) == asked + 1
 
@@ -133,8 +145,18 @@ async def test_everyone_shares_one_login_and_one_who_leaves_does_not_end_it(serv
 
 
 @pytest.mark.asyncio
+async def test_twenty_readers_share_one_attempt_that_fails(server):
+    server.delay = 0.05
+    readers = [asyncio.create_task(st_mod.get_streamer().quote(f"S{n}")) for n in range(20)]
+    await asyncio.sleep(0.02)
+    readers[0].cancel()                                     # the one that began it
+    assert await asyncio.gather(*readers[1:]) == [None] * 19
+    assert len(server.logins) == 1
+
+
+@pytest.mark.asyncio
 async def test_connect_starts_one_try_not_a_burst(server):
-    await open_for(server, 100)                             # tries at 0, 5, 20 and 80 s
+    await open_for(server, 100)                             # the last try at 68 s, the next due at 128 s
     asked = len(server.logins)
     said = await asyncio.gather(*(status.probe(force=True) for _ in range(10)))
     assert len(server.logins) == asked + 1
@@ -165,8 +187,8 @@ async def test_new_credentials_are_tried_at_once(server):
 async def test_a_price_connection_that_fails_after_a_good_login_waits_too(server):
     server.up, began = True, server.now
     await open_for(server, 400)
-    assert [t - began for t in server.connects] == [0, 5, 20, 80, 380]
-    assert len(server.logins) <= 2                          # the badge's own check, every 5 minutes
+    assert [t - began for t in server.connects] == [0, 0, 1, 3, 8, 18, 38, 68, 128, 248]
+    assert len(server.logins) == 1
 
 
 @pytest.mark.asyncio
@@ -176,22 +198,135 @@ async def test_a_login_that_never_answers_ends_and_counts(server, monkeypatch):
     monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
     with pytest.raises(NotConnected, match="TimeoutError"):
         await session.refresh()
-    with pytest.raises(NotConnected):
-        await session.refresh()
-    assert len(server.logins) == 1 and session.wait.failures == 1
+    for _ in range(3):
+        with pytest.raises(NotConnected):
+            await session.refresh()
+    assert len(server.logins) == 2 and session.wait.failures == 2
 
 
-@pytest.mark.parametrize("at, short", [
-    ("2026-12-28 09:14", False), ("2026-12-28 09:15", True), ("2026-12-28 14:59", True),
-    ("2026-12-28 15:00", False), ("2026-12-27 12:00", False)])
-def test_the_hours_of_the_short_wait(monkeypatch, at, short):
+@pytest.mark.parametrize("at, most", [
+    ("2026-12-28 09:14:59", 300), ("2026-12-28 09:15:00", 30), ("2026-12-28 10:24:59", 30),
+    ("2026-12-28 10:25:00", 10), ("2026-12-28 10:39:59", 10), ("2026-12-28 10:40:00", 30),
+    ("2026-12-28 14:59:59", 30), ("2026-12-28 15:00:00", 300), ("2026-12-27 10:30:00", 300),
+    ("2026-12-24 10:30:00", 10),                            # a half day
+    ("2026-12-25 10:30:00", 10)])                           # a holiday: no calendar, a few tries more
+def test_the_most_it_waits_depends_on_when_somebody_asks(monkeypatch, at, most):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return datetime.fromisoformat(at).replace(tzinfo=tz)
     monkeypatch.setattr(tt, "datetime", Clock)
     monkeypatch.setattr(tt, "_now", lambda: 0.0)
-    wait = Wait()
-    for _ in range(6):
+    wait = Wait("made up")
+    for _ in range(12):
         wait.failed()
-    assert wait.left() == (30.0 if short else 300.0)
+    assert wait.left() == most
+
+
+# --- the price connection, and QQQ's entry ------------------------------------------------
+
+@pytest.fixture
+def connection(monkeypatch):
+    """The library's connection without its socket: it asks for its token, then stays up."""
+    made = []
+
+    class StandIn:
+        def __init__(self, session) -> None:
+            self.session, self.prices, self.kill = session, asyncio.Queue(), asyncio.Event()
+
+        async def __aenter__(self):
+            await self.session._get("/api-quote-tokens")
+            self._ctx = self._up()
+            return await self._ctx.__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await self._ctx.__aexit__(*exc)
+
+        @asynccontextmanager
+        async def _up(self):
+            made.append(self)
+
+            async def reader():
+                await self.kill.wait()
+                raise ConnectionError("socket closed by server")
+            async with asyncio.TaskGroup() as group:
+                task = group.create_task(reader())
+                yield self
+                task.cancel()
+
+        async def listen(self, cls):
+            while cls is st_mod.Quote:
+                yield await self.prices.get()
+            await asyncio.Event().wait()
+    monkeypatch.setattr(st_mod, "DXLinkStreamer", StandIn)
+    return made
+
+
+async def drop(made: list) -> None:
+    made[-1].kill.set()
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_worked_comes_back_at_once_one_that_never_did_waits(server, connection):
+    server.up = server.connects_up = True
+    st = st_mod.get_streamer()
+    for _ in range(4):
+        assert await st._ensure()
+        connection[-1].prices.put_nowait(st_mod.Quote.model_construct(
+            event_symbol="QQQ", bid_price=1.0, ask_price=1.1, bid_size=1, ask_size=1))
+        await asyncio.sleep(0.01)
+        assert st.cached_quote("QQQ")[0]["bid"] == 1.0
+        await drop(connection)
+    assert len(connection) == 4 and st.wait.failures == 0
+    assert await st._ensure()                               # up, but no price
+    await drop(connection)
+    assert await st._ensure()                               # once more at once
+    await drop(connection)
+    assert not await st._ensure() and len(connection) == 6
+    server.now += 1.0
+    assert await st._ensure()
+    await st.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends, within", [("10:29:30", 15), ("10:30:30", 15), ("11:00:00", 35)])
+async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, connection, monkeypatch, ends, within):
+    """QQQ's real entry over a simulated morning; its feed first needs the app's real connect."""
+    clock = FakeClock(PLAN.open - timedelta(minutes=30))    # down since 09:00
+    end = datetime.combine(PLAN.day, datetime.strptime(ends, "%H:%M:%S").time(), PLAN.open.tzinfo)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.t.astimezone(tz)
+    monkeypatch.setattr(tt, "_cap", REAL_CAP)
+    monkeypatch.setattr(tt, "datetime", Clock)
+    monkeypatch.setattr(tt, "_now", lambda: clock.t.timestamp())
+
+    class Feed(FakeFeed):
+        async def connected(self) -> bool:
+            server.now = clock.t.timestamp()
+            server.up = server.connects_up = clock.t >= end
+            return await st_mod.get_streamer()._ensure()
+
+        async def option_quotes(self, *a, **kw):
+            return await super().option_quotes(*a, **kw) if await self.connected() else {}
+
+        async def spot(self, *a, **kw):
+            return await super().spot(*a, **kw) if await self.connected() else None
+
+        async def minute_bars(self, *a):
+            return await super().minute_bars(*a) if await self.connected() else []
+    feed = Feed(clock, day_bars())
+    while clock.t < PLAN.entry - timedelta(minutes=2):      # a dashboard, all morning
+        await feed.connected()
+        await clock.sleep(1.0)
+    broker, sent = FakeBroker(feed), []
+    broker.on_submit = lambda _: sent.append(clock.t)
+    await run_until(make(clock, feed, broker), clock, end + timedelta(minutes=5))
+    start = max(end, PLAN.entry)
+    assert sent and start <= sent[0] <= start + timedelta(seconds=within), sent[:1]
+    assert (await store.get_session(KEY, PLAN.day))["status"] != "skipped"
+    await st_mod.get_streamer().teardown()

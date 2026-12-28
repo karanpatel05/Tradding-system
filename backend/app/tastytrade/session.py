@@ -26,11 +26,17 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _entry_hours() -> bool:
-    """Weekdays 09:15-15:00 ET, while QQQ may still enter. Holidays count too: the only cost
-    is a shorter wait, and it needs no calendar, which could itself be failing."""
+def _cap() -> float:
+    """The most anyone may wait at this moment, for QQQ's sake: 10 s around its 10:30 entry,
+    30 s while it may still enter. Weekdays, so holidays too: their only cost is a few tries
+    more, and it needs no calendar, which could itself be failing."""
     now = datetime.now(ET)
-    return now.weekday() < 5 and clock_time(9, 15) <= now.time() < clock_time(15, 0)
+    if now.weekday() < 5:
+        if clock_time(10, 25) <= now.time() < clock_time(10, 40):
+            return 10.0
+        if clock_time(9, 15) <= now.time() < clock_time(15, 0):
+            return 30.0
+    return 300.0
 
 
 class NotConnected(TastytradeError):
@@ -38,12 +44,13 @@ class NotConnected(TastytradeError):
 
 
 class Wait:
-    """How long to leave Tastytrade alone after failures in a row."""
-    STEPS = (5.0, 15.0, 60.0, 300.0)
-    ENTRY_HOURS_MAX = 30.0          # prices must be back soon while QQQ may still enter
-    PRESS_GAP = 5.0                 # Connect tries at once, but not more often than this
+    """How long to leave Tastytrade alone after failures in a row. The first is tried again at
+    once: a single failure is often just that."""
+    STEPS = (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
+    PRESS_GAP = 5.0                 # Connect needn't sit out a wait, but tries no more often
 
-    def __init__(self) -> None:
+    def __init__(self, what: str) -> None:
+        self.what = what
         self.failures = 0           # in a row
         self._since = 0.0
         self._pressed = False
@@ -51,24 +58,30 @@ class Wait:
     def failed(self) -> None:
         self.failures += 1
         self._since, self._pressed = _now(), False
+        if self.failures == 2:
+            at = datetime.now(ET) + timedelta(seconds=self.left())
+            logger.warning("%s failed twice: waiting between tries from now on, longer each time; "
+                           "next one from %s ET", self.what, f"{at:%H:%M:%S}")
 
     def ok(self) -> None:
+        if self.failures >= 2:
+            logger.warning("%s works again after %d failures", self.what, self.failures)
         self.failures, self._pressed = 0, False
 
     def left(self) -> float:
-        """Seconds until the next attempt may start. Worked out anew each time, so a long wait
-        from the night becomes a short one at 09:15."""
+        """Seconds until the next attempt may start. Worked out anew each time somebody asks,
+        so a long wait from the night is cut short at 09:15 and 10:25."""
         if not self.failures:
             return 0.0
         wait = self.STEPS[min(self.failures, len(self.STEPS)) - 1]
         if self._pressed:
-            wait = self.PRESS_GAP
-        elif wait > self.ENTRY_HOURS_MAX and _entry_hours():
-            wait = self.ENTRY_HOURS_MAX
+            wait = min(wait, self.PRESS_GAP)
+        if wait > 10.0:
+            wait = min(wait, _cap())
         return max(0.0, self._since + wait - _now())
 
     def press(self) -> None:
-        """The user pressed Connect: the next attempt needn't sit out a long wait."""
+        """The user pressed Connect."""
         self._pressed = True
 
 
@@ -78,7 +91,7 @@ class Session(_SdkSession):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.wait = Wait()
+        self.wait = Wait("Tastytrade login")
         self._login: asyncio.Task | None = None
         self._logged_in_at: float | None = None
         self._error = ""
@@ -111,13 +124,10 @@ class Session(_SdkSession):
                 await super().refresh(force=True)
         except Exception as exc:  # noqa: BLE001 - whatever it is, the callers get "not connected"
             self._error = str(exc) or type(exc).__name__
+            if not self.wait.failures:              # one line for an outage, not one for each try
+                logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
             self.wait.failed()
-            at = datetime.now(ET) + timedelta(seconds=self.wait.left())
-            logger.warning("Tastytrade login failed (%d in a row), next try from %s ET: %s",
-                           self.wait.failures, f"{at:%H:%M:%S}", " ".join(self._error.split())[:200])
             return False
-        if self.wait.failures:
-            logger.warning("Tastytrade login works again after %d failures", self.wait.failures)
         self.wait.ok()
         self._logged_in_at = _now()
         return True

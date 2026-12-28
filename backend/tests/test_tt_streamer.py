@@ -282,11 +282,12 @@ async def test_connect_failure_returns_false_and_retries_after_a_wait(monkeypatc
     monkeypatch.setattr(st_mod, "get_tt_session", _fake_session)
     s = st_mod.TTStreamer()
     assert await s._ensure() is False
-    assert await s._ensure() is False
-    assert len(calls) == 1 and s._dx is None
-    s.wait._since -= 5.0
+    assert await s._ensure() is False               # once more at once, then only after a wait
     assert await s._ensure() is False
     assert len(calls) == 2 and s._dx is None
+    s.wait._since -= 1.0
+    assert await s._ensure() is False
+    assert len(calls) == 3 and s._dx is None
 
 
 @pytest.mark.asyncio
