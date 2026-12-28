@@ -193,6 +193,10 @@ async def look(sess: dict, *, now: datetime, refresh: bool) -> Found:
         if any(is_broker_expiration_close(o) and any(int(float(p.get("filled_qty") or 0))
                                                      for p in _parts(o)) for o in orders):
             return Found("refused", "Alpaca closed a part itself", found.fills)
+        if (data.get("unsettled") or data.get("close_unsettled")
+                or any(is_app_owned(o.get("client_order_id")) and o.get("status") in OPEN_STATUSES
+                       for o in orders)):
+            return Found("wait", "an order of the app's own isn't settled yet", found.fills)
         if _app_count(orders, short, long) != held:
             return Found("refused", "the app's orders and its records don't show the same number of "
                                     "contracts", found.fills)

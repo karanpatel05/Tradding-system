@@ -280,3 +280,27 @@ async def test_a_row_that_changed_meanwhile_is_not_booked(monkeypatch, tmp_path)
     assert not await store.mark_hand_close(copy, "x")
     assert await legs() == [("sell", "open", None), ("buy", "open", None)]
     assert (await day.session())["status"] == "open"
+
+
+@pytest.mark.parametrize("what", ["working", "unknown"])
+async def test_nothing_is_booked_while_an_order_of_the_app_is_not_settled(monkeypatch, tmp_path, what):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    if what == "working":
+        oid = by_hand(day, (LONG, "buy", 0.40), fill=False)[0]
+        day.alpaca.orders[oid]["client_order_id"] = "tsys-qqq_credit_spread-QQQ-late"
+    else:
+        sess = await day.session()
+        sess["data"]["unsettled"] = [{"ref": "qqq_credit_spread-QQQ-late", "id": None}]
+        await store.save(sess)
+    by_hand(day, BUY, SELL)
+    check = lambda **kw: hand_closes.check_day(KEY, DAY, now=day.clock.now(), **kw)
+    assert await check() == "wait"
+    assert (await day.session())["status"] == "open"
+    assert await legs() == [("sell", "open", None), ("buy", "open", None)]
+    go_to(day, 16, 5)
+    assert await check(final=True) == "wait"
+    go_to(day, 16, 31)                                    # then it is no longer waited for
+    assert await check(final=True) == "noted"
+    sess = await day.session()
+    assert sess["status"] == "error" and sess["realized_pnl"] is None
