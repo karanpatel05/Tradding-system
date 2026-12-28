@@ -329,6 +329,11 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     try:
         all_legs, records = await _open_legs(sess)
         liquidated, broker_fills = await _liquidated_legs(sess, all_legs)
+        # From the orders just read: a spread the user closed at Alpaca never expires.
+        from app.strategies.qqq_credit_spread import hand_closes
+        if await hand_closes.check_day(sess["strategy_key"], sess["session_date"], now=now,
+                                       refresh=False, final=True) != "none":
+            return await store.get_session(sess["strategy_key"], sess["session_date"]) or sess
         legs = [leg for leg in all_legs if leg["role"] not in liquidated]
         if legs:
             evidence_session = await _evidence_session(sess, close, legs, broker_fills)
@@ -977,6 +982,11 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
 async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None:
     """One pass over every past QQQ session that may hold expired legs."""
     now = now or datetime.now(timezone.utc)
+    try:        # a spread the user closed at Alpaca (part H)
+        from app.strategies.qqq_credit_spread import hand_closes
+        await hand_closes.run_pass(KEY, now)
+    except Exception:  # noqa: BLE001
+        logger.exception("QQQ check for closes at Alpaca failed")
     for sess in await store.expiry_candidates(KEY, now.astimezone(L.ET).date()):
         if not eligible(sess, now):
             continue

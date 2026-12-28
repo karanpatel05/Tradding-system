@@ -123,6 +123,7 @@ class _HistoryCache:
     tail only (the kill switch and the ledger stay fresh; no read grows with history)."""
     orders: dict[str, dict] = field(default_factory=dict)
     live: set[str] = field(default_factory=set)           # ids that can still change
+    outside: dict[str, dict] = field(default_factory=dict)   # other option orders of the account
     rows: list[dict] | None = None                        # newest first; None: re-sort
     newest: datetime | None = None
     loaded: bool = False
@@ -130,7 +131,7 @@ class _HistoryCache:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def clear(self) -> None:
-        self.orders, self.live, self.rows = {}, set(), None
+        self.orders, self.live, self.rows, self.outside = {}, set(), None, {}
         self.newest, self.loaded = None, False
 
     def put(self, o: dict) -> None:
@@ -211,12 +212,30 @@ async def _cached_history(*, copy_rows: bool = True) -> list[dict]:
         for o in page:
             if o.get("id") and _wanted(o):
                 cache.put(o)
+            elif o.get("id") and any(_OCC.match(s) for s in _order_symbols(o)):
+                cache.outside[o["id"]] = o
         seen = _parse_ts(newest) if newest else None
         if seen is not None and (cache.newest is None or seen > cache.newest):
             cache.newest = seen
         cache.loaded = True
         rows = list(cache.sorted_rows())
     return copy.deepcopy(rows) if copy_rows else rows
+
+
+def _order_symbols(o: dict) -> set[str]:
+    return {occ_unpadded(p.get("symbol") or "") for p in [o, *(o.get("legs") or [])]} - {""}
+
+
+async def contract_orders(symbols: set[str], *, refresh: bool = True) -> list[dict]:
+    """Every order of the ACCOUNT on these option contracts, whoever placed it (the app, the user
+    at Alpaca, Alpaca itself), as copies. From the same read as the app's own count, so it costs no
+    request of its own; ``refresh=False`` takes what the caller has just read. An order placed more
+    than a day before the last read and still open then may show an older state."""
+    if refresh or not _history.loaded:
+        await _cached_history(copy_rows=False)
+    want = {occ_unpadded(s) for s in symbols}
+    return copy.deepcopy([o for o in [*_history.orders.values(), *_history.outside.values()]
+                          if _order_symbols(o) & want])
 
 
 async def _order_history(status: str, *, account_symbol: str | None = None,

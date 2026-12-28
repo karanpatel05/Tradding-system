@@ -1,0 +1,251 @@
+"""The user closes the app's QQQ spread at Alpaca: the day ends with its real result (part H).
+
+Whole made-up days against the stand-in Alpaca. The entry sells at 0.73 and buys at 0.40."""
+from __future__ import annotations
+
+import itertools
+from datetime import datetime
+
+import pytest
+from sqlalchemy import select
+
+from app.broker import ledger
+from app.db import base
+from app.db.models import TradeRecord
+from app.engine import trader_lock
+from app.strategies.qqq_credit_spread import hand_closes, logic as L, store
+from app.strategies.qqq_credit_spread.runner import QqqSpreadRunner
+from tests.qqq_alpaca_day import DAY, KEY, LONG, SHORT, _utc, open_day
+
+pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
+_ids = itertools.count(1)
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    ledger.reset_history_cache()
+    monkeypatch.setattr(trader_lock, "is_observer", lambda: False)
+    hand_closes._seen.clear()
+    hand_closes._alerted.clear()
+
+
+def by_hand(day, *legs, qty=1, one_order=False, fill=True):
+    """The user's own orders at Alpaca: (symbol, side, price) each."""
+    now, out = _utc(day.clock.now()), []
+
+    def new(oid, **more):
+        day.alpaca.orders[oid] = {
+            "id": oid, "client_order_id": f"web-{oid}", "qty": str(qty), "filled_qty": "0",
+            "filled_avg_price": None, "limit_price": "0.30", "status": "new", "submitted_at": now,
+            "created_at": now, "updated_at": now, "filled_at": None, "asset_class": "us_option",
+            "type": "limit", **more}
+        out.append(oid)
+    prices = {sym: px for sym, _, px in legs}
+    if one_order:
+        oid = f"hand-{next(_ids)}"
+        new(oid, order_class="mleg", symbol="", side="", legs=[
+            {"id": f"{oid}-{n}", "symbol": sym, "side": side, "qty": str(qty), "filled_qty": "0",
+             "status": "new", "asset_class": "us_option"} for n, (sym, side, _) in enumerate(legs)])
+    else:
+        for sym, side, _ in legs:
+            new(f"hand-{next(_ids)}", order_class="simple", symbol=sym, side=side)
+    if fill:
+        for oid in out:
+            day.alpaca.fill(oid, qty, prices)
+    return out
+
+
+BUY, SELL = (SHORT, "buy", 0.50), (LONG, "sell", 0.20)
+
+
+async def legs():
+    async with base.session_scope() as s:
+        return [(t.side, t.status, t.exit_price) for t in (await s.execute(
+            select(TradeRecord).order_by(TradeRecord.id))).scalars()]
+
+
+def go_to(day, hh, mm):
+    day.clock.t = datetime(DAY.year, DAY.month, DAY.day, hh, mm, tzinfo=L.ET)
+
+
+def restart(day):
+    r = day.runner
+    day.runner = QqqSpreadRunner(KEY, r.p, r.feed, type(r.broker)(KEY), day.clock, store=store,
+                                 alert_fn=r.alert_fn, log_fn=r.log_fn)
+    ledger.reset_history_cache()
+    hand_closes._seen.clear()
+    hand_closes._alerted.clear()
+
+
+async def settled(day, n=1):
+    """The real result: sold for 0.33, bought back for 0.30, minus four contracts' fees each."""
+    sess = await day.session()
+    fee = round(sess["data"]["fees"], 2)
+    assert sess["status"] == "settled" and "closed at Alpaca" in sess["reason"], sess["reason"]
+    entry = sess["data"]["filled_credit"]
+    assert sess["realized_pnl"] == pytest.approx(round((entry - 0.30) * 100 * n - fee, 2))
+    assert await legs() == [("sell", "closed", 0.5), ("buy", "closed", 0.2)]
+    assert await ledger.app_net_positions() == {} and day.alpaca.problems == []
+    async with base.session_scope() as s:
+        rows = (await s.execute(select(TradeRecord))).scalars().all()
+    assert round(sum(t.pnl for t in rows), 2) == sess["realized_pnl"]
+    return sess
+
+
+@pytest.mark.parametrize("one_order", [False, True])
+@pytest.mark.parametrize("n", [1, 3])
+async def test_noticed_and_booked_while_the_app_runs(monkeypatch, tmp_path, one_order, n):
+    day = await open_day(monkeypatch, tmp_path, qty=n)
+    await day.until(14, 0)
+    assert await day.session() and (await day.session())["data"]["open_qty"] == n
+    by_hand(day, BUY, SELL, qty=n, one_order=one_order)
+    await day.expiry_pass()
+    before = await settled(day, n)
+    await day.until(16, 10)                                    # the worker's old copy changes nothing
+    await day.next_morning()
+    after = await day.session()
+    for name in ("status", "reason", "realized_pnl"):
+        assert after[name] == before[name]
+    assert len([a for a in day.alerts if "closed at Alpaca" in a]) == 1
+    assert not [a for a in day.alerts if "PIN" in a or "held to expiry" in a or "External" in a]
+
+
+@pytest.mark.parametrize("at", [(11, 0), (15, 46), (15, 59)])
+async def test_the_1604_step_books_it_when_no_pass_ran(monkeypatch, tmp_path, at):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(*at)
+    by_hand(day, BUY, SELL)
+    await day.until(16, 10)
+    await settled(day)
+
+
+@pytest.mark.parametrize("evening", [False, True])
+async def test_the_app_was_off(monkeypatch, tmp_path, evening):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(11, 0)
+    go_to(day, 14, 0)
+    by_hand(day, BUY, SELL)
+    restart(day)
+    if evening:
+        go_to(day, 17, 10)
+        await day.runner.classify_once(DAY)
+        await settled(day)
+    else:
+        await day.next_morning()
+        sess = await day.session()
+        assert sess["status"] in ("open", "settled")
+        await day.expiry_pass()
+        await settled(day)
+
+
+async def test_a_day_already_classified_as_held_is_corrected(monkeypatch, tmp_path):
+    """Alpaca shows the fill only after the 16:04 step."""
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(16, 10)
+    held = await day.session()
+    assert held["status"] == "expiry_pending" and held["realized_pnl"] is not None
+    by_hand(day, BUY, SELL)
+    await day.expiry_pass()
+    sess = await settled(day)
+    assert sess["data"]["provisional_pnl"]["status"] == "superseded"
+
+
+async def test_a_failed_read_means_try_again(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(14, 0)
+    by_hand(day, BUY, SELL)
+    real, n = ledger.request, [0]
+
+    async def down(method, path, **kw):
+        if path == "/v2/orders":
+            n[0] += 1
+            raise ledger.AlpacaError(503, "down")
+        return await real(method, path, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(ledger, "request", down)
+        await day.expiry_pass()
+        go_to(day, 16, 5)
+        assert await day.runner.classify_once(DAY) == "retry"
+    assert n[0] and (await day.session())["status"] == "open"
+    assert await day.runner.classify_once(DAY) == "settled"
+    await settled(day)
+
+
+CASES = {
+    "only the short": ([BUY], 1), "only the long": ([SELL], 1),
+    "a part": ([BUY, SELL], 3), "no price": ([BUY, SELL], 1),
+    "the user's own trade too": ([BUY, SELL, (LONG, "buy", 0.10)], 1)}
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("seen_by_day", [False, True])
+async def test_the_rest_is_shown_but_never_booked(monkeypatch, tmp_path, case, seen_by_day):
+    trades, held = CASES[case]
+    day = await open_day(monkeypatch, tmp_path, qty=held)
+    await day.until(14, 0)
+    ids = by_hand(day, *trades)
+    if case == "no price":
+        day.alpaca.orders[ids[0]]["filled_avg_price"] = None
+    if seen_by_day:
+        await day.expiry_pass()
+        sess = await day.session()
+        assert sess["status"] == "open" and sess["realized_pnl"] is None
+        assert hand_closes.shown(KEY, DAY, sess["status"], sess["reason"], sess["data"]) == {
+            "closed_outside": True, "closed_outside_booked": False}
+        assert len(day.alerts) and ("NO LONGER PROTECTED" in day.alerts[-1]) == (case == "only the long")
+    await day.until(16, 10)
+    for _ in range(2):
+        sess = await day.session()
+        assert sess["status"] == "error" and sess["reason"].startswith(hand_closes.NOT_BOOKED)
+        assert sess["realized_pnl"] is None
+        assert [s for _, s, _ in await legs()] == ["open", "open"]
+        await day.next_morning()
+    assert len([a for a in day.alerts if hand_closes.NOT_BOOKED in a]) == 1, day.alerts
+
+
+async def test_the_second_leg_follows_later_and_then_it_is_booked(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    by_hand(day, BUY)
+    await day.expiry_pass()
+    assert (await day.session())["status"] == "open"
+    by_hand(day, SELL)
+    await day.expiry_pass()
+    await settled(day)
+
+
+async def test_an_order_that_still_works_is_waited_for(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    by_hand(day, BUY)
+    oid = by_hand(day, SELL, fill=False)[0]
+    await day.expiry_pass()
+    assert (await day.session())["status"] == "open" and not day.alerts[1:]
+    day.alpaca.fill(oid, 1, {LONG: 0.20})
+    await day.expiry_pass()
+    await settled(day)
+
+
+async def test_a_stale_copy_never_undoes_the_booking(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    copy = await day.session()
+    by_hand(day, BUY, SELL)
+    await day.expiry_pass()
+    booked = await settled(day)
+    copy["data"]["last_resort"] = {"at": "x"}
+    await store.save(copy)
+    assert (await day.session())["data"] == booked["data"]
+    assert await store.book_hand_close(copy, {"short": 9.0, "long": 0.0, "qty": 1, "orders": [],
+                                              "at": day.clock.now()}, day.clock.now()) is None
+    await settled(day)
+
+
+async def test_alpacas_own_close_and_a_held_spread_are_as_before(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(15, 45)
+    day.alpaca.liquidate(0.50, 0.20)
+    await day.expiry_pass()
+    await day.until(16, 10)
+    sess = await day.session()
+    assert sess["status"] == "closed" and "hand_close" not in sess["data"]

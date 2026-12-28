@@ -56,14 +56,15 @@ def test_an_empty_account_alone_proves_nothing():
     [order("x", S, "buy", coid="tsys-qqq_credit_spread-QQQ-1")],
     [order("x", S, "buy", origin="broker", broker_reason="options_expiration")],
     [order("x", "QQQ991231P00300000", "buy")],
-    [dict(order("x", S, "buy"), status="canceled", filled_qty="0")]])
+    [dict(order("x", S, "buy"), status="canceled", filled_qty="0")],
+    [order("x", L, "buy")],                                      # the user's own trade, no close
+    [order("x", S, "buy", at=(OPENED - timedelta(hours=1)).isoformat())]])
 def test_what_is_counted_elsewhere_or_did_nothing_is_left_out(orders):
     assert judge(orders).state == "none"
 
 
 @pytest.mark.parametrize("change", [
     {"side": "sell"},                                            # opens more of the short
-    {"filled_at": (OPENED - timedelta(hours=1)).isoformat()},     # before the app's entry
     {"filled_avg_price": None}, {"filled_avg_price": "nan"},
     {"filled_qty": "0.5"}, {"filled_at": None}])
 def test_what_cannot_be_explained_is_refused(change):
@@ -90,5 +91,11 @@ def test_a_part_filled_then_cancelled_order_counts_its_fill():
 
 
 def test_what_was_booked_before_is_not_counted_again():
-    found = judge(both(), booked={"h1", "h2"}, account={"short": -1, "long": 1})
+    found = judge(both(), booked={"h1", "h2"})
     assert found.state == "none"
+
+
+def test_a_spread_that_is_still_there_whole_was_not_closed():
+    """The user closed contracts of their own in the same series."""
+    assert judge(both(), account={"short": -1, "long": 1}).state == "none"
+    assert judge(both(), account={"short": -1, "long": 3}).state == "none"
