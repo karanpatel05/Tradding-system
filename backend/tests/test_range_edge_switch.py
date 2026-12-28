@@ -227,15 +227,16 @@ async def test_pause_of_one_leaves_the_others_order_and_worker(day, paused, othe
         await two.until(10, 33)
         out = await pause(two, paused, 10, 34)
         assert out["entry"]["order"] == "cancelled" and not out["entry"]["held"]
-        assert [o["status"] for o in two.alpaca.ours(paused)] == ["canceled"]
+        sent = len(two.alpaca.ours(paused))            # the first one and its new prices
+        assert sent and {o["status"] for o in two.alpaca.ours(paused)} == {"canceled"}
         assert two.alpaca.ours(other)[-1]["status"] == "new"
         assert engine_manager.is_running(KEYS[other]) and await status(other) == "scanning"
         assert entry_block.blocked(KEYS[paused]) and not entry_block.blocked(KEYS[other])
         await two.until(10, 36)
-        assert len(two.alpaca.ours(paused)) == 1 and await status(paused) == "stopped"
+        assert len(two.alpaca.ours(paused)) == sent and await status(paused) == "stopped"
         await on(two, paused)                         # its day is over: on, but no second entry
         await two.until(10, 50)
-        assert len(two.alpaca.ours(paused)) == 1 and engine_manager.is_running(KEYS[paused])
+        assert len(two.alpaca.ours(paused)) == sent and engine_manager.is_running(KEYS[paused])
     finally:
         await off(two)
 
@@ -250,7 +251,7 @@ async def test_a_restart_while_on_goes_on_and_sends_nothing_twice(day, at, plan)
         await two.until(*at)
         await off(two)                                # as a restart: cancelled where they are
         new_process()
-        await two.until(at[0], at[1], at[2] + 20)
+        await two.until(at[0], at[1], at[2] + 15)
         await boot()
         for w in ("main", "edge"):
             await begun(two, w)
