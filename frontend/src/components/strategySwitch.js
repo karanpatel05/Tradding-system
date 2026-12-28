@@ -5,14 +5,21 @@ import { realMoneyWarning } from "./accountMode.js";
 import { canToggle, strategyStatus } from "./strategyData.js";
 
 export const CLOSE_AT_ALPACA = "To close an open trade, use Alpaca. Pause first.";
+// Paused already, with a trade or an order still being looked after ("exiting" on the
+// server): there is no Pause left to press.
+export const isPausing = (s) => s?.controls?.state === "managing_exits" || s?.status === "exiting";
+// The server doesn't say whether a trade is open or an order is still on its way.
+export const ON_ITS_WAY = "an order on its way can still fill, and an open trade is still managed";
 // On a strategy's card while it holds a position.
-export const CLOSE_POSITION = "Pause ends new trades. To close the position, press Pause first, then close it at Alpaca.";
+export const closePosition = (s) => (isPausing(s) ? "It is paused. To close the position, close it at Alpaca."
+  : "Pause ends new trades. To close the position, press Pause first, then close it at Alpaca.");
 // True today: a pause doesn't recall an entry that is being placed, and the app doesn't
 // notice a trade closed by hand. Shorten these once the server does both.
 export const OFF_TEXT = "Stops new trades. If a trade is being placed right now, one order can still go through. Check Alpaca.";
 export const STAYS_OPEN = "An open trade stays open and is managed as usual (QQQ holds to expiry).";
-export const CLOSE_BY_HAND = "To close it, press Pause first, then close all its legs together at Alpaca. "
-  + "The app doesn't notice that yet: it keeps showing the trade, and its profit here will be wrong until it's corrected.";
+const NOT_NOTICED = "The app doesn't notice that yet: it keeps showing the trade, and its profit here will be wrong until it's corrected.";
+export const CLOSE_BY_HAND = `To close it, press Pause first, then close all its legs together at Alpaca. ${NOT_NOTICED}`;
+export const closeByHand = (s) => (isPausing(s) ? `It is paused. To close it, close all its legs together at Alpaca. ${NOT_NOTICED}` : CLOSE_BY_HAND);
 
 // {on, enabled, title, confirm: {lines, label, realMoney}} for a directory or detail row.
 export function switchModel(s, mode) {

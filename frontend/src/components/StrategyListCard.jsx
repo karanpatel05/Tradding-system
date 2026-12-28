@@ -1,9 +1,10 @@
 // One strategy on the Strategies list: what it is, whether it's on, how big it trades and
 // how it has done. No live legs or today's P&L (those live on Positions).
 import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from "./strategyData.js";
-import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
+import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
+import PauseNotice from "./PauseNotice.jsx";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
 import { useRangeEdge } from "../hooks/useRangeEdge.js";
 import { RANGE_EDGE_KEY, cardReason, switchNote } from "./rangeEdge.js";
@@ -32,6 +33,7 @@ export default function StrategyListCard({ s, record, busy, reload, onTurnOn, on
             : <StrategySwitch s={s} busy={busy} note={switchNote(s, edge.pair)} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
+      <PauseNotice keyName={s.key} />
       {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
@@ -55,7 +57,7 @@ export default function StrategyListCard({ s, record, busy, reload, onTurnOn, on
         </div>
       </dl>
       {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} />}
-      {s.holdings?.open_legs > 0 && <p className="sr-desc">{CLOSE_POSITION}</p>}
+      {s.holdings?.open_legs > 0 && <p className="sr-desc">{closePosition(s)}</p>}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}

@@ -8,6 +8,7 @@ import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
+import { closeNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { countedStrategies, executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
@@ -71,18 +72,22 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const on = ready.filter(isOn);
   const executions = executionsOf(ready);
 
-  // On = start (api.activate); Off = the existing pause (api.stop).
+  // On = start (api.activate); Off = the existing pause (api.stop), whose answer stands on the card.
   const setOn = async (s, turnOn) => {
     setBusy(true);
     setActionMsg(null);
     try {
-      const result = await (turnOn ? api.activate(s.key) : api.stop(s.key));
-      const done = `${s.name} turned ${turnOn ? "on" : "off"}`;
-      // A note means it isn't as simple as "off": an open session nobody here manages.
-      setActionMsg(result?.note ? { tone: "warn", text: `${done}. ${result.note}` } : { tone: "ok", text: done });
-      await load();
+      if (turnOn) {
+        const result = await api.activate(s.key);
+        closeNotice(s.key);
+        setActionMsg(result?.note ? { tone: "warn", text: `${s.name} turned on. ${result.note}` } : { tone: "ok", text: `${s.name} turned on` });
+      } else {
+        await pauseStrategy(s.key, api.stop);
+      }
+      // A list that doesn't answer mustn't keep the buttons locked.
+      await within(load(), 5000).catch(() => {});
     } catch (e) {
-      setActionMsg({ tone: "error", text: `Could not turn ${turnOn ? "on" : "off"} ${s.name}: ${e.message}` });
+      setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
     } finally {
       setBusy(false);
     }

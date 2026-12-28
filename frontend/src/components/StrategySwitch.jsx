@@ -44,7 +44,7 @@ export default function StrategySwitch({ s, busy = false, note = null, onTurnOn,
                 }
               }}
             >
-              {busy ? "Working…" : m.confirm.label}
+              {!busy ? m.confirm.label : m.on ? "Pausing… up to 10 seconds" : "Working…"}
             </button>
             <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
           </span>
