@@ -36,10 +36,12 @@ class Tastytrade:
         self.now, self.up, self.delay = 1000.0, False, 0.0
         self.connects_up = self.refuses = False
         self.raises: Exception | None = None
+        self.asked: list[tuple] = []
         self.logins: list[float] = []
         self.connects: list[float] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append((self.now, request.url.path))
         if request.url.path == "/oauth/token":
             self.logins.append(self.now)
             await asyncio.sleep(self.delay)
@@ -182,6 +184,27 @@ async def test_one_refusal_after_another_failure_does_not_cost_the_entry(server,
     began = len(tries)
     await until("10:39:00")
     assert len(tries) - began == 3, tries[began:]           # at once, once more, and after 5 minutes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers, wait", [
+    (["down", "refused"], 1.0), (["refused", "refused"], 300.0), (["refused", "down", "refused"], 2.0),
+    (["refused", "down", "refused", "refused"], 300.0)])
+async def test_five_minutes_only_after_two_refusals_in_a_row(server, answers, wait):
+    session = await tt.get_tt_session()
+    for answer in answers:
+        server.now += session.wait.left()
+        server.refuses = answer == "refused"
+        with pytest.raises(NotConnected):
+            await session.refresh()
+    assert len(server.logins) == len(answers) and session.wait.left() == wait
+    server.refuses, server.up = False, True                 # and then it works
+    server.now += wait - 0.5
+    with pytest.raises(NotConnected):
+        await session.refresh()
+    server.now += 0.5
+    await session.refresh()
+    assert session.wait.failures == session.wait.refusals == 0
 
 
 @pytest.mark.asyncio
@@ -385,6 +408,55 @@ def test_after_an_hour_the_day_waits_two_minutes_but_never_around_the_entry(monk
     assert wait.left() == 30.0                              # a new outage starts afresh
 
 
+@pytest.mark.asyncio
+async def test_with_a_healthy_login_it_asks_exactly_what_it_asked_before(server, connection, monkeypatch):
+    """Two hours with a dashboard, the badge's check and a login that lasts 15 minutes: the same
+    requests at the same moments as with the library's own session, which the app had until now.
+    One difference: a check within 5 s of a good login doesn't log in a second time."""
+    server.up = server.connects_up = True
+    monkeypatch.setattr(facade, "_CHAIN_TTL", 0.0)
+
+    async def two_hours() -> list[tuple]:
+        server.now, server.asked = 1000.0, []
+        monkeypatch.setattr(st_mod, "_streamer", None)
+        monkeypatch.setattr(tt.time, "time", lambda: server.now)
+        tt.reset_tt_session()
+        for n in range(0, 7200, 5):
+            session = await tt.get_tt_session()
+            await asyncio.gather(st_mod.get_streamer()._ensure(), facade.chain_strikes("QQQ"),
+                                 session._get("/api-quote-tokens"))
+            if n % 300 == 0:
+                await status._ensure_task(False)
+            server.now += 5.0
+        await st_mod.get_streamer().teardown()
+        return server.asked
+    ours = await two_hours()
+    monkeypatch.setattr(tt, "Session", functools.partial(tt._SdkSession, transport=httpx.MockTransport(server)))
+    theirs = await two_hours()
+    logins, once = [], []
+    for at, path in theirs:
+        again = path == "/oauth/token" and bool(logins) and at - logins[-1] < 5.0
+        if path == "/oauth/token" and not again:
+            logins.append(at)
+        if not again:
+            once.append((at, path))
+    print("HEALTHY requests", len(ours), "before", len(theirs), "logins", len(logins))
+    assert ours == once and 0 <= len(theirs) - len(once) <= 9 and len(ours) > 2800
+
+
+@pytest.mark.asyncio
+async def test_down_when_the_app_starts_and_back_without_a_restart(server, connection):
+    await open_for(server, 900)
+    assert not connection and status._cache["result"] != "ok"
+    server.up = server.connects_up = True
+    back = server.now
+    while not await st_mod.get_streamer()._ensure():
+        server.now += 1.0
+    assert server.now - back <= 300                         # at night; in the day: the tests below
+    assert await status._ensure_task(False) == "ok" and status.is_ready_cached()
+    await st_mod.get_streamer().teardown()
+
+
 # --- the price connection, and QQQ's entry ------------------------------------------------
 
 @pytest.fixture
@@ -542,6 +614,7 @@ async def test_a_day_that_is_down_from_0915_to_1500(server, clock):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("since, ends, slow, within", [
     ("09:00:00", "10:29:30", 0, 15), ("09:00:00", "10:30:30", 0, 15), ("10:20:00", "11:00:00", 0, 35),
+    ("09:00:00", "10:29:55", 0, 15), ("09:00:00", "10:31:00", 0, 15),
     ("09:00:00", "11:00:00", 0, 125),                       # after an hour it asks every 2 minutes
     # The last try before the end takes 14.9 s and still fails: that, then 10 s of waiting, and
     # up to 5 s until the runner asks for its bars again.
@@ -587,6 +660,8 @@ async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, clock, conne
     await run_until(make(clock, feed, broker), clock, end + timedelta(minutes=5))
     start = max(end, PLAN.entry)
     assert sent and start <= sent[0] <= start + timedelta(seconds=within), sent[:1]
+    print(f"ENTRY down {since}-{ends}: order sent {(sent[0] - end).total_seconds():.0f} s after the end, "
+          f"{(sent[0] - PLAN.entry).total_seconds():.0f} s after 10:30")
     assert bool(slowed) == bool(slow)
     assert (await store.get_session(KEY, PLAN.day))["status"] != "skipped"
     await st_mod.get_streamer().teardown()
