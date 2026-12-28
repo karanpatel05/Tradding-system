@@ -149,6 +149,7 @@ async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, ch
 async def test_one_is_cancelled_in_the_middle_of_a_subscribe(both, wired, who):     # noqa: F811
     """As a Stop or a restart does it, on a connection whose quote channel opens slowly."""
     seen = []
+    mine = {STREAM[c] for c in ((SHORT, LONG) if who == "main" else (E_SHORT, E_LONG))}
 
     async def script(day, with_edge):
         f = wired(day, Server(opens={"Quote": 0.1}))
@@ -157,7 +158,7 @@ async def test_one_is_cancelled_in_the_middle_of_a_subscribe(both, wired, who): 
         async def stop():
             for _ in range(20_000):
                 link = f._link()
-                if link is not None and any(k == "Quote" for k, _ in link.joined):
+                if link is not None and any(k == "Quote" and s in mine for k, s in link.joined):
                     seen.append(len(link.joined))
                     await day.stop(who)
                     return
