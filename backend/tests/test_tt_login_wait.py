@@ -154,6 +154,37 @@ async def test_a_refused_login_is_left_alone_at_any_hour(server, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_one_refusal_after_another_failure_does_not_cost_the_entry(server, clock):
+    """A 503 at 10:29:00 and a refusal at 10:29:01 must not mean no login until 10:34. Only the
+    second refusal in a row does."""
+    session, tries = await tt.get_tt_session(), []
+
+    async def until(at):
+        while clock.t < et(at):
+            if not session.resting():
+                n = len(server.logins)
+                try:
+                    await session.refresh()
+                except NotConnected:
+                    pass
+                tries.extend([clock.t.strftime("%M:%S")] * (len(server.logins) - n))
+            await clock.sleep(1.0)
+    clock.t = et("10:29:00")
+    session.wait.failures = 1                               # so the 503 isn't the first
+    await until("10:29:01")
+    server.refuses = True
+    session.wait.failures = 1
+    await until("10:29:02")
+    server.refuses, server.up = False, True
+    await until("10:29:10")
+    assert tries[:2] == ["29:00", "29:01"] and session.wait.failures == 0, tries
+    server.refuses, session.session_expiration = True, 0.0
+    began = len(tries)
+    await until("10:39:00")
+    assert len(tries) - began == 3, tries[began:]           # at once, once more, and after 5 minutes
+
+
+@pytest.mark.asyncio
 async def test_a_long_wait_from_the_night_ends_in_the_morning(server, monkeypatch):
     await open_for(server, 400)
     asked = len(server.logins)                              # the last at 248 s, the next due at 548 s
