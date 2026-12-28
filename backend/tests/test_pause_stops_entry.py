@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 
+import aiosqlite.core
 import httpx
 import pytest
 import pytest_asyncio
@@ -18,10 +20,72 @@ from app.engine import entry_block, trader_lock
 from app.engine.manager import engine_manager
 from app.services import strategy_controls
 from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
-from tests.qqq_alpaca_day import KEY, SHORT, open_day
+from tests.qqq_alpaca_day import KEY, SHORT, Clock, StandIn, open_day
+from tests.test_qqq_spread_runner import DAY
 from tests.test_qqq_alpaca_recordings import _never_hangs  # noqa: F401
 
 pytestmark = [pytest.mark.usefixtures("armed"), pytest.mark.asyncio]
+
+
+class Events:
+    """What the worker does, one event after the other: before and after each database step (every
+    SQL statement and every commit), each request to Alpaca and each sleep. Counting these, not
+    turns of the event loop, gives the same moments on a fast and on a slow machine.
+
+    The day's clock also stands still while a database step runs: a slow disk must not use up the
+    made-up seconds in which Pause waits for the cancel."""
+
+    def __init__(self, m):
+        self.log, self.press_at, self.press, self.pressed = [], None, None, None
+        self.counting, self.running, self.test = False, 0, asyncio.current_task()
+        execute, sleep, answer = aiosqlite.core.Connection._execute, Clock.sleep, StandIn.__call__
+
+        async def db(conn, fn, *a, **k):
+            step = getattr(fn, "__name__", "")
+            if step not in ("execute", "commit"):
+                return await self._run(execute(conn, fn, *a, **k))
+            await self._event(f"before {step}")
+            try:
+                return await self._run(execute(conn, fn, *a, **k))
+            finally:
+                await self._event(f"after {step}")
+
+        async def slept(clock, seconds):
+            if seconds <= 0:
+                return await sleep(clock, 0)
+            await self._event("before sleep")
+            while self.running:
+                await sleep(clock, 0)
+            await sleep(clock, seconds)
+            await self._event("after sleep")
+
+        async def request(alpaca, req):
+            await self._event(f"before {req.method}")
+            try:
+                return await answer(alpaca, req)
+            finally:
+                await self._event(f"after {req.method}")
+        m.setattr(aiosqlite.core.Connection, "_execute", db)
+        m.setattr(Clock, "sleep", slept)
+        m.setattr(StandIn, "__call__", request)
+
+    async def _run(self, step):
+        self.running += 1
+        try:
+            return await step
+        finally:
+            self.running -= 1
+
+    async def _event(self, what):
+        if not self.counting or self.pressed or asyncio.current_task() is self.test:
+            return
+        self.log.append(what)
+        if len(self.log) - 1 == self.press_at:
+            self.pressed = asyncio.get_running_loop().create_task(self.press())
+            await _turn()                        # Pause's first line runs now, before the worker
+
+
+_turn = lambda sleep=asyncio.sleep: sleep(0)     # one turn of the event loop, no made-up time
 
 
 async def _begin(m, path, plan, qty=1):
@@ -32,7 +96,9 @@ async def _begin(m, path, plan, qty=1):
     entry_block._blocked.clear()
     entry_block._numbers.clear()
     m.setattr(trader_lock, "is_observer", lambda: False)
+    events = Events(m)
     day = await open_day(m, path, plan=plan, qty=qty)
+    day.events = events
     day.runner.entries_paused_fn = QqqCreditSpreadStrategy()._entries_paused
     m.setattr(QqqCreditSpreadStrategy, "build_runner", lambda self: day.runner)
     quotes = day.feed.quotes
@@ -49,21 +115,22 @@ async def _begin(m, path, plan, qty=1):
     return day
 
 
-async def _to(day, done, steps=300_000):
-    for _ in range(steps):
-        if done():
-            return
+REAL_LIMIT = 50            # seconds of real time, however many turns the machine needs in them
+
+
+async def _to(day, done):
+    end = time.monotonic() + REAL_LIMIT
+    while not done():
+        assert time.monotonic() < end, f"it never happened; the day is at {day.clock.now()}"
         await day.clock.sleep(0)
-    raise AssertionError("it never happened")
 
 
 async def _booked(day):
-    """Until the fill is in the app's own records, however many steps this machine needs."""
-    for _ in range(300_000):
-        if ((await day.session()) or {}).get("status") == "open":
-            return
+    """Until the fill is in the app's own records."""
+    end = time.monotonic() + REAL_LIMIT
+    while ((await day.session()) or {}).get("status") != "open":
+        assert time.monotonic() < end, await day.session()
         await day.clock.sleep(0)
-    raise AssertionError((await day.session())["status"])
 
 
 def _entries(day):
@@ -75,60 +142,80 @@ async def _finish(day, minutes=5):
     await _to(day, lambda: day.clock.now().timestamp() >= end or not engine_manager.is_running(KEY))
 
 
-# --- Pause at every step ----------------------------------------------------------------------
-@pytest.mark.parametrize("block", range(10))
-@pytest.mark.parametrize("plan, after_orders, qty", [
-    (("fill",), 0, 1), (("rest",), 0, 1), (("rest",), 2, 1), ((1, "rest"), 0, 3)])
-async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_orders, qty, block):
-    """100 steps before the first order goes out to 50 after it. ``after_orders``: 150 steps from
-    there (2: while the third try is being made)."""
-    first = 0 if after_orders else await _steps_to_the_first_order(tmp_path, plan) - 100
-    for k in range(first + block * 15, first + block * 15 + 15):
-        with pytest.MonkeyPatch.context() as m:
-            passed, real = [], entry_block.refusal
-
-            def refusal(body, **whose):      # a request past this check is on its way
-                out = real(body, **whose)
-                if out is None:
-                    passed.append(1)
-                return out
-            m.setattr(entry_block, "refusal", refusal)
-            day = await _begin(m, tmp_path / str(k), plan, qty)
-            if after_orders:
-                await _to(day, lambda: len(_entries(day)) == after_orders)
-            for _ in range(k):
-                await day.clock.sleep(0)
-            on_the_way = len(passed)
-            out = await strategy_controls.pause(QqqCreditSpreadStrategy())
-            entry = out["entry"]
-            await _finish(day)
-            assert len(passed) == on_the_way, "an order passed the check after Pause"
-            assert len(_entries(day)) <= on_the_way, "an order went out after Pause"
-            working = [o for o in _entries(day) if o["status"] in ("new", "partially_filled")]
-            assert not working
-            held = bool(day.alpaca._net())
-            assert entry["order_may_fill"] is False and bool(entry["held"]) == held, (k, entry)
-            assert (entry["order"] == "cancelled") == (
-                not held and "canceled" in [o["status"] for o in _entries(day)]), (k, entry)
-            s = await day.session()
-            if held:
-                assert s["status"] == "open"
-            elif s:
-                assert s["status"] in ("pending", "skipped")     # pending: nothing had begun
-                assert "reject" not in s["reason"], s["reason"]  # paused is no refusal by Alpaca
-                assert not [x for x in day.alerts if "refused" in x], day.alerts
-            await engine_manager.stop_worker(KEY)
+# --- Pause at every event ---------------------------------------------------------------------
+BLOCKS, BEFORE, AFTER = 25, 60, 40
+CASES = [(("fill",), 1, 1), (("rest",), 1, 1), (("rest",), 3, 1), ((1, "rest"), 1, 3)]
 
 
-async def _steps_to_the_first_order(tmp_path, plan) -> int:
+_ways: dict[tuple, list[str]] = {}
+
+
+async def _events_to_order(tmp_path, plan, order, qty) -> list[str]:
+    """What the worker does from 10:29:59 until order number ``order`` reaches Alpaca (measured
+    once for each case)."""
+    if (plan, order, qty) in _ways:
+        return _ways[plan, order, qty]
     with pytest.MonkeyPatch.context() as m:
-        day, n = await _begin(m, tmp_path / "first", plan), 0
-        while not _entries(day):
-            await day.clock.sleep(0)
-            n += 1
+        day = await _begin(m, tmp_path / "first", plan, qty)
+        day.events.counting, log = True, day.events.log
+        await _to(day, lambda: len(_entries(day)) == order)
+        posts = [i for i, what in enumerate(log) if what == "before POST"]
         await engine_manager.stop_worker(KEY)
-    assert n > 100
-    return n
+    return _ways.setdefault((plan, order, qty), log[:posts[order - 1] + 1])
+
+
+@pytest.mark.parametrize("block", range(BLOCKS))
+@pytest.mark.parametrize("plan, order, qty", CASES)
+async def test_no_order_leaves_after_pause_at_any_event(tmp_path, plan, order, qty, block):
+    """From BEFORE events before order number ``order`` goes out until AFTER events after it."""
+    way = await _events_to_order(tmp_path, plan, order, qty)
+    assert len(way) > 20 and {"before commit", "after commit", "before sleep"} <= set(way), way
+    begin, end = max(0, len(way) - BEFORE), len(way) + AFTER
+    for k in range(begin + block, end, BLOCKS):
+        with pytest.MonkeyPatch.context() as m:
+            await _press_at(m, tmp_path / str(k), plan, qty, k, way)
+
+
+async def _press_at(m, path, plan, qty, k, way):
+    passed, real, at = [], entry_block.refusal, []
+
+    def refusal(body, **whose):      # a request past this check is on its way
+        out = real(body, **whose)
+        if out is None:
+            passed.append(1)
+        return out
+    m.setattr(entry_block, "refusal", refusal)
+    day = await _begin(m, path, plan, qty)
+    events = day.events
+
+    async def press():
+        at.append((len(passed), day.clock.now()))
+        return await strategy_controls.pause(QqqCreditSpreadStrategy())
+    events.press_at, events.press, events.counting = k, press, True
+    await _to(day, lambda: events.pressed and events.pressed.done())
+    entry = (await events.pressed)["entry"]
+    here = (k, events.log[-3:], str(at), entry)
+    assert events.log[:len(way)] == way[:k + 1], here          # the same way as measured
+    # A spread of an earlier day is no longer held: only the entry day can be judged below.
+    on_the_way, when = at[0]
+    assert (when.date(), when.hour, when.minute) in ((DAY, 10, 29), (DAY, 10, 30)), here
+    await _finish(day)
+    assert day.clock.now().date() == DAY, here
+    assert len(passed) == on_the_way, ("an order passed the check after Pause", here)
+    assert len(_entries(day)) <= on_the_way, ("an order went out after Pause", here)
+    assert not [o for o in _entries(day) if o["status"] in ("new", "partially_filled")], here
+    held = bool(day.alpaca._net())
+    assert entry["order_may_fill"] is False and bool(entry["held"]) == held, here
+    assert (entry["order"] == "cancelled") == (
+        not held and "canceled" in [o["status"] for o in _entries(day)]), here
+    s = await day.session()
+    if held:
+        assert s["status"] == "open", here
+    elif s:
+        assert s["status"] in ("pending", "skipped"), here   # pending: nothing had begun
+        assert "reject" not in s["reason"], s["reason"]      # paused is no refusal by Alpaca
+        assert not [x for x in day.alerts if "refused" in x], day.alerts
+    await engine_manager.stop_worker(KEY)
 
 
 # --- what Pause answers -----------------------------------------------------------------------
@@ -349,7 +436,7 @@ async def test_the_database_fails_at_1030_then_one_entry_goes_out(monkeypatch, t
     """25 minutes is longer than a late start may be: the wait is saved, so the day still trades."""
     day = await _begin(monkeypatch, tmp_path, ("fill",))
     begin, asked = day.clock.now().timestamp(), _unreadable(day, monkeypatch, seconds)
-    await _to(day, lambda: _entries(day), 3_000_000)
+    await _to(day, lambda: _entries(day))
     assert asked and day.clock.now().timestamp() - begin >= seconds
     await _booked(day)
     later = day.clock.now().timestamp() + 60                 # and no second one after it
@@ -375,7 +462,7 @@ async def test_a_resting_order_stays_while_pause_cannot_be_read(monkeypatch, tmp
 async def test_never_readable_ends_at_the_last_entry_time(monkeypatch, tmp_path):
     day = await _begin(monkeypatch, tmp_path, ("fill",))
     _unreadable(day, monkeypatch, 6 * 3600)
-    await _to(day, lambda: day.clock.now().strftime("%H:%M") >= "15:01", 6_000_000)
+    await _to(day, lambda: day.clock.now().strftime("%H:%M") >= "15:01")
     s = await day.session()
     assert not _entries(day) and s["status"] == "skipped" and "Pause can't be read" in s["reason"]
     await engine_manager.stop_worker(KEY)

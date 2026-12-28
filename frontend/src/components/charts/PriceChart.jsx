@@ -4,7 +4,7 @@ import { axisFontSize, barIndexAt, chartWindow, clampPriceScale, crossovers, def
 import { PRICE_STUDIES, intervals, studyLabel, studyLines } from "./chartData.js";
 import { clearHover, publishHover, useHoverTime } from "./syncStore.js";
 import { nextSessionClose } from "./sessionCalendar.js";
-import { OVERLAY_COLORS, badgeModel, bannerBadge, entryTimes, layoutTags, overlayBands, overlayLines, pnlByBar, seriesStrategy, tagText } from "./chartOverlay.js";
+import { OVERLAY_COLORS, badgeModel, bannerBadge, entryTimes, layoutTags, overlayBands, overlayLines, pnlByBar, secondHue, seriesStrategies, tagText } from "./chartOverlay.js";
 
 const C = {
   grid: "#18181b", axis: "#71717a", cross: "#52525b", tag: "#27272a", entry: "#7aa2ff",
@@ -92,7 +92,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const rsiH = rsiStudy ? Math.min(90, Math.max(56, size.height*0.18)) : 0;
   const rsiTop = plotBottom - rsiH;
   // Strategy P&L (ADR-0028): a thin pane above RSI with today's series and a zero line.
-  const pnlSource = seriesStrategy(overlay?.overlay);
+  const [pnlSource = null, ...pnlOthers] = seriesStrategies(overlay?.overlay);
   const pnlH = pnlSource ? Math.min(70, Math.max(44, size.height*0.13)) : 0;
   const pnlTop = rsiTop - pnlH;
   const volBase = pnlTop - 4;
@@ -182,11 +182,12 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
   const maxVolume = Math.max(1,...visible.map(b=>b.volume));
   const ry = v => rsiTop + 8 + (rsiH-14) * (100-v)/100;
   const pnlValues = useMemo(() => pnlSource ? pnlByBar(pnlSource.series, bars, INTERVAL_MS[interval]) : null, [pnlSource, bars, interval]);
-  const pnlShown = pnlValues ? pnlValues.slice(start, end).filter(Number.isFinite) : [];
+  const otherPnl = pnlOthers.map(s => ({ s, values: pnlByBar(s.series, bars, INTERVAL_MS[interval]), color: secondHue(s.key)?.breakeven || "#8b8b94" }));
+  const pnlShown = pnlValues ? [pnlValues, ...otherPnl.map(o => o.values)].flatMap(v => v.slice(start, end)).filter(Number.isFinite) : [];
   const pnlLo = Math.min(0, ...pnlShown), pnlHi = Math.max(0, ...pnlShown);
   const py2 = v => pnlTop + 6 + (pnlH-12) * (pnlHi === pnlLo ? 0.5 : (pnlHi - v)/(pnlHi - pnlLo));
   const entries = entryTimes(overlay?.overlay).map(t => barIndexAt(bars, t) - start).filter(i => i >= 0 && i < (end - start));
-  const badges = (overlay?.overlay?.strategies || []).map(badgeModel);
+  const badges = (overlay?.overlay?.strategies || []).map(s => ({ ...badgeModel(s), hue: secondHue(s?.key)?.breakeven }));
   const flags = (overlay?.overlay?.strategies || []).map(bannerBadge).filter(Boolean);
   // The pin/shares notice is the app-wide banner above the page: bring it into view.
   const openNotice = () => document.querySelector(".strategy-notices")?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -309,7 +310,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       <span className="cx-readout-time">{label(selected)} ET</span>
       {badges.map((b,i)=><span key={i} className="cx-pnl-badge" data-state={b.state} title={b.title} aria-label={b.text}>
         {b.state!=="no_position" && <i className={"cx-pnl-dot "+b.state} aria-hidden="true"/>}
-        <span className="cx-pnl-name">{b.name}</span>
+        <span className="cx-pnl-name" style={b.hue && b.state!=="no_position" ? {color:b.hue} : undefined}>{b.name}</span>
         {b.figure!=null && <b className={"cx-pnl-figure "+b.tone}>{b.figure}</b>}
         {b.note && <span className="cx-pnl-note">{b.note}</span>}</span>)}
       {flags.map((f,i)=><button key={"flag"+i} type="button" className="cx-pnl-badge flag" title={f.title} onClick={openNotice}>{f.text}</button>)}
@@ -387,13 +388,13 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
       {bands.map(b=>{
         const sp=timeSpan(b.start,b.end); if(!sp) return null;
         const top=y(b.hi), bottom=y(b.lo);
-        return <rect key={"band"+b.key} pointerEvents="none" x={sp.x0} y={top} width={Math.max(0,sp.x1-sp.x0)} height={Math.max(1,bottom-top)} fill={OVERLAY_COLORS.band}/>;
+        return <rect key={"band"+b.key} pointerEvents="none" x={sp.x0} y={top} width={Math.max(0,sp.x1-sp.x0)} height={Math.max(1,bottom-top)} fill={b.fill || OVERLAY_COLORS.band}/>;
       })}
       {stratLines.map(l=>{
         const py=y(l.price), sp=timeSpan(l.start,l.end);
         if(py<priceTop || py>volBase || !sp) return null;
         const be=l.kind==="breakeven";
-        return <path key={l.key} pointerEvents="none" d={`M${sp.x0} ${py}H${sp.x1}`} stroke={l.color} strokeDasharray={l.dash||undefined} opacity={be?1:.55}><title>{l.label}</title></path>;
+        return <path key={l.key} pointerEvents="none" d={`M${sp.x0} ${py}H${sp.x1}`} stroke={l.color} strokeDasharray={l.dash||undefined} opacity={be?1:.55}><title>{l.strategy ? `${l.strategy}: ${l.label}` : l.label}</title></path>;
       })}
       {entries.map(i=>{ const b=visible[i]; return b && <circle key={"entry"+i} pointerEvents="none" cx={x(i)} cy={y(b.open)} r="3.5" fill={C.entry} stroke={C.bg} strokeWidth="2"><title>Entry</title></circle>; })}
       {signals.filter(s=>s.index>=start && s.index<end).map(s=>{
@@ -426,7 +427,7 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
           {tag(pos, color, sc.label(lastBar.close), ink(color), countdown)}</g>;
       })()}
       {overlayTags.map(t=>{ const filled=t.kind==="breakeven";
-        return <g key={"tag"+t.key} pointerEvents="none"><title>{t.label}</title>
+        return <g key={"tag"+t.key} pointerEvents="none"><title>{t.strategy ? `${t.strategy}: ${t.label}` : t.label}</title>
           <path d={`M${axisX-axisPx(4)} ${t.y}H${axisX}`} stroke={t.color}/>
           <rect x={axisX} y={t.ty-axisPx(9)} width={axisW} height={axisPx(18)} fill={filled?t.color:C.tag}/>
           {!filled && <rect x={axisX} y={t.ty-axisPx(9)} width="2" height={axisPx(18)} fill={t.color}/>}
@@ -442,6 +443,9 @@ export default function PriceChart({pane, paneId, bars, tool, drawingProps, onRe
             {segs.map((pts,k)=><g key={"pnla"+k}><path d={area(pts)} fill={up} opacity=".1" clipPath={`url(#${id}-up)`}/><path d={area(pts)} fill={down} opacity=".1" clipPath={`url(#${id}-dn)`}/></g>)}
             {segs.map((pts,k)=><polyline key={"pnl"+k} points={pts} fill="none" stroke="#b4b4bc" strokeWidth="1.25"/>)}</>; })()}
         <text x="10" y={pnlTop+14} style={{fill:"#8b8b94"}}>P&L today · {pnlSource.name}</text>
+        {otherPnl.map((o,n)=>{ const v=o.values.slice(start,end).findLast(Number.isFinite);
+          return <g key={"pnlo"+o.s.key}>{segments(o.values,start,end,x,py2).map((pts,k)=><polyline key={k} points={pts} fill="none" stroke={o.color} strokeWidth="1.25"/>)}
+            <text x="10" y={pnlTop+14+(n+1)*14} style={{fill:o.color}}>{o.s.name}{v!=null ? " · "+money(v) : ""}</text></g>; })}
         {(()=>{ const i=pnlValues.slice(start,end).findLastIndex(Number.isFinite); if(i<0) return null; const v=pnlValues[start+i], c=v>0?up:v<0?down:"#a1a1aa", py=py2(v);
           return <><circle cx={x(i)} cy={py} r="2.5" fill={c}/>
             {Math.abs(py-py2(0))>=axisPx(13) && <text className="cx-axis-label" x={priceLabelX} y={py2(0)+labelOffset}>0</text>}

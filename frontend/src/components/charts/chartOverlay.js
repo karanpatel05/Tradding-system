@@ -46,6 +46,10 @@ export function badgeModel(s) {
 // quiet neutral hairlines that edge the band; breakeven is the one accent. None of these
 // reuse the candle colours, so they never read as candles.
 export const OVERLAY_COLORS = { strike: "#6e6e78", band: "rgba(180,180,188,.07)", breakeven: "#e0a43a" };
+// A second strategy on the same symbol (QQQ range-edge beside the main spread) gets a hue of
+// its own, for its band, lines, badge and P&L line.
+const SECOND = { qqq_range_edge: { strike: "#5d8ea3", band: "rgba(111,178,204,.10)", breakeven: "#6fb2cc" } };
+export const secondHue = (key) => SECOND[key] || null;
 const LINE_STYLE = {
   short: { color: OVERLAY_COLORS.strike, dash: null, code: "S" },
   long: { color: OVERLAY_COLORS.strike, dash: null, code: "L" },
@@ -62,7 +66,8 @@ export function lineStyle(kind) {
 export function overlayLines(overlay) {
   return activeStrategies(overlay).flatMap((s) =>
     (s.lines || []).filter((l) => l && Number.isFinite(l.price)).map((l) => ({
-      ...l, ...lineStyle(l.kind), key: `${s.key}:${l.kind}:${l.price}`,
+      ...l, ...lineStyle(l.kind),
+      ...(secondHue(s.key) ? { color: secondHue(s.key)[l.kind === "breakeven" ? "breakeven" : "strike"], strategy: shortName(s) } : {}), key: `${s.key}:${l.kind}:${l.price}`,
       start: ms(s.entry_time), end: ms(s.close_time),
     })));
 }
@@ -76,7 +81,7 @@ export function overlayBands(overlay) {
     const prices = (s.lines || []).filter((l) => l && OUTER[l.kind] && Number.isFinite(l.price)).map((l) => l.price);
     const lo = Math.min(...prices), hi = Math.max(...prices);
     if (prices.length < 2 || !(hi > lo)) return [];
-    return [{ key: s.key, lo, hi, start: ms(s.entry_time), end: ms(s.close_time) }];
+    return [{ key: s.key, lo, hi, start: ms(s.entry_time), end: ms(s.close_time), ...(secondHue(s.key) ? { fill: secondHue(s.key).band } : {}) }];
   });
 }
 
@@ -141,9 +146,10 @@ export function pnlByBar(series, bars, barMs) {
   });
 }
 
-// The strategy whose series feeds the P&L sub-pane: the first active one with samples.
-export const seriesStrategy = (overlay) =>
-  activeStrategies(overlay).find((s) => Array.isArray(s.series) && s.series.length) || null;
+// The strategies with samples, for the P&L sub-pane. The first is drawn as the filled line,
+// any other as a plain line in its own hue.
+export const seriesStrategies = (overlay) =>
+  activeStrategies(overlay).filter((s) => Array.isArray(s.series) && s.series.length);
 
 // The pin/shares banner flag (contract field `banner`): a red badge linking to the
 // existing app-wide banner. Null when there's nothing to flag.

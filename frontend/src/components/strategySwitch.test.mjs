@@ -50,7 +50,18 @@ test("one fund-basis wording and one 'on' rule", async () => {
 
 test("the OFF text never promises a close (QQQ holds to expiry)", () => {
   assert.doesNotMatch(OFF_TEXT, /managed to close/);
-  assert.match(OFF_TEXT, /^Stops new trades\. .*one order can still go through\. Check Alpaca\.$/);
+  assert.match(OFF_TEXT, /^Stops new trades\. An order that is already on its way can still fill\..*check Alpaca\.$/);
   assert.match(STAYS_OPEN, /stays open.*holds to expiry/);
   assert.match(CLOSE_BY_HAND, /Pause first.*all its legs together.*wrong until it's corrected/);
+});
+
+test("a paused strategy isn't told to press Pause again", async () => {
+  const { closeByHand, closePosition } = await import("./strategySwitch.js");
+  const paused = { status: "exiting", controls: { state: "managing_exits", running: true } };
+  for (const say of [closePosition, closeByHand]) {
+    assert.match(say(running), /press Pause first/);
+    assert.match(say(paused), /^It is paused\. To close/);
+    assert.doesNotMatch(say(paused), /press Pause/);
+  }
+  assert.match(closeByHand(paused), /wrong until it's corrected/);
 });

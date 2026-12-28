@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { brokerWarning, missingFigures, nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { countedRows, countedStrategies } from "./rangeEdge.js";
+import { accountPeriods } from "./strategyData.js";
 
 test("broker stop status words follow BACKEND's mapping", () => {
   for (const s of ["working", "new", "accepted"]) assert.equal(stopStatus(s), "working");
@@ -78,4 +80,28 @@ test("a strategy without complete figures is counted, not silently left out of t
   assert.equal(missingFigures({ a: ok, b: { realized_pnl: 5, unrealized_pnl: null } }, ["a", "b"]), 1);
   assert.equal(missingFigures({ a: ok }, ["a", "b"]), 1);
   assert.equal(missingFigures(undefined, []), 0);
+});
+
+test("a listed strategy that can't trade changes no total, blank or 'partial'", () => {
+  const edge = { key: "qqq_range_edge", ready: true, month_pnl: 0, year_pnl: 0, controls: { state: "blocked", running: false, blocked_reason: "Not finished" } };
+  const zeros = { positions: [], closed_positions: [], realized_pnl: 0, unrealized_pnl: 0 };
+  const strategies = ["qqq", "xsp"].map((key) => ({ key, controls: { state: "running", running: true } }));
+  const some = { realized_pnl: 41.36, unrealized_pnl: -12.5 };
+  for (const rows of [
+    { qqq: { realized_pnl: 0, unrealized_pnl: 0 }, xsp: { realized_pnl: 0, unrealized_pnl: 0 } },
+    { qqq: some, xsp: { realized_pnl: 0, unrealized_pnl: 0 } },
+    { qqq: { realized_pnl: null, unrealized_pnl: null }, xsp: some },
+    { qqq: null, xsp: some },
+    { qqq: null, xsp: null }, // nothing readable: still blank, not $0.00
+  ]) {
+    const all = [...strategies, edge];
+    const seen = countedRows({ ...rows, qqq_range_edge: zeros }, all);
+    assert.deepEqual(todayTotals(seen), todayTotals(rows));
+    assert.equal(missingFigures(seen, countedStrategies(all).map((s) => s.key)), missingFigures(rows, ["qqq", "xsp"]));
+  }
+  assert.equal(countedRows(undefined, [edge]), undefined);
+  const unread = [{ key: "qqq_credit_spread", ready: true, month_pnl: null, year_pnl: null }];
+  assert.deepEqual(accountPeriods(countedStrategies([...unread, edge])), accountPeriods(unread));
+  // Once it can trade, it counts like the others.
+  assert.equal(countedStrategies([{ ...edge, controls: { state: "paused", running: false } }]).length, 1);
 });
