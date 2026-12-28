@@ -193,7 +193,7 @@ async def test_the_rest_is_shown_but_never_booked(monkeypatch, tmp_path, case, s
         assert sess["status"] == "open" and sess["realized_pnl"] is None
         assert hand_closes.shown(KEY, DAY, sess["status"], sess["reason"], sess["data"]) == {
             "closed_outside": True, "closed_outside_booked": False}
-        assert len(day.alerts) and ("NO LONGER PROTECTED" in day.alerts[-1]) == (case == "only the long")
+        assert len(day.alerts) and ("NOT PROTECTED" in day.alerts[-1]) == (case == "only the long")
     await day.until(16, 10)
     for _ in range(2):
         sess = await day.session()

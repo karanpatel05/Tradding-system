@@ -33,6 +33,7 @@ logger = logging.getLogger("trading.qqq_spread.hand_closes")
 BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")
 NOT_BOOKED = "closed at Alpaca, not booked yet"
 CHECKED = ("open", "closing", "expiry_pending", "error")
+ENDED = FINAL_STATUSES | {"done_for_day"}     # an order in any other state can still fill
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step
 # Days noticed in this process, before the 16:04 step marks the row: what was closed so far.
 _seen: dict[tuple[str, date], dict] = {}
@@ -67,7 +68,11 @@ class Found:
         fills = [f for f in self.fills if f.role == role]
         if not fills or any(f.price is None for f in fills):
             return None
-        return round(sum(f.qty * f.price for f in fills) / self.qty(role), 4)
+        return round(self.cost(role) / self.qty(role), 4)
+
+    def cost(self, role: str) -> float:
+        """Quantity times price over all its fills, not rounded: the average alone can be a cent off."""
+        return sum(f.qty * f.price for f in self.fills if f.role == role)
 
 
 def _parts(order: dict) -> list[dict]:
@@ -95,7 +100,7 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
     closing = {"short": "buy", "long": "sell"}
     fills: list[Fill] = []
     working = others = started = False
-    no_price = ""
+    no_price = doubt = ""
     if account is not None and account["short"] <= -held["short"] and account["long"] >= held["long"]:
         return Found("none")                           # the app's spread is still there, whole
     for order in orders:
@@ -105,31 +110,32 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
             role = role_of.get(occ_unpadded(part.get("symbol") or ""))
             if role is None:
                 continue
-            status = str(part.get("status") or order.get("status") or "")
+            states = {str(o.get("status") or "") for o in (part, order)} - {""}
             qty = _whole(part.get("filled_qty"))
-            if qty is None:
-                return Found("refused", f"order {order.get('id')} has an unreadable quantity")
-            if status in OPEN_STATUSES or order.get("status") in OPEN_STATUSES:
-                working = True                         # it can still fill: judge it when it has ended
-                started = started or (qty > 0 and part.get("side") == closing[role])
-                continue
-            if qty == 0:
-                continue
-            if "replaced" in (status, order.get("status")):
-                return Found("refused", f"order {order.get('id')} was replaced after a part had filled, and "
-                                        f"it isn't clear where that part is counted")
-            if status not in FINAL_STATUSES | {"done_for_day"}:
-                working = True
-                continue
-            leg_id = str(part.get("id") or order.get("id") or "")
             at = _parse_ts(part.get("filled_at") or order.get("filled_at")
                            or part.get("updated_at") or order.get("updated_at"))
-            if not leg_id or at is None:
-                return Found("refused", f"order {order.get('id')} has no id or fill time")
-            if leg_id in booked:
+            leg_id = str(part.get("id") or order.get("id") or "")
+            if qty == 0 and not states - ENDED or leg_id in booked:
                 continue
-            if part.get("side") != closing[role] or at <= opened_at:
+            # First of all: could this be a close of the app's spread? The user's other trades in the
+            # same contracts never turn a held day into a closed one.
+            close = part.get("side") == closing[role] and not (at is not None and at <= opened_at)
+            if not states or states - ENDED:               # also a state the app doesn't know
+                working = True                         # it can still fill: judge it when it has ended
+                started = started or (close and qty != 0)
+                continue
+            if not close:
                 others = True
+                continue
+            if qty is None:
+                doubt = doubt or f"order {order.get('id')} has an unreadable quantity"
+                continue
+            if "replaced" in states:
+                doubt = doubt or (f"order {order.get('id')} was replaced after a part had filled, and "
+                                  f"it isn't clear where that part is counted")
+                continue
+            if not leg_id or at is None:
+                doubt = doubt or f"order {order.get('id')} has no id or fill time"
                 continue
             try:
                 price = float(part.get("filled_avg_price"))
@@ -139,6 +145,8 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
                 price = None
                 no_price = f"order {order.get('id')} has a fill without a price"
             fills.append(Fill(str(order.get("id")), leg_id, role, qty, price, at))
+    if doubt:
+        return Found("refused", doubt)
     if not fills and not started:
         return Found("none")
     if working:
@@ -271,8 +279,7 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
     from app.strategies.qqq_credit_spread.runner import _close_u_lock
     async with _close_u_lock(key, day):
         sess = await store.get_session(key, day)
-        if sess is None or sess["status"] not in CHECKED or (
-                sess["status"] == "error" and not _may_correct(sess)):
+        if not _checked(sess):
             _seen.pop((key, day), None)
             return "none"
         found = await look(sess, now=now, refresh=refresh)
@@ -293,17 +300,39 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
             if not await store.mark_hand_close(sess, f"{NOT_BOOKED}: {why}", _so_far(found)):
                 return "wait"
         _seen[(key, day)] = _so_far(found)
-        alone = ""
-        if found.qty("long") > found.qty("short"):
-            alone = " THE SHORT OPTION IS NO LONGER PROTECTED: buy it back at Alpaca."
+        alone = await _unprotected(sess, found, now)
         # The pin check doesn't see such a day, so what went into the expiry is said here: in the
         # same alert, or in one of its own when the close was already told during the day.
         left = await _left(sess, found) if final else ""
-        told = await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"{NOT_BOOKED} ({why}).{alone} "
-                           f"The app shows no result for this day; book it by hand.{left}")
+        what, bare = f"{found.qty('short')}/{found.qty('long')}", BUY_BACK in alone
+        told = await _tell(sess, f"{what}:unprotected" if bare else what, f"{NOT_BOOKED} ({why}).{alone} The app "
+                           f"shows no result for this day; book it by hand.{left}")
+        if bare:                                       # the same without the warning says nothing new
+            await _tell(sess, what, "", silent=True)
         if left:
             await _tell(sess, "left", left.strip(), silent=told)
         return "noted"
+
+
+BUY_BACK = "Buy it back at Alpaca"
+
+
+async def _unprotected(sess: dict, found: Found, now: datetime) -> str:
+    """The user is told to buy only what the account, read now, shows as a short without its long:
+    any other purchase would open a new position. "" also once the contracts can't be traded any more
+    (``_left`` says then what went into the expiry)."""
+    sig = sess["data"]["signal"]
+    if option_past_close(sig["short_symbol"], now):
+        return ""
+    try:
+        account = await _account(sig["short_symbol"], sig["long_symbol"])
+    except Exception as exc:  # noqa: BLE001 - the alert must go out all the same
+        logger.warning("The account can't be read for the alert about a close at Alpaca: %r", exc)
+        return (" Check at once at Alpaca whether the short option is still open without the long that "
+                "protects it.") if found.qty("long") > found.qty("short") or not found.counted else ""
+    short, long = max(0, -account["short"]), max(0, account["long"])
+    return (f" THE SHORT OPTION IS NOT PROTECTED: the account holds short {short} / long {long}. "
+            f"{BUY_BACK} ({short - long}).") if short > long else ""
 
 
 async def _left(sess: dict, found: Found) -> str:
@@ -334,6 +363,11 @@ async def unbooked(key: str) -> dict[date, dict]:
     return out
 
 
+def _checked(sess: dict | None) -> bool:
+    return sess is not None and sess["status"] in CHECKED and (
+        sess["status"] != "error" or _may_correct(sess))
+
+
 def _may_correct(sess: dict) -> bool:
     from app.strategies.qqq_credit_spread.expiry import AFTER_CLOSE_REASON, STALE_REASON_PREFIX
     return str(sess.get("reason") or "").startswith(
@@ -348,6 +382,7 @@ def _waited(sess: dict, now: datetime) -> bool:
 
 def _closes(found: Found) -> dict:
     return {"short": found.price("short"), "long": found.price("long"), "qty": found.qty("short"),
+            "cost": {role: found.cost(role) for role in ("short", "long")},
             "at": max(f.at for f in found.fills),
             "orders": [{"order_id": f.order_id, "leg_id": f.leg_id, "role": f.role, "quantity": f.qty,
                         "price": f.price, "time": f.at.isoformat()} for f in found.fills]}
@@ -403,6 +438,9 @@ async def run_pass(key: str, now: datetime) -> None:
     for their expiry are looked at by the expiry reconciler itself, before it books them."""
     from app.strategies.qqq_credit_spread import logic as L
     today = now.astimezone(L.ET).date()
+    for day in [d for k, d in _seen if k == key]:         # booked by hand meanwhile: no longer "not booked"
+        if not _checked(await store.get_session(key, day)):
+            _seen.pop((key, day), None)
     for sess in await store.expiry_candidates(key, today):
         day = sess["session_date"]
         marked = sess["status"] == "error" and str(sess["reason"]).startswith(NOT_BOOKED)
