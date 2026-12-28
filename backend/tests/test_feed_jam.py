@@ -205,7 +205,7 @@ async def test_the_apps_own_reads_giving_up_first_leaves_no_jam(feed, fast, monk
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", [
     lambda f: f.quote("SPY"), lambda f: f.trade_price("SPY"),
-    lambda f: f.candles("SPY", "1m", datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)),
+    lambda f: f.candles("SPY", "1m", datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)),
     lambda f: _watch(f, "SPY")], ids=["quote", "trade", "candles", "tape"])
 async def test_giving_up_at_any_step_leaves_the_feed_working(feed, fast, read):
     """The reader is stopped after 0, 1, 2, ... turns of the loop, connecting included."""
@@ -305,7 +305,7 @@ async def test_a_call_that_ends_late_says_nothing_about_the_new_connection(feed,
 @pytest.mark.asyncio
 async def test_candles_nobody_waits_for_are_unsubscribed_after_their_subscribe(feed, fast):
     f = feed(Server(opens={"Candle": 0.08}))
-    start = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
     await give_up(f.candles("SPY", "1m", start), 0.03)
     await asyncio.sleep(0.15)
     assert [m[0] for m in f.sent if m[1] == "Candle"] == ["CHANNEL_REQUEST", "add", "remove"]
@@ -380,7 +380,7 @@ async def test_candles_get_new_connections_but_not_at_everyone_elses_cost(feed, 
     """Quotes work, the candle channel doesn't open: three tries on new connections, then it is
     left alone, and tried again after a rest."""
     f = feed(*[Server(opens={"Candle": None}) for _ in range(4)])
-    start = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
     for tries in range(1, 5):
         assert await price(f) and len(f.made) == tries
         assert await f.candles("SPY", "1m", start) == []
