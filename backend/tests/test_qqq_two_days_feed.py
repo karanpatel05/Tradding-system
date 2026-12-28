@@ -51,7 +51,6 @@ def wired(monkeypatch, feed, fast):         # noqa: F811
     for module in (st_mod, feed_mod, jam):
         monkeypatch.setattr(module, "asyncio", in_real_time)
     monkeypatch.setattr(tt.Wait, "STEPS", STEPS)
-    monkeypatch.setattr(TTStreamer, "_CANDLE_REST", 0.0)     # it runs on the real clock
     made = []
 
     def wire(day, *servers: Server) -> jam.Feed:
