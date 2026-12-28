@@ -404,14 +404,16 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         {} on any other day or once the expiry has been booked."""
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, day)
-        return _held_fields(sess["data"], sess["status"]) if sess else {}
+        return ({**_held_fields(sess["data"], sess["status"]), **_closed_outside(self.key, sess)}
+                if sess else {})
 
     async def session_today(self, today) -> dict | None:
         from app.strategies.qqq_credit_spread import store
         sess = await store.get_session(self.key, today)
         return ({"status": sess["status"], "reason": sess["reason"],
                  "realized_pnl": sess["realized_pnl"],
-                 **_held_fields(sess["data"], sess["status"])}
+                 **_held_fields(sess["data"], sess["status"]),
+                 **_closed_outside(self.key, sess)}
                 if sess else None)
 
     def schedule(self, day) -> list[dict]:
@@ -525,7 +527,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
                 "entry_quantity": d.get("entry_quantity"),
                 "filled_credit": d.get("filled_credit"),
                 "exit_debit": d.get("exit_debit"),
-                **_held_fields(d, s["status"]),
+                **_held_fields(d, s["status"]), **_closed_outside(self.key, s),
             })
         p = self.params
         return {"execution": self.execution_label(), "daemon": self.daemon_status(),
@@ -626,6 +628,12 @@ def _held_fields(data: dict, status: str) -> dict:
     if status == "expiry_pending" and (data or {}).get("provisional_pnl"):
         out["pnl_status"] = "provisional"
     return out
+
+
+def _closed_outside(key: str, sess: dict) -> dict:
+    """Part H: the day's spread was closed at Alpaca, not by the app."""
+    from app.strategies.qqq_credit_spread import hand_closes
+    return hand_closes.shown(key, sess["session_date"], sess["status"], sess["reason"], sess["data"])
 
 
 def _acct() -> str:

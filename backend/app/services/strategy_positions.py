@@ -317,6 +317,8 @@ async def holdings(strat, today: date) -> dict:
             if (spread and spread.status == "expiry_pending"
                     and (spread.data or {}).get("provisional_pnl")):
                 snapshot["pnl_status"] = "provisional"
+            if spread and (spread.data or {}).get("hand_close"):
+                snapshot["closed_outside"] = True
             if spread:
                 _spread_closes(closed, trades, spread)
                 snapshot.update(_spread_consistency(trades, spread))
@@ -360,7 +362,8 @@ async def holdings(strat, today: date) -> dict:
             realized = (round(realized + prior_stock_pnl, 2)
                         if realized is not None and prior_stock_pnl is not None else None)
 
-    from app.services.unpriced import is_unpriced, position_of, unknown_positions
+    from app.services.unpriced import (is_unpriced, position_of, unbooked_closes,
+                                       unknown_positions)
     async with session_scope() as db:       # the day's legs, also those closed on another day
         legs = (await db.scalars(select(TradeRecord).where(
             TradeRecord.strategy_key == strat.key, TradeRecord.status == "closed"))).all()
@@ -371,6 +374,14 @@ async def holdings(strat, today: date) -> dict:
     # Positions with an unpriced leg among today's exits (a leg may have closed earlier).
     left = {position_of(t) for t in legs if t.id in closed} & unknown
     left |= {p for p in unknown if p == (strat.key, today)}
+    if (gone := (await unbooked_closes(strat.key)).get(today)) is not None:
+        # Closed at Alpaca, not booked yet: no result, and only what is still held is shown.
+        left.add((strat.key, today))
+        snapshot.update(closed_outside=True, closed_outside_booked=False)
+        for tid, p in list((open_legs or {}).items()):
+            p["quantity"] -= min(gone.get(p["side"], 0), p["quantity"])
+            if p["quantity"] <= 0:
+                del open_legs[tid]
     unpriced_exit = bool(left) or any(p["realized_pnl"] is None and not p.get("outcome") and k not in included_in_session_total
                         for k, p in closed.items())
     return {**snapshot, "positions": list(open_legs.values()) if open_legs is not None else None,
