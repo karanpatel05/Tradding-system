@@ -342,9 +342,18 @@ def test_the_shares_sizes_and_the_allocation_answer_are_what_they_were(monkeypat
             return cls(2026, 12, 21, 10, 0, tzinfo=tz)
     monkeypatch.setattr(allocation, "datetime", Fixed)
 
+    from app.auth import session as auth
+    monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 14)
+    auth.set_password("made up for this test")
+    client = TestClient(main.app)                   # live mode answers only after a login
+    assert client.post("/api/session/login", json={"password": "made up for this test"},
+                       headers={"Origin": "http://testserver"}).status_code == 204
+
     def answer():
         fa.reset_equity_cache()
-        return TestClient(main.app).get("/api/allocation").content
+        r = client.get("/api/allocation")
+        assert r.status_code == 200 and [s["key"] for s in r.json()["strategies"]] == [QQQ, XSP]
+        return r.content
     now = answer()
     without()
     assert answer() == now
