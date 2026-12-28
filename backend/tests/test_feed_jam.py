@@ -344,8 +344,14 @@ async def test_after_a_reconnect_qqqs_own_read_gets_the_new_prices_of_the_right_
 async def test_candles_nobody_waits_for_are_unsubscribed_after_their_subscribe(feed, fast):
     f = feed(Server(opens={"Candle": 0.08}))
     start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
-    await give_up(f.candles("SPY", "1m", start), 0.03)
-    await asyncio.sleep(0.15)
+    reader = asyncio.create_task(f.candles("SPY", "1m", start))
+    while not f.sent:                                       # until its channel is being opened
+        await asyncio.sleep(0)
+    reader.cancel()
+    await asyncio.gather(reader, return_exceptions=True)
+    end = time.monotonic() + 2
+    while len(f.sent) < 3 and time.monotonic() < end:
+        await asyncio.sleep(0.01)
     assert [m[0] for m in f.sent if m[1] == "Candle"] == ["CHANNEL_REQUEST", "add", "remove"]
     bars = await f.candles("QQQ", "1m", start)
     assert len(bars) == 1 and bars[0]["symbol"] == "QQQ" and len(f.made) == 1
