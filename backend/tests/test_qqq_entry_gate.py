@@ -90,6 +90,14 @@ async def row():
     return await store.get_session(KEY, DAY)
 
 
+async def comes(there):
+    """Looks at every turn of the loop until it is so, however slow the machine is."""
+    since = time.monotonic()
+    while not there():
+        assert time.monotonic() - since < 60, "it never came"
+        await asyncio.sleep(0)
+
+
 def holds(clock, at):
     """The clock stands still from ``at`` on. Without it a fast machine runs a waiting day on to
     the last entry time, where the runner cancels the order on purpose. Returns "it stands"."""
@@ -196,9 +204,7 @@ async def test_an_answer_that_never_comes_is_a_wait_and_is_never_cancelled(monke
         return Chosen(GO(), SIGNAL)
     r.gate.signal = slow
     day = asyncio.ensure_future(run_until(r, clock, after(minutes=11)))
-    while not calls:
-        await asyncio.sleep(0.001)
-    await asyncio.sleep(0.15)
+    await comes(lambda: calls and clock.now() > calls[0] + timedelta(seconds=30))     # looked again and again
     assert len(calls) == 1 and broker.submits == []               # asked once, still waiting
     release.set()
     await day
@@ -246,8 +252,7 @@ async def test_a_pause_ends_every_wait(what):
 async def test_a_restart_goes_on_waiting():
     r, clock, feed, broker = a_day(signal=WAIT("the main spread is still entering"))
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
-    while clock.now() < after(minutes=30):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(minutes=30))
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     r, clock, feed, broker = a_day(start=clock.now() + timedelta(minutes=5))
@@ -337,8 +342,7 @@ async def test_a_working_order_is_replaced_only_with_a_go(answer, replaced):
     broker.fill_open = False
     moving(feed, clock)
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
-    while clock.now() < after(minutes=1):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(minutes=1))
     asked = [a[2:] for a in r.gate.asked if a[0] == "may_replace"]
     assert asked[0] == (2, 10.0)                                  # 2 spreads x 0.05 x 100
     assert ([o["price"] for o in broker.submits] == [0.25, 0.2]) is replaced
@@ -354,8 +358,7 @@ async def test_with_an_order_out_an_alert_waits_three_minutes(minutes, alerts):
     broker.fill_open = False
     moving(feed, clock)
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
-    while clock.now() < after(minutes=minutes):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(minutes=minutes))
     assert len(r.alerts) == alerts
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -373,8 +376,7 @@ async def test_before_the_first_order_an_alert_comes_soon_and_once_but_not_for_o
         await real(*args)
     r.alert_fn = alert
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
-    while clock.now() < after(minutes=9):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(minutes=9))
     assert r.alerts == [f"{NAME} entry waits: somebody else holds the contract"]
     assert at and after(seconds=25) <= at[0] <= after(seconds=30)
     task.cancel()
@@ -406,8 +408,7 @@ async def test_a_pause_wins_over_a_gate_that_hangs(what, monkeypatch):
     setattr(r.gate, what, hang)
     r.entries_paused_fn = paused
     day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
-    while not hung:
-        await asyncio.sleep(0.001)
+    await comes(lambda: hung)
     out = len(broker.submits)
     assert out == (what == "may_replace")
     await asyncio.sleep(0.05)
@@ -437,10 +438,7 @@ async def test_while_an_order_rests_an_unanswered_question_is_not_waited_for_aga
     monkeypatch.setattr(runner_mod, "GATE_LIMIT", 0.3)
     day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
     try:
-        began = time.monotonic()
-        while not asked or clock.now() == asked[0]:
-            assert time.monotonic() - began < 30
-            await asyncio.sleep(0.001)
+        await comes(lambda: asked and clock.now() > asked[0])
         monkeypatch.setattr(runner_mod, "GATE_LIMIT", 600)      # a second wait would never end here
         await asyncio.wait_for(held.wait(), 30)
         assert len(asked) == 1 and asked[0] < after(minutes=1)
@@ -470,12 +468,10 @@ async def test_an_order_rests_while_pause_cant_be_read_and_the_gate_says_wait(wa
     unreadable(r, clock, after(seconds=8), after(seconds=unread_until))
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
     last = max(wait_until, unread_until)
-    while clock.now() < after(seconds=last - 1):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(seconds=last - 1))
     assert broker.cancels == [] and len(broker.submits) == 1
     assert all(t >= after(seconds=unread_until) for t in r.gate.times("may_replace"))   # Pause first
-    while clock.now() < after(seconds=last + 30):
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= after(seconds=last + 30))
     assert broker.cancels == ["o1"] and [o["price"] for o in broker.submits] == [0.25, 0.2]
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -554,8 +550,7 @@ LAST = PLAN.entry.replace(hour=15, minute=0)
 
 async def day_until(r, clock, end):
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close, max_steps=100_000))
-    while clock.now() < end and not task.done():
-        await asyncio.sleep(0)
+    await comes(lambda: clock.now() >= end or task.done())
     if not task.done():
         task.cancel()
     await asyncio.gather(task, return_exceptions=True)
