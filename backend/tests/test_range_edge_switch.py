@@ -239,6 +239,35 @@ async def test_one_spread_is_the_most_while_part_fills_arent_recorded(monkeypatc
     assert [address.qqq_keys.QQQ_MOST, EDGE in address.qqq_keys.QQQ_KEYS] == [1, True]      # a higher one is refused
 
 
+@pytest.mark.parametrize("edge, why", [(40.0, None), (0.0, "Its share of the money is 0%")])
+async def test_after_a_restart_its_card_knows_the_share(day, monkeypatch, edge, why):
+    await day()
+    await share(edge)                                    # saved, and this process hasn't read it
+    reads, real = [], fa.get_percents
+
+    async def counted():
+        reads.append(1)
+        return await real()
+    monkeypatch.setattr(fa, "get_percents", counted)
+    for _ in range(2):
+        blocked = next(s for s in (await routes.list_all())["strategies"] if s["key"] == EDGE)["activation_blocked"]
+        assert why in blocked if why else blocked is None
+    assert len(reads) >= 1 and fa.known_percent(EDGE) == edge
+    monkeypatch.setattr(fa, "_known", None)              # its own page, first after a restart
+    assert (await routes.detail(EDGE))["activation_blocked"] == blocked
+
+
+async def test_a_share_that_cant_be_read_never_blanks_the_list(day, monkeypatch):
+    await day()
+
+    async def broken():
+        raise OSError("database is locked")
+    monkeypatch.setattr(fa, "_known", None)
+    monkeypatch.setattr(fa, "get_percents", broken)
+    found = {s["key"]: s for s in (await routes.list_all())["strategies"]}
+    assert KEYS["main"] in found and "can't be read yet" in found[EDGE]["activation_blocked"]
+
+
 # --- on, traded, paused, on again ------------------------------------------------------------------
 async def test_on_traded_paused_and_on_again(day):
     two = await day()

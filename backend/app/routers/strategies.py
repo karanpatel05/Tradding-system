@@ -176,11 +176,23 @@ async def _summaries() -> tuple[list[dict], object]:
     as_of = strategy_positions.positions_as_of()
     recent = await _closed_trades_since(2)
     strategies = list_strategies()
+    await _know_the_shares(strategies)
     async with session_scope() as session:
         states = {row.key: row for row in (await session.execute(select(StrategyState))).scalars()}
     out = await asyncio.gather(*(_summary(strat, states.get(strat.key), today, as_of, recent)
                                  for strat in strategies))
     return list(out), today
+
+
+async def _know_the_shares(strategies) -> None:
+    """A strategy that is off by default says why it can't be started by the share this process
+    knows. After a restart nothing has read it yet: read it once, or its card can't say."""
+    from app.services import fund_allocation
+    if any(s.off_by_default and fund_allocation.known_percent(s.key) is None for s in strategies):
+        try:
+            await fund_allocation.get_percents()
+        except Exception:  # noqa: BLE001 - its card then says that it can't be read
+            logger.warning("The shares can't be read for the strategy list", exc_info=True)
 
 
 async def _summary(strat, st, today, as_of, recent) -> dict:
@@ -396,6 +408,7 @@ async def detail(key: str) -> dict:
                     "closed_today": None, "pending_settlement": False, "positions": None}
     session = await strategy_session.session_state(strat, status_now, running, holdings, today_et())
     sizing = await strategy_directory.sizing_of(strat, st)
+    await _know_the_shares([strat])
     blocked = await asyncio.to_thread(strat.activation_block_reason) if strat.ready else None
     return {
         "overview": strat.overview(),
