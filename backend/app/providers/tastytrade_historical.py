@@ -15,9 +15,10 @@ class TastytradeHistoricalProvider(HistoricalDataProvider):
     name = "tastytrade"
 
     async def _candles(self, symbol, interval, start, end=None, idle_seconds=2.0):
+        from app.marketdata.replacing import others_may
         from app.tastytrade.streamer import get_streamer
         return await get_streamer().candles(symbol, interval, start=start, end=end,
-                                            idle_seconds=idle_seconds)
+                                            idle_seconds=idle_seconds, replaces=others_may)
 
     async def get_bars(self, symbol, timeframe, start=None, end=None):
         if timeframe not in TIMEFRAMES:
