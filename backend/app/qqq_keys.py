@@ -10,5 +10,9 @@ QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread",)
 # so a version gone back to still counts the days a newer one saved.
 QQQ_RECORD_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
 
+# The most spreads a day each of them may trade in live mode, whatever cap is saved: an entry
+# that fills in parts isn't recorded part by part yet. None, once it is, lifts this.
+QQQ_MOST: int | None = 1
+
 # Not a strategy: the saved limit for all QQQ spreads together (services/qqq_pair.py).
 QQQ_BOTH = "qqq_both"

@@ -29,6 +29,14 @@ def _fast_scrypt(monkeypatch):
     monkeypatch.setattr(auth, "_SCRYPT_N", 2 ** 14)
 
 
+@pytest.fixture(autouse=True)
+def _any_cap(monkeypatch):
+    """How caps are saved and read. QQQ's own most of 1 has its tests in
+    test_qqq_strategy_list."""
+    from app import qqq_keys
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _tables():
     from app.db.base import init_db

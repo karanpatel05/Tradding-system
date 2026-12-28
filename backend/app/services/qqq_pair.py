@@ -26,7 +26,13 @@ def listed() -> bool:
 
 def saved_limit(rows: dict[str, int] | None) -> int | None:
     """Paper ignores the table, as for every cap."""
-    return (rows or {}).get(QQQ_BOTH) if account_mode.is_live() else None
+    saved = (rows or {}).get(QQQ_BOTH) if account_mode.is_live() else None
+    return saved if saved is None or most() is None else min(saved, most())
+
+
+def most() -> int | None:
+    """The highest limit that can mean anything: every spread at its own most."""
+    return None if qqq_keys.QQQ_MOST is None else qqq_keys.QQQ_MOST * len(qqq_keys.QQQ_KEYS)
 
 
 async def _today(key: str, day: date) -> tuple[str, dict] | None:

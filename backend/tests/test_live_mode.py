@@ -377,6 +377,7 @@ def test_caps_default_to_one_in_live_and_follow_the_settings(monkeypatch):
     assert am.capped("qqq_credit_spread", 40) == 1 and am.capped("other", 40) == 0     # ADR-0032: not listed, nothing
     s = get_settings()
     monkeypatch.setattr(s, "qqq_spread_max_spreads", 3)
+    monkeypatch.setattr("app.qqq_keys.QQQ_MOST", None)      # until then 1, see test_qqq_strategy_list
     monkeypatch.setattr(s, "xsp_fly_max_flies", 0)
     assert am.capped("qqq_credit_spread", 40) == 3 and am.capped("xsp_iron_fly", 2) == 0
     assert am.capped("qqq_credit_spread", 2) == 2                 # a maximum, not a minimum
