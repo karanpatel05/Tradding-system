@@ -276,3 +276,39 @@ async def test_a_day_that_is_never_booked_stays_unknown(day, ended):
 async def test_a_trade_that_still_runs_today_is_not_unknown(day):
     from app.services.unpriced import unsettled_days
     assert await unsettled_days(MAIN) == set() == await unsettled_days(EDGE)
+
+
+@pytest.mark.parametrize("who", ["main", "edge"])
+@pytest.mark.parametrize("shares", [False, True], ids=["no shares", "shares delivered"])
+async def test_a_pin_has_its_result_after_the_booking(day, who, shares, monkeypatch):
+    """Unknown in the evening. The next morning the options' result is there and the count is 0; with
+    delivered shares the day then shows what it always did, the shares count when they are sold."""
+    from app.services import journal, unpriced
+    credit = {w: (await day.row(w))["data"]["filled_credit"] for w in WHO}
+    await day.until(15, 0)
+    ends_at(day, who, {"main": 649.5, "edge": 647.5}[who])
+    await day.until(16, 10)
+    row = await day.row(who)
+    assert row["status"] == "expiry_pending" and row["realized_pnl"] is None
+    cal = (await journal.get_calendar(DAY, DAY))[0]
+    assert cal["unpriced_count"] == 1
+    day.alpaca.expire_spread(who, "between" if shares else "worthless")
+    day.alpaca.expire_spread(OTHER[who], "worthless")
+    await day.next_morning()
+    row = await day.row(who)
+    assert row["status"] == ("shares_open" if shares else "settled"), row["reason"]
+    now = await every_figure(day)
+    cal, detail = now["calendar"][0], now["day"]
+    want = {WHO[w]: round(credit[w] * 100 - 0.08, 2) for w in WHO}
+    assert {r["key"]: r["pnl"] for r in cal["by_strategy"]} == pytest.approx(want, abs=0.011)
+    assert cal["realized_pnl"] == detail["realized_pnl"] == pytest.approx(sum(want.values()), abs=0.021)
+    assert cal["unpriced_count"] == detail["unpriced_count"] == 0
+    assert await unpriced.unpriced_days(WHO[who]) == set()
+    if not shares:
+        assert row["realized_pnl"] == pytest.approx(want[WHO[who]], abs=0.011)
+
+    async def none(key, today=None):
+        return set()
+    with monkeypatch.context() as m:                             # as without the new rule
+        m.setattr(unpriced, "unsettled_days", none)
+        assert await every_figure(day) == now
