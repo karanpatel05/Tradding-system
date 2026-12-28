@@ -68,6 +68,15 @@ def wired(monkeypatch, feed, fast):         # noqa: F811
                 b for b in day.bars if b["time"] + 60_000 <= clock.monotonic() * 1000], **how)
         f = feed(*[server(**vars_of(s)) for s in servers], *[server() for _ in range(60)])
         made.append(f)
+        replaced = f.bars_wait.failed
+
+        def for_bars() -> None:
+            """The connection is replaced for a strategy's bars: never with a QQQ order working."""
+            working = [o["id"] for o in day.alpaca.orders.values() if o["status"] == "new"]
+            assert not working, (day.clock.now(PLAN.entry.tzinfo), working)
+            f.replacements.append(day.clock.now(PLAN.entry.tzinfo).strftime("%H:%M:%S"))
+            replaced()
+        f.replacements, f.bars_wait.failed = [], for_bars
         for who, build in list(day.runners.items()):
             def with_stream(build=build, who=who):
                 r = build()
@@ -156,7 +165,36 @@ async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, ch
         await f.teardown()
     day = await both(script, main=("rest",))
     assert await day.status() == {"main": "open", "edge": "open"}, day.alerts
-    print("JAM", channel, jams, at, entry_times(day), [len(f.made) for f in feeds])
+    print("JAM", channel, jams, at, entry_times(day), [len(f.made) for f in feeds], [f.replacements for f in feeds])
+
+
+@pytest.mark.asyncio
+async def test_a_chart_on_a_dead_candle_channel_never_touches_the_quotes_of_a_working_order(both, wired):  # noqa: F811
+    """The channel dies with the connection at 10:31:30, when main has its bars and its order
+    rests. A chart asks every second: it gets nothing, and that connection stays all day."""
+    feeds = []
+
+    async def script(day, _both):
+        f = wired(day, Server(), *[Server(opens={"Candle": None})] * 20)
+        feeds.append(f)
+        day.start()
+        await day.until(10, 31, 30)
+        assert any(o["status"] == "new" for o in day.alpaca.ours("main"))
+        drop(f)
+        await _real_sleep(0.02)
+        start = PLAN.open
+        for second in range(31, 91):
+            assert await f.candles("SPY", "1m", start) == []
+            await day.until(10, 31 + second // 60, second % 60)
+            for c in (SHORT, LONG):
+                assert (await f.quote(STREAM[c]))["bid"] == PRICES[STREAM[c]][0]
+        await day.until(10, 40)
+        main_fills(day)
+        await day.until(10, 45)
+        await f.teardown()
+    day = await both(script, main=("rest",))
+    assert await day.status() == {"main": "open", "edge": "open"}, day.alerts
+    assert [(len(f.made), f.replacements) for f in feeds] == [(2, []), (2, [])]
 
 
 @pytest.mark.asyncio
