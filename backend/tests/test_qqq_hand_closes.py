@@ -126,3 +126,34 @@ def test_a_replaced_spread_order_with_a_fill_is_refused():
     parent = {"id": "h", "client_order_id": "web-h", "order_class": "mleg", "symbol": "",
               "status": "replaced", "legs": legs}
     assert judge([parent]).state == "refused"
+
+
+EARLIER = (OPENED - timedelta(minutes=5)).isoformat()
+
+
+@pytest.mark.parametrize("status", ["calculated", "something new"])
+@pytest.mark.parametrize("parts", ["both", "one"])
+def test_a_filled_close_in_a_state_the_app_does_not_know_is_waited_for(status, parts):
+    """Never "nothing was closed": the day would pass as held, with a wrong result."""
+    orders = both() if parts == "both" else both()[:1]
+    assert judge([{**o, "status": status} for o in orders]).state == "wait"
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "replaced"}, {"id": None}, {"filled_qty": "0.5"}, {"status": "calculated"},
+    {"status": "partially_filled"}])
+@pytest.mark.parametrize("why", ["before the entry", "not a close"])
+def test_the_users_other_trades_never_turn_a_held_day_into_a_closed_one(change, why):
+    other = (order("x", L, "sell", at=EARLIER) if why == "before the entry" else order("x", L, "buy"))
+    assert judge([{**other, **change}]).state == "none"
+
+
+def test_with_a_close_the_users_other_trades_still_count():
+    other = order("x", L, "buy", at=EARLIER, status="replaced")
+    assert judge([other, *both()]).state == "refused"
+
+
+def test_several_fills_keep_their_exact_cost():
+    orders = [order("a", S, "buy", 1, "0.50"), order("b", S, "buy", 2, "0.51"), order("c", L, "sell", 3, "0.20")]
+    found = judge(orders, n=3)
+    assert found.price("short") == 0.5067 and round(found.cost("short") * 100, 6) == 152

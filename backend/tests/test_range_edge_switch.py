@@ -201,11 +201,8 @@ async def test_it_refuses_while_an_order_that_lands_late_can_be_missed(tmp_path,
         "finding an entry order that lands after a lost reply",)
 
 
-async def test_this_version_waits_for_the_lost_order_fix_and_nothing_else():
-    """Turns round with that fix: then nothing may be missing."""
-    from app.strategies.qqq_credit_spread import runner
-    has_it = "qqq_range_edge" in getattr(runner, "LOST_ORDERS_FOR", ())
-    assert S.NOT_READY == (() if has_it else ("finding an entry order that lands after a lost reply",))
+async def test_this_version_has_all_three():
+    assert S.NOT_READY == S._missing() == ()
 
 
 async def test_with_all_three_in_the_version_nothing_is_missing(tmp_path):

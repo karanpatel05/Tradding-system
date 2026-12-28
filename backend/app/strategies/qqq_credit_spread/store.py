@@ -529,12 +529,15 @@ async def book_hand_close(sess: dict, closes: dict, now: datetime) -> dict | Non
             sign, px = (1 if side == "sell" else -1), float(closes[role])
             original = _original(data.get("leg_quantity"), tr.id)
             fee = row_fee(fee_each, n, tr.pnl is not None, original, final_fill=True)
-            gross = round(sign * ((tr.entry_price or 0) - px) * n * 100, 2)
+            cost = (closes.get("cost") or {}).get(role, px * n)      # exact, where the average is rounded
+            gross = round(sign * ((tr.entry_price or 0) * n - cost) * 100, 2)
             _finish_leg(tr, px, gross, closes["at"].astimezone(timezone.utc), original, fee)
             total, fees = total + gross - fee, fees + fee
             legs[role] = {"symbol": tr.symbol, "quantity": n, "action": action, "events": [],
                           "settlement_price": px, "trade_id": tr.id}
         base = _without_provisional(data, row.realized_pnl, now)
+        if base is None:                                # taken off the screens by ``mark_hand_close``
+            base = data.get("hand_close_base")
         realized, debit = round((base or 0.0) + total, 2), round(closes["short"] - closes["long"], 4)
         at = now.astimezone(timezone.utc).isoformat()
         data["expiry"] = {"status": "confirmed", "issues": [], "source": "hand_close", "shares": 0,
@@ -547,6 +550,15 @@ async def book_hand_close(sess: dict, closes: dict, now: datetime) -> dict | Non
         row.reason = f"closed at Alpaca by hand @ {debit:.2f} debit; P&L ${realized:+,.2f}"
         await db.flush()
         return _to_dict(row)
+
+
+async def hand_close_orders() -> dict[str, str]:
+    """{leg id: strategy key} of the user's own orders that closed a booked day's spread."""
+    async with session_scope() as db:
+        rows = (await db.execute(select(QqqSpreadSession.strategy_key, QqqSpreadSession.data).where(
+            QqqSpreadSession.status == "settled"))).all()
+    return {str(o["leg_id"]): key for key, data in rows
+            for o in ((data or {}).get("hand_close") or {}).get("orders") or []}
 
 
 async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
@@ -590,8 +602,11 @@ async def mark_hand_close(sess: dict, reason: str, so_far: dict) -> bool:
         if row is None:
             return False
         data = copy.deepcopy(row.data or {})
-        row.realized_pnl = None             # also what was booked before: a part is no result
-        _without_provisional(data, None, datetime.now(timezone.utc))
+        # What was booked before is no result of the day either, but it counts when the rest is booked.
+        base = _without_provisional(data, row.realized_pnl, datetime.now(timezone.utc))
+        if base is not None:
+            data["hand_close_base"] = base
+        row.realized_pnl = None
         data["hand_close_so_far"] = so_far
         row.status, row.reason, row.data = "error", reason, data
         return True

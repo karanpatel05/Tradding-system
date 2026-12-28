@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { signedUsd, tone } from "./strategyUi.jsx";
 import { NOT_KNOWN, contractName, parseContract, sideWord } from "./contracts.js";
+import { closedOutside } from "./closedOutside.js";
 import { PRICE_UNKNOWN } from "./unpriced.js";
 
 const refreshMs = 5000;
@@ -156,7 +157,7 @@ export function StrategyLegs({ strategy, data, loading, stops = null, brokerUnre
             ? `The broker records for ${data.expiry.date} need review before final P&L can be calculated.`
             : `P&L excludes unsettled contracts. Awaiting Alpaca expiry records for the ${data.expiry.date} session.`}
       </p>}
-      {data?.expiry_unconfirmed && !data.expiry && <p className="strat-expiry-note">
+      {data?.expiry_unconfirmed && !data.expiry && !closedOutside(data) && <p className="strat-expiry-note">
         Awaiting the final outcome of expired contracts.
       </p>}
       {loading || !data ? (

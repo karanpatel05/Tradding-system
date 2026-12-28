@@ -15,7 +15,8 @@ Only the app's own fills are attributed (the account is shared): a FILL belongs 
 strategy when its order is one of that strategy's ``tsys-`` tagged orders (or a leg of
 one; an app order tagged without a strategy key, such as a kill-switch close, goes to the
 strategy whose tagged orders hold that contract), or it is an Alpaca expiration liquidation of an app position (#52), and then only
-for the app quantity that close retired. Every other fill on the account keeps its share
+for the app quantity that close retired, or the user closed the app's QQQ spread with it at
+Alpaca and the day is booked that way (``data.hand_close``). Every other fill on the account keeps its share
 as "unattributed", never pushed onto a strategy, even on the same symbol root. Amounts
 are split to the cent with largest remainders, so a row's shares always sum to it.
 """
@@ -146,7 +147,13 @@ async def load_fill_owners() -> FillOwners:
     from app.broker import ledger
     closes: list[dict] = []
     orders = await ledger.app_orders("all", broker_closes=closes)
-    return fill_owners(orders, closes)
+    owners = fill_owners(orders, closes)
+    # The user's own orders that closed the app's spread at Alpaca carry no tag, but the day they
+    # ended is booked with them: their fees are that strategy's.
+    from app.strategies.qqq_credit_spread import store
+    for oid, key in (await store.hand_close_orders()).items():
+        owners.orders.setdefault(oid, key)
+    return owners
 
 
 def _num(v) -> Decimal:

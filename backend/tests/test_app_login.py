@@ -1444,18 +1444,20 @@ def test_concurrent_logouts_of_one_session_keep_it_refused(monkeypatch, client, 
 
 
 def test_a_pending_logout_never_delays_a_request(monkeypatch, client, password):
-    """No flush inline: a stale read with logouts pending returns at once."""
+    """No flush inline: a stale read with logouts pending returns while the flush still runs."""
     login(client)
     auth._revoked["pending"] = time.time()
+    flush = []
 
     async def slow(keys):
-        await asyncio.sleep(1.0)                 # e.g. the DB's busy timeout
+        flush.append("started")
+        await asyncio.sleep(5)                   # e.g. the DB's busy timeout
+        flush.append("ended")
         return 0
     monkeypatch.setattr(auth, "_delete_rows", slow)
     auth._session_cache.clear()
-    started = time.monotonic()
     assert client.get("/api/system/status").status_code == 200
-    assert time.monotonic() - started < 0.5
+    assert "ended" not in flush                  # it wasn't waited for, however slow the machine is
 
 
 def test_a_read_that_straddled_the_delete_is_refused_and_dropped(client, password):

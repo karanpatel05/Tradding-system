@@ -12,10 +12,11 @@ import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositio
 import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing, resultOpen, withoutOpenResults } from "./strategyData.js";
 import { CLOSE_AT_ALPACA, closeByHand } from "./strategySwitch.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
-import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { brokerWarning, missingFigures, missingOpen, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { usePositions } from "./charts/marketData.js";
 import { countedRows, countedStrategies } from "./rangeEdge.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
+import { closedOutside, closedOutsideText } from "./closedOutside.js";
 import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./positions.css";
 
@@ -115,7 +116,10 @@ export function UnpricedLine({ data }) {
 function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, brokerUnread }) {
   const advice = isQqqSpread(s.key) && s.holdings ? closeAdvice({ openLegs: s.holdings.open_legs, legs: data?.positions, stale }) : null;
   const credit = netCreditParts(s.session?.entry_credit);
-  const held = heldToExpiry(s.session);
+  const outside = closedOutsideText(data || s.session, data?.positions?.length ?? s.holdings?.open_legs);
+  // Closed at Alpaca: whatever expiry said about it before no longer holds.
+  const held = outside ? null : heldToExpiry(s.session);
+  const holds = Array.isArray(data?.positions) ? data.positions.length > 0 : s.holdings?.open_legs > 0;
   const f = fundSizing(s);
   const pnl = liveSessionPnl(data);
   return (
@@ -133,6 +137,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         </div>
       </header>
       <div className="pos-group-body">
+        {outside && <p className={holds && closedOutside(data || s.session) === "waiting" ? "strat-expiry-note re-warn" : "strat-expiry-note"} role="status">{outside}</p>}
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
           {resultOpen(s.session) && <>. {held.kind === "one_leg" ? "Alpaca closed the sold option, and the bought one expires. " : ""}The result isn&apos;t known yet: it comes with the broker&apos;s records.</>}
@@ -140,8 +145,8 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
         <FeesLine data={data} />
-        {data?.positions?.length > 0 && <p className="strat-expiry-note">{closeByHand(s)}</p>}
-        {advice && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
+        {holds && closedOutside(data || s.session) !== "waiting" && <p className="strat-expiry-note">{closeByHand(s)}</p>}
+        {advice && !(advice.ok && closedOutside(data || s.session) === "waiting") && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
@@ -164,7 +169,9 @@ export default function PositionsTab({ onOpenStrategy }) {
   const broker = usePositions();
   const warning = brokerWarning(broker.positions, broker.note, orders);
   const missing = live.snapshot ? missingFigures(rows, countedStrategies(tracked).map((s) => s.key)) : 0;
-  const partial = missing ? ` · partial: ${missing} without data` : "";
+  const partialText = (n) => (n ? ` · partial: ${n} without data` : "");
+  const partial = partialText(missing);
+  const partialOpen = partialText(live.snapshot ? missingOpen(rows, countedStrategies(tracked).map((s) => s.key)) : 0);
   const unpriced = sumUnpriced(keys.map((k) => live.snapshot?.strategies?.[k]));
   const left = (value) => (unpriced ? ` · ${unpricedNote(unpriced, value != null)}` : "");
   return (
@@ -179,7 +186,7 @@ export default function PositionsTab({ onOpenStrategy }) {
       {warning && <div className="banner warn" role="status">{warning}</div>}
       <div className="positions-periods" aria-label="Today">
         <Stat label="Today" value={totals.total} sub={"Realized + open" + partial + left(totals.total)} />
-        <Stat label="Open P&L" value={totals.open} sub={"At current marks" + partial} />
+        <Stat label="Open P&L" value={totals.open} sub={"At current marks" + partialOpen} />
         <Stat label="Realized today" value={totals.realized} sub={"Net of fees" + partial + left(totals.realized)} />
         {fees && !(fees.fees === 0 && fees.net === 0) && (
           <div className="stat" aria-label="Fees today">

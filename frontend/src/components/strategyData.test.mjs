@@ -406,5 +406,12 @@ test("a result nobody knows yet is unknown, not $0; a known or provisional one s
   const list = [{ key: "a", session: one }, { key: "b", session: {} }, { key: "c", session: one }];
   assert.deepEqual(withoutOpenResults(rows, list), { a: { realized_pnl: null, unrealized_pnl: null, fees: 0 }, b: rows.b, c: null });
   assert.equal(withoutOpenResults(rows, [list[1]]), rows);
+  // The server says so itself: one note ("1 trade, price unknown"), not "partial" as well.
+  const { missingFigures, todayTotals } = await import("./positionsData.js");
+  const said = { a: { realized_pnl: null, unrealized_pnl: 0, unpriced_count: 1 }, b: rows.b };
+  assert.deepEqual(withoutOpenResults(said, list), said);
+  assert.equal(missingFigures(withoutOpenResults(said, list), ["a", "b"]), 0);
+  assert.equal(missingFigures(withoutOpenResults(rows, list), ["a", "b"]), 1);
+  assert.deepEqual(todayTotals(said), { realized: 5, open: 0, total: 5 });
   assert.equal(withoutOpenResults(undefined, list), undefined);
 });
