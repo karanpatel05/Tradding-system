@@ -88,13 +88,14 @@ def test_strategies_and_allocation_ignore_the_spy_rows(client, monkeypatch):
     rows = client.get("/api/strategies").json()["strategies"]
     assert SPY not in {r["key"] for r in rows}
     body = client.get("/api/allocation").json()
-    assert {s["key"] for s in body["strategies"]} == {"xsp_iron_fly", "qqq_credit_spread"}
+    assert {s["key"] for s in body["strategies"]} == {"xsp_iron_fly", "qqq_credit_spread", "qqq_range_edge"}
     put = client.put("/api/allocation", json={"allocations": {"xsp_iron_fly": 50.0,
                                                            "qqq_credit_spread": 50.0}})
     assert put.status_code == 200, put.text
-    assert asyncio.run(fa.get_percents())[0] == {"xsp_iron_fly": 50.0, "qqq_credit_spread": 50.0}
+    assert asyncio.run(fa.get_percents())[0] == {"xsp_iron_fly": 50.0, "qqq_credit_spread": 50.0,
+                                                       "qqq_range_edge": 0.0}
     snap = asyncio.run(fa.snapshot_for(date(2026, 12, 2)))
-    assert set(snap["allocations"]) == {"xsp_iron_fly", "qqq_credit_spread"}
+    assert set(snap["allocations"]) == {"xsp_iron_fly", "qqq_credit_spread", "qqq_range_edge"}
     fa.reset_equity_cache()
 
 

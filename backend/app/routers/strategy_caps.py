@@ -10,7 +10,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationError
 
 from app.broker import account_mode
-from app.services import strategy_caps
+from app import qqq_keys
+from app.qqq_keys import QQQ_BOTH
+from app.services import qqq_pair, strategy_caps
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +44,14 @@ async def _body(request: Request, key: str) -> CapBody | JSONResponse:
 
 
 def _key(key: str) -> str:
-    if key not in account_mode.CAP_KEYS:
+    if key not in account_mode.CAP_KEYS and not (key == QQQ_BOTH and qqq_pair.listed()):
         raise HTTPException(status_code=404, detail="No cap for this strategy")
     return key
 
 
 async def _fund_units(key: str) -> int | None:
+    if key == QQQ_BOTH:
+        return None                           # it isn't a strategy: it has no money
     from app.services import fund_allocation
     try:
         return await fund_allocation.fund_units(key, strategy_caps._today_et())
@@ -56,13 +60,21 @@ async def _fund_units(key: str) -> int | None:
         return None
 
 
+def _most(key: str) -> int | None:
+    if key == QQQ_BOTH:
+        return qqq_pair.most()
+    return qqq_keys.QQQ_MOST if key in qqq_keys.QQQ_KEYS else None
+
+
 async def _view(key: str) -> dict:
     rows = await strategy_caps.refresh()      # read-only for the monitor: no mirror write
-    cap = account_mode.strategy_cap(key, saved=rows)
+    cap = strategy_caps.in_force(key, rows)
     saved = (rows or {}).get(key)
     one, many = strategy_caps.UNIT[key]
-    return {"key": key, "cap": cap, "unit": f"{many} per day", "mode": account_mode.mode(),
+    return {**({"pair": await qqq_pair.pair(rows)} if key != "xsp_iron_fly" else {}),
+            "key": key, "cap": cap, "unit": f"{many} per day", "mode": account_mode.mode(),
             "source": ("saved" if saved is not None and account_mode.is_live() else
+                       "main" if key == QQQ_BOTH else
                        "environment" if account_mode.env_cap(key) is not None else "default"),
             "updated_at": await _updated_at(key) if saved is not None else None,
             "fund_units": await _fund_units(key),
@@ -102,6 +114,11 @@ async def put_cap(key: str, request: Request):
         return JSONResponse({"detail": "Caps are set from the dashboard in live mode only; "
                                        "paper uses XSP_FLY_MAX_FLIES / "
                                        "QQQ_SPREAD_MAX_SPREADS"}, status_code=400)
+    if (most := _most(key)) is not None and body.cap > most:
+        logger.info("Cap change for %s refused: %s is more than %s", key, body.cap, most)
+        return JSONResponse({"detail": f"At most {most} {'together ' if key == QQQ_BOTH else ''}for now: "
+                                       "the app can't handle several spreads of one QQQ strategy "
+                                       "safely yet."}, status_code=422)
     from app.auth import session as app_login
     sid = request.cookies.get(app_login.COOKIE) or ""
     fund = await _fund_units(key)

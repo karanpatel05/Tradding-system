@@ -2,12 +2,14 @@
 // Today only (one home per figure): month/year are on Overview, rules and history on
 // Strategies. Broker stops come from today's session (/sessions); today's orders from
 // /api/orders/today once the server has it.
+import { closeAdvice } from "./contracts.js";
+import { isQqqSpread, movedText } from "./rangeEdge.js";
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useAccountFigures } from "../hooks/useAccountFigures.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositions.jsx";
-import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
+import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing, resultOpen, withoutOpenResults } from "./strategyData.js";
 import { CLOSE_AT_ALPACA, closeByHand } from "./strategySwitch.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
@@ -110,7 +112,8 @@ export function UnpricedLine({ data }) {
   return <p className="unpriced-note">Realized today: {unpricedNote(n, data.realized_pnl != null)}</p>;
 }
 
-function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUnread }) {
+function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, brokerUnread }) {
+  const advice = isQqqSpread(s.key) && s.holdings ? closeAdvice({ openLegs: s.holdings.open_legs, legs: data?.positions, stale }) : null;
   const credit = netCreditParts(s.session?.entry_credit);
   const held = heldToExpiry(s.session);
   const f = fundSizing(s);
@@ -132,10 +135,13 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
       <div className="pos-group-body">
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
+          {resultOpen(s.session) && <>. {held.kind === "one_leg" ? "Alpaca closed the sold option, and the bought one expires. " : ""}The result isn&apos;t known yet: it comes with the broker&apos;s records.</>}
         </p>}
+        {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
         <FeesLine data={data} />
         {data?.positions?.length > 0 && <p className="strat-expiry-note">{closeByHand(s)}</p>}
+        {advice && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
@@ -151,7 +157,8 @@ export default function PositionsTab({ onOpenStrategy }) {
   const risks = useStrategyRisk(keys);
   const orders = useOrdersToday();
   // A strategy that can't trade yet is listed below, but isn't part of the totals.
-  const rows = countedRows(live.snapshot?.strategies, tracked);
+  const known = withoutOpenResults(live.snapshot?.strategies, tracked);
+  const rows = countedRows(known, tracked);
   const totals = todayTotals(rows);
   const fees = totalFees(rows);
   const broker = usePositions();
@@ -186,8 +193,9 @@ export default function PositionsTab({ onOpenStrategy }) {
         <div className="card empty">{directory.data ? "No strategy holdings are tracked by this app." : "Loading…"}</div>
       ) : tracked.map((s) => (
         <StrategyGroup key={s.key} s={s}
-          data={live.snapshot?.strategies?.[s.key]}
+          data={known?.[s.key]}
           loading={!live.snapshot && !live.error}
+          stale={live.error}
           stops={stops[s.key]}
           risk={risks[s.key]}
           brokerUnread={broker.positions === null || orders === "error"}

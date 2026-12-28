@@ -407,6 +407,7 @@ async def detail(key: str) -> dict:
         "controls": controls(strat, st, running, sizing, blocked=blocked),
         "sizing": sizing,
         "holdings": holdings,
+        **strat.extra_detail(),
         # Legacy: the most recently entered open trade only. Read ``holdings`` (or the
         # live-positions ledger) for every open leg.
         "position": position,
@@ -638,6 +639,12 @@ async def _activate(key: str, strat) -> dict:
     from app.services.strategy_controls import finishing_reason, start_refusal
 
     held, presses = entry_block.blocked(key), entry_block.number(key)
+    if strat.off_by_default:                     # its check needs the share, which only a read brings
+        from app.services import fund_allocation
+        try:
+            await fund_allocation.get_percents()
+        except Exception:  # noqa: BLE001 - the check then refuses and says why
+            logger.warning("The shares can't be read before a Start", exc_info=True)
     st = await _state(key)
     if (reason := start_refusal(strat, st, engine_manager.is_running(key))):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)

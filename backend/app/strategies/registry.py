@@ -24,7 +24,7 @@ settings = get_settings()
 # history through app.broker.legacy_spy.
 _qqq = QqqCreditSpreadStrategy()
 _xsp = XspIronFlyStrategy()
-_edge = QqqRangeEdgeStrategy()          # listed so it shows; it can't trade (ADR-0032)
+_edge = QqqRangeEdgeStrategy()          # off, and refusing while it isn't ready (ADR-0032)
 _STRATEGIES: dict[str, BaseStrategy] = {
     _qqq.key: _qqq,
     _xsp.key: _xsp,

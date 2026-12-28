@@ -1,9 +1,11 @@
-"""Range-edge in the strategy list (ADR-0032): the dashboard shows it, nothing can start it,
-and today's strategies don't notice it."""
+"""Range-edge as a strategy (ADR-0032): off with cap 0 and 0%, nothing can start it while it
+isn't ready, and today's strategies don't notice it."""
 from __future__ import annotations
 
 import asyncio
 import json
+import time
+from dataclasses import replace
 from datetime import date
 from itertools import product
 from pathlib import Path
@@ -23,9 +25,11 @@ from app.engine import kill_followup
 from app.engine.manager import engine_manager
 from app.engine.worker import run_strategy
 from app.services import fund_allocation as fa
-from app.services import strategy_caps
+from app.services import strategy_caps, strategy_controls, strategy_positions
 from app.strategies import registry
-from app.strategies.qqq_range_edge.strategy import NOT_FINISHED, NotFinished
+from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
+from app.strategies.qqq_range_edge import strategy as S
+from app.strategies.qqq_range_edge.strategy import NotReady
 from tests._subprocess import run_python
 
 XSP, QQQ, EDGE = "xsp_iron_fly", "qqq_credit_spread", "qqq_range_edge"
@@ -97,7 +101,7 @@ def nothing_happened(asked) -> None:
 WRITES = [("post", "/{key}/activate", None, 409), ("post", "/{key}/stop", None, 200),
           ("put", "/{key}/allocation", {"amount": 5000}, 409),
           ("put", "/{key}/direction", {"direction": "long"}, 200),
-          ("put", "/{key}/cap", {"cap": 1, "expected_cap": 0, "confirm_real_money": True}, 404)]
+          ("put", "/{key}/cap", {"cap": 1, "expected_cap": 0, "confirm_real_money": True}, 400)]   # paper
 
 
 def test_every_address_that_writes_is_in_the_list_above():
@@ -116,9 +120,17 @@ def test_no_address_starts_it(quiet, status, method, path, body, answer):
         "/api/strategies" + path.format(key=EDGE), **({"json": body} if body else {}))
     assert r.status_code == answer, r.text
     if path.endswith("activate"):
-        assert r.json()["detail"] == NOT_FINISHED
+        assert r.json()["detail"] == S.QqqRangeEdgeStrategy.not_ready()
     assert asyncio.run(_status()) in (status, "stopped")
     nothing_happened(quiet)
+
+
+async def _still_running() -> list[str]:
+    """What runs once every worker that ends by itself has had the time to, on a slow machine too."""
+    began = time.monotonic()
+    while (running := engine_manager.running_workers()) and time.monotonic() - began < 20:
+        await asyncio.sleep(0.01)
+    return running
 
 
 @pytest.mark.usefixtures("armed")
@@ -129,10 +141,10 @@ def test_no_saved_status_starts_it_at_boot(quiet, status):
     async def boot():
         await registry.seed_strategy_state()
         await main._resume_active_workers()
-        await asyncio.sleep(0.05)
-        return engine_manager.running_workers()
+        return await _still_running()
     assert asyncio.run(boot()) == []
-    assert asyncio.run(_status()) == ("idle" if status in ("scanning", "active", "paused") else status)
+    assert asyncio.run(_status()) == (
+        {"scanning": "idle", "active": "idle", "paused": "idle", "exiting": "stopped"}.get(status, status))
     nothing_happened(quiet)
 
 
@@ -140,30 +152,171 @@ def test_no_saved_status_starts_it_at_boot(quiet, status):
 def test_even_a_direct_start_ends_at_once(quiet):
     async def go():
         await engine_manager.start_worker(EDGE, run_strategy(registry.get_strategy(EDGE)))
-        await asyncio.sleep(0.05)
-        return engine_manager.running_workers()
+        return await _still_running()
     assert asyncio.run(go()) == []
-    for call in ("run_live", "select_best"):
-        with pytest.raises(NotFinished):
-            asyncio.run(getattr(registry.get_strategy(EDGE), call)(*([[]] if call == "select_best" else [])))
+    with pytest.raises(NotReady):
+        asyncio.run(registry.get_strategy(EDGE).run_live())
+    asyncio.run(registry.get_strategy(EDGE).manage_existing())      # nothing held: it just ends
     nothing_happened(quiet)
 
 
-def test_nothing_calls_into_it_and_it_never_has_a_way_on():
+def test_what_it_is_and_that_only_the_code_can_make_it_ready():
     edge = registry.get_strategy(EDGE)
     assert (edge.key, edge.ready) == ("qqq_range_edge", True)        # #295 hides its card by this key
-    assert not (edge.managed_exit or edge.archived or edge.external_runner)
-    for hook in ("end_entry_wait", "after_kill_reconcile", "shutdown", "manage_existing", "held_state"):
-        assert not hasattr(edge, hook), hook
-    assert edge.activation_block_reason() == edge.resume_block_reason() == NOT_FINISHED
-    assert edge.chart_symbols == () and edge.backfill_specs("QQQ") == []
-    assert edge not in kill_followup._hooks()
+    assert edge.managed_exit and edge.off_by_default and not (edge.archived or edge.external_runner)
+    assert isinstance(S.NOT_READY, tuple) and len(S.NOT_READY) == 6
+    assert edge.activation_block_reason() == edge.resume_block_reason() == edge.not_ready()
+    assert all(missing in edge.not_ready() for missing in S.NOT_READY)
+    assert edge.backfill_specs("QQQ") == [] and edge not in kill_followup._hooks()
+
+
+@pytest.fixture
+def ready(monkeypatch):
+    """As in phase 5: nothing is missing any more."""
+    monkeypatch.setattr(S, "NOT_READY", ())
+    monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
+    monkeypatch.setattr(am, "is_live", lambda: True)
+
+
+@pytest.mark.parametrize("caps, share, why", [
+    ({}, 40.0, "Its cap is 0"), (None, 40.0, "Its cap is 0"), ({EDGE: 0}, 40.0, "Its cap is 0"),
+    ({EDGE: 1}, None, "can't be read yet"), ({EDGE: 1}, 0.0, "is 0%"), ({EDGE: 1}, 40.0, None)])
+def test_ready_it_still_needs_a_cap_and_a_share(monkeypatch, ready, caps, share, why):
+    am.set_db_caps(caps)
+    monkeypatch.setattr(fa, "_known", None if share is None else {EDGE: share})
+    got = registry.get_strategy(EDGE).activation_block_reason()
+    assert (got is None) if why is None else why in got
+
+
+@pytest.mark.usefixtures("armed")
+def test_start_reads_the_share_itself_after_a_restart(quiet, ready, monkeypatch):
+    """Nothing has read the shares in this process yet."""
+    from app.engine import trader_lock
+    from app.routers import strategies as routes
+    started = []
+
+    async def start(key, coro):
+        coro.close()
+        started.append(key)
+
+    async def go():
+        await fa.save_percents({QQQ: 50.0, XSP: 30.0, EDGE: 20.0})
+        fa._known = None
+        return await routes.activate(EDGE)
+    monkeypatch.setattr(engine_manager, "start_worker", start)
+    monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
+    am.set_db_caps({EDGE: 1})
+    assert asyncio.run(go())["status"] == "scanning" and started == [EDGE]
+
+
+def test_the_share_it_checks_is_the_one_last_saved(quiet):
+    async def go():
+        fa._known = None
+        await fa.save_percents({QQQ: 50.0, XSP: 30.0, EDGE: 20.0})
+        saved = fa.known_percent(EDGE)
+        fa._known = None
+        await fa.get_percents()
+        return saved, fa.known_percent(EDGE)
+    assert asyncio.run(go()) == (20.0, 20.0)
+
+
+def test_its_runner_is_mains_with_its_own_key_gate_name_and_half_the_reads():
+    edge, main_ = registry.get_strategy(EDGE).build_runner(), registry.get_strategy(QQQ).build_runner()
+    assert (edge.key, edge.name, edge._cap_key, edge.broker.key) == (EDGE, "QQQ edge", EDGE, EDGE)
+    assert type(edge.gate).__name__ == "RangeEdgeGate" and edge.gate.clock is edge.clock
+    assert (main_.gate, main_.name, main_._cap_key) == (None, None, QQQ)
+    assert edge.p.hold_seconds == 2 * main_.p.hold_seconds
+    assert edge.p.poll_steps == tuple(2 * s for s in main_.p.poll_steps)
+    assert replace(edge.p, hold_seconds=main_.p.hold_seconds, poll_steps=main_.p.poll_steps) == main_.p
+    assert edge.feed is not main_.feed and edge.broker is not main_.broker
+    assert edge.entries_paused_fn is not None
+
+
+def test_its_card_fields(quiet, tmp_path, monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.setattr(get_settings(), "history_cache_dir", str(tmp_path))
+
+    def read():
+        row = next(s for s in client.get("/api/strategies").json()["strategies"] if s["key"] == EDGE)
+        return row, client.get(f"/api/strategies/{EDGE}").json()
+    row, detail = read()
+    assert row["session"]["moved_by"] is None and detail["price_record"] is None
+    today = strategy_positions.positions_as_of().date()
+
+    async def day():
+        async with session_scope() as db:
+            db.add(QqqSpreadSession(strategy_key=EDGE, session_date=today, status="skipped", data={"moved_by": 1}))
+    asyncio.run(day())
+    (tmp_path / "range_edge").mkdir()
+    (tmp_path / "range_edge" / "summary.json").write_text(json.dumps({
+        "format": 1, "recorded": 10, "days": 7, "no_credit_days": 2, "shortfall": 0.014, "last_day": "2027-01-21"}))
+    row, detail = read()
+    assert row["session"]["moved_by"] == detail["session"]["today"]["moved_by"] == 1
+    assert detail["price_record"] == {"days": 7, "to": "2027-01-21", "gap_cents": 1.4, "no_credit_days": 2,
+                                      "not_comparable": 1}
+    (tmp_path / "range_edge" / "summary.json").write_text("{half a file")
+    assert read()[1]["price_record"] is None
+    assert "price_record" not in client.get(f"/api/strategies/{QQQ}").json()
+
+    async def gone():
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.strategy_key == EDGE))
+    asyncio.run(gone())
+
+
+def test_its_texts_say_which_of_the_two_it_is():
+    edge, main_ = registry.get_strategy(EDGE), registry.get_strategy(QQQ)
+    assert strategy_controls.finishing_reason(edge) == "Finishing the existing QQQ edge session"
+    assert strategy_controls.finishing_reason(main_) == "Finishing the existing QQQ session"
+    own, mains = edge.schedule(DAY), main_.schedule(DAY)
+    assert (own[0]["label"], mains[0]["label"]) == ("Sell the range-edge spread", "Sell the first-hour spread")
+    assert own[1:] == mains[1:] and own[0]["at"] == mains[0]["at"]
+
+
+@pytest.mark.usefixtures("armed")
+def test_with_both_held_a_pause_answers_for_its_own_spread_only(monkeypatch, quiet):
+    """Main holds 2 and range-edge 1; only range-edge is paused."""
+    from app.engine import entry_block
+    from app.services.strategy_summary import today_et
+    today, logged = today_et(), []
+
+    async def go():
+        async with session_scope() as db:
+            for key, n in ((QQQ, 2), (EDGE, 1)):
+                await db.execute(delete(QqqSpreadSession).where(
+                    QqqSpreadSession.strategy_key == key, QqqSpreadSession.session_date == today))
+                db.add(QqqSpreadSession(strategy_key=key, session_date=today, status="open", data={"open_qty": n}))
+                (await db.get(StrategyState, key)).status = "scanning"
+        try:
+            for key in (QQQ, EDGE):
+                await engine_manager.start_worker(key, asyncio.sleep(60))
+            out = await strategy_controls.pause(registry.get_strategy(EDGE))
+            async with session_scope() as db:
+                saved = {k: (await db.get(StrategyState, k)).status for k in (QQQ, EDGE)}
+            return (out, saved, engine_manager.is_running(QQQ), entry_block.blocked(QQQ),
+                    await registry.get_strategy(QQQ).entry_state())
+        finally:
+            for key in (QQQ, EDGE):
+                await engine_manager.stop_worker(key)
+            entry_block._blocked.clear()
+            entry_block._numbers.clear()
+            async with session_scope() as db:
+                await db.execute(delete(QqqSpreadSession).where(QqqSpreadSession.session_date == today))
+
+    async def log(message, **kw):
+        logged.append(message)
+    monkeypatch.setattr(strategy_controls, "log_event", log)
+    out, saved, main_runs, main_blocked, main_state = asyncio.run(go())
+    assert out["status"] == "exiting" and out["entry"]["held"] == 1 and "1 spread is held" in out["entry"]["text"]
+    assert saved == {QQQ: "scanning", EDGE: "exiting"} and main_runs and not main_blocked
+    assert main_state["held"] == 2
+    assert logged == ["QQQ edge entries paused; managing the existing session"]
 
 
 def test_loading_it_loads_nothing_that_trades_or_reads_prices(tmp_path):
     out = run_python("""
 import sys
-from app.strategies.qqq_range_edge import QqqRangeEdgeStrategy, strategy, rule
+from app.strategies.qqq_range_edge import QqqRangeEdgeStrategy, entry_rules, strategy, rule
 print("LOADED", sorted(m for m in sys.modules
                        if m.startswith(("app.broker", "app.tastytrade", "app.marketdata"))))
 """, DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path}/own.db")
@@ -177,15 +330,15 @@ def test_the_card_says_why_it_is_off_and_offers_nothing(quiet):
     quiet.clear()                        # the page asks for the account, for the others' sizes
     detail = client.get(f"/api/strategies/{EDGE}").json()
     for card in (listed[EDGE], detail):
-        assert card["controls"]["blocked_reason"] == NOT_FINISHED
+        assert card["controls"]["blocked_reason"] == S.QqqRangeEdgeStrategy.not_ready()
         assert (card["controls"]["state"], card["controls"]["can_start"], card["controls"]["actions"]) == (
             "blocked", False, [])
-        assert card["sizing"]["units"] == 0 and card["sizing"]["editable"] is False
+        assert not card["sizing"]["units"] and card["sizing"]["editable"] is False
     # The page decides by these words and values (frontend, #300).
     assert listed[EDGE]["category"].startswith("Options")
-    assert listed[EDGE]["sizing"]["method"] != "fund_allocation"
+    assert listed[EDGE]["sizing"]["rule"]["max_units"] == 0
     assert client.get(f"/api/strategies/{EDGE}/backtest/reports").json()["can_run"] is False
-    assert listed[EDGE]["execution"] == "Not connected" and "Not trading" in listed[EDGE]["description"]
+    assert listed[EDGE]["execution"] == "Not connected"
     assert client.get(f"/api/strategies/{EDGE}/backtest/stream").status_code == 409
     for path in ("record", "performance", "pnl", "position", "positions", "risk", "backtest"):
         assert client.get(f"/api/strategies/{EDGE}/{path}").status_code == 200, path
@@ -202,12 +355,13 @@ def without(monkeypatch):
     return remove
 
 
-def test_it_is_last_in_the_list_and_in_no_list_that_sizes(without):
+def test_it_is_last_in_the_list_and_takes_nothing_from_the_others(without):
     after = [s.key for s in registry.list_strategies()]
-    assert after[-1] == EDGE and EDGE not in am.CAP_KEYS and EDGE not in fa.UNIT_CAPITAL
+    assert after[-1] == EDGE and am.CAP_KEYS[-1] == EDGE and am.strategy_cap(EDGE) == 0
     listed = fa.listed_keys()
+    assert listed[-1] == EDGE
     without()
-    assert [s.key for s in registry.list_strategies()] == after[:-1] and fa.listed_keys() == listed
+    assert [s.key for s in registry.list_strategies()] == after[:-1] and fa.listed_keys() == listed[:-1]
 
 
 MAINS_DAY = {"no trade": None, "zero": ("closed", 0.0, {}), "a gain": ("closed", 41.5, {}),
@@ -291,6 +445,7 @@ SHARES = {"none saved": {}, "0 and 100": {XSP: 0.0, QQQ: 100.0}, "60 and 40": {X
 
 
 def test_the_caps_are_what_they_were(monkeypatch):
+    monkeypatch.setattr("app.qqq_keys.QQQ_MOST", None)
     s, now = get_settings(), {}
     for mode, (cn, caps), (en, env) in product((True, False), CAPS.items(), ENV.items()):
         monkeypatch.setattr(am, "is_live", lambda mode=mode: mode)
@@ -304,6 +459,7 @@ def test_the_caps_are_what_they_were(monkeypatch):
 
 @pytest.mark.parametrize("name", SHARES)
 def test_the_shares_sizes_and_the_allocation_answer_are_what_they_were(monkeypatch, without, name):
+    monkeypatch.setattr("app.qqq_keys.QQQ_MOST", None)
     monkeypatch.setattr(am, "is_live", lambda: True)
     monkeypatch.setattr(get_settings(), "xsp_fly_max_flies", None)
     monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
@@ -313,6 +469,7 @@ def test_the_shares_sizes_and_the_allocation_answer_are_what_they_were(monkeypat
             for k, v in SHARES[name].items():
                 db.add(FundAllocation(strategy_key=k, percent=v))
         percents, saved = await fa.get_percents()
+        assert percents.pop(EDGE) == 0.0
         assert [percents[XSP], percents[QQQ], saved, list(percents)] == BEFORE["shares"][name]
     asyncio.run(save())
     for equity, cn in product((800.0, 12345.67, 54321.0), ("none saved", "0 and 1", "4 and 10")):
@@ -332,7 +489,8 @@ def test_the_shares_sizes_and_the_allocation_answer_are_what_they_were(monkeypat
             snapshot = (await fa.today_snapshot(DAY))["allocations"]
             return [v for f in out for v in (f.fund, f.position, f.percent)], snapshot
         got, snapshot = asyncio.run(sizes())
-        assert got == BEFORE["sizes"][f"{name} | {equity:g} | {cn}"] and set(snapshot) == {XSP, QQQ}
+        assert got == BEFORE["sizes"][f"{name} | {equity:g} | {cn}"]
+        assert snapshot[EDGE]["position"] == 0 and snapshot[EDGE]["fund"] == 0
 
     from app.routers import allocation
 
@@ -352,11 +510,14 @@ def test_the_shares_sizes_and_the_allocation_answer_are_what_they_were(monkeypat
     def answer():
         fa.reset_equity_cache()
         r = client.get("/api/allocation")
-        assert r.status_code == 200 and [s["key"] for s in r.json()["strategies"]] == [QQQ, XSP]
-        return r.content
+        assert r.status_code == 200
+        return r.json()
     now = answer()
     without()
-    assert answer() == now
+    before = answer()
+    own = now["strategies"].pop()
+    assert (own["key"], own["percent"], own["position_capped"]) == (EDGE, 0.0, 0)
+    assert now == before
 
 
 @pytest.mark.usefixtures("armed")

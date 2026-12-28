@@ -26,11 +26,16 @@ import hmac
 import json
 import logging
 import os
+import pwd
 import secrets
 import stat
+import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from app.qqq_keys import QQQ_BOTH, QQQ_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,78 @@ def secrets_dir() -> Path:
 
 # --------------------------------------------------------------------------- files
 
+class RealSecretsRefused(RuntimeError):
+    """A test, a probe or any other code tried to write or remove the user's real password or
+    tokens. Nothing was changed."""
+
+
+_users_script = False
+
+
+def this_is_the_users_script() -> None:
+    """Called first by the scripts the user runs to set the password or a token, and by nothing
+    else: only they may change the real files. The app itself never writes them."""
+    global _users_script
+    _users_script = True
+
+
+def _real_dir() -> Path:
+    """The user's real folder, whatever HOME or TS_SECRETS_DIR say."""
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        home = Path.home()
+    return home / "Library" / "Application Support" / "TradingSystem"
+
+
+def _is_real(folder: Path) -> bool:
+    real = _real_dir()
+    for p in (folder, *folder.parents):
+        try:
+            if os.path.samefile(p, real):            # also through a link, or in other letter case
+                return True
+        except OSError:
+            pass
+    here, there = (os.path.realpath(p).casefold() for p in (folder, real))
+    return here == there or here.startswith(there + os.sep)
+
+
+def _a_test_is_running() -> bool:
+    """This process is pytest, or a running pytest started it. A pytest variable left over in a shell
+    is not enough: that must never stop the user's own script. When it can't tell, it says no."""
+    if "pytest" in sys.modules:
+        return True
+    if not {"PYTEST_CURRENT_TEST", "PYTEST_VERSION"} & set(os.environ):
+        return False
+    try:
+        out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True,
+                             errors="replace", timeout=10, check=True).stdout
+        rows = {int(pid): (int(parent), command) for pid, parent, command in
+                (line.split(None, 2) for line in out.splitlines() if len(line.split(None, 2)) == 3)}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    pid, seen = os.getppid(), set()
+    while pid in rows and pid not in seen:
+        seen.add(pid)
+        pid, command = rows[pid]
+        if "pytest" in command:
+            return True
+    return False
+
+
+def _refuse_strangers(path: Path) -> None:
+    """On 2026-12-27 a test run without conftest.py replaced the live app's password: only conftest
+    pointed the tests elsewhere. So the check is here, where the files are written."""
+    if not _is_real(path.parent):
+        return
+    testing = _a_test_is_running()
+    if testing or not _users_script:
+        raise RealSecretsRefused(
+            f"Refused: {'a test' if testing else 'this process'} tried to change {path.name} in the user's "
+            f"real secrets folder. Nothing was changed. Set TS_SECRETS_DIR to a scratch folder; the real "
+            f"password is only changed with: python -m scripts.set_password")
+
+
 class UnsafeFile(Exception):
     """A secrets file that exists but must not be trusted (the message names no content)."""
 
@@ -108,7 +185,9 @@ def read_private(path: Path, limit: int = 4096) -> bytes | None:
 
 
 def write_private(path: Path, data: bytes) -> None:
-    """Atomically replace ``path`` with ``data``, created 0600 (folder 0700)."""
+    """Atomically replace ``path`` with ``data``, created 0600 (folder 0700). In the user's real
+    folder only for the user's own scripts."""
+    _refuse_strangers(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -234,6 +313,7 @@ def set_password(password: str) -> None:
 
 def clear_password() -> bool:
     """The CLI's ``--clear``: back to no password (paper open; live refuses)."""
+    _refuse_strangers(secrets_dir() / PASSWORD_FILE)
     _session_cache.clear()
     try:
         (secrets_dir() / PASSWORD_FILE).unlink()
@@ -711,7 +791,7 @@ def install_token(name: str, *, rotate: bool = False) -> bool:
 # #177). ``{key}`` must be one of MONITOR_KEYS. Every entry is shown read-only by
 # tests/test_app_login.py. ``/api/market/overview`` is on the ADR's list but left off: it
 # fills the weekly-change cache and schedules the weekly candle refresh (not read-only).
-MONITOR_KEYS = frozenset({"xsp_iron_fly", "qqq_credit_spread"})
+MONITOR_KEYS = frozenset({"xsp_iron_fly", *QQQ_KEYS, QQQ_BOTH})
 MONITOR_ROUTES = frozenset({
     "/api/positions",
     "/api/account",

@@ -395,3 +395,16 @@ test("list cap line: per day, 0 as no new entries, none when uncapped", async ()
   assert.equal(capLine(null, "fly"), null);
   assert.equal(capLine(1.5, "fly"), null);
 });
+
+test("a result nobody knows yet is unknown, not $0; a known or provisional one stays", async () => {
+  const { resultOpen, withoutOpenResults } = await import("./strategyData.js");
+  const one = { held_kind: "one_leg", held_expected_pnl: null, realized_pnl: 0 };
+  assert.equal(resultOpen(one), true);
+  assert.equal(resultOpen({ ...one, held_kind: "pin" }), true);
+  for (const s of [null, {}, { ...one, status: "settled" }, { ...one, pnl_status: "provisional" }, { held_kind: "otm", held_expected_pnl: 10.92 }]) assert.equal(resultOpen(s), false);
+  const rows = { a: { realized_pnl: 0, unrealized_pnl: 0, fees: 0 }, b: { realized_pnl: 5, unrealized_pnl: 0 }, c: null };
+  const list = [{ key: "a", session: one }, { key: "b", session: {} }, { key: "c", session: one }];
+  assert.deepEqual(withoutOpenResults(rows, list), { a: { realized_pnl: null, unrealized_pnl: null, fees: 0 }, b: rows.b, c: null });
+  assert.equal(withoutOpenResults(rows, [list[1]]), rows);
+  assert.equal(withoutOpenResults(undefined, list), undefined);
+});

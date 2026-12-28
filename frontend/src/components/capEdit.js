@@ -27,9 +27,11 @@ export function appliesText(applies) {
 }
 
 // What the confirm step says before a real-money cap change.
-export function confirmText({ name, cap, next, unit, applies }) {
+export function confirmText({ name, cap, next, unit, applies, both = false }) {
   const lines = [
-    `Change ${name || "this strategy"}'s cap from ${capText(cap, unit)} to ${capText(next, unit)}?`,
+    !both ? `Change ${name || "this strategy"}'s cap from ${capText(cap, unit)} to ${capText(next, unit)}?`
+      : cap == null ? `Set the limit for both QQQ spreads together to ${capText(next, unit)}? It then stops following the main spread's limit, and can be changed but not removed.`
+      : `Change the limit for both QQQ spreads together from ${capText(cap, unit)} to ${capText(next, unit)}?`,
     "Open positions and entries already sent stay as they are; lowering it closes nothing.",
   ];
   const when = appliesText(applies);
@@ -38,9 +40,9 @@ export function confirmText({ name, cap, next, unit, applies }) {
 }
 
 // An error from PUT …/cap, as text for the editor.
-export function capErrorText(err) {
+export function capErrorText(err, what = "cap") {
   if (!err) return null;
-  if (err.status === 409) return "The cap was changed meanwhile. Check the current value and confirm again.";
+  if (err.status === 409) return `The ${what} was changed meanwhile. Check the current value and confirm again.`;
   if (err.status === 401) return "Your session ended. Log in again.";
   if (err.status === 403) return "This address isn't allowed to change caps (origin check).";
   return err.message || "Could not save the cap";

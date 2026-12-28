@@ -9,6 +9,8 @@ then "actual"; a period is "estimated" if any priced day in it is. Unknown is No
 """
 from __future__ import annotations
 
+from app.qqq_keys import QQQ_KEYS
+
 
 def cents(x) -> float | None:
     return None if x is None else round(float(x), 2)
@@ -24,7 +26,7 @@ def gross(net, fees) -> float | None:
 # is set (CODE REVIEWER #231). QQQ: _book_fill_fees adds to data.fees at each fill, but
 # the legs take their share only at their final close, so an open spread's net holds
 # none of them yet. The iron fly's live net (_fly_realized) subtracts fly.fees at once.
-FEES_BOOKED_AT_CLOSE = frozenset({"qqq_credit_spread"})
+FEES_BOOKED_AT_CLOSE = frozenset(QQQ_KEYS)
 
 
 def session_estimate(s: dict) -> float | None:
