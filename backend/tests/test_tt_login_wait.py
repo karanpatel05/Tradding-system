@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
 
+from app.auth.routes import connect
 from app.broker import status
 from app.config import get_settings
 from app.marketdata import facade
@@ -44,7 +46,7 @@ class Tastytrade:
         elif request.url.path == "/api-quote-tokens":
             self.connects.append(self.now)
             if self.connects_up:
-                return httpx.Response(200, json={"data": {}})
+                return httpx.Response(200, json={"data": {"token": "made-up"}})
         return httpx.Response(503, text=HTML)
 
 
@@ -161,9 +163,17 @@ async def test_connect_starts_one_try_not_a_burst(server):
     said = await asyncio.gather(*(status.probe(force=True) for _ in range(10)))
     assert len(server.logins) == asked + 1
     assert all("Service unavailable" in s for s in said)    # the real reason, not "wait"
+    state = dict(status._cache)
     for _ in range(4):                                      # pressed again and again
-        await status.probe(force=True)
+        said = await status.probe(force=True)
+        assert re.fullmatch(r"waiting: next try at \d\d:\d\d:\d\d ET", said)
+        assert "next try at" in status.explain(said)
         server.now += 1.0
+    assert status._cache == state                           # an answer, not a new state
+    server.now -= 4.0
+    pressed = await connect()
+    assert not pressed.connected and "next try at" in pressed.reason
+    server.now += 4.0
     assert len(server.logins) == asked + 1
     server.now += 1.0
     server.up = True
@@ -172,6 +182,47 @@ async def test_connect_starts_one_try_not_a_burst(server):
     for _ in range(4):
         assert await status.probe(force=True) == "ok"
     assert len(server.logins) == asked + 2                  # that login is still fresh
+
+
+@pytest.mark.asyncio
+async def test_the_status_check_counts_each_real_failure_once(server, monkeypatch):
+    counted = []
+    monkeypatch.setattr(status, "_note_result", counted.append)
+    session = await tt.get_tt_session()
+
+    async def check() -> str:                               # as after five minutes
+        return await status._ensure_task(False)
+    said = [await check() for _ in range(5)]
+    assert len(server.logins) == len(counted) == 2          # its own two tries, then only waits
+    assert all("Service unavailable" in s for s in said)    # the last known state
+    server.now += 300.0
+    with pytest.raises(NotConnected):
+        await session.refresh()                             # somebody else's try fails
+    for _ in range(3):
+        await check()
+    assert len(server.logins) == 3 and len(counted) == 3    # that is news, once
+    server.now += 300.0
+    server.up = True
+    assert await check() == "ok" and counted[-1] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_while_the_login_is_valid_holds_up_nobody(server, connection):
+    server.up = server.connects_up = True
+    st = st_mod.get_streamer()
+    assert await st._ensure()
+    server.up, server.now = False, server.now + 300.0
+    for _ in range(4):
+        assert "ok" != await status._ensure_task(False)
+    session = await tt.get_tt_session()
+    assert session.wait.left() > 0 and not session.resting()
+    await session.refresh()                                 # a reader: no wait, no error
+    assert await st._ensure() and len(connection) == 1      # the feed is still the same one
+    connection[-1].prices.put_nowait(a_price())
+    await asyncio.sleep(0.01)
+    await drop(connection)
+    assert await st._ensure() and len(connection) == 2      # and it reconnects at once
+    await st.teardown()
 
 
 @pytest.mark.asyncio
@@ -262,6 +313,11 @@ def connection(monkeypatch):
     return made
 
 
+def a_price():
+    return st_mod.Quote.model_construct(event_symbol="QQQ", bid_price=1.0, ask_price=1.1,
+                                        bid_size=1, ask_size=1)
+
+
 async def drop(made: list) -> None:
     made[-1].kill.set()
     for _ in range(50):
@@ -274,8 +330,7 @@ async def test_a_connection_that_worked_comes_back_at_once_one_that_never_did_wa
     st = st_mod.get_streamer()
     for _ in range(4):
         assert await st._ensure()
-        connection[-1].prices.put_nowait(st_mod.Quote.model_construct(
-            event_symbol="QQQ", bid_price=1.0, ask_price=1.1, bid_size=1, ask_size=1))
+        connection[-1].prices.put_nowait(a_price())
         await asyncio.sleep(0.01)
         assert st.cached_quote("QQQ")[0]["bid"] == 1.0
         await drop(connection)
@@ -290,12 +345,14 @@ async def test_a_connection_that_worked_comes_back_at_once_one_that_never_did_wa
     await st.teardown()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("ends, within", [("10:29:30", 15), ("10:30:30", 15), ("11:00:00", 35)])
-async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, connection, monkeypatch, ends, within):
-    """QQQ's real entry over a simulated morning; its feed first needs the app's real connect."""
-    clock = FakeClock(PLAN.open - timedelta(minutes=30))    # down since 09:00
-    end = datetime.combine(PLAN.day, datetime.strptime(ends, "%H:%M:%S").time(), PLAN.open.tzinfo)
+def et(at: str) -> datetime:
+    return datetime.combine(PLAN.day, datetime.strptime(at, "%H:%M:%S").time(), PLAN.open.tzinfo)
+
+
+@pytest.fixture
+def clock(server, monkeypatch):
+    """A simulated day from 00:00 ET, with the real limits."""
+    clock = FakeClock(et("00:00:00"))
 
     class Clock(datetime):
         @classmethod
@@ -304,6 +361,72 @@ async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, connection, 
     monkeypatch.setattr(tt, "_cap", REAL_CAP)
     monkeypatch.setattr(tt, "datetime", Clock)
     monkeypatch.setattr(tt, "_now", lambda: clock.t.timestamp())
+    return clock
+
+
+@pytest.mark.asyncio
+async def test_after_a_long_bad_night_the_short_limits_apply_at_once(server, clock, connection):
+    """Quiet connections that drop again and again, and failed logins in between."""
+    st = st_mod.get_streamer()
+    while clock.t < et("09:14:00"):
+        server.up = server.connects_up = clock.t.minute % 20 < 10
+        if await st._ensure():
+            await drop(connection)
+        tt._session.session_expiration = 0.0
+        await clock.sleep(20.0)
+    server.up = server.connects_up = False
+    session = await tt.get_tt_session()
+    for wait in (st.wait, session.wait):
+        for at, most in (("09:14:59", 300), ("09:15:00", 30), ("10:24:59", 30), ("10:25:00", 10)):
+            clock.t = et(at)
+            wait.failures, wait._since = 20, clock.t.timestamp()
+            assert wait.left() == most, (wait.what, at)
+        clock.t = et("09:14:50")                            # failed then; asked at 09:15:20
+        wait._since, clock.t = clock.t.timestamp(), et("09:15:20")
+        assert wait.left() == 0.0
+        wait._since, clock.t = et("10:24:50").timestamp(), et("10:25:00")
+        assert wait.left() == 0.0
+    assert st.wait.failures >= 2 and connection
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_at, ready_by", [("10:24:00", "10:29:00"), ("10:28:59", "10:29:09")])
+async def test_another_readers_failed_login_holds_up_the_entry_10_seconds_at_most(
+        server, clock, connection, failed_at, ready_by):
+    """The minute archive, say, has failed all night; Tastytrade is back right after its last try."""
+    session = await tt.get_tt_session()
+    clock.t = et(failed_at)
+    session.wait.failures = 12
+    with pytest.raises(NotConnected):
+        await session.refresh()
+    server.up = server.connects_up = True
+    clock.t = et("10:29:00")
+    while not await st_mod.get_streamer()._ensure():
+        await clock.sleep(1.0)
+    assert clock.t <= et(ready_by)
+    await st_mod.get_streamer().teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends, slow, within", [
+    ("10:29:30", 0, 15), ("10:30:30", 0, 15), ("11:00:00", 0, 35),
+    # The last try before the end takes 14.9 s and still fails: that, then 10 s of waiting, and
+    # up to 5 s until the runner asks for its bars again.
+    ("10:30:30", 14.9, 30)])
+async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, clock, connection, monkeypatch,
+                                                            ends, slow, within):
+    """QQQ's real entry over a simulated morning; its feed first needs the app's real connect."""
+    clock.t, end = et("09:00:00"), et(ends)                 # down since 09:00
+    slowed = []
+
+    async def answer(request, real=server.__call__):
+        if slow and not slowed and end - timedelta(seconds=11) <= clock.t < end:
+            slowed.append(clock.t)
+            clock.t += timedelta(seconds=slow)
+        return await real(request)
+    monkeypatch.setattr(tt, "Session", functools.partial(
+        tt.Session.func, transport=httpx.MockTransport(answer)))
+    tt.reset_tt_session()
 
     class Feed(FakeFeed):
         async def connected(self) -> bool:
@@ -320,7 +443,7 @@ async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, connection, 
         async def minute_bars(self, *a):
             return await super().minute_bars(*a) if await self.connected() else []
     feed = Feed(clock, day_bars())
-    while clock.t < PLAN.entry - timedelta(minutes=2):      # a dashboard, all morning
+    while clock.t < et("10:28:00"):                         # a dashboard, all morning
         await feed.connected()
         await clock.sleep(1.0)
     broker, sent = FakeBroker(feed), []
@@ -328,5 +451,6 @@ async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, connection, 
     await run_until(make(clock, feed, broker), clock, end + timedelta(minutes=5))
     start = max(end, PLAN.entry)
     assert sent and start <= sent[0] <= start + timedelta(seconds=within), sent[:1]
+    assert bool(slowed) == bool(slow)
     assert (await store.get_session(KEY, PLAN.day))["status"] != "skipped"
     await st_mod.get_streamer().teardown()

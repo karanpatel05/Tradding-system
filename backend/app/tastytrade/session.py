@@ -43,6 +43,10 @@ class NotConnected(TastytradeError):
     """Tastytrade didn't answer the last attempt; its message is that attempt's error."""
 
 
+class Waiting(NotConnected):
+    """Nothing was tried: it is too early for the next attempt."""
+
+
 class Wait:
     """How long to leave Tastytrade alone after failures in a row. The first is tried again at
     once: a single failure is often just that."""
@@ -59,9 +63,8 @@ class Wait:
         self.failures += 1
         self._since, self._pressed = _now(), False
         if self.failures == 2:
-            at = datetime.now(ET) + timedelta(seconds=self.left())
             logger.warning("%s failed twice: waiting between tries from now on, longer each time; "
-                           "next one from %s ET", self.what, f"{at:%H:%M:%S}")
+                           "next one from %s", self.what, self.next_try())
 
     def ok(self) -> None:
         if self.failures >= 2:
@@ -80,6 +83,9 @@ class Wait:
             wait = min(wait, _cap())
         return max(0.0, self._since + wait - _now())
 
+    def next_try(self) -> str:
+        return f"{datetime.now(ET) + timedelta(seconds=self.left()):%H:%M:%S} ET"
+
     def press(self) -> None:
         """The user pressed Connect."""
         self._pressed = True
@@ -95,6 +101,7 @@ class Session(_SdkSession):
         self._login: asyncio.Task | None = None
         self._logged_in_at: float | None = None
         self._error = ""
+        self.tries = 0                              # attempts that ended, well or not
 
     def _valid(self) -> bool:
         return time.time() < self.session_expiration - 60       # the SDK's own margin
@@ -109,7 +116,7 @@ class Session(_SdkSession):
         login = self._login
         if login is None or login.done() or login.get_loop() is not asyncio.get_running_loop():
             if self.wait.left() > 0:
-                raise NotConnected(self._error)
+                raise Waiting(self._error)
             if self._logged_in_at is not None and _now() - self._logged_in_at < Wait.PRESS_GAP:
                 return                              # pressed again: that login is still fresh
             login = self._login = asyncio.create_task(self._log_in(), name="tastytrade-login")
@@ -126,8 +133,10 @@ class Session(_SdkSession):
             self._error = str(exc) or type(exc).__name__
             if not self.wait.failures:              # one line for an outage, not one for each try
                 logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
+            self.tries += 1
             self.wait.failed()
             return False
+        self.tries += 1
         self.wait.ok()
         self._logged_in_at = _now()
         return True

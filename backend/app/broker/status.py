@@ -31,6 +31,10 @@ Alerts on a state change (each refresh's result, ``_note_result``), never per pr
 * back to ok after an alert: one "recovered" alert.
 
 One alert per new state; the same state is never alerted twice in a row.
+
+While the app waits between login tries (``app.tastytrade.session``) a refresh tries nothing.
+A background one then repeats the last attempt's error, and counts it only if that attempt
+wasn't counted yet; a forced one answers ``"waiting: next try at ..."`` and changes nothing.
 """
 from __future__ import annotations
 
@@ -42,11 +46,13 @@ _TTL = 300.0
 _WAIT_TIMEOUT = 5.0      # longest any caller waits on a live refresh
 _PROBE_TIMEOUT = 20.0    # hard bound on a single background refresh
 TIMEOUT_RESULT = "rejected: timeout"
+_WAITING = "waiting: "
 
 _inflight: asyncio.Task | None = None   # the refresh new callers join
 _tasks: set[asyncio.Task] = set()       # strong refs (incl. superseded refreshes):
                                         # asyncio only holds tasks weakly
 _inflight_forced = False
+_counted: tuple | None = None           # the login attempt whose result was counted last
 _gen = 0            # generation handed to each new refresh
 _written_gen = 0    # generation of the last refresh that wrote the cache
 
@@ -56,6 +62,10 @@ _alert = {"streak": 0, "alerted": None, "started": False}
 # process started was journaled (the alert state is in memory: after a restart the log's
 # last line could otherwise still say "rejected" while it's connected)
 _alert_tasks: set[asyncio.Task] = set()
+
+
+class _Repeat(str):
+    """A result that is no news: nothing was tried for it."""
 
 
 def result_kind(result: str | None) -> str | None:
@@ -167,6 +177,8 @@ def explain(result: str | None) -> str | None:
         return None
     if _UNPARSABLE in result:
         return result.removeprefix("rejected: ")
+    if result.startswith(_WAITING):
+        return f"Tastytrade didn't answer the last try; {result.removeprefix(_WAITING)}."
     if "invalid_client" in result:
         return ("Client secret mismatch: the secret doesn't match the refresh token's "
                 "OAuth app. Save the client secret of the same app the grant was made in.")
@@ -187,7 +199,7 @@ async def _do_probe(force: bool) -> str | None:
         # Present but unreadable is a broken setting (alerted); never set is just "off".
         return f"rejected: {problem}" if problem and _UNPARSABLE in problem else None
     try:
-        from app.tastytrade.session import allow_one_try, get_tt_session
+        from app.tastytrade.session import Waiting, allow_one_try, get_tt_session
         sess = await get_tt_session()
         if sess is None:
             return None
@@ -195,10 +207,24 @@ async def _do_probe(force: bool) -> str | None:
             from app.tastytrade.streamer import get_streamer
             allow_one_try()
             get_streamer().wait.press()
-        await sess.refresh(force=True)
-        return "ok"
+        try:
+            await sess.refresh(force=True)
+        except Waiting as e:
+            if force:
+                return _Repeat(f"{_WAITING}next try at {sess.wait.next_try()}")
+            result = f"rejected: {str(e)[:200]}"
+            return _Repeat(result) if _counted == (id(sess), sess.tries) else _count(sess, result)
+        except Exception as e:  # noqa: BLE001
+            return _count(sess, f"rejected: {str(e)[:200]}")
+        return _count(sess, "ok")
     except Exception as e:  # noqa: BLE001 — surfaced, not raised
         return f"rejected: {str(e)[:200]}"
+
+
+def _count(sess, result: str) -> str:
+    global _counted
+    _counted = (id(sess), getattr(sess, "tries", None))
+    return result
 
 
 async def _run(gen: int, force: bool) -> str | None:
@@ -207,11 +233,14 @@ async def _run(gen: int, force: bool) -> str | None:
         result = await asyncio.wait_for(_do_probe(force), _PROBE_TIMEOUT)
     except asyncio.TimeoutError:
         result = TIMEOUT_RESULT
+    if isinstance(result, _Repeat) and result.startswith(_WAITING):
+        return result
     if gen >= _written_gen:   # a newer (forced) probe already wrote: don't clobber it
         _written_gen = gen
         _cache.update(result=result, at=time.monotonic())
         try:
-            _note_result(result)
+            if not isinstance(result, _Repeat):
+                _note_result(result)
         except Exception:  # noqa: BLE001 - alerting must never break the probe
             pass
     return result
