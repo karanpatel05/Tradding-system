@@ -28,9 +28,9 @@ from app.strategies.qqq_credit_spread import store
 
 logger = logging.getLogger("trading.qqq_spread.hand_closes")
 
-# Whose days are checked and booked here. Range-edge's switch looks for its key in this: the file
-# alone isn't enough, a version that only covers main has it too.
-BOOKS_CLOSES_FOR: tuple[str, ...] = QQQ_RECORD_KEYS
+# Whose days are checked and booked here. Range-edge's switch reads this line as text, without
+# importing the file, and refuses without its key in it: keep it a plain tuple of texts.
+BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")
 NOT_BOOKED = "closed at Alpaca, not booked yet"
 CHECKED = ("open", "closing", "expiry_pending", "error")
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step

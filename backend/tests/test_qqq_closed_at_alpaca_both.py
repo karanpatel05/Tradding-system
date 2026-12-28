@@ -159,4 +159,8 @@ async def test_a_contract_both_traded_is_never_booked(day):
 
 
 async def test_it_says_whose_days_it_covers():
-    assert set(hand_closes.BOOKS_CLOSES_FOR) == {MAIN, EDGE}
+    """Range-edge's switch reads the line as text; it must name every strategy whose days are kept."""
+    from app.qqq_keys import QQQ_RECORD_KEYS
+    lines = [x for x in open(hand_closes.__file__).read().splitlines() if x.startswith("BOOKS_CLOSES_FOR")]
+    assert lines == ['BOOKS_CLOSES_FOR = ("qqq_credit_spread", "qqq_range_edge")']
+    assert hand_closes.BOOKS_CLOSES_FOR == QQQ_RECORD_KEYS
