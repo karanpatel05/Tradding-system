@@ -621,12 +621,18 @@ async def risk(key: str) -> dict:
 
 @router.post("/{key}/activate")
 async def activate(key: str) -> dict:
-    from app.services.strategy_controls import start_refusal
+    from app.services.strategy_controls import finishing_reason, start_refusal
 
     strat = _require_ready(key)  # rejected for Coming-Soon strategies
     st = await _state(key)
     if (reason := start_refusal(strat, st, engine_manager.is_running(key))):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
+    from app.engine import entry_block
+    if (entry_block.blocked(key) and engine_manager.is_running(key)
+            and await strat.has_unfinished_session()):
+        # A pause that couldn't be saved: its worker still finishes the day in flight.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=finishing_reason(strat))
+    entry_block.lift(key)
     if strat.managed_exit and engine_manager.is_running(key):
         return {"key": key, "status": st.status if st else "scanning", "running": True}
     from app.engine.worker import run_strategy  # lazy: engine wiring

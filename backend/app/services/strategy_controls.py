@@ -6,10 +6,12 @@ client never has to infer them from strategy names.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from app.db.base import session_scope
 from app.db.models import StrategyState
+from app.engine import entry_block
 from app.engine.manager import engine_manager
 from app.services.journal import log_event
 
@@ -131,8 +133,50 @@ async def _end_entry_wait(strat) -> None:
             logger.exception("journal write failed for %s", strat.key)
 
 
+ENTRY_WAIT, ENTRY_STEP = 8.0, 0.25        # s: how long Pause's answer waits for the cancel
+
+
 async def pause(strat) -> dict:
-    """Stop new entries. A managed-exit strategy with an unfinished session keeps a
+    """Stop new entries. For a strategy with ``pause_blocks_entry`` no opening order leaves the
+    app from the first line on, whatever fails after it, and the answer's ``entry`` says what is
+    left: an order that may still fill, spreads that are held."""
+    if not getattr(strat, "pause_blocks_entry", False):
+        return await _pause(strat)
+    entry_block.block(strat.key)
+    out = await _pause(strat)
+    return {**out, "entry": await _entry_left(strat)}
+
+
+async def _entry_left(strat) -> dict:
+    """Wait a few seconds for the worker to cancel its entry order and confirm it."""
+    state = {"order_may_fill": None, "held": None}
+    for i in range(int(ENTRY_WAIT / ENTRY_STEP) + 1):
+        if i:
+            await asyncio.sleep(ENTRY_STEP)
+        try:
+            state = await strat.entry_state()
+        except Exception:  # noqa: BLE001 - said below as "can't tell"
+            logger.exception("The state of %s's entry can't be read", strat.key)
+            state = {"order_may_fill": None, "held": None}
+            continue
+        if not state["order_may_fill"]:
+            break
+    may, held = state["order_may_fill"], state["held"]
+    if may is None:
+        text = "The app can't tell whether an entry order is still working. Check Alpaca."
+    elif may:
+        text = "An entry order may still fill. Check Alpaca."
+    else:
+        text = "No entry order is working."
+    if held:
+        text += f" {held} spread{'s are' if held > 1 else ' is'} held; pausing doesn't close {'them' if held > 1 else 'it'}."
+    elif may is False:
+        text += " No spread is held."
+    return {**state, "text": text}
+
+
+async def _pause(strat) -> dict:
+    """A managed-exit strategy with an unfinished session keeps a
     worker managing that session (status ``exiting``); otherwise the worker stops."""
     key = strat.key
     underlying = strat.universe[0] if strat.universe else strat.name

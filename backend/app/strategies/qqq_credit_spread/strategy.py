@@ -42,6 +42,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     # Pause/Stop with a session in flight keeps the worker managing it to the close
     # (status "exiting"), like the XSP fly (the user, 2026-12-16: "Manage until close").
     managed_exit = True
+    pause_blocks_entry = True
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
 
@@ -343,6 +344,17 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         the 15:55 last resort, 16:04's held handling), then leave the strategy stopped."""
         await self.build_runner().run_forever(manage_only=True)
         await self._finish_pause()
+
+    async def entry_state(self) -> dict:
+        """What is left of today's entry, for Pause's answer: ``order_may_fill`` (an entry order
+        is working, or its end isn't confirmed) and ``held``, the spreads recorded as open."""
+        from app.services.strategy_summary import today_et
+        from app.strategies.qqq_credit_spread import store
+        sess = await store.get_session(self.key, today_et())
+        data = (sess or {}).get("data") or {}
+        status = (sess or {}).get("status")
+        return {"order_may_fill": status == "entering" or bool(data.get("unsettled")),
+                "held": int(data.get("open_qty") or 0) if status in ("open", "closing") else 0}
 
     async def _finish_pause(self) -> None:
         from sqlalchemy import update

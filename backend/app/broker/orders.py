@@ -188,7 +188,11 @@ async def _transmit_order(body: dict, ref: str, what: str) -> dict:
     from app.engine.order_store import mark_perm_id
     if (blocked := _observer_blocked() or _unarmed_blocked()) is not None:
         return {**blocked, "ref": ref}
+    from app.engine import entry_block
     body = {**body, "client_order_id": ac.tag(ref)}
+    if (why := entry_block.refusal(ref, body)) is not None:      # nothing awaited from here on
+        logger.warning("%s not sent: %s (ref %s)", what, why, ref)
+        return {"transmitted": False, "paused": True, "detail": why, "ref": ref}
     try:
         placed = await ac.request("POST", "/v2/orders", json=body, write=True)
     except NotArmedError as exc:     # disarmed between the check and the POST (shutdown)

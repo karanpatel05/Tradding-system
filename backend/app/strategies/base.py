@@ -40,6 +40,9 @@ class BaseStrategy(ABC):
     #: True when pausing stops new entries but keeps managing an open session until it
     #: finishes (status "exiting"), instead of stopping the worker outright.
     managed_exit: bool = False
+    #: True when Pause holds every opening order in memory at once (engine.entry_block) and its
+    #: answer says what is left of the entry (``entry_state``).
+    pause_blocks_entry: bool = False
 
     # --- metadata (shown in the Strategy tab once ready) ------------------
     #: Short category under the name in the Strategies table, e.g. "Options".

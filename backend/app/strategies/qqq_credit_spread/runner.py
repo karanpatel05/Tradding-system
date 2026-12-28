@@ -26,6 +26,7 @@ from datetime import date, datetime, time, timedelta
 import httpx
 
 from app.broker import latency
+from app.engine import entry_block
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_qty,
                                                      leg_fill_prices, net_fill_price,
@@ -325,7 +326,9 @@ class QqqSpreadRunner:
     async def _entries_paused(self, *, fresh: bool = False) -> bool:
         """Pause/Stop seen (no new entry). A failed read is "not paused" for this check
         (logged): a transient DB error must not abort an entry already in flight; the
-        next check reads again."""
+        next check reads again. Pause's block in memory counts at once, cached or not."""
+        if entry_block.blocked(self.key):
+            return True
         if self.entries_paused_fn is None:
             return False
         now = self.clock.now()
