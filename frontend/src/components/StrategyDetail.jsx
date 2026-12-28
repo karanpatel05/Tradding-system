@@ -20,7 +20,8 @@ import {
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
 import PauseNotice from "./PauseNotice.jsx";
-import { closeNotice, pauseStrategy, within } from "./pauseNotice.js";
+import { useShown } from "../hooks/usePauseNotices.js";
+import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { RANGE_EDGE_KEY } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
@@ -117,6 +118,9 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     };
   }, [ready, keyName, tab]);
 
+  const shown = useShown(detail && { key: keyName, name: detail.overview.name, ready: detail.overview.ready, running: detail.running, status: detail.status,
+    archived: Boolean(detail.archived), external_runner: detail.external_runner, activation_blocked: detail.activation_blocked, controls: detail.controls });
+
   // Runs an action and reloads. A text it returns is shown as a warning.
   const act = async (fn) => {
     setMsg(null);
@@ -144,17 +148,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 
   const ov = detail.overview;
   const archived = Boolean(detail.archived);
-  const s = {
-    key: keyName,
-    name: ov.name,
-    ready: ov.ready,
-    running: detail.running,
-    status: detail.status,
-    archived,
-    external_runner: detail.external_runner,
-    activation_blocked: detail.activation_blocked,
-    controls: detail.controls,
-  };
+  const s = shown;
   const meta = [summary?.category, summary?.universe?.join(", "), summary?.execution].filter(Boolean);
   const k = riskFigures(risk);
   const r = recordFigures(record);
@@ -174,7 +168,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
             <StrategySwitch
               s={s}
               busy={busy}
-              onTurnOn={() => act(() => api.activate(keyName).then(() => closeNotice(keyName)))}
+              onTurnOn={() => act(() => api.activate(keyName).then(() => dropNotice(keyName)))}
               onTurnOff={() => act(() => pauseStrategy(keyName, api.stop))}
             />
           )}

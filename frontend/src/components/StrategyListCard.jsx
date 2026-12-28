@@ -5,13 +5,15 @@ import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import PauseNotice from "./PauseNotice.jsx";
+import { useShown } from "../hooks/usePauseNotices.js";
 import { cardReason } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+export default function StrategyListCard({ s: row, record, busy, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+  const s = useShown(row);
   const f = fundSizing(s);
   const r = recordFigures(record);
   const cap = f ? capLine(f.cap, f.unit) : null;

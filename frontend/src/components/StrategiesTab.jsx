@@ -9,7 +9,7 @@ import StrategyListCard from "./StrategyListCard.jsx";
 import RangeEdgeCard, { showRangeEdgeCard } from "./RangeEdgeCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
-import { closeNotice, pauseStrategy, within } from "./pauseNotice.js";
+import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
 import { countedStrategies, executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
@@ -80,7 +80,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
     try {
       if (turnOn) {
         const result = await api.activate(s.key);
-        closeNotice(s.key);
+        dropNotice(s.key);
         setActionMsg(result?.note ? { tone: "warn", text: `${s.name} turned on. ${result.note}` } : { tone: "ok", text: `${s.name} turned on` });
       } else {
         await pauseStrategy(s.key, api.stop);

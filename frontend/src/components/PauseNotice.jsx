@@ -4,7 +4,7 @@ import { closeNotice, readNotices, subscribeNotices } from "./pauseNotice.js";
 
 export default function PauseNotice({ keyName }) {
   const n = useSyncExternalStore(subscribeNotices, readNotices, readNotices)[keyName];
-  if (!n) return null;
+  if (!n || n.closed) return null;
   return (
     <div className={`banner ${n.tone} pause-notice`} role={n.tone === "ok" ? "status" : "alert"}>
       <span>{n.text}</span>

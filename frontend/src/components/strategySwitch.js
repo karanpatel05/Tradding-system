@@ -13,9 +13,8 @@ export const ON_ITS_WAY = "an order on its way can still fill, and an open trade
 // On a strategy's card while it holds a position.
 export const closePosition = (s) => (isPausing(s) ? "It is paused. To close the position, close it at Alpaca."
   : "Pause ends new trades. To close the position, press Pause first, then close it at Alpaca.");
-// True today: a pause doesn't recall an entry that is being placed, and the app doesn't
-// notice a trade closed by hand. Shorten these once the server does both.
-export const OFF_TEXT = "Stops new trades. If a trade is being placed right now, one order can still go through. Check Alpaca.";
+// True today: the app doesn't notice a trade closed by hand. Shorten that once it does.
+export const OFF_TEXT = "Stops new trades. An order that is already on its way can still fill. The app tells you, and you can check Alpaca.";
 export const STAYS_OPEN = "An open trade stays open and is managed as usual (QQQ holds to expiry).";
 const NOT_NOTICED = "The app doesn't notice that yet: it keeps showing the trade, and its profit here will be wrong until it's corrected.";
 export const CLOSE_BY_HAND = `To close it, press Pause first, then close all its legs together at Alpaca. ${NOT_NOTICED}`;
