@@ -35,6 +35,11 @@ async def status(who="edge"):
         return row and row.status
 
 
+async def share(edge):
+    await fa.save_percents({"xsp_iron_fly": 0.0, KEYS["main"]: 100.0 - edge, EDGE: edge})
+    fa._known = None
+
+
 def new_process():
     """What only lives in memory is gone after a restart."""
     entry_block._blocked.clear()
@@ -59,7 +64,8 @@ def day(monkeypatch, tmp_path):
         monkeypatch.setattr(trader_lock, "is_observer", lambda: False)
         monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
         monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
-        monkeypatch.setattr(fa, "_known", {EDGE: 40.0})
+        monkeypatch.setattr(fa, "_known", None)      # nothing read yet, as after a start
+        await share(40.0)
         monkeypatch.setattr(S, "NOT_READY", ())      # what this version has: the test below
         caps = am.strategy_cap                       # these days run as paper, where its cap is always 0
         monkeypatch.setattr(am, "strategy_cap", lambda key, saved=None: (
@@ -134,15 +140,20 @@ async def test_it_is_off_after_the_update_and_after_every_restart(day, saved):
     assert two.alpaca.seen == []
 
 
-@pytest.mark.parametrize("caps, share, why", [
+@pytest.mark.parametrize("caps, percent, why", [
     ({EDGE: 0}, 40.0, "Its cap is 0"), ({}, 40.0, "Its cap is 0"), (None, 40.0, "Its cap is 0"),
     ({EDGE: 1}, 0.0, "is 0%"), ({EDGE: 1}, None, "can't be read yet")])
 async def test_start_is_refused_without_a_cap_or_a_share_and_when_one_cant_be_read(
-        day, monkeypatch, caps, share, why):
+        day, monkeypatch, caps, percent, why):
     two = await day()
     monkeypatch.setattr(am, "is_live", lambda: True)      # paper has no caps
     am.set_db_caps(caps)
-    monkeypatch.setattr(fa, "_known", None if share is None else {EDGE: share})
+    if percent is None:
+        async def fails():
+            raise OSError("database is locked")
+        monkeypatch.setattr(fa, "get_percents", fails)
+    else:
+        await share(percent)
     with pytest.raises(HTTPException) as err:
         await routes.activate(EDGE)
     assert err.value.status_code == 409 and why in err.value.detail
@@ -291,5 +302,44 @@ async def test_a_restart_after_a_pause_leaves_it_off(day):
         assert not engine_manager.is_running(EDGE) and await status() == "stopped"
         await two.until(10, 40)
         assert two.alpaca.ours("edge") == [] and (await two.status())["main"] == "open"
+    finally:
+        await off(two)
+
+
+# --- the old Emergency stop route ------------------------------------------------------------------
+async def post(path):
+    """One POST to the whole app, straight to it: httpx belongs to the stand-in Alpaca here."""
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+    await app_main.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+                        "root_path": "", "client": ("testclient", 1), "server": ("testserver", 80),
+                        "headers": [(b"host", b"testserver"), (b"origin", b"http://testserver")]}, receive, send)
+    return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+
+async def saved_rows():
+    """Everything the trading tables hold."""
+    async with base.engine.connect() as db:
+        return {t.name: (await db.execute(t.select())).fetchall() for t in base.Base.metadata.sorted_tables}
+
+
+async def test_the_old_emergency_stop_route_does_nothing_while_both_are_held(day):
+    """Its bookkeeping knew only main. The switch may go live only on a version where it is gone."""
+    two = await day()
+    try:
+        await on(two, "main", "edge")
+        await two.until(10, 40)
+        assert await two.status() == {"main": "open", "edge": "open"}
+        requests, rows = len(two.alpaca.seen), await saved_rows()
+        assert await post("/api/kill") == 410
+        assert len(two.alpaca.seen) == requests and await saved_rows() == rows
+        assert all(engine_manager.is_running(k) for k in KEYS.values())
+        assert not entry_block.blocked(KEYS["main"]) and not entry_block.blocked(EDGE)
     finally:
         await off(two)

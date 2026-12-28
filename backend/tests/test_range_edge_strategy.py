@@ -187,6 +187,27 @@ def test_ready_it_still_needs_a_cap_and_a_share(monkeypatch, ready, caps, share,
     assert (got is None) if why is None else why in got
 
 
+@pytest.mark.usefixtures("armed")
+def test_start_reads_the_share_itself_after_a_restart(quiet, ready, monkeypatch):
+    """Nothing has read the shares in this process yet."""
+    from app.engine import trader_lock
+    from app.routers import strategies as routes
+    started = []
+
+    async def start(key, coro):
+        coro.close()
+        started.append(key)
+
+    async def go():
+        await fa.save_percents({QQQ: 50.0, XSP: 30.0, EDGE: 20.0})
+        fa._known = None
+        return await routes.activate(EDGE)
+    monkeypatch.setattr(engine_manager, "start_worker", start)
+    monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
+    am.set_db_caps({EDGE: 1})
+    assert asyncio.run(go())["status"] == "scanning" and started == [EDGE]
+
+
 def test_the_share_it_checks_is_the_one_last_saved(quiet):
     async def go():
         fa._known = None

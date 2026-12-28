@@ -58,10 +58,17 @@ def test_a_symbol_no_strategy_overlays_returns_an_empty_list(symbol):
     assert body["as_of"].endswith("Z")
 
 
+def _mains(body):
+    """Main's part of the QQQ chart. Range-edge is there too, after it, with its own day."""
+    item, edge = body["strategies"]
+    assert (edge["key"], edge["state"], edge["pnl"]) == ("qqq_range_edge", "no_position", None)
+    return item
+
+
 def test_no_session_today_is_no_position(monkeypatch):
     _session(monkeypatch, QQQ, None)
     calls = _positions(monkeypatch, {})
-    item, = asyncio.run(chart.overlay("QQQ"))["strategies"]
+    item = _mains(asyncio.run(chart.overlay("QQQ")))
     assert item == {"key": QQQ, "name": get_strategy(QQQ).name, "state": "no_position",
                     "day": "2026-12-28", "entry_time": None,
                     "close_time": "2026-12-28T21:00:00Z", "banner": None, "pnl": None,
@@ -77,7 +84,7 @@ def test_open_pnl_is_live_positions_part_by_part(monkeypatch):
             "approximate": False}
     calls = _positions(monkeypatch, {QQQ: snap})
     body = asyncio.run(chart.overlay("QQQ"))
-    item, = body["strategies"]
+    item = _mains(body)
     assert calls == [(QQQ, AS_OF)]                       # the same as_of as the response
     assert body["as_of"] == "2026-12-28T16:00:00Z"
     assert item["state"] == "open" and item["entry_time"] == "2026-12-28T15:30:12Z"

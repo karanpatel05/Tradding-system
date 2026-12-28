@@ -245,10 +245,11 @@ class Refuses(FakeBroker):
 
     def __init__(self, *answers, landed=None):
         super().__init__(None)
-        self.answers, self.landed, self.sent_at, self.looked_up = list(answers), landed, [], []
+        self.answers, self.landed, self.sent_at, self.looked_up, self.refs = list(answers), landed, [], [], []
 
     async def submit_spread(self, s, l, qty, price, opening, ref=None):
         self.sent_at.append(self.feed.clock.now())
+        self.refs.append(ref)
         if self.answers:
             return dict(self.answers.pop(0))
         return await super().submit_spread(s, l, qty, price, opening)
@@ -256,8 +257,9 @@ class Refuses(FakeBroker):
     async def order_by_ref(self, ref):
         self.looked_up.append(ref)
         if self.landed:
-            sent = await super().submit_spread(SHORT, LONG, 1, 0.25, True)
-            return "found", {"id": sent["order_id"]}
+            if self.landed is True:
+                self.landed = (await super().submit_spread(SHORT, LONG, 1, 0.25, True))["order_id"]
+            return "found", {"id": self.landed}
         return "missing", None
 
 
@@ -283,8 +285,9 @@ async def test_a_lost_order_is_looked_up_while_it_must_wait(landed):
     r, clock, feed, _ = a_day(broker=broker, may_send=[(PLAN.open, GO()), (after(seconds=1), WAIT("no money")),
                                                       (after(seconds=40), GO())])
     await run_until(r, clock, after(minutes=2))
-    assert broker.looked_up == ["R7"] and (await row())["status"] == "open"
+    assert set(broker.looked_up) == {"R7"} and (await row())["status"] == "open"
     assert len(broker.sent_at) == (1 if landed else 2)            # never a second one beside it
+    assert broker.refs == ([None] if landed else [None, "R7"])     # "not there" proves nothing: the same id again
     assert len(broker.orders) == 1
     from app.broker import alpaca_client as ac
     own = [a[3] for a in r.gate.asked if a[0] == "may_send"][-1]
@@ -528,3 +531,343 @@ async def test_a_read_of_pause_that_is_always_slow_ends_the_day_without_an_order
     r.entries_paused_fn = paused
     await run_until(r, clock, PLAN.close)
     assert (await row())["status"] == "skipped" and broker.submits == []
+
+
+# --- the review of 405f917d ------------------------------------------------------------------------------
+LAST = PLAN.entry.replace(hour=15, minute=0)
+
+
+async def day_until(r, clock, end):
+    task = asyncio.ensure_future(run_until(r, clock, PLAN.close, max_steps=100_000))
+    while clock.now() < end and not task.done():
+        await asyncio.sleep(0)
+    if not task.done():
+        task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_no_order_goes_out_after_the_last_entry_time_when_the_gate_answers_late():
+    """Refused four times just before 15:00, and the "go" for the fifth comes at 15:00:00 or later."""
+    r, clock, feed, broker = a_day(broker=Refuses(*[RATE] * 4), may_send=[
+        (PLAN.open, WAIT("no money")), (LAST - timedelta(seconds=17), GO())])
+    ask = r.gate.may_send
+
+    async def slow(*a):
+        if len(broker.sent_at) == 4:
+            await clock.sleep(2.9)
+        return await ask(*a)
+    r.gate.may_send = slow
+    await day_until(r, clock, LAST + timedelta(minutes=1))
+    assert broker.sent_at and max(broker.sent_at) < LAST and (await row())["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_a_working_order_isnt_replaced_after_the_last_entry_time():
+    r, clock, feed, broker = a_day()
+    broker.fill_open = False
+    turn, real = LAST - timedelta(seconds=2), feed.option_quotes
+
+    async def quotes(occs, expiry, max_age=30):
+        q = await real(occs, expiry, max_age)
+        if clock.now() >= turn:
+            q[SHORT] = {"bid": .39, "ask": .43, "mid": .41}
+        return q
+
+    async def slow_go(*a):
+        await clock.sleep(2.9)
+        return GO()
+    feed.option_quotes, r.gate.may_replace = quotes, slow_go
+    await day_until(r, clock, LAST + timedelta(minutes=1))
+    assert len(broker.submits) == 1 and (await row())["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["the answer's own look at Pause", "the save as entering", "the save of its id"])
+async def test_an_order_never_leaves_on_an_old_go(where):
+    """Something takes 30 s between the "go" and the order: it is asked again, and the prices are read again."""
+    r, clock, feed, broker = a_day()
+    gave, slowed, sent = [], [], []
+
+    async def may_send(*a):
+        if where.startswith("the answer") and not gave:
+            gave.append(clock.now())
+            await asyncio.sleep(0.35)                  # real time, so that Pause is looked for meanwhile
+        else:
+            gave.append(clock.now())
+        return GO()
+    r.gate.may_send = may_send
+
+    async def paused():
+        if where.startswith("the answer") and gave and not slowed:
+            slowed.append(1)
+            await asyncio.sleep(0.3)
+            await clock.sleep(30)
+        return False
+    r.entries_paused_fn = paused
+
+    class Store:
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        async def save(self, sess):
+            if where.endswith("entering") and sess["status"] == "entering" and not slowed:
+                slowed.append(1)
+                await clock.sleep(30)
+            return await store.save(sess)
+    r.store = Store()
+    submit, track = broker.submit_spread, r._track
+
+    async def new_ref(opening, qty):
+        return "R1"
+
+    async def slow_track(sess, m):
+        if where.endswith("id") and m.get("state") == "sending" and not slowed:
+            slowed.append(1)
+            await clock.sleep(30)
+        return await track(sess, m)
+
+    async def submit_at(*a, ref=None, **kw):
+        sent.append(clock.now())
+        return await submit(*a, **kw)
+    broker.new_ref, broker.submit_spread, r._track = new_ref, submit_at, slow_track
+    await run_until(r, clock, after(minutes=5))
+    assert slowed and len(sent) == 1 and (await row())["status"] == "open"
+    assert sent[0] - gave[-1] < timedelta(seconds=runner_mod.GATE_OLD)
+    assert sent[0] - feed.reads[-1] < timedelta(seconds=runner_mod.GATE_PRICE_OLD)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_after_a_refusal_that_lasts_to_the_end_is_said_once():
+    r, clock, feed, broker = a_day(broker=Refuses(RATE), may_send=[
+        (PLAN.open, GO()), (after(seconds=1), WAIT("the contract is held by somebody"))])
+    await day_until(r, clock, LAST + timedelta(minutes=1))
+    assert (await row())["status"] == "skipped" and len(broker.sent_at) == 1
+    assert r.alerts == [f"{NAME} entry: no further order today: the contract is held by somebody"]
+
+
+@pytest.mark.asyncio
+async def test_what_the_working_entry_has_filled_counts_as_its_own():
+    r, clock, feed, broker = a_day(size=2)
+    r._gate_ids, r._gate_fills = set(), 1
+    sess = {"id": 1, "session_date": DAY, "data": {"signal": SIGNAL.to_dict(), "entry_late_fills": [{"id": "x1", "n": 1}]}}
+    assert r._own(sess).held == {SHORT: -2, LONG: 2}
+
+
+@pytest.mark.asyncio
+async def test_the_first_hour_is_only_given_once_its_last_close_is_settled():
+    r, clock, feed, broker = a_day(start=PLAN.entry)
+    late = [b for b in day_bars() if b["time"] >= PLAN.entry.timestamp() * 1000]
+    hour = [b for b in day_bars() if b["time"] < PLAN.entry.timestamp() * 1000]
+    now = []
+
+    async def bars(start, end):
+        return now
+    feed.minute_bars = bars
+    now[:] = hour + late[:1]
+    assert await r._settled_first_hour(PLAN) == []                       # its last close can still change
+    await clock.sleep(59)
+    assert await r._settled_first_hour(PLAN) == []
+    await clock.sleep(1)
+    assert await r._settled_first_hour(PLAN) == hour
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("time_saved", [True, False])
+async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either(time_saved):
+    """As after a restart: "not there" 3 s after the request. Without a saved time the 20 s
+    count from the first look."""
+    r, clock, feed, broker = a_day(broker=Refuses())
+    sess = {"id": 1, "session_date": DAY, "status": "entering", "data": {
+        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown",
+                                                      **({"sent_at": clock.now().isoformat()} if time_saved else {})}]}}
+
+    async def none(*a):
+        return []
+    broker.working_orders = none
+    r.store = type("S", (), {"save": staticmethod(none)})()
+    await clock.sleep(3)
+    await r._settle_unsettled(sess, adopt=True)
+    assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
+    await clock.sleep(runner_mod.LANDS_WITHIN)
+    await r._settle_unsettled(sess, adopt=True)
+    assert len(sess["data"]["unsettled"]) == 1               # its saved time can be a few seconds early
+    await clock.sleep(runner_mod.SAVED_BEFORE)
+    await r._settle_unsettled(sess, adopt=True)
+    assert sess["data"]["unsettled"] == []
+
+
+# --- the review of 15214ddb ------------------------------------------------------------------------------
+HELD = [(PLAN.open, GO()), (after(seconds=1), WAIT("no money")), (after(seconds=10), GO())]    # until the price is old
+
+
+class Lands(Refuses):
+    """The first request gets no reply after ``takes`` s. The order is there from ``lands`` s after
+    it ended. A lookup takes ``slow`` s and answers what was true when it was asked."""
+
+    def __init__(self, *, lands, slow=0.0, takes=0.0, then="found"):
+        super().__init__(LOST)
+        self.lands, self.slow, self.takes, self.then, self.ended, self.between = lands, slow, takes, then, None, False
+
+    async def submit_spread(self, s, l, qty, price, opening, ref=None):
+        clock = self.feed.clock
+        if self.ended is None:
+            await clock.sleep(self.takes)
+            self.ended = clock.now()
+        elif self.there():
+            return {"transmitted": True, "order_id": await self.order(), "ref": "R7"}
+        return await super().submit_spread(s, l, qty, price, opening, ref)
+
+    def there(self):
+        return (self.feed.clock.now() - self.ended).total_seconds() >= self.lands
+
+    async def order(self):
+        if not self.landed:
+            self.landed = (await FakeBroker.submit_spread(self, SHORT, LONG, 1, 0.25, True))["order_id"]
+        return self.landed
+
+    async def order_by_ref(self, ref):
+        self.looked_up.append(self.feed.clock.now())
+        asked = (self.looked_up[-1] - self.ended).total_seconds()
+        if asked < 20 <= asked + self.slow:              # the answer that would seem late enough
+            self.lands = max(asked + self.slow / 2, 0.1)
+            self.between = True
+        found = self.there()
+        if found:
+            await self.order()
+        await self.feed.clock.sleep(self.slow)
+        if not found:
+            return "missing", None
+        if len([x for x in self.looked_up if (x - self.ended).total_seconds() >= self.lands]) > 1 and self.then != "found":
+            return self.then, None
+        return "found", {"id": self.landed, "limit_price": "-0.25"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [0, 30])
+@pytest.mark.parametrize("slow", [0, 2.2, 7])
+async def test_not_there_counts_by_when_it_was_asked(slow, takes):
+    """The order lands in the middle of a lookup that was asked too early and answered late enough."""
+    broker = Lands(lands=19.5, slow=slow, takes=takes)
+    r, clock, feed, _ = a_day(broker=broker, may_send=[(PLAN.open, GO()), (after(seconds=1), NO("no more today"))])
+    await run_until(r, clock, after(minutes=5), max_steps=5000)
+    assert broker.between is (slow > 0) and (await row())["status"] == "open" and len(broker.orders) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_found_order_isnt_asked_for_again():
+    """One lookup finds it, the next one fails: it must not matter."""
+    broker = Lands(lands=3, then="error")
+    r, clock, feed, _ = a_day(broker=broker, may_send=[(PLAN.open, GO()), (after(seconds=1), WAIT("no money"))])
+    await run_until(r, clock, after(minutes=5), max_steps=5000)
+    assert (await row())["status"] == "open" and len(broker.orders) == 1 and not broker.cancels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prices_back", [True, False])
+async def test_no_order_leaves_at_an_old_price(prices_back):
+    """The price can't be read for 20 minutes after a refusal."""
+    r, clock, feed, broker = a_day(broker=Refuses(RATE), may_send=HELD)
+    real, end = feed.option_quotes, after(minutes=20)
+
+    async def quotes(occs, expiry, max_age=30):
+        if broker.sent_at and (clock.now() < end or not prices_back):
+            return {}
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = quotes
+    await day_until(r, clock, LAST + timedelta(minutes=1) if not prices_back else after(minutes=25))
+    if prices_back:
+        assert len(broker.sent_at) == 2 and broker.sent_at[1] >= end and (await row())["status"] == "open"
+    else:
+        assert len(broker.sent_at) == 1 and (await row())["status"] == "skipped"
+        assert len([a for a in r.alerts if "no order went out in time" in a]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pause_ends_the_wait_for_a_price():
+    r, clock, feed, broker = a_day(broker=Refuses(RATE), may_send=HELD)
+    real = feed.option_quotes
+
+    async def quotes(occs, expiry, max_age=30):
+        return {} if broker.sent_at else await real(occs, expiry, max_age)
+
+    async def paused():
+        return clock.now() >= after(minutes=3)
+    feed.option_quotes, r.entries_paused_fn = quotes, paused
+    await run_until(r, clock, after(minutes=4), max_steps=5000)
+    s = await row()
+    assert s["status"] == "skipped" and "paused" in s["reason"] and len(broker.sent_at) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes, sent, alerts", [(4, 1, 0), (12, 0, 1)])
+async def test_slow_saves_of_the_order(takes, sent, alerts):
+    """A few seconds each: the order leaves. Too long for its saved time to mean anything: one alert."""
+    r, clock, feed, broker = a_day()
+    submit, track = broker.submit_spread, r._track
+
+    async def new_ref(opening, qty):
+        return "R1"
+
+    async def slow(sess, m):
+        if m.get("state") == "sending":
+            await clock.sleep(takes)
+        return await track(sess, m)
+
+    async def plain(*a, ref=None, **kw):
+        return await submit(*a, **kw)
+    broker.new_ref, broker.submit_spread, r._track = new_ref, plain, slow
+    await day_until(r, clock, after(minutes=8))
+    assert len(broker.submits) == sent and len([a for a in r.alerts if "too long to save" in a]) == alerts
+
+
+@pytest.mark.asyncio
+async def test_an_alert_needs_a_wait_without_a_break_and_a_later_one_is_told_again():
+    r, clock, feed, broker = a_day()
+    slow = WAIT("the account can't be read in time", True)
+    r._answer_at = clock.now()
+    await r._gate_alert(slow)
+    r._gone()                                            # a "go" in between
+    await clock.sleep(20)
+    await r._gate_alert(slow)
+    await clock.sleep(40)                                # nothing heard for a while
+    await r._gate_alert(slow)
+    assert r.alerts == []
+    for _ in range(40):
+        await clock.sleep(1)
+        await r._gate_alert(slow)
+    assert len(r.alerts) == 1
+    await clock.sleep(600)
+    for _ in range(20):
+        await clock.sleep(1)
+        await r._gate_alert(slow)
+    assert len(r.alerts) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_check_of_open_orders_also_goes_by_when_it_asked():
+    """Asked a second too early, answered 6 s later, and the order landed 3 s after it was asked."""
+    r, clock, feed, broker = a_day(broker=Refuses())
+    sent = clock.now()
+    lands = sent + timedelta(seconds=runner_mod.LANDS_WITHIN + runner_mod.SAVED_BEFORE + 2)
+    sess = {"id": 1, "session_date": DAY, "status": "entering", "data": {
+        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown",
+                                                  "sent_at": sent.isoformat()}]}}
+
+    async def none(*a):
+        return []
+
+    async def look(ref):
+        there = clock.now() >= lands
+        await clock.sleep(6)
+        return ("found", {"id": "o1"}) if there else ("missing", None)
+
+    async def cancel(oid):
+        return {"id": oid, "status": "filled", "filled_qty": "1", "filled_avg_price": "-0.25", "legs": []}
+    broker.working_orders, broker.order_by_ref, broker.cancel_confirmed = none, look, cancel
+    r.store = type("S", (), {"save": staticmethod(none)})()
+    await clock.sleep((lands - sent).total_seconds() - 3)
+    await r._settle_unsettled(sess, adopt=True)
+    assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
+    await r._settle_unsettled(sess, adopt=True)
+    assert sess["data"]["unsettled"] == [] and sess["data"]["entry_late_fills"][0]["id"] == "o1"

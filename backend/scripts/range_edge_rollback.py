@@ -81,10 +81,11 @@ def _days(days: list[str]) -> str:
     return ", ".join(days[:3]) + (f" and {len(days) - 3} more" if len(days) > 3 else "")
 
 
-def decide(status: str | None, days: list[tuple], trades: list[tuple], *, counts: bool) -> Verdict:
+def decide(status: str | None, days: list[tuple], trades: list[tuple], share: float = 0.0, *,
+           counts: bool) -> Verdict:
     """``counts``: the target's bookkeeping reads range-edge's days (part 2b). ``status``: the strategy's own, None when it was never saved. ``days``: (day, status,
     data, realized P&L) of every range-edge day, ``data`` as saved. ``trades``: (symbol, status)
-    of every range-edge trade record."""
+    of every range-edge trade record. ``share``: its saved percentage of the money."""
     v = Verdict(checked=f"range-edge is off, holds nothing and has nothing left to book ({len(days)} days on record)")
     found: dict[str, list[str]] = {}
 
@@ -132,13 +133,18 @@ def decide(status: str | None, days: list[tuple], trades: list[tuple], *, counts
             f"range-edge's spreads expired, or were closed at Alpaca, on {len(set(found['expired']))} days "
             f"({_days(found['expired'])}). The "
             "target version takes them for open ones. Nothing is really held, and nothing needs closing",
-            "it will report at every start that the account doesn't match",
-            "Emergency stop still closes what is open, but it will never report that everything is flat: check Alpaca "
-            "after every press"]
+            "it will report at every start that the account doesn't match, and never that everything is flat. What is "
+            "really open is seen and closed in Alpaca's own app"]
+    if not counts and any(state in BOOKED for _, state, _, _ in days):
+        v.warnings.append("that version sets the real fees it books for range-edge's last few days to 0. It's cents, "
+                          "and a later upgrade repairs only the newest days")
+    if not counts and share:
+        v.warnings.append(f"range-edge has {share:g}% of the money saved. That version doesn't show it: shares saved "
+                          "there can add up to more than 100% with it. Set range-edge's share to 0% before going back")
     return v
 
 
-def read(path: Path) -> tuple[str | None, list[tuple], list[tuple]]:
+def read(path: Path) -> tuple[str | None, list[tuple], list[tuple], float]:
     """Range-edge's rows, read in one moment. Opened read-only: a missing file is an error."""
     db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10, isolation_level=None)
     try:
@@ -150,7 +156,8 @@ def read(path: Path) -> tuple[str | None, list[tuple], list[tuple]]:
         days = db.execute("SELECT session_date, status, data, realized_pnl FROM qqq_spread_sessions "
                           "WHERE strategy_key = ? ORDER BY session_date", (KEY,)).fetchall()
         trades = db.execute("SELECT symbol, status FROM trades WHERE strategy_key = ?", (KEY,)).fetchall()
-        return dict(states).get(KEY), days, trades
+        share = db.execute("SELECT percent FROM fund_allocations WHERE strategy_key = ?", (KEY,)).fetchone()
+        return dict(states).get(KEY), days, trades, float(share[0]) if share else 0.0
     finally:
         db.close()
 
