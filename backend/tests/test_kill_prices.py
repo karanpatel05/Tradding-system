@@ -368,7 +368,8 @@ async def test_fills_that_dont_add_up_stay_unknown_and_alert_once(p, monkeypatch
         await expiry.reconcile_pending_qqq_expiries(now=AFTER_DEC2)
     assert {s for s, _, _ in (await _legs()).values()} == {"closed"}
     assert (await store.get_session(KEY, DEC2))["realized_pnl"] is None
-    assert len([m for _, m in p.state["alerts"] if "don't add up" in m]) == 1
+    alerts = [m for _, m in p.state["alerts"] if "don't add up" in m]
+    assert len(alerts) == 1 and alerts[0].startswith(f"QQQ spread {DEC2} ")
 
 
 @pytest.mark.asyncio

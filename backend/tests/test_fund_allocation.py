@@ -14,6 +14,13 @@ from app.services import fund_allocation as fa
 XSP, QQQ = "xsp_iron_fly", "qqq_credit_spread"
 
 
+@pytest.fixture(autouse=True)
+def _two_strategies(monkeypatch):
+    """The split between two strategies. Range-edge, 0% until the user gives it a share, has its
+    own tests (test_qqq_strategy_list, test_range_edge_strategy)."""
+    monkeypatch.delitem(fa.UNIT_CAPITAL, "qqq_range_edge")
+
+
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/alloc.db", poolclass=NullPool)

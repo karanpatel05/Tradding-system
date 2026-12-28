@@ -83,8 +83,9 @@ async def run_recovery() -> bool:
 async def _settlement_versions() -> tuple:
     """Revisions of every expiry booking that changes the app ledger (QQQ; the removed
     SPY iron fly's are frozen, ADR-0013)."""
+    from app.qqq_keys import QQQ_RECORD_KEYS
     from app.strategies.qqq_credit_spread.store import expiry_versions
-    return (await expiry_versions("qqq_credit_spread"),)
+    return tuple([await expiry_versions(key) for key in QQQ_RECORD_KEYS])
 
 
 async def _report_discrepancies(reason: str, discrepancies: list[str]) -> None:
