@@ -2,6 +2,7 @@
 its own contracts and records, and main sends exactly what it sends without range-edge."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import httpx
@@ -10,9 +11,10 @@ from sqlalchemy import select
 
 from app.broker import ledger
 from app.db.base import session_scope
-from app.db.models import TradeRecord
+from app.db.models import QqqSpreadSession, TradeRecord
+from app.strategies.qqq_credit_spread.logic import first_hour_signal, occ_symbol
 from tests.qqq_two_day import E_LONG, E_SHORT, EDGE, LEGS, MAIN, two_day
-from tests.test_qqq_spread_runner import LONG, PLAN, SHORT
+from tests.test_qqq_spread_runner import LONG, PLAN, SHORT, day_bars
 
 pytestmark = pytest.mark.usefixtures("armed")
 
@@ -127,6 +129,63 @@ async def test_main_paused_before_its_entry_never_started_or_off(both):
 
 
 @pytest.mark.asyncio
+async def test_the_first_hours_last_price_is_only_used_once_it_is_settled(monkeypatch, tmp_path):
+    """Main's day ends at 10:30:00 without strikes (its cap is 0), so range-edge reads the first hour
+    itself. Until 10:30:20 the 10:29 price is still one of a falling hour, which would sell calls."""
+    day = await two_day(monkeypatch, tmp_path, who=("edge",))
+    async with session_scope() as db:
+        db.add(QqqSpreadSession(strategy_key=MAIN, session_date=PLAN.day, status="skipped", data={}))
+    try:
+        day.start()
+        await day.until(10, 29)
+        feed, last = day.feeds["edge"], int((PLAN.entry - timedelta(minutes=1)).timestamp() * 1000)
+        real = feed.minute_bars
+
+        async def moving(start, end):
+            bars = [dict(b) for b in await real(start, end)]
+            for b in bars:
+                if b["time"] == last and day.clock.now() < PLAN.entry + timedelta(seconds=20):
+                    b.update(close=640.0, low=640.0)
+            return bars
+        feed.minute_bars = moving
+        await day.until(10, 45)
+        row = await day.row("edge")
+        assert row["status"] == "open" and row["data"]["signal"]["right"] == "P"
+        assert entered(day, "edge")[0] >= _utc("10:31")
+    finally:
+        await day.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal_saved", [False, True])
+async def test_main_paused_at_once_and_started_again_after_its_time(both, signal_saved):
+    """Paused at 10:30:05, before it waits for anything, and on again at 10:45: range-edge has its
+    trade, and main's late day is saved as missed. A signal left on that day changes nothing."""
+    async def script(day, with_edge):
+        day.start()
+        await day.until(10, 30, 5)
+        day.paused.add("main")
+        await day.stop("main")
+        if signal_saved:
+            async with session_scope() as db:
+                row = (await db.execute(select(QqqSpreadSession).where(
+                    QqqSpreadSession.strategy_key == MAIN))).scalar_one()
+                assert row.status == "pending" and not row.data.get("entry_waiting")
+                old = first_hour_signal([b for b in day_bars() if b["time"] < PLAN.entry.timestamp() * 1000], PLAN)[0]
+                row.data = {**row.data, "sized_qty": 1, "signal": {
+                    **old.to_dict(), "right": "C", "short_strike": 652.0, "long_strike": 653.0,
+                    "short_symbol": occ_symbol(PLAN.day, "C", 652.0), "long_symbol": occ_symbol(PLAN.day, "C", 653.0)}}
+        await day.until(10, 45)
+        day.paused.discard("main")
+        day.start("main")
+        await day.until(11, 0)
+    day = await both(script)
+    assert await day.status() == {"main": "missed", "edge": "open"}
+    assert (len(day.alpaca.ours("main")), len(day.alpaca.ours("edge"))) == (0, 1)
+    assert (await day.row("edge"))["data"]["signal"]["right"] == "P"
+
+
+@pytest.mark.asyncio
 async def test_main_ends_without_an_order(both):
     """Its quotes never come clean. While it is pending its strikes could change, so range-edge
     waits with it. It ends a second before range-edge's own last chance, which it takes."""
@@ -180,6 +239,64 @@ async def test_an_order_that_goes_wrong_stays_ones_own_matter(both, who, what, e
     other = "edge" if who == "main" else "main"
     assert await day.status() == {who: ends, other: "open"}
     assert (len(day.alpaca.ours(who)), len(day.alpaca.ours(other))) == (sent, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [2, 5, 12])
+@pytest.mark.parametrize("then", ["goes on", "is paused", "ends", "restarts", "restarts, no time saved"])
+async def test_a_lost_order_that_lands_late_is_never_joined_by_a_second_one(monkeypatch, tmp_path, late, then):
+    """The reply to range-edge's first order is lost, and the order shows up at Alpaca only ``late``
+    seconds later. Meanwhile the account can't be read, range-edge is paused, its entry
+    ends, or the app restarts within a second."""
+    day = await two_day(monkeypatch, tmp_path, **({"last_entry": "10:35"} if then == "ends" else {}))
+    post, lost = type(day.alpaca)._post, []
+
+    def lose(req):
+        name = json.loads(req.content)["client_order_id"]
+        if EDGE not in name:
+            return post(day.alpaca, req)
+        if not lost or name == lost[0][0] and not day.alpaca.ours("edge"):
+            if not lost:
+                lost.append((name, day.clock.now(), req))
+            return httpx.Response(504, json={"message": "gateway timeout"})
+        if name in [o["client_order_id"] for o in day.alpaca.ours("edge")]:
+            return httpx.Response(422, json={"message": "client_order_id must be unique"})
+        return post(day.alpaca, req)
+    monkeypatch.setattr(day.alpaca, "_post", lose)
+    power = day.facts.buying_power
+
+    async def unread():
+        if lost and (then == "ends" or day.clock.now() < lost[0][1] + timedelta(seconds=20)):
+            raise OSError("Alpaca can't be read")
+        return await power()
+    day.facts.buying_power = unread
+    try:
+        day.start()
+        while not lost:
+            await day.clock.until(day.clock.now() + timedelta(seconds=0.25))
+        if then == "is paused":
+            day.paused.add("edge")
+        if then.startswith("restarts"):
+            await day.clock.until(lost[0][1] + timedelta(seconds=0.5))
+            await day.stop("edge")
+            u, = (await day.row("edge"))["data"]["unsettled"]
+            assert u["sent_at"][:19] == lost[0][1].astimezone(PLAN.entry.tzinfo).isoformat()[:19]
+            if "no time" in then:
+                async with session_scope() as db:
+                    saved = (await db.execute(select(QqqSpreadSession).where(
+                        QqqSpreadSession.strategy_key == EDGE))).scalar_one()
+                    saved.data = {**saved.data, "unsettled": [{k: v for k, v in u.items() if k != "sent_at"}]}
+            await day.clock.until(lost[0][1] + timedelta(seconds=1))
+            day.start("edge")
+        await day.clock.until(lost[0][1] + timedelta(seconds=late))
+        assert post(day.alpaca, lost[0][2]).status_code == 200            # now it is there
+        await day.until(10, 40)
+        assert len(day.alpaca.ours("edge")) == 1, "a second order beside the first"
+        row = await day.row("edge")
+        assert row["status"] == "open" and row["data"]["open_qty"] == 1 and not row["data"]["unsettled"]
+        assert (await day.row("main"))["status"] == "open"
+    finally:
+        await day.stop()
 
 
 # --- Pause and restarts -------------------------------------------------------------------------------
