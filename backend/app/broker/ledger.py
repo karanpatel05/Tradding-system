@@ -12,6 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 from zoneinfo import ZoneInfo
 
+from app.qqq_keys import QQQ_RECORD_KEYS
 from app.broker.alpaca_client import AlpacaError, is_app_owned, occ_unpadded, request
 
 logger = logging.getLogger("trading.broker.ledger")
@@ -383,6 +384,11 @@ def option_expired(symbol: str, now: datetime | None = None) -> bool:
     return exp < now_et.date() or (exp == now_et.date() and now_et.time() >= _close_on(exp))
 
 
+# A version with this line counts the saved days of every QQQ spread, range-edge's too, also when
+# that strategy isn't in it. scripts/range_edge_rollback.py looks for it before a rollback.
+COUNTS_RANGE_EDGE_DAYS = True
+
+
 def _apply_expiry(net: dict[str, float], underlying: str, retired: dict[str, int],
                   shares: int) -> None:
     """Retire confirmed expired contracts and add delivered shares. Evidence the tagged
@@ -618,8 +624,9 @@ async def app_net_positions(*, include_expired: bool = False,
             _apply_expiry(net, "SPY", *await spy_expiry_adjustments(days["SPY"]))
         if days["QQQ"]:
             from app.strategies.qqq_credit_spread.store import expiry_adjustments
-            _apply_expiry(net, "QQQ", *await expiry_adjustments(
-                "qqq_credit_spread", days["QQQ"], tagged_ids={str(o.get("id")) for o in tagged}))
+            ids = {str(o.get("id")) for o in tagged}
+            for key in QQQ_RECORD_KEYS:           # they never share a contract (ADR-0032)
+                _apply_expiry(net, "QQQ", *await expiry_adjustments(key, days["QQQ"], tagged_ids=ids))
     # apply_broker_closes=False: what the app's own fills leave held, before Alpaca's
     # expiration risk closes retire legs (the kill keeps those legs' records open for the
     # expiry reconciler, which books the liquidation from them).

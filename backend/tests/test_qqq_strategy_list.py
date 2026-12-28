@@ -282,9 +282,8 @@ def test_one_more_key_reaches_every_reader_and_the_list_loads_nothing(tmp_path):
 
 # Files that still name main by its key. Each has a reason; the list may only get shorter.
 STILL_NAMES_MAIN = {
-    # Emergency stop, booking and recovery: phase 2b
-    "broker/ledger.py", "engine/recovery.py", "engine/kill_share_close.py", "engine/kill_prices.py",
-    "routers/dashboard.py", "strategies/qqq_credit_spread/expiry.py",
+    # Emergency stop, removed on its own later
+    "engine/kill_share_close.py", "engine/kill_prices.py", "routers/dashboard.py",
     # main itself: its own settings, name, page and Backtests entry
     "qqq_keys.py", "broker/account_mode.py", "services/strategy_caps.py", "routers/qqq_spread.py",
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
