@@ -107,6 +107,7 @@ async def test_no_order_leaves_after_pause_at_any_step(tmp_path, plan, after_ord
             elif s:
                 assert s["status"] in ("pending", "skipped")     # pending: nothing had begun
                 assert "reject" not in s["reason"], s["reason"]  # paused is no refusal by Alpaca
+                assert not [x for x in day.alerts if "refused" in x], day.alerts
             await engine_manager.stop_worker(KEY)
 
 
