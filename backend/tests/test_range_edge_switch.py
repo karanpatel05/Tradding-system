@@ -212,14 +212,17 @@ async def test_with_all_three_in_the_version_nothing_is_missing(tmp_path):
     assert S._missing(a_version(tmp_path, BOTH_BOOKED, GONE)) == ()
 
 
-async def test_without_the_booking_of_closes_at_alpaca_it_still_refuses(day, monkeypatch, tmp_path):
-    """The switch belongs on top of that part; on a version without it, Start and a saved "on" do nothing."""
+@pytest.mark.parametrize("parts, why", [
+    ((None, GONE, BOTH_FOUND), "booking of a spread closed at Alpaca"),
+    ((BOTH_BOOKED, GONE, "LANDS_WITHIN = 20.0\n"), "finding an entry order that lands after a lost reply")])
+async def test_on_a_version_without_one_of_them_it_refuses_and_names_it(day, monkeypatch, tmp_path, parts, why):
+    """The switch belongs on top of those parts; without one, Start and a saved "on" do nothing."""
     assert S.NOT_READY == S._missing()                  # no other place decides it
     two = await day()
-    monkeypatch.setattr(S, "NOT_READY", S._missing(a_version(tmp_path / "older", None, GONE)))
+    monkeypatch.setattr(S, "NOT_READY", S._missing(a_version(tmp_path / "older", *parts)))
     with pytest.raises(HTTPException) as err:
         await routes.activate(EDGE)
-    assert err.value.status_code == 409 and "booking of a spread closed at Alpaca" in err.value.detail
+    assert err.value.status_code == 409 and why in err.value.detail
     async with base.session_scope() as db:
         (await db.get(StrategyState, EDGE)).status = "scanning"
     await boot()
