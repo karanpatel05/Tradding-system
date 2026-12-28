@@ -673,12 +673,14 @@ async def test_the_first_hour_is_only_given_once_its_last_close_is_settled():
 
 
 @pytest.mark.asyncio
-async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either():
-    """One failed lookup leaves it unsettled; the next check says "not there" 3 s after its request."""
+@pytest.mark.parametrize("time_saved", [True, False])
+async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either(time_saved):
+    """As after a restart: "not there" 3 s after the request. Without a saved time the 20 s
+    count from the first look."""
     r, clock, feed, broker = a_day(broker=Refuses())
-    r._note_post("R7", clock.now(), 0.25, {})
     sess = {"id": 1, "session_date": DAY, "status": "entering", "data": {
-        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown"}]}}
+        "signal": SIGNAL.to_dict(), "unsettled": [{"id": None, "ref": "R7", "side": "entry", "state": "unknown",
+                                                      **({"sent_at": clock.now().isoformat()} if time_saved else {})}]}}
 
     async def none(*a):
         return []
@@ -687,6 +689,6 @@ async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either():
     await clock.sleep(3)
     await r._settle_unsettled(sess, adopt=True)
     assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
-    await clock.sleep(runner_mod.LANDS_WITHIN)
+    await clock.sleep(runner_mod.LANDS_WITHIN - (3 if time_saved else 0))
     await r._settle_unsettled(sess, adopt=True)
     assert sess["data"]["unsettled"] == []

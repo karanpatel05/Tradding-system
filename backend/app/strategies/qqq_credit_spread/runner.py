@@ -1195,11 +1195,14 @@ class QqqSpreadRunner:
         self._posted["at"] = at
         self._posted["tries"].append((price, info))
 
-    def _may_land(self, ref: str | None) -> bool:
-        """An entry request so recent that "not there" doesn't mean it never lands."""
-        p = self._posted
-        return (p is not None and ref is not None and p["ref"] == ref
-                and (self.clock.now() - p["at"]).total_seconds() < LANDS_WITHIN)
+    def _older(self, at: datetime, seconds: float) -> bool:
+        return (self.clock.now() - at).total_seconds() >= seconds
+
+    def _may_land(self, m: dict) -> bool:
+        """An unsettled order whose request is so recent that "not there" doesn't mean it never
+        lands. Without a saved time (an older day) that counts from the first look."""
+        at = m.setdefault("sent_at", self.clock.now().isoformat())
+        return not self._older(datetime.fromisoformat(at), LANDS_WITHIN)
 
     def _as_posted(self, o: dict | None) -> tuple[float, dict]:
         """The price of the request that became this order: the same ref can go out at two."""
@@ -1433,8 +1436,8 @@ class QqqSpreadRunner:
         elif hit is not None:
             hit.update({k: v for k, v in m.items() if v is not None})
         else:
-            u.append({"id": m.get("id"), "ref": ref, "side": "entry",
-                      "state": m.get("state")})
+            u.append({"id": m.get("id"), "ref": ref, "side": "entry", "state": m.get("state"),
+                      **({"sent_at": m["sent_at"]} if m.get("sent_at") else {})})
         await self.store.save(sess)
         self._share_entry_ids(sess)
 
@@ -1508,7 +1511,7 @@ class QqqSpreadRunner:
         for m in list(u):
             if not m.get("id"):
                 state, o = await self.broker.order_by_ref(m["ref"])
-                if state == "missing" and not self._may_land(m["ref"]):
+                if state == "missing" and not (self.gate is not None and self._may_land(m)):
                     u.remove(m)                  # confirmed: it never landed
                     continue
                 if state != "found" or not (o or {}).get("id"):
@@ -1916,7 +1919,13 @@ class QqqSpreadRunner:
                 pre = await self.broker.new_ref(opening, qty)
                 await track({"ref": pre, "state": "sending"})
                 kw = {"ref": pre}
-            if gated:                            # saving that can have taken long
+            saved_at = None
+            while gated and (saved_at is None or self._older(saved_at, GATE_OLD)):
+                # The time of the request, for a lookup after a restart; saving it can take long.
+                saved_at = self.clock.now()
+                if ref or pre:
+                    await track({"ref": ref or pre, "state": "unknown" if ref else "sending",
+                                 "sent_at": saved_at.isoformat()})
                 over, price, info = await self._gate_ready(ref, pre, qty, sent, price, info, deadline,
                                                            track, lambda: reprice(attempt))
                 if over is not None:
@@ -1990,7 +1999,7 @@ class QqqSpreadRunner:
             return sent, price, info
         state, o = await self.broker.order_by_ref(ref)
         if self._posted is not None and self._posted["ref"] == ref:            # only with a gate
-            while state == "missing" and self._may_land(ref):
+            while state == "missing" and not self._older(self._posted["at"], LANDS_WITHIN):
                 await self.clock.sleep(GATE_STEP)
                 state, o = await self.broker.order_by_ref(ref)
             price, info = self._as_posted(o)

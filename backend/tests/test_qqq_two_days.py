@@ -243,10 +243,11 @@ async def test_an_order_that_goes_wrong_stays_ones_own_matter(both, who, what, e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("late", [2, 5, 12])
-@pytest.mark.parametrize("then", ["goes on", "is paused", "ends"])
+@pytest.mark.parametrize("then", ["goes on", "is paused", "ends", "restarts", "restarts, no time saved"])
 async def test_a_lost_order_that_lands_late_is_never_joined_by_a_second_one(monkeypatch, tmp_path, late, then):
     """The reply to range-edge's first order is lost, and the order shows up at Alpaca only ``late``
-    seconds later. Meanwhile the account can't be read, or range-edge is paused, or its entry ends."""
+    seconds later. Meanwhile the account can't be read, range-edge is paused, its entry
+    ends, or the app restarts within a second."""
     day = await two_day(monkeypatch, tmp_path, **({"last_entry": "10:35"} if then == "ends" else {}))
     post, lost = type(day.alpaca)._post, []
 
@@ -275,6 +276,18 @@ async def test_a_lost_order_that_lands_late_is_never_joined_by_a_second_one(monk
             await day.clock.until(day.clock.now() + timedelta(seconds=0.25))
         if then == "is paused":
             day.paused.add("edge")
+        if then.startswith("restarts"):
+            await day.clock.until(lost[0][1] + timedelta(seconds=0.5))
+            await day.stop("edge")
+            u, = (await day.row("edge"))["data"]["unsettled"]
+            assert u["sent_at"][:19] == lost[0][1].astimezone(PLAN.entry.tzinfo).isoformat()[:19]
+            if "no time" in then:
+                async with session_scope() as db:
+                    saved = (await db.execute(select(QqqSpreadSession).where(
+                        QqqSpreadSession.strategy_key == EDGE))).scalar_one()
+                    saved.data = {**saved.data, "unsettled": [{k: v for k, v in u.items() if k != "sent_at"}]}
+            await day.clock.until(lost[0][1] + timedelta(seconds=1))
+            day.start("edge")
         await day.clock.until(lost[0][1] + timedelta(seconds=late))
         assert post(day.alpaca, lost[0][2]).status_code == 200            # now it is there
         await day.until(10, 40)
