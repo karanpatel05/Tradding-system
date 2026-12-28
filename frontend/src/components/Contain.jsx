@@ -1,7 +1,7 @@
 // Keeps a display error in the part of the screen where it happened. Without this, React
 // takes the whole page down. It catches errors while drawing; a failed request or click is
 // handled where it happens. Nothing of the dashboard is imported here, because the login
-// page uses it too. What to show instead, and Emergency stop, are in ErrorBoundary.jsx.
+// page uses it too. What to show instead is in ErrorBoundary.jsx.
 import { Component } from "react";
 
 export default class Contain extends Component {

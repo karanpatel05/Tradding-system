@@ -222,7 +222,7 @@ export default function ChartWorkspace({account, accountError}) {
   useEffect(()=>{
     function onKey(e) {
       if (inField(e.target) || document.querySelector(".cx-layer:not(.cx-toasts)")) return;
-      // Only when focus is on the page itself or inside the chart, never the sidebar or Emergency stop.
+      // Only when focus is on the page itself or inside the chart, never the sidebar or the bar on top.
       if (e.target !== document.body && !e.target.closest?.(".cx")) return;
       if (e.altKey && !e.metaKey && !e.ctrlKey) {
         if (TOOL_SHORTCUTS[e.code]) { e.preventDefault(); chooseTool(TOOL_SHORTCUTS[e.code]); return; }

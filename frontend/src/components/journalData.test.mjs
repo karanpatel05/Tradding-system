@@ -66,7 +66,7 @@ test("by-strategy rows carry fees when the server sends them, and nothing otherw
   assert.equal("fees" in rows[1], false);
 });
 
-// A Kill closed one spread before its fill price was read.
+// One spread closed before its fill price was read.
 const lost = { date: "2026-12-28", realized_pnl: null, unpriced_count: 1, by_strategy: [
   { key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", pnl: null, status: "settled", unpriced_count: 1 },
 ] };
