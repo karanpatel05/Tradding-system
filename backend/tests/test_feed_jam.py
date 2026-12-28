@@ -1,0 +1,420 @@
+"""One reader that gives up can't jam the shared price feed.
+
+The library's own code runs here (its channels, its reader, its 10 s limit): only the network
+socket is a stand-in, ``Socket``, that answers as Tastytrade's server does. Nothing connects."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import anyio
+import pytest
+from tastytrade import DXLinkStreamer
+
+from app.broker import orders
+from app.marketdata import facade
+from app.tastytrade import streamer as st_mod
+from app.tastytrade.streamer import TTStreamer
+
+
+@dataclass
+class Server:
+    """How one connection behaves. ``opens``: seconds until a channel opens, None for never."""
+    opens: dict = field(default_factory=dict)
+    connect: float = 0.0
+    fails: Exception | None = None
+    prices: bool = True
+
+
+class Socket:
+    def __init__(self, dx, server: Server) -> None:
+        self.dx, self.server = dx, server
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.sent: list[tuple] = []             # (type, channel's name, what)
+        self.set_up: set[int] = set()
+
+    async def send_json(self, m: dict) -> None:
+        kind, ch = m["type"], m["channel"]
+        name = self.dx._channels_reversed.get(ch, "")
+        if kind == "SETUP":
+            self.inbox.put_nowait({"type": "SETUP", "channel": 0})
+        elif kind == "AUTH":
+            self.inbox.put_nowait({"type": "AUTH_STATE", "channel": 0, "state": "AUTHORIZED"})
+        elif kind == "CHANNEL_REQUEST":
+            self.sent.append((kind, name, None))
+            if (after := self.server.opens.get(name, 0.0)) is not None:
+                asyncio.get_running_loop().call_later(
+                    after, self.inbox.put_nowait, {"type": "CHANNEL_OPENED", "channel": ch})
+        elif kind == "FEED_SETUP":
+            self.set_up.add(ch)
+        elif kind == "FEED_SUBSCRIPTION":
+            for way in ("add", "remove"):
+                for a in m.get(way) or ():
+                    self.sent.append((way, name, a["symbol"]))
+            for a in m.get("add") or () if self.server.prices else ():
+                row = _row(name, a)
+                # Without its FEED_SETUP a channel answers in the full format, and the library's
+                # reader dies of it.
+                data = [name, row] if ch in self.set_up else [{"eventType": name}]
+                self.inbox.put_nowait({"type": "FEED_DATA", "channel": ch, "data": data})
+
+    async def receive_json(self) -> dict:
+        got = await self.inbox.get()
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+
+def _row(name: str, a: dict) -> list:
+    sym = a["symbol"]
+    if name == "Quote":
+        return [sym, 0, 0, 0, 0, "Q", 0, "Q", 0.10, 0.12, 1, 1]
+    if name == "Trade":
+        return [sym, 0, 0, 0, 0, "Q", 1, "ZERO_UP", False, 600.0, 1.0, 1, 1.0, 1.0]
+    if name == "Candle":                        # the whole snapshot in one candle (begin and end)
+        return [sym, 0, 4 | 8, 1, a["fromTime"], 0, 1, 1.0, 1.0, 1.0, 1.0, 0.0, 0, 1.0, 1.0, 1.0, 1.0]
+    return []
+
+
+class Feed(TTStreamer):
+    """The streamer, and what the server saw."""
+
+    def __init__(self, *servers: Server) -> None:
+        super().__init__()
+        self.servers, self.made = list(servers), []         # after the list: healthy ones
+
+    @property
+    def sent(self) -> list[tuple]:
+        return [m for sock in self.made if sock for m in sock.sent]
+
+
+@pytest.fixture
+def feed(monkeypatch):
+    feeds: list[Feed] = []
+
+    def make(*servers: Server) -> Feed:
+        f = Feed(*servers)
+        feeds.append(f)
+
+        class StandIn(DXLinkStreamer):
+            @asynccontextmanager
+            async def __asynccontextmanager__(self):
+                n = len(f.made)
+                server = f.servers[n] if n < len(f.servers) else Server()
+                f.made.append(None)
+                await asyncio.sleep(server.connect)
+                if server.fails:
+                    raise server.fails
+                self._auth_token = "made up"
+                self._websocket = f.made[n] = Socket(self, server)
+                async with anyio.create_task_group() as tg:
+                    await tg.start(self._reader)
+                    tg.start_soon(self._heartbeat)
+                    yield self
+                    tg.cancel_scope.cancel()
+
+        async def session():
+            return SimpleNamespace(client_kwargs={})
+        monkeypatch.setattr(st_mod, "DXLinkStreamer", StandIn)
+        monkeypatch.setattr(st_mod, "get_tt_session", session)
+        monkeypatch.setattr(facade, "_get_streamer", lambda: f)
+        return f
+    yield make
+
+
+@pytest.fixture
+def fast(monkeypatch):
+    """The same rules with short times."""
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+                        "_WAITS": (0.1, 0.2, 0.4), "_CANDLE_REST": 0.4, "_CLOSE_LIMIT": 0.5}.items():
+        monkeypatch.setattr(TTStreamer, name, value)
+
+
+NEVER = Server(opens={"Quote": None, "Trade": None})
+
+
+async def give_up(work, after: float) -> None:
+    """A reader that stops waiting."""
+    task = asyncio.create_task(work)
+    await asyncio.sleep(after)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def price(f: Feed, symbol: str = "QQQ") -> dict | None:
+    """What a reader that asks again gets: a price, on whichever connection."""
+    for _ in range(4):
+        if q := await f.quote(symbol, timeout=0.5):
+            return q
+    return None
+
+
+# --- Emergency stop, with its real closing code and its real times ------------------------
+
+LEG = "XSP261228P00600000"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opens, who", [
+    (0.05, "nobody"), (3.0, "Kill"), (0.05, "worker"), (None, "Kill"), (None, "worker"), (None, "nobody")])
+async def test_emergency_stop_closes_on_the_first_press(feed, monkeypatch, opens, who):
+    """The six rows of the design. Kill gives each price 2 s, and each group of legs 6 s."""
+    posts = []
+
+    async def submit(sym, side, qty, **_):
+        posts.append((sym, side))
+        return {"transmitted": True, "order_id": "o1"}
+
+    async def order(method, path, **_):
+        return {"status": "filled", "filled_qty": "1"}
+    monkeypatch.setattr(orders, "submit_option_order", submit)
+    monkeypatch.setattr(orders.ac, "request", order)
+    f = feed(Server(opens={"Quote": opens}))
+    if who == "worker":                                     # Kill stops one in the middle of its subscribe
+        await give_up(f.quote(".OTHER"), 0.02)
+    elif who == "nobody":
+        await f.quote(".OTHER")
+    began = time.monotonic()
+    done = await orders._close_guarded_leg(LEG, 1, "buy", began + 6.0)
+    assert done["filled"] == 1 and posts == [(LEG, "buy")], done
+    assert time.monotonic() - began < 6.0
+    await f.teardown()
+
+
+# --- giving up ----------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_apps_own_reads_giving_up_first_leaves_no_jam(feed, fast, monkeypatch):
+    """The likeliest case: a facade read is the first of its type, the server never answers, and
+    the read's limit ends just before the feed's own."""
+    monkeypatch.setattr(facade, "_SOURCE_TIMEOUT", 0.1)
+    f = feed(NEVER)
+    assert await facade.stock_quote("SPY") is None
+    assert (await price(f, "SPY"))["bid"] == 0.10
+    assert len(f.made) == 2
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [
+    lambda f: f.quote("SPY"), lambda f: f.trade_price("SPY"),
+    lambda f: f.candles("SPY", "1m", datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)),
+    lambda f: _watch(f, "SPY")], ids=["quote", "trade", "candles", "tape"])
+async def test_giving_up_at_any_step_leaves_the_feed_working(feed, fast, read):
+    """The reader is stopped after 0, 1, 2, ... turns of the loop, connecting included."""
+    for steps in range(0, 45, 1):
+        f = feed()
+        task = asyncio.create_task(read(f))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await f.quote("QQQ", timeout=0.5), f"stopped after {steps} turns"
+        assert len(f.made) == 1, "a healthy connection is kept"
+        await f.teardown()
+
+
+async def _watch(f: Feed, symbol: str) -> None:
+    async with f.listen_ticks([symbol]) as ticks:
+        await ticks.next_batch()
+
+
+@pytest.mark.asyncio
+async def test_five_readers_that_gave_up_cost_one_limit_not_five(feed, fast):
+    f = feed(NEVER)
+    for n in range(5):
+        await give_up(f.quote(f"A{n}"), 0.005)
+    began = time.monotonic()
+    assert await price(f)
+    assert time.monotonic() - began < 0.4 and len(f.made) == 2
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_readers_of_one_symbol_share_one_subscribe(feed, fast):
+    f = feed(Server(opens={"Quote": 0.05}))
+    gone = asyncio.create_task(f.quote("QQQ"))
+    others = [asyncio.create_task(f.quote("QQQ")) for _ in range(3)]
+    await asyncio.sleep(0.02)
+    gone.cancel()
+    assert all(await asyncio.gather(*others))
+    assert [m for m in f.sent if m[0] == "add"] == [("add", "Quote", "QQQ")]
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_one_connection_for_everyone_who_comes_while_it_is_being_made(feed, fast):
+    f = feed(Server(connect=0.1))
+    first = asyncio.create_task(f.quote("SPY"))
+    await asyncio.sleep(0.03)
+    second = asyncio.create_task(f.quote("QQQ"))
+    first.cancel()                                          # the one that began it
+    assert await second and len(f.made) == 1
+    await f.teardown()
+
+
+# --- a new connection starts clean --------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_after_a_reconnect_a_new_subscribe_works(feed, fast):
+    f = feed(Server(opens={"Quote": None}))
+    waiting = [asyncio.create_task(f.quote(s)) for s in ("A", "B", "C")]
+    await asyncio.sleep(0.05)
+    began = time.monotonic()
+    await f.teardown()                                      # in the middle of their subscribes
+    assert await asyncio.gather(*waiting) == [None] * 3     # they end at once, not after their limits
+    assert time.monotonic() - began < 0.1
+    assert await f.quote("X", timeout=0.5) and len(f.made) == 2
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_ends_late_says_nothing_about_the_new_connection(feed, fast):
+    """Its symbol isn't subscribed there, so the next reader must ask for it."""
+    f = feed()
+    assert await f._ensure()
+    old, release = f._dx, asyncio.Event()
+
+    async def slow(cls, symbols, **_):
+        try:
+            await release.wait()
+        except asyncio.CancelledError:                      # a library call that ends in its own time
+            await release.wait()
+    old.subscribe = slow
+    reader = asyncio.create_task(f.quote("QQQ", timeout=0))
+    await asyncio.sleep(0.02)
+    f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.sleep(0.02)
+    assert await f._ensure() and f._dx is not old
+    release.set()
+    assert await reader is None
+    assert "QQQ" not in f._link().subscribed["Quote"]
+    assert await f.quote("QQQ", timeout=0.5) and ("add", "Quote", "QQQ") in f.made[1].sent
+    await f.teardown()
+
+
+# --- candles and the tape -----------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_candles_nobody_waits_for_are_unsubscribed_after_their_subscribe(feed, fast):
+    f = feed(Server(opens={"Candle": 0.08}))
+    start = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+    await give_up(f.candles("SPY", "1m", start), 0.03)
+    await asyncio.sleep(0.15)
+    assert [m[0] for m in f.sent if m[1] == "Candle"] == ["CHANNEL_REQUEST", "add", "remove"]
+    bars = await f.candles("QQQ", "1m", start)
+    assert len(bars) == 1 and bars[0]["symbol"] == "QQQ" and len(f.made) == 1
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_tape_that_never_opens_costs_only_its_own_viewers(feed, fast):
+    f = feed(Server(opens={"TimeAndSale": None}))
+    assert await f.quote("QQQ")
+    for _ in range(2):                                      # the second viewer isn't kept waiting
+        began = time.monotonic()
+        async with f.listen_ticks(["SPY"]) as ticks:
+            assert ticks.gapped and await ticks.next_batch() == []
+    assert time.monotonic() - began < 0.05
+    assert await f.quote("SPY") and len(f.made) == 1
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_candles_get_new_connections_but_not_at_everyone_elses_cost(feed, fast):
+    """Quotes work, the candle channel doesn't open: three tries on new connections, then it is
+    left alone, and tried again after a rest."""
+    f = feed(*[Server(opens={"Candle": None}) for _ in range(4)])
+    start = datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc)
+    for tries in range(1, 5):
+        assert await price(f) and len(f.made) == tries
+        assert await f.candles("SPY", "1m", start) == []
+    assert await f.quote("SPY") and len(f.made) == 4        # still there after the fourth
+    assert await f.candles("SPY", "1m", start) == [] and len(f.made) == 4
+    await asyncio.sleep(0.45)
+    assert await f.candles("SPY", "1m", start) == []        # drops it, for a new one
+    assert len(await f.candles("SPY", "1m", start)) == 1 and len(f.made) == 5
+    await f.teardown()
+
+
+# --- a slow server, and an outage ---------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_slow_server_is_given_more_time_until_it_answers(feed, fast):
+    f = feed(*[Server(opens={"Quote": 0.4}) for _ in range(9)])
+    end = time.monotonic() + 3
+    while not (q := await f.quote("QQQ", timeout=0.3)) and time.monotonic() < end:
+        await asyncio.sleep(0.01)
+    assert q and len(f.made) == 3                           # 0.15 s and 0.3 s weren't enough, 0.6 s is
+    assert f._failures == 0 and f._too_slow == {}
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [Server(fails=OSError("no route")), NEVER], ids=["connect", "channel"])
+async def test_an_outage_is_met_with_waits_and_few_words(feed, fast, caplog, server):
+    """Also when the connect works and only the channel doesn't: a connect proves nothing."""
+    caplog.set_level(logging.INFO, "trading.tt_streamer")
+    f = feed(*[server] * 50)
+    end, asked, longest = time.monotonic() + 1.5, 0, 0.0
+    while time.monotonic() < end:
+        began = time.monotonic()
+        assert await f.quote("QQQ", timeout=0) is None
+        asked += 1
+        longest = max(longest, time.monotonic() - began)
+        await asyncio.sleep(0.005)
+    assert asked > 20 and 3 <= len(f.made) <= 8             # not one connection for each reader
+    assert longest < 0.75                                   # the longest limit, never the wait
+    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    f.servers = []                                          # Tastytrade is back
+    end = time.monotonic() + 1.0
+    while not await f.quote("QQQ", timeout=0.2) and time.monotonic() < end:
+        await asyncio.sleep(0.005)
+    assert f._failures == 0 and f._retry_at == 0.0
+    assert "back after" in caplog.records[-2].message + caplog.records[-1].message
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_the_first_loss_reconnects_at_once_and_the_waits_grow_to_the_last(feed, monkeypatch):
+    f = feed()
+    clock = [1000.0]
+    monkeypatch.setattr(st_mod.time, "monotonic", lambda: clock[0])
+    waits = []
+    for _ in range(8):
+        f._failed("made up", None)
+        waits.append(max(0.0, f._retry_at - clock[0]))
+    assert waits[0] == 0.0
+    for got, full in zip(waits[1:], (1, 2, 5, 10, 15, 15, 15)):
+        assert 0.8 * full <= got <= full
+
+
+@pytest.mark.asyncio
+async def test_no_login_isnt_an_outage(monkeypatch, caplog):
+    async def none():
+        return None
+    monkeypatch.setattr(st_mod, "get_tt_session", none)
+    f = TTStreamer()
+    for _ in range(3):
+        assert await f.quote("QQQ") is None
+    assert f._failures == 0 and not caplog.records
+
+
+# --- shutdown -----------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [Server(connect=5.0), NEVER], ids=["connecting", "subscribing"])
+async def test_teardown_ends_every_task_even_when_its_caller_leaves(feed, server):
+    f = feed(server)
+    reader = asyncio.create_task(f.quote("QQQ"))
+    await asyncio.sleep(0.05)
+    await give_up(f.teardown(), 0)
+    assert await asyncio.wait_for(reader, 1) is None
+    await asyncio.sleep(0.05)
+    assert not f._tasks and f._dx is None and not f._pumps

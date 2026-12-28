@@ -1,13 +1,21 @@
 """One shared DXLink websocket for the whole app. Quote/Trade events are pumped into
 in-memory caches (subscribe once per symbol, read many); Candle events serve history.
 All failures degrade to None/[] - the facade decides about fallback. DXFeed keeps
-serving last-known quotes after hours, which is the point of this migration."""
+serving last-known quotes after hours, which is the point of this migration.
+
+A reader may stop waiting at any moment (a time limit, a stopped worker, Emergency stop).
+That never stops a call to the library half way: the calls and the connecting run in the
+streamer's own tasks, one after the other, and readers only wait beside them. The streamer
+alone decides when a call has taken too long; the connection is then dropped, and everything
+that belongs to it with it (``_Link``)."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import math
+import random
 import time
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -91,10 +99,47 @@ class TickSubscription:
         return batch
 
 
+class _Link:
+    """One connection, and all that ends with it."""
+
+    def __init__(self, dx) -> None:
+        self.dx = dx
+        # SDK 12.x race: a channel is marked ready on CHANNEL_OPENED, BEFORE its FEED_SETUP is
+        # sent, so a concurrent 2nd subscribe can go out first; the server then answers in FULL
+        # format and the SDK reader dies (KeyError: 0). Calls are rare (once per symbol), so
+        # they all go one after the other. Only the streamer's own tasks ever hold this.
+        self.lock = asyncio.Lock()
+        self.calls: set[asyncio.Task] = set()                   # running, or waiting for the lock
+        self.joined: dict[tuple[str, str], asyncio.Task] = {}   # one subscribe per type and symbol
+        self.subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
+        self.opened: set[str] = set()                           # channels the server has opened
+        self.dead: dict[str, float] = {}                        # channels it does without, since when
+
+
 class TTStreamer:
+    # How long the server may take to open a channel. The first limit leaves Emergency stop time
+    # for a second connection. It rises for a channel that keeps missing it, or a server that is
+    # only slow would be dropped just before every answer. The library itself gives up after 10 s.
+    _OPEN_LIMITS = (3.0, 6.0, 10.0)
+    # A candle channel that missed all of them, on connections that may be giving everyone else
+    # prices, is left alone for this long before another connection is spent on it.
+    _CANDLE_REST = 60.0
+    _SEND_LIMIT = 3.0                   # a message on a channel that is open
+    # Seconds to wait before connecting again, from the second failure in a row: each attempt is
+    # also a login. A little random, and never more than the last.
+    _WAITS = (1.0, 2.0, 5.0, 10.0, 15.0)
+    _SAY_EVERY = 60.0                   # seconds between log lines during an outage
+
     def __init__(self) -> None:
         self._dx = None
-        self._lock = asyncio.Lock()
+        self._current: _Link | None = None
+        self._connecting: asyncio.Task | None = None
+        self._tasks: set[asyncio.Task] = set()      # the streamer's own, so none is lost while it runs
+        self._failures = 0                          # in a row; a received price ends the row
+        self._too_slow: dict[str, int] = {}         # per channel: openings missed in a row
+        self._retry_at = 0.0
+        self._down_since: float | None = None
+        self._said_at = 0.0
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
         self._quotes: dict[str, dict] = {}
@@ -107,14 +152,27 @@ class TTStreamer:
         # Previous session close per symbol, from Trade.change (price - change).
         self._prev_close: dict[str, float] = {}
         self._candle_events: asyncio.Queue | None = None
-        self._subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
         self._tick_listeners: dict[str, set[TickSubscription]] = {}
         self._runner: asyncio.Task | None = None
-        # SDK 12.x race: a channel is marked ready on CHANNEL_OPENED, BEFORE its
-        # FEED_SETUP is sent, so a concurrent 2nd subscribe can go out first; the server
-        # then answers in FULL format and the SDK reader dies (KeyError: 0). Subscribes
-        # are rare (once per symbol), so serialize them all.
-        self._sub_lock = asyncio.Lock()
+
+    # --- the streamer's own tasks ----------------------------------------
+    def _own(self, work: Coroutine, name: str) -> asyncio.Task:
+        """Run something to its end, whatever happens to the reader that asked for it."""
+        task = asyncio.create_task(work, name=name)
+        self._tasks.add(task)
+        task.add_done_callback(self._ended)
+        return task
+
+    def _ended(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.warning("%s failed", task.get_name(), exc_info=exc)
+
+    @staticmethod
+    async def _result(task: asyncio.Task) -> bool:
+        """Wait beside one of them. Cancelling the waiting reader doesn't touch the task."""
+        await asyncio.wait({task})
+        return not task.cancelled() and task.exception() is None and bool(task.result())
 
     # --- connection -----------------------------------------------------
     # The SDK runs its websocket reader + heartbeat in an anyio task group bound to the
@@ -125,20 +183,24 @@ class TTStreamer:
     # when the reader dies, the error surfaces HERE and the connection is dropped, so
     # the next read reconnects.
     _CONNECT_TIMEOUT = 20.0
+    _CLOSE_LIMIT = 5.0                  # a dead socket may never finish closing
 
     async def _connect(self) -> bool:
         session = await get_tt_session()
-        if session is None:
+        if session is None:                         # no login set up: not an outage
             return False
         ready: asyncio.Future = asyncio.get_running_loop().create_future()
-        runner = asyncio.create_task(self._run(session, ready), name="tt-dxlink")
-        self._runner = runner
+        runner = self._runner = self._own(self._run(session, ready), "tt-dxlink")
         try:
-            return await asyncio.wait_for(asyncio.shield(ready), self._CONNECT_TIMEOUT)
-        except asyncio.TimeoutError:
-            logger.warning("DXLink connect timed out")
+            async with asyncio.timeout(self._CONNECT_TIMEOUT):
+                return await asyncio.shield(ready)
+        except TimeoutError as exc:
             runner.cancel()
+            self._failed("DXLink connect timed out", exc)
             return False
+        except asyncio.CancelledError:              # only teardown() cancels a connect
+            runner.cancel()
+            raise
 
     async def _run(self, session, ready: asyncio.Future) -> None:
         me = asyncio.current_task()
@@ -149,64 +211,179 @@ class TTStreamer:
                 ready.set_result(True)
                 await asyncio.Event().wait()        # until cancelled or the reader dies
         except asyncio.CancelledError:
-            pass                                    # teardown() asked us to stop
-        except BaseException:  # noqa: BLE001 - incl. anyio ExceptionGroups
-            if ready.done():
+            pass                                    # we dropped this connection ourselves
+        except BaseException as exc:  # noqa: BLE001 - incl. anyio ExceptionGroups
+            if self._runner is not me:
+                logger.debug("DXLink: a dropped connection closed with an error", exc_info=True)
+            elif ready.done():
                 logger.warning("DXLink connection dropped; reconnecting on next read",
                                exc_info=True)
+                self._failed(None)
             else:
-                logger.warning("DXLink connect failed", exc_info=True)
+                self._failed("DXLink connect failed", exc)
         finally:
-            if not ready.done():
-                ready.set_result(False)
             if self._runner is me:                  # not already replaced
                 self._drop_state()
+            if not ready.done():
+                ready.set_result(False)
+
+    def _failed(self, what: str | None, exc: BaseException | None = None) -> None:
+        """A connection didn't come up, or was lost. The next reader connects at once after the
+        first failure in a row, and only after a wait from the second on. An outage is logged
+        when it begins and then once a minute. ``what`` None: logged already."""
+        now = time.monotonic()
+        self._failures += 1
+        if self._failures >= 2:
+            wait = self._WAITS[min(self._failures - 2, len(self._WAITS) - 1)]
+            self._retry_at = now + wait * random.uniform(0.8, 1.0)
+        if self._down_since is None:
+            self._down_since = now
+        if what is None:
+            self._said_at = now
+        elif self._failures == 1 or now - self._said_at >= self._SAY_EVERY:
+            self._said_at = now
+            logger.warning("%s (failure %d in a row, %.0f s without a price)", what, self._failures,
+                           now - self._down_since, exc_info=exc)
+
+    def _received(self, name: str) -> None:
+        """A price or a candle came in: only that proves the feed works again."""
+        self._too_slow.pop(name, None)
+        if self._failures >= 2 and self._down_since is not None:
+            logger.warning("DXLink is back after %.0f s and %d failures",
+                           time.monotonic() - self._down_since, self._failures)
+        self._failures = 0
+        self._retry_at, self._down_since = 0.0, None
+
+    def _link(self) -> _Link | None:
+        """What belongs to the current connection; None without one."""
+        if self._dx is None:
+            self._current = None
+        elif self._current is None or self._current.dx is not self._dx:
+            self._current = _Link(self._dx)
+        return self._current
 
     def _drop_state(self) -> None:
+        """Forget the connection. Everything still waiting on it ends now, and what comes next
+        starts on a new one with a free lock."""
+        link, self._current = self._current, None
+        self._dx = None
+        self._runner = None
+        for call in list(link.calls) if link else ():
+            if call is not asyncio.current_task():
+                call.cancel()
         if self._candle_events is not None:
             self._candle_events.put_nowait(None)
         for t in self._pumps:
-            t.cancel()
+            if t is not asyncio.current_task():
+                t.cancel()
         self._pumps = []
-        self._dx = None
-        self._runner = None
-        self._subscribed = {"Quote": set(), "Trade": set()}
+        self._end_tape()
+
+    def _end_tape(self) -> None:
         for listeners in self._tick_listeners.values():
             for listener in listeners:
                 listener.invalidate()
         self._tick_listeners.clear()
 
+    def _lose(self, link: _Link, what: str, exc: BaseException | None) -> None:
+        """This connection is no good: drop it at once and let it close by itself, so that the
+        next reader doesn't wait for that. Nothing happens when it was dropped already."""
+        if link is not self._link():
+            return
+        self._failed(what, exc)
+        runner = self._runner
+        self._drop_state()
+        if runner is not None:
+            runner.cancel()
+
     def _alive(self) -> bool:
         return self._dx is not None and (self._runner is None or not self._runner.done())
 
     async def _ensure(self) -> bool:
+        """A connection, or False. Readers that come while one is being made join it; during
+        the wait after failures they get False at once."""
         if self._alive():
             return True
-        async with self._lock:
-            if self._alive():
-                return True
-            return await self._connect()
+        if self._connecting is None:
+            if time.monotonic() < self._retry_at:
+                return False
+            self._connecting = self._own(self._open(), "DXLink connect")
+        await asyncio.wait({self._connecting})
+        return self._alive()
+
+    async def _open(self) -> None:
+        try:
+            await self._connect()
+        except Exception as exc:  # noqa: BLE001 - e.g. the login can't be read
+            self._failed("DXLink connect failed", exc)
+        finally:
+            self._connecting = None
+
+    def _call(self, link: _Link, cls, what: str, send: Callable[..., Awaitable]) -> asyncio.Task:
+        """Send one message on this connection, after those before it. The task's result is True
+        when it went out and the connection is still the current one."""
+        async def work() -> bool:
+            async with link.lock:
+                if link is not self._link() or not self._usable(link, cls):
+                    return False
+                name, began = cls.__name__, time.monotonic()
+                opening, missed = name not in link.opened, self._too_slow.get(name, 0)
+                # The tape gets the first limit only: others wait for the lock meanwhile.
+                turn = 0 if cls is TimeAndSale else min(missed, len(self._OPEN_LIMITS) - 1)
+                limit = self._OPEN_LIMITS[turn] if opening else self._SEND_LIMIT
+                try:
+                    async with asyncio.timeout(limit):
+                        used = await send(link.dx)
+                except Exception as exc:  # noqa: BLE001 - a dead socket, or no answer in time
+                    if opening and isinstance(exc, TimeoutError):
+                        self._too_slow[name] = missed + 1
+                        if cls is TimeAndSale or (cls is Candle and missed + 1 > len(self._OPEN_LIMITS)):
+                            # Not worth everyone's prices: go on without this channel.
+                            logger.warning("DXLink didn't open the %s channel within %.0f s; going "
+                                           "on without it", name, limit)
+                            link.dead[name] = time.monotonic()
+                            if cls is TimeAndSale:
+                                self._end_tape()
+                            return False
+                    self._lose(link, f"DXLink {what} failed; dropping connection", exc)
+                    return False
+                if opening and used is not False:
+                    link.opened.add(name)
+                    logger.info("DXLink %s channel open after %.2f s", name, time.monotonic() - began)
+                return link is self._link()
+        task = self._own(work(), f"DXLink {what}")
+        link.calls.add(task)
+        task.add_done_callback(link.calls.discard)
+        return task
+
+    def _usable(self, link: _Link, cls) -> bool:
+        """Whether this connection still has the channel. A channel that didn't open can't be
+        asked for again on it (the library would wait without a limit). The browser's tape waits
+        for the next connection; candles, which the first-hour signal needs, get a new one after
+        a rest."""
+        since = link.dead.get(cls.__name__)
+        if since is None:
+            return True
+        if cls is Candle and time.monotonic() - since >= self._CANDLE_REST:
+            self._lose(link, "DXLink: a new connection for candles", None)
+        return False
 
     async def _subscribe(self, cls, symbol: str) -> bool:
-        """Subscribe once per symbol. A failure means the socket is dead: drop the
-        connection so the next read reconnects instead of failing forever."""
-        if symbol in self._subscribed[cls.__name__]:
+        """Subscribe once per symbol. A failure means the socket is dead: the connection is
+        dropped, so the next read reconnects instead of failing forever."""
+        link, name = self._link(), cls.__name__
+        if link is None:
+            return False
+        if symbol in link.subscribed[name]:
             return True
-        async with self._sub_lock:
-            if symbol in self._subscribed[cls.__name__]:
-                return True
-            dx = self._dx
-            if dx is None:
-                return False
-            try:
+        task = link.joined.get((name, symbol))
+        if task is None:
+            async def send(dx) -> None:
                 await dx.subscribe(cls, [symbol])
-            except Exception:  # noqa: BLE001
-                logger.warning("DXLink subscribe %s %s failed; dropping connection",
-                               cls.__name__, symbol, exc_info=True)
-                await self.teardown()
-                return False
-            self._subscribed[cls.__name__].add(symbol)
-            return True
+                link.subscribed[name].add(symbol)   # of this connection, whichever is current now
+            task = link.joined[name, symbol] = self._call(link, cls, f"subscribe {name} {symbol}", send)
+            task.add_done_callback(lambda _: link.joined.pop((name, symbol), None))
+        return await self._result(task)
 
     def _start_pumps(self) -> None:
         self._pumps = [
@@ -217,8 +394,13 @@ class TTStreamer:
         ]
 
     async def _pump(self, cls) -> None:
+        link = self._link()
+        if link is None:                            # dropped before this pump first ran
+            return
         try:
-            async for ev in self._dx.listen(cls):
+            async for ev in link.dx.listen(cls):
+                if (self._failures or self._too_slow) and cls is not TimeAndSale:
+                    self._received(cls.__name__)
                 if cls is Quote:
                     self._quotes[ev.event_symbol] = {
                         "bid": _num(ev.bid_price), "ask": _num(ev.ask_price),
@@ -241,10 +423,8 @@ class TTStreamer:
                     self._candle_events.put_nowait(ev)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - websocket died; drop so next call reconnects
-            logger.warning("DXLink pump (%s) died; will reconnect on demand",
-                           cls.__name__, exc_info=True)
-            await self.teardown()
+        except Exception as exc:  # noqa: BLE001 - websocket died; drop so next call reconnects
+            self._lose(link, f"DXLink pump ({cls.__name__}) died; will reconnect on demand", exc)
 
     def _publish_sale(self, ev: TimeAndSale) -> None:
         listeners = self._tick_listeners.get(ev.event_symbol)
@@ -268,27 +448,24 @@ class TTStreamer:
             listener.publish(tick)
 
     async def _add_tick_listener(self, symbols: list[str], listener: TickSubscription) -> bool:
-        if not await self._ensure():
+        if not await self._ensure() or (link := self._link()) is None:
             return False
-        async with self._sub_lock:
-            dx = self._dx
-            if dx is None:
-                return False
+
+        async def send(dx) -> bool:
             new = [symbol for symbol in symbols if symbol not in self._tick_listeners]
             for symbol in symbols:
                 self._tick_listeners.setdefault(symbol, set()).add(listener)
             if new:
-                try:
-                    await dx.subscribe(TimeAndSale, new, refresh_interval=0)
-                except Exception:
-                    logger.warning("DXLink tick subscription failed", exc_info=True)
-                    if self._dx is dx:
-                        await self.teardown()
-                    return False
-            return self._dx is dx
+                await dx.subscribe(TimeAndSale, new, refresh_interval=0)
+            return bool(new)
+        return await self._result(self._call(link, TimeAndSale, "tick subscription", send))
 
     async def _remove_tick_listener(self, symbols: list[str], listener: TickSubscription):
-        async with self._sub_lock:
+        link = self._link()
+        if link is None:                            # its listeners ended with the connection
+            return
+
+        async def send(dx) -> bool:
             unused = []
             for symbol in symbols:
                 listeners = self._tick_listeners.get(symbol)
@@ -297,14 +474,10 @@ class TTStreamer:
                     if not listeners:
                         unused.append(symbol)
                         del self._tick_listeners[symbol]
-            dx = self._dx
-            if unused and dx is not None:
-                try:
-                    await dx.unsubscribe(TimeAndSale, unused)
-                except Exception:
-                    logger.warning("DXLink tick unsubscribe failed", exc_info=True)
-                    if self._dx is dx:
-                        await self.teardown()
+            if unused:
+                await dx.unsubscribe(TimeAndSale, unused)
+            return bool(unused)
+        await self._result(self._call(link, TimeAndSale, "tick unsubscribe", send))
 
     @asynccontextmanager
     async def listen_ticks(self, symbols: list[str]):
@@ -319,20 +492,19 @@ class TTStreamer:
                 await self._remove_tick_listener(symbols, listener)
 
     async def teardown(self) -> None:
-        runner = self._runner
-        if runner is not None and runner is not asyncio.current_task():
-            runner.cancel()                         # its own task exits the SDK context
-            try:
-                await runner
-            except asyncio.CancelledError:
-                # The runner swallows its own cancel, so this is OUR caller being
-                # cancelled (e.g. a wait_for timeout): finish cleanup, then honour it.
-                self._drop_state()
-                raise
-            except Exception:  # noqa: BLE001
-                pass
-        dx = self._dx
+        """Close the connection and stop the streamer's own tasks. It runs to its end, also
+        when the caller stops waiting."""
+        await asyncio.wait({self._own(self._close(), "DXLink teardown")})
+
+    async def _close(self) -> None:
+        me, runner, dx = asyncio.current_task(), self._runner, self._dx
+        waiting = [t for t in (self._connecting, runner) if t is not None and not t.done()]
         self._drop_state()
+        for t in waiting:
+            t.cancel()
+        rest = [t for t in {*waiting, *self._tasks} if t is not me and not t.get_name().endswith("teardown")]
+        if rest:
+            await asyncio.wait(rest, timeout=self._CLOSE_LIMIT)
         if runner is None and dx is not None and hasattr(dx, "__aexit__"):
             try:                                    # context entered outside a runner
                 await dx.__aexit__(None, None, None)
@@ -392,14 +564,15 @@ class TTStreamer:
         names = {f"{symbol}{{={alias}{hours}}}" for alias in aliases for hours in ("", ",tho=true")}
         bars = {}
         async with self._candle_lock:
-            if not await self._ensure():
+            if not await self._ensure() or (link := self._link()) is None:
                 return []
-            dx = self._dx
             events = asyncio.Queue()
             self._candle_events = events
             try:
-                async with self._sub_lock:
-                    await dx.subscribe_candle([symbol], dx_interval, start_time=start)
+                if not await self._result(self._call(
+                        link, Candle, f"subscribe candles {symbol} {interval}",
+                        lambda dx: dx.subscribe_candle([symbol], dx_interval, start_time=start))):
+                    return []
                 loop = asyncio.get_running_loop()
                 stop = loop.time() + max_seconds
                 deadline = min(stop, loop.time() + first_event_timeout)
@@ -437,11 +610,10 @@ class TTStreamer:
                     return []
             finally:
                 self._candle_events = None
-                if self._dx is dx:
-                    try:
-                        await dx.unsubscribe_candle(symbol, dx_interval)
-                    except Exception:  # connection may have closed
-                        logger.debug("Candle unsubscribe failed for %s %s", symbol, interval, exc_info=True)
+                if link is self._link():            # after the subscribe, even one still under way
+                    await self._result(self._call(
+                        link, Candle, f"unsubscribe candles {symbol} {interval}",
+                        lambda dx: dx.unsubscribe_candle(symbol, dx_interval)))
         hi = int((end or datetime.now(timezone.utc)).timestamp() * 1000)
         return [bars[t] for t in sorted(bars) if lo <= t <= hi and (bars[t]["close"] or 0) > 0]
 
