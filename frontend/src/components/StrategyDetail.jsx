@@ -19,10 +19,12 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import PauseNotice from "./PauseNotice.jsx";
+import { closeNotice, pauseStrategy } from "./pauseNotice.js";
 import { RANGE_EDGE_KEY } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
-import { basisText, closePosition, pausedText } from "./strategySwitch.js";
+import { basisText, closePosition } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
@@ -172,13 +174,14 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
             <StrategySwitch
               s={s}
               busy={busy}
-              onTurnOn={() => act(() => api.activate(keyName))}
-              onTurnOff={() => act(() => api.stop(keyName).then((r) => `${ov.name}: ${pausedText(r)}${r?.note ? `. ${r.note}` : ""}`))}
+              onTurnOn={() => act(() => api.activate(keyName).then(() => closeNotice(keyName)))}
+              onTurnOff={() => act(() => pauseStrategy(keyName, api.stop))}
             />
           )}
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
+      <PauseNotice keyName={keyName} />
       {detail.holdings?.open_legs > 0 && <p className="muted small">{closePosition(detail)}</p>}
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}

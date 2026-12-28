@@ -8,7 +8,8 @@ import StrategyDetail from "./StrategyDetail.jsx";
 import StrategyListCard from "./StrategyListCard.jsx";
 import RangeEdgeCard, { showRangeEdgeCard } from "./RangeEdgeCard.jsx";
 import { listedStrategies } from "./strategyData.js";
-import { isOn, pausedText } from "./strategySwitch.js";
+import { isOn } from "./strategySwitch.js";
+import { closeNotice, pauseStrategy } from "./pauseNotice.js";
 import { countedStrategies, executionsOf } from "./rangeEdge.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
@@ -72,18 +73,21 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const on = ready.filter(isOn);
   const executions = executionsOf(ready);
 
-  // On = start (api.activate); Off = the existing pause (api.stop).
+  // On = start (api.activate); Off = the existing pause (api.stop), whose answer stands on the card.
   const setOn = async (s, turnOn) => {
     setBusy(true);
     setActionMsg(null);
     try {
-      const result = await (turnOn ? api.activate(s.key) : api.stop(s.key));
-      const done = turnOn ? `${s.name} turned on` : `${s.name}: ${pausedText(result)}`;
-      // A note means it isn't as simple as "paused": an open session nobody here manages.
-      setActionMsg(result?.note ? { tone: "warn", text: `${done}. ${result.note}` } : { tone: "ok", text: done });
+      if (turnOn) {
+        const result = await api.activate(s.key);
+        closeNotice(s.key);
+        setActionMsg(result?.note ? { tone: "warn", text: `${s.name} turned on. ${result.note}` } : { tone: "ok", text: `${s.name} turned on` });
+      } else {
+        await pauseStrategy(s.key, api.stop);
+      }
       await load();
     } catch (e) {
-      setActionMsg({ tone: "error", text: turnOn ? `Could not turn on ${s.name}: ${e.message}` : `${s.name}: NOT confirmed as paused: ${e.message}` });
+      setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
     } finally {
       setBusy(false);
     }

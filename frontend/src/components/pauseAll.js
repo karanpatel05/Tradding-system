@@ -1,6 +1,7 @@
 // "Pause all strategies" on the broken-dashboard screen: the existing pause, one request per
 // strategy that is on, and what came of each. Pure, apart from the two calls it is given.
-import { ON_ITS_WAY, isPausing, pausedText } from "./strategySwitch.js";
+import { pauseAnswer, pauseFailed } from "./pauseNotice.js";
+import { ON_ITS_WAY, isPausing } from "./strategySwitch.js";
 
 // On, or saved as on: after a restart it may only be waiting to start (main.py resumes both).
 const isOn = (s) => Boolean(s?.controls?.running ?? s?.running) || s?.status === "scanning" || s?.status === "active";
@@ -18,14 +19,13 @@ export async function pauseAll({ list, stop }) {
   const listed = strategies.filter((s) => s?.key && s.ready && !s.archived && !s.external_runner);
   const rows = await Promise.all(listed.map(async (s) => {
     const row = { key: s.key, name: s.name || s.key };
-    if (isPausing(s)) return { ...row, ok: true, text: `already paused; ${ON_ITS_WAY}` };
-    if (!isOn(s)) return { ...row, ok: true, text: "was already off" };
+    if (isPausing(s)) return { ...row, ok: true, text: `Already paused. ${ON_ITS_WAY.charAt(0).toUpperCase()}${ON_ITS_WAY.slice(1)}.` };
+    if (!isOn(s)) return { ...row, ok: true, text: "Was already off." };
     try {
-      const result = await stop(s.key);
-      if (result?.note) return { ...row, ok: false, text: `paused, but ${result.note}` };
-      return { ...row, ok: true, text: pausedText(result) };
+      const said = pauseAnswer(await stop(s.key));
+      return { ...row, ok: said.tone === "ok", text: said.text };
     } catch (e) {
-      return { ...row, ok: false, text: `NOT confirmed as paused: ${e?.message || e}` };
+      return { ...row, ok: false, text: pauseFailed(e).text };
     }
   }));
   return { rows };

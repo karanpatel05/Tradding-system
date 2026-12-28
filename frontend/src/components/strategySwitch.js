@@ -10,8 +10,6 @@ export const CLOSE_AT_ALPACA = "To close an open trade, use Alpaca. Pause first.
 export const isPausing = (s) => s?.controls?.state === "managing_exits" || s?.status === "exiting";
 // The server doesn't say whether a trade is open or an order is still on its way.
 export const ON_ITS_WAY = "an order on its way can still fill, and an open trade is still managed";
-// What came of a pause, the same words everywhere.
-export const pausedText = (result) => (result?.status === "exiting" ? `paused; ${ON_ITS_WAY}` : "paused");
 // On a strategy's card while it holds a position.
 export const closePosition = (s) => (isPausing(s) ? "It is paused. To close the position, close it at Alpaca."
   : "Pause ends new trades. To close the position, press Pause first, then close it at Alpaca.");

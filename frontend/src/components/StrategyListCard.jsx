@@ -4,6 +4,7 @@ import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from 
 import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
+import PauseNotice from "./PauseNotice.jsx";
 import { cardReason } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
@@ -27,6 +28,7 @@ export default function StrategyListCard({ s, record, busy, onTurnOn, onTurnOff,
             : <StrategySwitch s={s} busy={busy} onTurnOn={onTurnOn} onTurnOff={onTurnOff} />}
         </div>
       </div>
+      <PauseNotice keyName={s.key} />
       {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">

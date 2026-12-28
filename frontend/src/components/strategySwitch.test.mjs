@@ -55,8 +55,8 @@ test("the OFF text never promises a close (QQQ holds to expiry)", () => {
   assert.match(CLOSE_BY_HAND, /Pause first.*all its legs together.*wrong until it's corrected/);
 });
 
-test("a paused strategy isn't told to press Pause again, and a pause is never called 'off' while a trade is managed", async () => {
-  const { closeByHand, closePosition, pausedText } = await import("./strategySwitch.js");
+test("a paused strategy isn't told to press Pause again", async () => {
+  const { closeByHand, closePosition } = await import("./strategySwitch.js");
   const paused = { status: "exiting", controls: { state: "managing_exits", running: true } };
   for (const say of [closePosition, closeByHand]) {
     assert.match(say(running), /press Pause first/);
@@ -64,6 +64,4 @@ test("a paused strategy isn't told to press Pause again, and a pause is never ca
     assert.doesNotMatch(say(paused), /press Pause/);
   }
   assert.match(closeByHand(paused), /wrong until it's corrected/);
-  assert.equal(pausedText({ status: "stopped" }), "paused");
-  assert.match(pausedText({ status: "exiting" }), /^paused; an order on its way can still fill, and an open trade is still managed$/);
 });
