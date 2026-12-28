@@ -64,11 +64,16 @@ async def status_endpoint() -> ConnectionStatus:
 @router.post("/connect", response_model=ConnectionStatus)
 async def connect() -> ConnectionStatus:
     """Force a fresh Tastytrade OAuth probe. Returns status (detail set on rejection)."""
+    said = None
     try:
-        await session_manager.connect()
+        said = await probe(force=True)
     except Exception as exc:  # noqa: BLE001 — probe() itself doesn't raise; defensive
         logger.warning("Tastytrade probe failed: %s", exc)
-    return await _status()
+    out = await _status()
+    if said and said.startswith("waiting") and not out.connected:
+        from app.broker.status import explain
+        out.detail, out.reason = said, explain(said)     # pressed too early: when the next try is
+    return out
 
 
 @router.post("/disconnect", response_model=ConnectionStatus)

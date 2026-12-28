@@ -87,3 +87,9 @@ test("Pause all strategies is only on the error screens", () => {
   const users = readdirSync(fileURLToPath(src), { recursive: true }).filter((f) => /\.jsx$/.test(f) && readFileSync(new URL(f, src), "utf8").includes("<PauseAll"));
   assert.deepEqual(users, ["components/ErrorBoundary.jsx"]);
 });
+
+test("the Strategies page locks the buttons of one strategy, never of all", () => {
+  const tab = readFileSync(new URL("./StrategiesTab.jsx", import.meta.url), "utf8");
+  assert.match(tab, /busy=\{Boolean\(busy\[s\.key\]\)\}/);
+  assert.doesNotMatch(tab, /setBusy\((true|false)\)/);
+});

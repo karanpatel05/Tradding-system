@@ -42,6 +42,7 @@ test("shared sockets preserve individual prints and report gaps to the affected 
     for (const draw of [...frames.values()]) draw();
     assert.deepEqual(spyBatches, [[trade, trade]]);
     assert.deepEqual(batches, [[trade, other, trade]]);
+    sockets[1].close(); // as the browser has it by the time it says so
     sockets[1].onclose();
     assert.deepEqual(states, [false, true, false]);
     assert.deepEqual(spyStates, [false, true]);

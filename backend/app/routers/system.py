@@ -32,8 +32,8 @@ async def resume() -> dict:
 async def set_live_orders() -> dict:
     """The removed switch (ADR-0029): an old open tab gets a plain answer. PR D drops it."""
     raise HTTPException(status_code=410, detail=(
-        "Order routing can no longer be switched off here. Use each strategy's On/Off, a cap "
-        "of 0, or Kill. Reload this page."))
+        "Order routing can no longer be switched off here. Use each strategy's On/Off or a "
+        "cap of 0. Reload this page."))
 
 
 @router.get("/status")
