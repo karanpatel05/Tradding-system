@@ -1,5 +1,6 @@
 // What the dashboard shows when part of it can't be drawn (Contain.jsx catches the error).
 import ErrorBoundary from "./Contain.jsx";
+import PauseAll from "./PauseAll.jsx";
 import { CLOSE_AT_ALPACA } from "./strategySwitch.js";
 
 export default ErrorBoundary;
@@ -38,7 +39,8 @@ export function PartBoundary({ name, children }) {
   );
 }
 
-// The last resort, when the frame around the tabs breaks: a reload.
+// The last resort, when the frame around the tabs breaks: a reload, and a way to
+// stop new trades, since no strategy's card can be reached.
 export function AppBoundary({ children }) {
   return (
     <ErrorBoundary name="The dashboard" fallback={({ error }) => (
@@ -46,13 +48,13 @@ export function AppBoundary({ children }) {
         <section className="card crash" role="alert">
           <h1>The dashboard stopped working</h1>
           <p>
-            This is a display problem. Your strategies run on the server, so this doesn't stop them, and they can't be
-            paused from this screen. {CLOSE_AT_ALPACA}
+            This is a display problem. Your strategies run on the server, so this doesn't stop them.
           </p>
           <p className="muted small">{detail(error)}</p>
           <div className="crash-actions">
             <button className="btn primary" type="button" onClick={reload}>Reload the app</button>
           </div>
+          <PartBoundary name="Pausing all strategies"><PauseAll /></PartBoundary>
         </section>
       </main>
     )}>{children}</ErrorBoundary>

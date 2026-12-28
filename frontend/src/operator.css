@@ -1464,4 +1464,8 @@ select:focus {
 .crash p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .crash-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .crash-app { min-height: 100vh; display: grid; place-items: center; }
+.pause-all { display: grid; gap: 12px; width: 100%; padding-top: 16px; border-top: 1px solid var(--border-soft); justify-items: start; }
+.pause-all-confirm { display: grid; gap: 12px; }
+.pause-all ul { margin: 0; padding-left: 18px; line-height: 1.6; overflow-wrap: anywhere; }
+.pause-all .pause-all-bad { color: var(--amber); }
 .crash-part { font-size: 12px; color: var(--amber); }

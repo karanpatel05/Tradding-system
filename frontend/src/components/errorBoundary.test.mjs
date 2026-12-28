@@ -55,8 +55,8 @@ test("what is shown after a crash", async (t) => {
     await t.test("a tab says which one, that the rest works, and where to close a trade", () => {
       assert.match(crashed(parts.TabBoundary, { name: "Journal" }), /Journal stopped working.*The other pages still work.*To close an open trade, use Alpaca\..*x is not a function.*Try again/s);
     });
-    await t.test("the whole app: a reload, and where to close a trade", () => {
-      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*can&#x27;t be paused from this screen.*To close an open trade, use Alpaca\..*Reload the app/s);
+    await t.test("the whole app: a reload, a pause for all, and where to close a trade", () => {
+      assert.match(crashed(parts.AppBoundary), /The dashboard stopped working.*Reload the app.*>Pause all strategies<\/button>.*To close an open trade, use Alpaca\./s);
     });
     await t.test("anything thrown counts, even null", () => {
       for (const odd of [null, undefined, "text", {}]) assert.match(crashed(parts.TabBoundary, { name: "Chart" }, odd), /Chart stopped working/);
@@ -75,4 +75,10 @@ test("no trace of Emergency stop: no button, no text, no request", () => {
   const files = readdirSync(src, { recursive: true }).filter((f) => /\.(jsx?|css)$/.test(f) && !f.startsWith("redesign"));
   assert.ok(files.length > 50);
   for (const f of files) assert.doesNotMatch(readFileSync(new URL(f, new URL("..", import.meta.url)), "utf8"), /kill|emergency|flatten/i, f);
+});
+
+test("Pause all strategies is only on the broken-dashboard screen", () => {
+  const src = new URL("..", import.meta.url);
+  const users = readdirSync(fileURLToPath(src), { recursive: true }).filter((f) => /\.jsx$/.test(f) && readFileSync(new URL(f, src), "utf8").includes("<PauseAll"));
+  assert.deepEqual(users, ["components/ErrorBoundary.jsx"]);
 });

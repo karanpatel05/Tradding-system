@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { pauseAll } from "./pauseAll.js";
+
+const row = (key, state, running, more = {}) => ({ key, name: key.toUpperCase(), ready: true, controls: { state, running }, ...more });
+const listOf = (...strategies) => async () => ({ strategies });
+
+test("pauses each strategy that is on, once, and no other", async () => {
+  const asked = [];
+  const { rows } = await pauseAll({
+    list: listOf(row("qqq", "running", true), row("xsp", "paused", false), row("fly", "managing_exits", true),
+      row("edge", "blocked", false), row("old", "archived", true, { archived: true }), row("soon", "coming_soon", false, { ready: false }),
+      row("ext", "external", true, { external_runner: true })),
+    stop: async (key) => { asked.push(key); return { status: "stopped" }; },
+  });
+  assert.deepEqual(asked, ["qqq"]);
+  assert.deepEqual(rows.map((r) => [r.key, r.ok, r.text]), [
+    ["qqq", true, "paused"], ["xsp", true, "was already off"],
+    ["fly", true, "already paused; its open trade is still managed"], ["edge", true, "was already off"]]);
+});
+
+test("one failure is said and doesn't stop the others", async () => {
+  const { rows } = await pauseAll({
+    list: listOf(row("a", "running", true), row("b", "running", true), row("c", "running", true)),
+    stop: async (key) => { if (key === "a") throw new Error("Request failed (502)"); return key === "b" ? { status: "exiting" } : { status: "exiting", note: "the open session is NOT managed here" }; },
+  });
+  assert.deepEqual(rows.map((r) => r.ok), [false, true, false]);
+  assert.match(rows[0].text, /NOT confirmed as paused: Request failed \(502\)/);
+  assert.match(rows[1].text, /open trade is still managed/);
+  assert.match(rows[2].text, /NOT managed here/);
+});
+
+test("with no list, nothing is asked and it says that nothing was paused", async () => {
+  for (const list of [async () => { throw new Error("offline"); }, async () => ({}), async () => null]) {
+    const out = await pauseAll({ list, stop: () => assert.fail("must not pause blindly") });
+    assert.match(out.error, /^Nothing was paused/);
+    assert.equal(out.rows, undefined);
+  }
+});
