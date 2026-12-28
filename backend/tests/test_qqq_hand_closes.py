@@ -67,6 +67,7 @@ def test_what_is_counted_elsewhere_or_did_nothing_is_left_out(orders):
     {"side": "sell"},                                            # opens more of the short
     {"filled_avg_price": None}, {"filled_avg_price": "nan"}, {"filled_avg_price": "0"},
     {"status": "replaced"},
+    {"id": None},
     {"filled_qty": "0.5"}, {"filled_at": None}])
 def test_what_cannot_be_explained_is_refused(change):
     assert judge([{**both()[0], **change}, both()[1]]).state == "refused"

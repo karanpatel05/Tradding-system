@@ -519,3 +519,37 @@ async def test_the_apps_own_entry_without_a_time_at_alpaca(monkeypatch, tmp_path
         assert sess["realized_pnl"] is None
     else:
         assert sess["status"] == "expiry_pending" and "hand_close" not in sess["data"]
+
+
+async def test_a_fill_during_the_check_means_look_again(monkeypatch, tmp_path):
+    """The second leg fills after the orders were read and before the account is asked."""
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    by_hand(day, BUY)
+    real, sold = hand_closes._account, []
+
+    async def account(short, long):
+        out = await real(short, long)
+        if not sold:
+            sold.append(by_hand(day, SELL))
+        return out
+    monkeypatch.setattr(hand_closes, "_account", account)
+    assert await hand_closes.check_day(KEY, DAY, now=day.clock.now()) == "wait"
+    assert (await day.session())["status"] == "open" and "closed at Alpaca" not in " ".join(day.alerts)
+    await day.expiry_pass()
+    await settled(day)
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+async def test_a_day_whose_records_are_not_both_open_is_left_alone(monkeypatch, tmp_path, side):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    async with base.session_scope() as s:
+        for t in (await s.execute(select(TradeRecord))).scalars():
+            if t.side == side:
+                t.status = "closed"
+    before = await day.session()
+    by_hand(day, BUY, SELL)
+    assert await hand_closes.check_day(KEY, DAY, now=day.clock.now()) == "none"
+    after = await day.session()
+    assert (after["status"], after["data"]) == (before["status"], before["data"])
