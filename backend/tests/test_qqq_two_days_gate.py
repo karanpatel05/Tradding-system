@@ -35,7 +35,7 @@ async def test_main_reprices_between_the_gates_read_and_range_edges_order(both, 
             return got
         setattr(day.facts, read, late)
         day.start()
-        await day.until(10, 30, 50)
+        await day.until(10, 31, 3)                         # while range-edge reads
         day.feeds["main"].quotes[SHORT] = {"bid": 0.74, "ask": 0.78, "mid": 0.76, "bid_size": 40, "ask_size": 25}
         await day.until(10, 40)
         for o in day.alpaca.ours("main"):
