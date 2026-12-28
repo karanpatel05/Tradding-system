@@ -83,6 +83,12 @@ async def _page_orders(status: str, *, account_symbol: str | None = None,
         until = nxt
 
 
+async def account_open_orders() -> list[dict]:
+    """Every open order of the whole account, the app's and anybody else's, legs nested. Raises
+    when the list can't be read in full."""
+    return (await _page_orders("open"))[0]
+
+
 # An order in one of these states never changes again (``done_for_day`` can resume).
 FINAL_STATUSES = {"filled", "canceled", "expired", "rejected", "replaced"}
 # Re-read this far behind the incremental boundary: an order submitted just before the

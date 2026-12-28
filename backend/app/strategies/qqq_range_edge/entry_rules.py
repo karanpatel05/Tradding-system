@@ -29,7 +29,7 @@ WORST = 100.08                  # dollars one spread can lose. The whole $1 widt
 # Every status a QQQ day can have (qqq_credit_spread.store). One that isn't here is "wait".
 _SENT = frozenset({"entering", "open", "closing", "closed", "expiry_pending", "settled",
                    "shares_open", "error"})
-_NOT_SENT = frozenset({"skipped", "missed", "failed"})
+NOT_SENT = frozenset({"skipped", "missed", "failed"})
 # The XSP fly's (iron_fly.store). "waiting" has sent nothing yet, but can at any moment.
 _XSP_ENTERING = frozenset({"waiting", "entering"})
 _XSP_DONE = frozenset({"open", "settled", "closed", "skipped", "missed", "failed", "killed", "error"})
@@ -67,7 +67,7 @@ def last_word(answer: Answer, now: datetime, until: datetime) -> Answer:
 
 # --- main's day -------------------------------------------------------------------------------
 
-def _count(value) -> int | None:
+def spread_count(value) -> int | None:
     """A saved number of spreads, or None when it isn't one."""
     ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
     return int(value) if ok and value >= 0 and value == int(value) else None
@@ -90,7 +90,7 @@ class Main:
         """Its entry is over: no order of it can fill any more, and none will be sent."""
         if self.status is None:
             return self.never_starts(now)
-        return (self.status in _NOT_SENT | _SENT - {"entering"}
+        return (self.status in NOT_SENT | _SENT - {"entering"}
                 and not self.data.get("entry_working") and not self.data.get("unsettled"))
 
     def unfilled(self, now: datetime) -> int | None:
@@ -100,12 +100,12 @@ class Main:
         if self.finished(now):
             return 0
         wanted = self.data.get("entry_target")          # there once an entry is booked in parts
-        size = _count(self.data.get("sized_qty") if wanted is None else wanted)
+        size = spread_count(self.data.get("sized_qty") if wanted is None else wanted)
         if not size or self.status not in _SENT | {"pending"}:
             return None
         if self.status in ("pending", "entering") or not self.running:
             return size
-        filled = _count(self.data.get("entry_quantity", 0))
+        filled = spread_count(self.data.get("entry_quantity", 0))
         return None if filled is None else max(0, size - filled)
 
 
@@ -122,7 +122,7 @@ def strikes(day: date, now: datetime, main: Main, own: Mapping | None = None) ->
         return wait("the main spread hasn't started its entry, so its strikes can still change")
     if status is None and not main.never_starts(now):
         return wait("the main spread hasn't begun its day yet")
-    if status is not None and status not in _SENT | _NOT_SENT:
+    if status is not None and status not in _SENT | NOT_SENT:
         return wait(f"the main spread's day has a status this version doesn't know ({status})")
     signal, worked_out = main.data.get("signal"), False
     if not signal:

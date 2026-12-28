@@ -58,8 +58,8 @@ class Facts:
         return None if value is None else float(value)
 
     async def open_orders(self) -> list[dict]:
-        from app.broker.ledger import _page_orders
-        return (await _page_orders("open"))[0]
+        from app.broker.ledger import account_open_orders
+        return await account_open_orders()
 
     async def positions(self) -> dict[str, dict]:
         from app.broker.ledger import account_positions
@@ -93,7 +93,7 @@ class RangeEdgeGate:
         async def ask(until: float) -> Chosen:
             main, xsp = await self._day(plan)
             own = None
-            if not main.data.get("signal") and (main.status in rules._NOT_SENT
+            if not main.data.get("signal") and (main.status in rules.NOT_SENT
                                                 or main.never_starts(self.clock.now())):
                 own, why = await self._mains_signal(plan, bars, until)
                 if own is None:
@@ -126,8 +126,8 @@ class RangeEdgeGate:
                 return qty, "no limit for both QQQ spreads"
             main, _ = await self._day(plan, xsp=False)
             used = 0
-            if main.status not in rules._NOT_SENT and not main.never_starts(self.clock.now()):
-                used = rules._count(main.data.get("sized_qty"))
+            if main.status not in rules.NOT_SENT and not main.never_starts(self.clock.now()):
+                used = rules.spread_count(main.data.get("sized_qty"))
                 if used is None:
                     return None, "the main spread's size isn't known yet"
             left = max(0, limit - used)

@@ -350,8 +350,8 @@ async def test_the_limit_for_both_follows_main_until_it_is_saved(monkeypatch, li
     monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
     assert await G.Facts().both_limit() == want
     monkeypatch.setattr(qqq_keys, "QQQ_MOST", 1)            # until part fills are recorded
+    most = len(qqq_keys.QQQ_KEYS) if QQQ_BOTH in (rows or {}) else 1    # one each
     known, limit = await G.Facts().both_limit()
-    most = 2 if QQQ_BOTH in (rows or {}) else 1            # one each; the limit for both: two
     assert known == want[0] and limit == (want[1] if want[1] is None else min(want[1], most))
 
 
