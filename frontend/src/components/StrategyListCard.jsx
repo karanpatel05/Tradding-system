@@ -14,7 +14,7 @@ import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onEditLimit, onOpenPositions }) {
   const s = useShown(row);
   const pausing = usePauseWaiting(s.key);
   const f = fundSizing(s);
@@ -59,7 +59,7 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
           {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
         </div>
       </dl>
-      {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} />}
+      {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} onEditLimit={onEditLimit} />}
       {s.holdings?.open_legs > 0 && <p className="sr-desc">{closePosition(s)}</p>}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}

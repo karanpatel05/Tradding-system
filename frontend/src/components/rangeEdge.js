@@ -31,7 +31,7 @@ const spreads = (n) => `${n} spread${n === 1 ? "" : "s"}`;
 const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
 const whole = (n) => Number.isInteger(n) && n >= 0;
 
-// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, follows, loss, full}
+// The limit for both QQQ spreads, from a cap answer's `pair`: {limit, follows, loss, full, tight}
 // or null when there is none (the main spread is the only QQQ strategy).
 export function pairView(pair) {
   if (!pair) return null;
@@ -46,6 +46,8 @@ export function pairView(pair) {
     loss: `Most both can lose today: ${Number.isFinite(pair.max_loss_today) ? `${usd(pair.max_loss_today)}, before fees` : "unknown"}`,
     // The main spread uses all of a real limit, so nothing is left for range-edge.
     full: known && pair.limit > 0 && pair.room === 0,
+    // A limit of 1 never leaves room for both, whatever the main spread does today.
+    tight: known && (pair.limit === 1 || (pair.limit > 0 && pair.room === 0)),
   };
 }
 
@@ -54,7 +56,7 @@ export const LIMIT_WARNING = "With this limit, range-edge trades only on days th
 
 // The same warning when it is being switched on; null when it doesn't apply.
 export const switchNote = (s, pair) =>
-  (s?.key === RANGE_EDGE_KEY && !(s.controls?.running ?? s.running) && pairView(pair)?.full ? LIMIT_WARNING : null);
+  (s?.key === RANGE_EDGE_KEY && !(s.controls?.running ?? s.running) && pairView(pair)?.tight ? LIMIT_WARNING : null);
 
 // How far the day's strikes were moved away from the main spread's, or null when they
 // weren't, or aren't set yet.

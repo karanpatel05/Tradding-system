@@ -80,6 +80,9 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       assert.match(off, /trades only on days the main spread doesn.*raise the limit for both/s);
       assert.doesNotMatch(off, /No room today/, "no room is said only while it is on");
       assert.doesNotMatch(lines({ s: ROWS.off, pair, priceRecord }), /raise the limit/);
+      assert.match(on, /No room today.*raise the limit for both/s);
+      assert.doesNotMatch(off, /Change the limit/, "no dead link");
+      assert.match(lines({ s: ROWS.off, pair, onEditLimit: noop }), /Change the limit/);
       assert.match(lines({ s: ROWS.on, pair: { ...pair, known: false, limit: null, room: null, max_loss_today: null } }), /unknown right now.*unknown/s);
       assert.equal(lines({ s: ROWS.on, pair: null, priceRecord: null }), "");
     });

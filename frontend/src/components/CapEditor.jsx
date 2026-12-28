@@ -146,7 +146,8 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
           <p>
             {SOURCE[view.source] || "—"}
             {view.updated_at ? ` · ${whenEt(view.updated_at)}` : ""}
-            {view.fund_units != null ? ` · today's allocation alone sizes ${capText(view.fund_units, view.unit)}` : ""}
+            {view.fund_units == null ? "" : view.fund_units === 0 ? " · today's allocation has no money for it"
+              : ` · today's allocation alone sizes ${capText(view.fund_units, view.unit)}`}
           </p>
         )}
       </div>

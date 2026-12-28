@@ -53,7 +53,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
         key={detail.key}
         keyName={detail.key}
         initialView={detail.view}
-        focusCap={Boolean(detail.focusCap)}
+        focusCap={detail.focusCap}
         summary={strategies.find((s) => s.key === detail.key) || null}
         sessionDate={directory.data?.session_date || null}
         record={records[detail.key]}
@@ -132,6 +132,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
               onTurnOff={() => setOn(s, false)}
               onDetails={() => openStrategy(s.key, "rules")}
               onEditCap={() => openStrategy(s.key, "rules", true)}
+              onEditLimit={() => openStrategy(s.key, "rules", "both")}
               onOpenPositions={onOpenPositions}
             />
           ))

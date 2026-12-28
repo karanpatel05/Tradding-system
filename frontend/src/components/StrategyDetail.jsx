@@ -372,11 +372,12 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
               <p>{basisText(fund.basis) || "\u2014"}</p>
             </div>
           </div>
-          <CapEditor key={`own-${capSaves.both}`} keyName={keyName} name={summary?.name || detail.name} focus={focusCap && !capSaves.both}
+          <CapEditor key={`own-${capSaves.both}`} keyName={keyName} name={summary?.name || detail.name} focus={focusCap === true && !capSaves.both}
             onView={onCapView} onSaved={() => { setCapSaves((n) => ({ ...n, own: n.own + 1 })); onCapSaved?.(); }} />
-          {pair && <CapEditor key={`both-${capSaves.own}`} keyName={BOTH_KEY} both
+          {pair && <CapEditor key={`both-${capSaves.own}`} keyName={BOTH_KEY} both focus={focusCap === "both" && !capSaves.own}
             onSaved={() => { setCapSaves((n) => ({ ...n, both: n.both + 1 })); onCapSaved?.(); }} />}
-          {pairView(pair)?.full && keyName === RANGE_EDGE_KEY && <p className={running ? "re-warn small" : "strat-caption"}>{running ? NO_ROOM : LIMIT_WARNING}</p>}
+          {keyName === RANGE_EDGE_KEY && running && pairView(pair)?.full && <p className="re-warn small">{NO_ROOM}</p>}
+          {keyName === RANGE_EDGE_KEY && pairView(pair)?.tight && <p className="strat-caption">{LIMIT_WARNING}</p>}
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab

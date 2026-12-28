@@ -9,7 +9,7 @@ const PAIR = { key: "qqq_both", known: true, limit: 3, follows_main: false, used
 
 test("the limit for both: set, following, zero, none, unknown", () => {
   assert.equal(pairView(null), null, "the main spread is the only QQQ strategy");
-  assert.deepEqual(pairView(PAIR), { limit: "At most 3 spreads per day", follows: null, loss: "Most both can lose today: $240.00, before fees", full: false });
+  assert.deepEqual(pairView(PAIR), { limit: "At most 3 spreads per day", follows: null, loss: "Most both can lose today: $240.00, before fees", full: false, tight: false });
   assert.equal(pairView({ ...PAIR, limit: 1 }).limit, "At most 1 spread per day");
   assert.match(pairView({ ...PAIR, follows_main: true }).follows, /main spread/);
   assert.equal(pairView({ ...PAIR, limit: 0, room: 0 }).limit, "No new entries");
@@ -31,6 +31,10 @@ test("the main spread using all of a real limit, and the warning when switching 
   const full = { ...PAIR, limit: 1, room: 0 };
   assert.equal(pairView(full).full, true);
   assert.equal(pairView({ ...full, room: null }).full, false);
+  // Limit 1 on a day the main spread didn't trade: room today, but never for both.
+  assert.deepEqual([pairView({ ...PAIR, limit: 1, used_by_main: 0, room: 1 }).full, pairView({ ...PAIR, limit: 1, used_by_main: 0, room: 1 }).tight], [false, true]);
+  assert.equal(pairView({ ...PAIR, limit: null, room: null }).tight, false);
+  assert.equal(pairView({ ...PAIR, known: false, limit: 1, room: null }).tight, false);
   const off = { key: "qqq_range_edge", controls: { running: false } };
   assert.equal(switchNote(off, full), LIMIT_WARNING);
   assert.equal(switchNote(off, PAIR), null);
