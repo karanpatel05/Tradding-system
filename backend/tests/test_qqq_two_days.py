@@ -2,6 +2,7 @@
 its own contracts and records, and main sends exactly what it sends without range-edge."""
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import httpx
@@ -180,6 +181,51 @@ async def test_an_order_that_goes_wrong_stays_ones_own_matter(both, who, what, e
     other = "edge" if who == "main" else "main"
     assert await day.status() == {who: ends, other: "open"}
     assert (len(day.alpaca.ours(who)), len(day.alpaca.ours(other))) == (sent, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [2, 5, 12])
+@pytest.mark.parametrize("then", ["goes on", "is paused", "ends"])
+async def test_a_lost_order_that_lands_late_is_never_joined_by_a_second_one(monkeypatch, tmp_path, late, then):
+    """The reply to range-edge's first order is lost, and the order shows up at Alpaca only ``late``
+    seconds later. Meanwhile the account can't be read, or range-edge is paused, or its entry ends."""
+    day = await two_day(monkeypatch, tmp_path, **({"last_entry": "10:35"} if then == "ends" else {}))
+    post, lost = type(day.alpaca)._post, []
+
+    def lose(req):
+        name = json.loads(req.content)["client_order_id"]
+        if EDGE not in name:
+            return post(day.alpaca, req)
+        if not lost or name == lost[0][0] and not day.alpaca.ours("edge"):
+            if not lost:
+                lost.append((name, day.clock.now(), req))
+            return httpx.Response(504, json={"message": "gateway timeout"})
+        if name in [o["client_order_id"] for o in day.alpaca.ours("edge")]:
+            return httpx.Response(422, json={"message": "client_order_id must be unique"})
+        return post(day.alpaca, req)
+    monkeypatch.setattr(day.alpaca, "_post", lose)
+    power = day.facts.buying_power
+
+    async def unread():
+        if lost and (then == "ends" or day.clock.now() < lost[0][1] + timedelta(seconds=20)):
+            raise OSError("Alpaca can't be read")
+        return await power()
+    day.facts.buying_power = unread
+    try:
+        day.start()
+        while not lost:
+            await day.clock.until(day.clock.now() + timedelta(seconds=0.25))
+        if then == "is paused":
+            day.paused.add("edge")
+        await day.clock.until(lost[0][1] + timedelta(seconds=late))
+        assert post(day.alpaca, lost[0][2]).status_code == 200            # now it is there
+        await day.until(10, 40)
+        assert len(day.alpaca.ours("edge")) == 1, "a second order beside the first"
+        row = await day.row("edge")
+        assert row["status"] == "open" and row["data"]["open_qty"] == 1 and not row["data"]["unsettled"]
+        assert (await day.row("main"))["status"] == "open"
+    finally:
+        await day.stop()
 
 
 # --- Pause and restarts -------------------------------------------------------------------------------

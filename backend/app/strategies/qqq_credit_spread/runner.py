@@ -238,7 +238,10 @@ class RealClock:
 GATE_STEP = 1.0                 # seconds between two questions to the entry gate
 GATE_LIMIT = 5.0                # an answer later than this counts as "wait"
 GATE_LOOK = 0.25                # seconds between two looks for a Pause while it is asked
-GATE_OLD = 2.0                  # its "go" doesn't outlive a read of Pause that took this long
+GATE_OLD = 2.0                  # an order leaves on a "go" younger than this, or it is asked again
+GATE_PRICE_OLD = 5.0            # and at a price younger than this
+# A lost order can land seconds after its request: only then does "not there" mean it never will.
+LANDS_WITHIN = 20.0
 # How long a reason that asks for a person lasts before the alert, in seconds. Longer once it
 # has an order: what Alpaca lists can lag behind that. Never at once: one failed read isn't news.
 GATE_ALERT_BEFORE, GATE_ALERT_AFTER = 15.0, 180.0
@@ -259,6 +262,10 @@ class QqqSpreadRunner:
         self._gate_day: tuple[L.SessionPlan, L.Signal, dict] | None = None
         self._gate_task: asyncio.Task | None = None      # a question not answered yet
         self._gate_ids: set[str] = set()                 # every entry order of the day
+        self._gate_fills = 0                             # spreads the working entry has filled so far
+        self._answer_at: datetime | None = None          # when the gate gave its last answer
+        self._go_at: datetime | None = None              # its "go" that no order has used yet
+        self._posted: dict | None = None                 # the last entry request: ref, time, prices
         self._gate_alerts: dict[str, datetime | None] = {}    # reason -> since; None: sent
         # Pause/Stop with a session in flight (managed_exit): no NEW entry; the session
         # in flight is managed to its end. None = never paused (tests and replays).
@@ -962,7 +969,12 @@ class QqqSpreadRunner:
         old = self._gate_task
         if old is not None and not old.done() and not (queue and await self._answered(old)):
             return None
-        task = self._gate_task = asyncio.ensure_future(question())
+
+        async def timed():
+            answer = await question()
+            self._answer_at = self.clock.now()
+            return answer
+        task = self._gate_task = asyncio.ensure_future(timed())
         if not await self._answered(task):
             return None
         if task.cancelled() or task.exception() is not None:
@@ -997,6 +1009,7 @@ class QqqSpreadRunner:
             answer = await self._ask(question)
             said, value = (self._said(answer and answer[0]), answer and answer[1])
             if said.decision == GO and self.clock.now() < last_send:
+                self._go_at = self._answer_at
                 return value, waited
             if self._manage_only or await self._entries_paused():
                 await self._finish(sess, "skipped", "strategy paused before the entry "
@@ -1026,7 +1039,7 @@ class QqqSpreadRunner:
         (None, 0): the day has ended."""
         async def signal():
             chosen = await self.gate.signal(
-                plan, lambda: self._first_hour_bars(plan, self.clock.now()))
+                plan, lambda: self._settled_first_hour(plan))
             if chosen.said.decision == GO and chosen.signal is None:
                 return Said(WAIT, "the strikes are not known yet"), None
             return chosen.said, chosen
@@ -1048,7 +1061,7 @@ class QqqSpreadRunner:
                             category="signal")
         data.update(sized_qty=left, moved_by=chosen.moved_by)
         self._gate_day = (plan, chosen.signal, sess)
-        self._gate_ids, self._gate_alerts = set(), {}
+        self._gate_ids, self._gate_alerts, self._gate_fills = set(), {}, 0
         return chosen.signal, left
 
     @staticmethod
@@ -1062,7 +1075,7 @@ class QqqSpreadRunner:
         as working for a moment), and every fill known so far."""
         data = sess["data"]
         s, l = self._syms(sess)
-        n = sum(int(f["n"]) for f in data.get("entry_late_fills") or [])
+        n = self._gate_fills + sum(int(f["n"]) for f in data.get("entry_late_fills") or [])
         known = [self._ids_of(m) for m in data.get("unsettled") or []]
         return Own(frozenset(self._gate_ids.union(self._entry_ids(sess), *known)),
                    {s: -n, l: n} if n else {})
@@ -1100,36 +1113,95 @@ class QqqSpreadRunner:
         said = self._said(await self._ask(ask, queue=False))
         if said.decision != GO:
             await self._gate_alert(said)
-        return said.decision == GO
+            return False
+        self._go_at = self._answer_at
+        return True
+
+    async def _gate_ready(self, ref: str | None, unsent: str | None, qty: int, sent: dict,
+                          price: float, info: dict, deadline: datetime, track, reprice):
+        """Right before an entry order leaves: time left, a price and a "go" that aren't old, and
+        no Pause since. (what ``_send`` returns, or None to go on; the price; its info).
+        ``ref``: an earlier order whose reply was lost. ``unsent``: this one's, saved already."""
+        over, asked, since = None, 0, self.clock.now()
+        if info.get("decided_at"):
+            since = datetime.fromisoformat(info["decided_at"])
+        while over is None:
+            now = self.clock.now()
+            if now >= deadline:
+                if asked > 2:
+                    await self._alert("QQQ entry: no order went out in time; the checks before it "
+                                      "took too long")
+                over = await self._resolve_opening_ref(
+                    ref, {"transmitted": False, "too_late": True,
+                          "detail": "the entry window closed"}, price, info, track=track)
+            elif (now - since).total_seconds() >= GATE_PRICE_OLD:
+                new, new_info = _pricing(await reprice())
+                if new is not None:
+                    price, info = new, new_info
+                since = self.clock.now()
+            elif self._go_at is not None and (now - self._go_at).total_seconds() < GATE_OLD:
+                return None, price, info
+            else:
+                asked += 1
+                over = await self._gate_resend(ref, qty, sent, price, info, deadline, track)
+                paused = await self._pause_read() if over is None else False
+                if paused:
+                    over = await self._resolve_opening_ref(
+                        ref, {"transmitted": False, "paused": True,
+                              "detail": "entries paused by Pause/Stop"}, price, info, track=track)
+                elif paused is None:
+                    self._go_at = None
+                    await self.clock.sleep(STUB_STEP)
+        if unsent is not None:
+            await track({"ref": unsent, "gone": True})
+        return over, price, info
 
     async def _gate_resend(self, ref: str | None, qty: int, sent: dict, price: float, info: dict,
-                           deadline: datetime, track) -> tuple[tuple | None, str | None]:
-        """After a refused or lost order: may another one go out? (what ``_send`` returns, or
-        None to go on; the ref still to resolve). While it waits, a lost order is looked up,
-        so one that landed is never left resting unnoticed."""
+                           deadline: datetime, track) -> tuple | None:
+        """May the next order go out? None: yes; else what ``_send`` returns. While it waits, a
+        lost order is looked up, so one that landed is never left resting unnoticed. "Not there"
+        proves nothing yet: the same ref goes out again, which Alpaca refuses if it did land."""
         ask, told = self._may_send(self._gate_day[2], qty), None
         while True:
             answer = await self._ask(ask)
             said = self._said(answer and answer[0])
             if said.decision == GO:
-                return None, ref
-            if ref is not None:
-                over = await self._resolve_opening_ref(ref, sent, price, info, track=track)
-                if over[0].get("transmitted"):
-                    return over, ref
-                ref = None if over[0].get("not_landed") else ref
+                self._go_at = self._answer_at
+                return None
+            if ref is not None and (await self.broker.order_by_ref(ref))[0] == "found":
+                return await self._resolve_opening_ref(ref, sent, price, info, track=track)
             paused = self._manage_only or await self._entries_paused(fresh=True)
             late = self.clock.now() + timedelta(seconds=GATE_STEP) >= deadline
             if paused or late or said.decision == NO:
                 end = ({"transmitted": False, "paused": True,
                         "detail": "entries paused by Pause/Stop"} if paused else
                        {"transmitted": False, "gate": True, "detail": said.reason})
-                return await self._resolve_opening_ref(ref, end, price, info, track=track), ref
+                over = await self._resolve_opening_ref(ref, end, price, info, track=track)
+                if not paused and (said.decision == WAIT or said.alert) and not over[0].get("transmitted"):
+                    await self._alert(f"QQQ entry: no further order today: {said.reason}")
+                return over
             if said.reason != told:
                 told = said.reason
                 await self._log(f"QQQ entry waits before another order: {told}")
             await self._gate_alert(said)
             await self.clock.sleep(GATE_STEP)
+
+    def _note_post(self, ref: str | None, at: datetime, price: float, info: dict) -> None:
+        """An entry request left. It used up its "go"."""
+        self._go_at = None
+        if self._posted is None or ref is None or self._posted["ref"] != ref:
+            self._posted = {"ref": ref, "tries": []}
+        self._posted["at"] = at
+        self._posted["tries"].append((price, info))
+
+    def _as_posted(self, o: dict | None) -> tuple[float, dict]:
+        """The price of the request that became this order: the same ref can go out at two."""
+        tries = self._posted["tries"]
+        try:
+            limit = round(abs(float((o or {})["limit_price"])), 2)
+        except (KeyError, TypeError, ValueError):
+            return tries[0]
+        return next((x for x in tries if round(x[0], 2) == limit), tries[0])
 
     def _improve_first(self, first: dict) -> dict:
         """The first entry order's price improvement (params.improve_cents): the natural
@@ -1223,6 +1295,16 @@ class QqqSpreadRunner:
             if self.clock.now() + timedelta(seconds=BAR_WAIT_STEP) >= deadline:
                 return bars
             await self.clock.sleep(BAR_WAIT_STEP)
+
+    async def _settled_first_hour(self, plan: L.SessionPlan) -> list[dict]:
+        """One read of the first hour, for the gate; empty while its last close can still change
+        (as in ``_first_hour_bars``). The gate asks again."""
+        after = int(plan.entry.timestamp() * 1000)
+        settled = self.clock.now() >= plan.entry + timedelta(seconds=BAR_SETTLE)
+        bars = await self.feed.minute_bars(plan.open, plan.entry + timedelta(minutes=1)) or []
+        if not settled and not any(int(b["time"]) >= after for b in bars):
+            return []
+        return [b for b in bars if int(b["time"]) < after]
 
     async def _settle_entry(self, sess: dict, work: dict) -> None:
         data = sess["data"]
@@ -1792,21 +1874,16 @@ class QqqSpreadRunner:
           track it - never leave it resting untracked.
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
-        sent: dict = {"transmitted": False, "detail": "Pause can't be read"}
+        gated = opening and self.gate is not None
+        sent: dict = {"transmitted": False}
         while True:
-            since = self.clock.now()
             paused = await self._pause_read() if opening else False
-            if paused is None or (opening and paused is False and self._gate_old(since)):
+            if paused is None:
                 if self.clock.now() + timedelta(seconds=STUB_STEP) >= deadline:
                     return await self._resolve_opening_ref(
                         ref, {"transmitted": False, "too_late": True,
                               "detail": "Pause can't be read"}, price, info)
                 await self.clock.sleep(STUB_STEP)
-                if self.gate is not None:        # its last answer is old by now
-                    over, ref = await self._gate_resend(ref, qty, sent, price, info, deadline,
-                                                        track)
-                    if over is not None:
-                        return over
                 if ref is None:                  # nothing landed: price at the fresh book
                     new, new_info = _pricing(await reprice(attempt))
                     if new is not None:
@@ -1819,6 +1896,11 @@ class QqqSpreadRunner:
                 return await self._resolve_opening_ref(
                     ref, {"transmitted": False, "paused": True,
                           "detail": "entries paused by Pause/Stop"}, price, info)
+            if gated:
+                over, price, info = await self._gate_ready(ref, None, qty, sent, price, info, deadline,
+                                                           track, lambda: reprice(attempt))
+                if over is not None:
+                    return over
             kw = {"ref": ref} if ref is not None else {}
             pre = None
             if track is not None and ref is None and hasattr(self.broker, "new_ref"):
@@ -1828,10 +1910,20 @@ class QqqSpreadRunner:
                 pre = await self.broker.new_ref(opening, qty)
                 await track({"ref": pre, "state": "sending"})
                 kw = {"ref": pre}
+            if gated:                            # saving that can have taken long
+                over, price, info = await self._gate_ready(ref, pre, qty, sent, price, info, deadline,
+                                                           track, lambda: reprice(attempt))
+                if over is not None:
+                    return over
+            posted_at = self.clock.now()
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
                                        natural_at_send=info.get("natural"),
                                        legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
+            if gated:
+                self._note_post(kw.get("ref") or sent.get("ref"), posted_at, price, info)
+                if sent.get("transmitted") and len(self._posted["tries"]) > 1:
+                    price, info = self._as_posted(await self.broker.get_order(sent["order_id"]))
             if sent.get("transmitted"):
                 if pre is not None:
                     sent = {"ref": pre, **sent}
@@ -1876,10 +1968,6 @@ class QqqSpreadRunner:
             await self._log(f"QQQ order not placed ({detail or 'state unknown'}); retrying "
                             f"in {backoff:.0f} s", level="warning")
             await self.clock.sleep(backoff)
-            if opening and self.gate is not None:
-                over, ref = await self._gate_resend(ref, qty, sent, price, info, deadline, track)
-                if over is not None:
-                    return over
             if ref is None:                      # nothing landed: price at the fresh mid
                 new, new_info = _pricing(await reprice(attempt))
                 if new is not None:
@@ -1895,6 +1983,11 @@ class QqqSpreadRunner:
         if ref is None:
             return sent, price, info
         state, o = await self.broker.order_by_ref(ref)
+        if (posted := self._posted) is not None and posted["ref"] == ref:      # only with a gate
+            while state == "missing" and (self.clock.now() - posted["at"]).total_seconds() < LANDS_WITHIN:
+                await self.clock.sleep(GATE_STEP)
+                state, o = await self.broker.order_by_ref(ref)
+            price, info = self._as_posted(o)
         if state == "found" and (o or {}).get("id"):
             return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref,
                      "resolved": True}, price, info)
@@ -1960,6 +2053,8 @@ class QqqSpreadRunner:
             n = filled_qty(o)
             if n > 0:
                 fills.append((n, net_fill_price(o, opening), leg_fill_prices(o)))
+                if opening and self.gate is not None:
+                    self._gate_fills = sum(x[0] for x in fills)
                 if (o or {}).get("id"):             # per order (PR B: what is booked)
                     out["filled_by"][str(o["id"])] = n
                     out.setdefault("filled_px", {})[str(o["id"])] = {
@@ -2098,7 +2193,8 @@ class QqqSpreadRunner:
                 if opening and self._pause_unread:
                     continue                     # the resting order stays until Pause can be read
                 if opening and self.gate is not None and (not await self._gate_replace(
-                        remaining - filled_qty(o), price, new) or self._pause_unread):
+                        remaining - filled_qty(o), price, new) or self._pause_unread
+                        or self.clock.now() >= deadline):
                     continue                     # the resting order stays as it is
                 if not opening and not self._close_may_cancel():
                     continue      # C7a/b: capped or backing off - the resting close stays
