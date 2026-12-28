@@ -116,10 +116,9 @@ async def put_cap(key: str, request: Request):
                                        "QQQ_SPREAD_MAX_SPREADS"}, status_code=400)
     if (most := _most(key)) is not None and body.cap > most:
         logger.info("Cap change for %s refused: %s is more than %s", key, body.cap, most)
-        return JSONResponse({"detail": "More than 1 spread needs a fix that isn't live yet"
-                             if key != QQQ_BOTH else
-                             f"More than {most} spreads for both need a fix that isn't live yet"},
-                            status_code=422)
+        return JSONResponse({"detail": f"At most {most} {'together ' if key == QQQ_BOTH else ''}for now: "
+                                       "the app can't handle several spreads of one QQQ strategy "
+                                       "safely yet."}, status_code=422)
     from app.auth import session as app_login
     sid = request.cookies.get(app_login.COOKIE) or ""
     fund = await _fund_units(key)
