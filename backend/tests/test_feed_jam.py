@@ -134,8 +134,9 @@ def feed(monkeypatch):
 def fast(monkeypatch):
     """The same rules with short times."""
     for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
-                        "_WAITS": (0.1, 0.2, 0.4), "_CANDLE_REST": 0.4, "_CLOSE_LIMIT": 0.5}.items():
+                        "_CANDLE_REST": 0.4, "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
+    monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
 
 
 NEVER = Server(opens={"Quote": None, "Trade": None})
@@ -381,7 +382,7 @@ async def test_a_viewer_that_keeps_asking_for_a_dead_tape_costs_main_one_limit(f
     # 0.1 s of each is the reader's own look at the prices, every 0.1 s
     assert took[0] < 0.4 and max(took[1:]) < 0.2, took
     assert [m[0] for m in f.sent if m[1] == "TimeAndSale"] == ["CHANNEL_REQUEST"]
-    assert len(f.made) == 1 and f._failures == 0 and "TimeAndSale" not in f._too_slow
+    assert len(f.made) == 1 and f.wait.failures == 0 and "TimeAndSale" not in f._too_slow
     assert len([r for r in caplog.records if "off until the next connection" in r.getMessage()]) == 1
     for w in watching:
         w.cancel()
@@ -430,7 +431,7 @@ async def test_a_slow_server_is_given_more_time_until_it_answers(feed, fast):
     while not (q := await f.quote("QQQ", timeout=0.3)) and time.monotonic() < end:
         await asyncio.sleep(0.01)
     assert q and len(f.made) == 3                           # 0.15 s and 0.3 s weren't enough, 0.6 s is
-    assert f._failures == 0 and f._too_slow == {}
+    assert f.wait.failures == 0 and f._too_slow == {}
     await f.teardown()
 
 
@@ -438,7 +439,7 @@ async def test_a_slow_server_is_given_more_time_until_it_answers(feed, fast):
 @pytest.mark.parametrize("server", [Server(fails=OSError("no route")), NEVER], ids=["connect", "channel"])
 async def test_an_outage_is_met_with_waits_and_few_words(feed, fast, caplog, server):
     """Also when the connect works and only the channel doesn't: a connect proves nothing."""
-    caplog.set_level(logging.INFO, "trading.tt_streamer")
+    caplog.set_level(logging.INFO, "trading")
     f = feed(*[server] * 50)
     end, asked, longest = time.monotonic() + 1.5, 0, 0.0
     while time.monotonic() < end:
@@ -450,28 +451,35 @@ async def test_an_outage_is_met_with_waits_and_few_words(feed, fast, caplog, ser
     assert asked > 20 and 3 <= len(f.made) <= 8             # not one connection for each reader
     assert longest < 0.75                                   # the longest limit, never the wait
     said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert len(said) == 2 and "waiting until" not in said[0] and re.search(r"waiting until \d\d:\d\d:\d\d ET", said[1]), said
+    assert len(said) == 2 and "waiting" not in said[0], said
+    assert re.search(r"waiting between tries .* next one from \d\d:\d\d:\d\d ET", said[1]), said
     f.servers = []                                          # Tastytrade is back
     end = time.monotonic() + 1.0
     while not await f.quote("QQQ", timeout=0.2) and time.monotonic() < end:
         await asyncio.sleep(0.005)
-    assert f._failures == 0 and f._retry_at == 0.0
-    assert "back after" in caplog.records[-2].message + caplog.records[-1].message
+    assert f.wait.failures == 0 and f.wait.left() == 0.0
+    assert any("DXLink connect works again after" in r.getMessage() for r in caplog.records)
     await f.teardown()
 
 
 @pytest.mark.asyncio
-async def test_the_first_loss_reconnects_at_once_and_the_waits_grow_to_the_last(feed, monkeypatch):
-    f = feed()
-    clock = [1000.0]
-    monkeypatch.setattr(st_mod.time, "monotonic", lambda: clock[0])
-    waits = []
-    for _ in range(8):
-        f._failed("made up", None)
-        waits.append(max(0.0, f._retry_at - clock[0]))
-    assert waits[0] == 0.0
-    for got, full in zip(waits[1:], (1, 2, 5, 10, 15, 15, 15)):
-        assert 0.8 * full <= got <= full
+async def test_a_connection_that_never_brings_a_price_and_drops_is_a_failure(feed, fast):
+    """It connects and opens its channels, but nothing comes: the next one waits, like any other
+    failure. One that brought a price is replaced at once, however often it drops."""
+    f = feed(*[Server(prices=False)] * 3)
+    for n in (1, 2):
+        assert await f.quote("QQQ", timeout=0.02) is None and len(f.made) == n
+        f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+        await asyncio.sleep(0.02)
+    assert f.wait.failures == 2
+    assert await f.quote("QQQ", timeout=0.02) is None and len(f.made) == 2      # it waits
+    await asyncio.sleep(0.1)
+    f.servers = []
+    for n in range(3, 8):
+        assert await f.quote("QQQ", timeout=0.5) and len(f.made) == n and f.wait.failures == 0
+        f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+        await asyncio.sleep(0.02)
+    await f.teardown()
 
 
 @pytest.mark.asyncio
@@ -482,7 +490,7 @@ async def test_no_login_isnt_an_outage(monkeypatch, caplog):
     f = TTStreamer()
     for _ in range(3):
         assert await f.quote("QQQ") is None
-    assert f._failures == 0 and not caplog.records
+    assert f.wait.failures == 0 and not caplog.records
 
 
 # --- shutdown -----------------------------------------------------------------------------

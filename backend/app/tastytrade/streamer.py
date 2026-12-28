@@ -13,21 +13,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone
 
 import anyio
 from tastytrade import DXLinkStreamer
 from tastytrade.dxfeed import Candle, Quote, TimeAndSale, Trade
 
-from app.tastytrade.session import get_tt_session
+from app.tastytrade.session import NotConnected, Session, Wait, get_tt_session
 
 logger = logging.getLogger("trading.tt_streamer")
-_ET = ZoneInfo("America/New_York")
 
 
 def _accept_fractional_trade_sizes() -> None:
@@ -128,21 +125,16 @@ class TTStreamer:
     _CANDLE_REST = 60.0
     _TAPE_LIMIT = 3.0                   # the browser's tape: never more, whatever the others get
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
-    # Seconds to wait before connecting again, from the second failure in a row: each attempt is
-    # also a login. A little random, and never more than the last.
-    _WAITS = (1.0, 2.0, 5.0, 10.0, 15.0)
-    _SAY_EVERY = 60.0                   # seconds between log lines during an outage
 
     def __init__(self) -> None:
         self._dx = None
         self._current: _Link | None = None
         self._connecting: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()      # the streamer's own, so none is lost while it runs
-        self._failures = 0                          # in a row; a received price ends the row
+        self._up = self._worked = False             # connected; and a price has come in since
+        # Connections that failed although the login works; the login has its own (session.py).
+        self.wait = Wait("DXLink connect")
         self._too_slow: dict[str, int] = {}         # per channel: openings missed in a row
-        self._retry_at = 0.0
-        self._down_since: float | None = None
-        self._said_at = 0.0
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
         self._quotes: dict[str, dict] = {}
@@ -190,16 +182,17 @@ class TTStreamer:
 
     async def _connect(self) -> bool:
         session = await get_tt_session()
-        if session is None:                         # no login set up: not an outage
-            return False
+        if session is None or (isinstance(session, Session) and session.resting()):
+            return False                            # no login set up, or none yet: no outage of ours
         ready: asyncio.Future = asyncio.get_running_loop().create_future()
         runner = self._runner = self._own(self._run(session, ready), "tt-dxlink")
         try:
             async with asyncio.timeout(self._CONNECT_TIMEOUT):
                 return await asyncio.shield(ready)
-        except TimeoutError as exc:
+        except TimeoutError:
             runner.cancel()
-            self._failed("DXLink connect timed out", exc)
+            self._say("DXLink connect timed out")
+            self.wait.failed()
             return False
         except asyncio.CancelledError:              # only teardown() cancels a connect
             runner.cancel()
@@ -210,56 +203,34 @@ class TTStreamer:
         try:
             async with DXLinkStreamer(session) as dx:
                 self._dx = dx
+                self._up, self._worked = True, False
                 self._start_pumps()
                 ready.set_result(True)
                 await asyncio.Event().wait()        # until cancelled or the reader dies
         except asyncio.CancelledError:
             pass                                    # we dropped this connection ourselves
+        except NotConnected:
+            logger.debug("DXLink: no connection without a login")    # session.py logs and waits
         except BaseException as exc:  # noqa: BLE001 - incl. anyio ExceptionGroups
             if self._runner is not me:
                 logger.debug("DXLink: a dropped connection closed with an error", exc_info=True)
             elif ready.done():
                 logger.warning("DXLink connection dropped; reconnecting on next read",
                                exc_info=True)
-                self._failed(None)
             else:
-                self._failed("DXLink connect failed", exc)
+                self._say("DXLink connect failed", exc)
+                self.wait.failed()
         finally:
             if self._runner is me:                  # not already replaced
                 self._drop_state()
             if not ready.done():
                 ready.set_result(False)
 
-    def _failed(self, what: str | None, exc: BaseException | None = None) -> None:
-        """A connection didn't come up, or was lost. The next reader connects at once after the
-        first failure in a row, and only after a wait from the second on. An outage is logged
-        when it begins, when the waiting begins (until when), and then once a minute.
-        ``what`` None: logged already."""
-        now = time.monotonic()
-        self._failures += 1
-        then = "the next reader connects again"
-        if self._failures >= 2:
-            wait = self._WAITS[min(self._failures - 2, len(self._WAITS) - 1)] * random.uniform(0.8, 1.0)
-            self._retry_at = now + wait
-            then = f"waiting until {datetime.now(_ET) + timedelta(seconds=wait):%H:%M:%S} ET before connecting again"
-        if self._down_since is None:
-            self._down_since = now
-        if what is None and self._failures == 1:
-            self._said_at = now
-        elif self._failures <= 2 or now - self._said_at >= self._SAY_EVERY:
-            self._said_at = now
-            logger.warning("%s (failure %d in a row, %.0f s without a price); %s",
-                           what or "DXLink is down", self._failures, now - self._down_since, then,
-                           exc_info=exc)
-
     def _received(self, name: str) -> None:
-        """A price or a candle came in: only that proves the feed works again."""
+        """A price or a candle came in: only that proves the feed works."""
+        self._worked = True
         self._too_slow.pop(name, None)
-        if self._failures >= 2 and self._down_since is not None:
-            logger.warning("DXLink is back after %.0f s and %d failures",
-                           time.monotonic() - self._down_since, self._failures)
-        self._failures = 0
-        self._retry_at, self._down_since = 0.0, None
+        self.wait.ok()
 
     def _link(self) -> _Link | None:
         """What belongs to the current connection; None without one."""
@@ -272,6 +243,9 @@ class TTStreamer:
     def _drop_state(self) -> None:
         """Forget the connection. Everything still waiting on it ends now, and what comes next
         starts on a new one with a free lock."""
+        if self._up and not self._worked:
+            self.wait.failed()                      # up, but it never brought a price
+        self._up = False
         link, self._current = self._current, None
         self._dx = None
         self._runner = None
@@ -297,11 +271,16 @@ class TTStreamer:
         next reader doesn't wait for that. Nothing happens when it was dropped already."""
         if link is not self._link():
             return
-        self._failed(what, exc)
+        self._say(what, exc)
         runner = self._runner
         self._drop_state()
         if runner is not None:
             runner.cancel()
+
+    def _say(self, what: str, exc: BaseException | None = None) -> None:
+        """Why there is no connection: once for an outage (``Wait`` says when it begins to wait
+        and when it is over), not once for every try."""
+        logger.log(logging.DEBUG if self.wait.failures else logging.WARNING, what, exc_info=exc)
 
     def _alive(self) -> bool:
         return self._dx is not None and (self._runner is None or not self._runner.done())
@@ -312,7 +291,7 @@ class TTStreamer:
         if self._alive():
             return True
         if self._connecting is None:
-            if time.monotonic() < self._retry_at:
+            if self.wait.left() > 0:
                 return False
             self._connecting = self._own(self._open(), "DXLink connect")
         await asyncio.wait({self._connecting})
@@ -322,7 +301,8 @@ class TTStreamer:
         try:
             await self._connect()
         except Exception as exc:  # noqa: BLE001 - e.g. the login can't be read
-            self._failed("DXLink connect failed", exc)
+            self._say("DXLink connect failed", exc)
+            self.wait.failed()
         finally:
             self._connecting = None
 
@@ -412,7 +392,7 @@ class TTStreamer:
             return
         try:
             async for ev in link.dx.listen(cls):
-                if (self._failures or self._too_slow) and cls is not TimeAndSale:
+                if cls is not TimeAndSale and (self._too_slow or not self._worked):
                     self._received(cls.__name__)
                 if cls is Quote:
                     self._quotes[ev.event_symbol] = {
