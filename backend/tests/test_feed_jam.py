@@ -10,7 +10,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import anyio
@@ -19,6 +19,7 @@ from tastytrade import DXLinkStreamer
 
 from app.broker import orders
 from app.marketdata import facade
+from app.strategies.qqq_credit_spread.feed import TastytradeSpreadFeed
 from app.tastytrade import streamer as st_mod
 from app.tastytrade.streamer import TTStreamer
 
@@ -30,6 +31,7 @@ class Server:
     connect: float = 0.0
     fails: Exception | None = None
     prices: bool = True
+    quotes: dict = field(default_factory=dict)      # symbol -> (bid, ask), else 0.10 and 0.12
 
 
 class Socket:
@@ -58,7 +60,7 @@ class Socket:
                 for a in m.get(way) or ():
                     self.sent.append((way, name, a["symbol"]))
             for a in m.get("add") or () if self.server.prices else ():
-                row = _row(name, a)
+                row = _row(name, a, self.server.quotes)
                 # Without its FEED_SETUP a channel answers in the full format, and the library's
                 # reader dies of it.
                 data = [name, row] if ch in self.set_up else [{"eventType": name}]
@@ -71,10 +73,10 @@ class Socket:
         return got
 
 
-def _row(name: str, a: dict) -> list:
+def _row(name: str, a: dict, quotes: dict) -> list:
     sym = a["symbol"]
     if name == "Quote":
-        return [sym, 0, 0, 0, 0, "Q", 0, "Q", 0.10, 0.12, 1, 1]
+        return [sym, 0, 0, 0, 0, "Q", 0, "Q", *quotes.get(sym, (0.10, 0.12)), 1, 1]
     if name == "Trade":
         return [sym, 0, 0, 0, 0, "Q", 1, "ZERO_UP", False, 600.0, 1.0, 1, 1.0, 1.0]
     if name == "Candle":                        # the whole snapshot in one candle (begin and end)
@@ -297,6 +299,33 @@ async def test_a_call_that_ends_late_says_nothing_about_the_new_connection(feed,
     assert await reader is None
     assert "QQQ" not in f._link().subscribed["Quote"]
     assert await f.quote("QQQ", timeout=0.5) and ("add", "Quote", "QQQ") in f.made[1].sent
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_after_a_reconnect_qqqs_own_read_gets_the_new_prices_of_the_right_contracts(
+        feed, fast, monkeypatch):
+    """From the socket, through the library and the cache, to what QQQ prices its order from."""
+    day, short, long = date(2026, 12, 23), "QQQ261223P00600000", "QQQ261223P00599000"
+    a, b = ".QQQ261223P600", ".QQQ261223P599"
+    f = feed(Server(quotes={a: (0.44, 0.48), b: (0.20, 0.22)}),
+             Server(quotes={a: (0.61, 0.65), b: (0.30, 0.34)}))
+    qqq = TastytradeSpreadFeed()
+    qqq._streamer_syms = {day: {short: a, long: b}}
+    monkeypatch.setattr(qqq, "_streamer", lambda: f)
+
+    async def read():
+        got = await qqq.option_quotes([short, long], day, max_age=1.0)
+        return {occ: (q["bid"], q["ask"]) for occ, q in got.items()}
+    assert await read() == {short: (0.44, 0.48), long: (0.20, 0.22)}
+    f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.sleep(1.1)                                # down for longer than a price may be old
+    assert f._dx is None
+    before = time.time()
+    assert await read() == {short: (0.61, 0.65), long: (0.30, 0.34)}
+    assert len(f.made) == 2
+    for sym in (a, b):                                      # the time it came in, not the old one
+        assert before <= f.cached_quote(sym)[1] <= time.time()
     await f.teardown()
 
 
