@@ -516,7 +516,16 @@ async def book_hand_close(sess: dict, closes: dict, now: datetime) -> dict | Non
         return _to_dict(row)
 
 
-async def mark_hand_close(sess: dict, reason: str) -> bool:
+async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
+    """(day, data) of the error days whose reason starts like this."""
+    async with session_scope() as db:
+        return [(d, data or {}) for d, data in (await db.execute(select(
+            QqqSpreadSession.session_date, QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status == "error",
+            QqqSpreadSession.reason.startswith(reason)))).all()]
+
+
+async def mark_hand_close(sess: dict, reason: str, so_far: dict) -> bool:
     """Closed at Alpaca, but not explained: an error day without the result of a held spread. The
     leg records stay open for booking by hand. False when the row changed since it was read."""
     async with session_scope() as db:
@@ -524,7 +533,9 @@ async def mark_hand_close(sess: dict, reason: str) -> bool:
         if row is None:
             return False
         data = copy.deepcopy(row.data or {})
-        row.realized_pnl = _without_provisional(data, row.realized_pnl, datetime.now(timezone.utc))
+        row.realized_pnl = None             # also what was booked before: a part is no result
+        _without_provisional(data, None, datetime.now(timezone.utc))
+        data["hand_close_so_far"] = so_far
         row.status, row.reason, row.data = "error", reason, data
         return True
 

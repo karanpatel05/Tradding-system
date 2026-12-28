@@ -44,4 +44,14 @@ async def unpriced_days(key: str) -> set[date]:
     async with session_scope() as db:
         rows = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == key, TradeRecord.status == "closed"))).scalars().all()
-    return {et_date(t.entry_time) or et_date(t.exit_time) for t in rows if is_unpriced(t)} - {None}
+    return ({et_date(t.entry_time) or et_date(t.exit_time) for t in rows if is_unpriced(t)}
+            | set(await unbooked_closes(key))) - {None}
+
+
+async def unbooked_closes(key: str) -> dict[date, dict]:
+    """The days closed at Alpaca that aren't booked yet (QQQ's ``hand_closes``). Their records are
+    still open, so ``is_unpriced`` can't see them."""
+    if key != "qqq_credit_spread":
+        return {}
+    from app.strategies.qqq_credit_spread import hand_closes
+    return await hand_closes.unbooked(key)

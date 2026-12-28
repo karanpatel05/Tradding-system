@@ -281,7 +281,7 @@ async def test_a_row_that_changed_meanwhile_is_not_booked(monkeypatch, tmp_path)
     await store.save(changed)
     closes = {"short": 0.5, "long": 0.2, "qty": 1, "orders": [], "at": day.clock.now()}
     assert await store.book_hand_close(copy, closes, day.clock.now()) is None
-    assert not await store.mark_hand_close(copy, "x")
+    assert not await store.mark_hand_close(copy, "x", {})
     assert await legs() == [("sell", "open", None), ("buy", "open", None)]
     assert (await day.session())["status"] == "open"
 
@@ -339,3 +339,78 @@ async def test_the_five_minute_pass_books_it_during_the_1604_step(monkeypatch, t
     monkeypatch.setattr(type(day.runner), "_mark_flat", None)          # must not get that far
     assert await day.runner.classify_once(DAY) == "settled"
     await settled(day)
+
+
+# --- what the screens say ---------------------------------------------------------------------------
+async def screens(day) -> dict:
+    from app.routers import strategies
+    from app.services import journal, strategy_directory, strategy_positions
+    from app.strategies.registry import get_strategy
+    strat = get_strategy(KEY)
+    as_of = day.clock.now(L.ET)
+    snap = await strategy_positions.tracked_holdings(strat, as_of)
+    counts = strategy_directory.holdings_block(snap)
+    cal = [d for d in await journal.get_calendar(DAY, DAY) if d["date"] == DAY.isoformat()][0]
+    detail = await journal.get_day_detail(DAY)
+    rows, _ = await strategies._daily_rows(strat)
+    return {"legs": [(p["side"], p["quantity"]) for p in snap["positions"]],
+            "open_legs": counts["open_legs"],
+            "live": (snap["realized_pnl"], snap["unpriced_count"]),
+            "calendar": (cal["realized_pnl"], cal["unpriced_count"]),
+            "by_strategy": [(r["key"], r["pnl"], r["unpriced_count"]) for r in cal["by_strategy"]],
+            "detail": (detail["realized_pnl"], detail["unpriced_count"]),
+            "row": (rows[DAY.isoformat()]["pnl"], rows[DAY.isoformat()]["unpriced_count"]),
+            "live_flags": {k: v for k, v in snap.items() if k.startswith("closed_outside")},
+            "session": {k: v for k, v in (await strategy_directory.held_of(strat, DAY)).items()
+                        if k.startswith("closed_outside")}}
+
+
+@pytest.mark.parametrize("case", ["only the short", "a part", "no price"])
+async def test_every_screen_agrees_on_a_day_that_is_not_booked(monkeypatch, tmp_path, case):
+    trades, held = CASES[case]
+    day = await open_day(monkeypatch, tmp_path, qty=held)
+    await day.until(14, 0)
+    ids = by_hand(day, *trades)
+    if case == "no price":
+        day.alpaca.orders[ids[0]]["filled_avg_price"] = None
+    await day.expiry_pass()
+    legs_left = {"only the short": [("long", 1)], "a part": [("short", 2), ("long", 2)],
+                 "no price": []}[case]
+    unknown, mark = (None, 1), {"closed_outside": True, "closed_outside_booked": False}
+    for when in ("during the day", "after 16:04"):
+        if when == "after 16:04":
+            await day.until(16, 10)
+            hand_closes._seen.clear()                              # as after a restart
+            go_to(day, 16, 10)                       # the worker already sleeps to the next day
+        said = await screens(day)
+        assert said["legs"] == (legs_left if when == "during the day" else []), said
+        assert said["open_legs"] == len(said["legs"])
+        for name in ("live", "calendar", "detail", "row"):
+            assert said[name] == unknown, (when, name, said)
+        assert said["by_strategy"] == [(KEY, None, 1)]
+        assert said["live_flags"] == said["session"] == mark
+
+
+async def test_every_screen_shows_the_booked_result(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(14, 0)
+    before = await screens_before(day)
+    assert before["legs"] == [("short", 1), ("long", 1)] and before["session"] == {}
+    by_hand(day, BUY, SELL)
+    await day.expiry_pass()
+    pnl = (await settled(day))["realized_pnl"]
+    said = await screens(day)
+    assert said["legs"] == [] and said["open_legs"] == 0
+    for name in ("live", "calendar", "detail", "row"):
+        assert said[name] == (pnl, 0), (name, said)
+    assert said["live_flags"] == said["session"] == {"closed_outside": True}
+
+
+async def screens_before(day) -> dict:
+    from app.services import strategy_directory, strategy_positions
+    from app.strategies.registry import get_strategy
+    strat = get_strategy(KEY)
+    snap = await strategy_positions.tracked_holdings(strat, day.clock.now(L.ET))
+    return {"legs": [(p["side"], p["quantity"]) for p in snap["positions"]],
+            "session": {k: v for k, v in (await strategy_directory.held_of(strat, DAY)).items()
+                        if k.startswith("closed_outside")}}

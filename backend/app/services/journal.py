@@ -149,12 +149,20 @@ def _known(closed_trades, unknown: set[tuple]) -> tuple[list, dict[str, int]]:
     return known, {k: len(v) for k, v in left.items()}
 
 
+async def _unbooked() -> dict[date, dict[str, int]]:
+    """{day: {strategy: 1}}: closed at Alpaca, not booked yet (services/unpriced)."""
+    from app.services.unpriced import unbooked_closes
+    return {d: {PROVISIONAL_KEY: 1} for d in await unbooked_closes(PROVISIONAL_KEY)}
+
+
 def _day_totals(closed_trades, closed_opts, unknown: set[tuple], adj: float | None,
-                fee_ups: dict[str, float] | None, provisional: float | None) -> dict:
+                fee_ups: dict[str, float] | None, provisional: float | None,
+                unbooked: dict[str, int] | None = None) -> dict:
     """One day's figures from its closed trades, for the calendar and the day detail.
     ``realized`` is None when every closed position has an unknown price; the fee true-up of
     a strategy with such a position is left out with it."""
     known, left = _known(closed_trades, unknown)
+    left = {**(unbooked or {}), **left}
     applied = adj is not None and bool(known or closed_opts)
     if left:
         fee_ups = {k: v for k, v in (fee_ups or {}).items() if k not in left}
@@ -289,16 +297,17 @@ async def get_calendar(start: date, end: date) -> list[dict]:
     provisional = await _provisional(start, end)
     from app.services.unpriced import unknown_positions
     unknown = unknown_positions(trades)
+    unbooked = {d: v for d, v in (await _unbooked()).items() if start <= d <= end}
 
     days = []
     for d in sorted(set(closed_by_day) | set(open_by_day) | set(opt_closed_by_day)
-                    | set(provisional)):
+                    | set(provisional) | set(unbooked)):
         day_trades = closed_by_day.get(d, [])
         day_opts = opt_closed_by_day.get(d, [])
         open_n = open_by_day.get(d, 0)
         closed_n = len(day_trades) + len(day_opts)
         fig = _day_totals(day_trades, day_opts, unknown, fee_adj.get(d.isoformat()),
-                          fee_split.get(d.isoformat()), provisional.get(d))
+                          fee_split.get(d.isoformat()), provisional.get(d), unbooked.get(d))
         by_strategy = fig["by_strategy"]
         fee_total = await _with_fees(by_strategy, d, ups, fig["applied"])
         days.append({
@@ -356,7 +365,8 @@ async def get_day_detail(day: date) -> dict:
     fig = _day_totals([t for t in day_trades if t.status == "closed"],
                       [o for o in day_opts if o["status"] == "closed"],
                       unknown_positions(trades), adj,       # adj: ADR-0012, the real fees
-                      _fee_ups_by_day(ups).get(day.isoformat()), provisional)
+                      _fee_ups_by_day(ups).get(day.isoformat()), provisional,
+                      (await _unbooked()).get(day))
     by_strategy = fig["by_strategy"]
     fee_total = await _with_fees(by_strategy, day, ups, fig["applied"])
 

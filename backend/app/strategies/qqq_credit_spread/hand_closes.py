@@ -30,7 +30,8 @@ logger = logging.getLogger("trading.qqq_spread.hand_closes")
 NOT_BOOKED = "closed at Alpaca, not booked yet"
 CHECKED = ("open", "closing", "expiry_pending", "error")
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step
-_seen: dict[tuple[str, date], str] = {}       # days noticed in this process: what the screen says
+# Days noticed in this process, before the 16:04 step marks the row: what was closed so far.
+_seen: dict[tuple[str, date], dict] = {}
 _alerted: set[tuple[int, str]] = set()
 
 
@@ -268,9 +269,9 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
             return "booked"
         why = found.why
         if final and not str(sess.get("reason") or "").startswith(NOT_BOOKED):
-            if not await store.mark_hand_close(sess, f"{NOT_BOOKED}: {why}"):
+            if not await store.mark_hand_close(sess, f"{NOT_BOOKED}: {why}", _so_far(found)):
                 return "wait"
-        _seen[(key, day)] = why
+        _seen[(key, day)] = _so_far(found)
         alone = ""
         if found.qty("long") > found.qty("short"):
             alone = " THE SHORT OPTION IS NO LONGER PROTECTED: buy it back at Alpaca."
@@ -298,6 +299,20 @@ async def _tell_left(sess: dict, found: Found) -> None:
                     f"{left.get('short', 0)} / long {left.get('long', 0)} contracts were still held at "
                     f"the close. QQQ shares may be delivered the next morning, and the app won't "
                     f"report or sell them: check the account at Alpaca.")
+
+
+def _so_far(found: Found) -> dict:
+    """What surely was closed; nothing when the orders can't tell."""
+    return {role: found.qty(role) if found.counted else 0 for role in ("short", "long")}
+
+
+async def unbooked(key: str) -> dict[date, dict]:
+    """{day: contracts closed so far} of the days that were closed at Alpaca and aren't booked: no
+    total may count them as $0, and no screen may show the closed contracts as held."""
+    out = {day: closed for (k, day), closed in _seen.items() if k == key}
+    for day, data in await store.days_marked(key, NOT_BOOKED):
+        out[day] = data.get("hand_close_so_far") or {"short": 0, "long": 0}
+    return out
 
 
 def _may_correct(sess: dict) -> bool:
