@@ -41,10 +41,32 @@ def test_days_that_are_over_and_booked_are_allowed(days):
 
 
 @pytest.mark.parametrize("counts", [False, True])
-@pytest.mark.parametrize("status", ["scanning", "active", "exiting", "newword", ""])
+@pytest.mark.parametrize("status", ["scanning", "active", "newword", ""])
 def test_switched_on_is_refused(status, counts):
     v = decide(status, [], [], counts)
     assert not v.allowed and v.steps == [R.SWITCH_OFF] and "switched on" in v.reasons[0]
+
+
+@pytest.mark.parametrize("counts", [False, True])
+@pytest.mark.parametrize("days", [[], [day("open")]])
+def test_switched_off_while_it_holds_a_spread_only_has_to_finish(days, counts):
+    v = decide("exiting", days, [], counts)
+    assert not v.allowed and v.steps == [R.LET_IT_FINISH] and "switched off, but still finishes" in v.reasons[0]
+    assert "Switch range-edge off" not in v.text() and "start it again" not in v.text()
+
+
+@pytest.mark.parametrize("counts", [False, True])
+def test_an_order_given_up_as_lost_is_a_warning(counts):
+    """It may have filled although the day says "skipped". Never a refusal: the mark stays for good."""
+    lost = {"lost": [{"ref": "x"}]}
+    v = decide("idle", [day("skipped", lost, None)], [], counts)
+    assert v.allowed and v.text().startswith("ALLOWED WITH A WARNING") and not v.steps
+    [warning] = v.warnings
+    assert TODAY in warning and "look in Alpaca first" in warning
+    for state, data in (("skipped", {}), ("skipped", {"lost": []}), ("settled", lost)):     # booked: it is known
+        assert not any("never confirmed" in w for w in decide("idle", [day(state, data)], [], counts).warnings)
+    held = decide("idle", [day("open", lost)], [], counts)
+    assert not held.allowed and any("never confirmed" in w for w in held.warnings)
 
 
 @pytest.mark.parametrize("counts", [False, True])

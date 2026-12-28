@@ -32,6 +32,7 @@ KEY, MAIN = "qqq_range_edge", "qqq_credit_spread"
 COUNTS = "backend/app/broker/ledger.py", "COUNTS_RANGE_EDGE_DAYS = True"                    # part 2b
 MANAGES = "backend/app/strategies/qqq_range_edge/strategy.py", "MANAGES_RANGE_EDGE = True"  # phase 5
 OFF = {"idle", "stopped"}                                   # StrategyState.status
+FINISHING = "exiting"                                       # switched off while it holds a spread
 NOTHING_SENT = {"pending", "skipped", "missed", "failed"}
 BOOKED = {"closed", "settled"}
 HOLDING = {"entering", "open", "closing", "expiry_pending", "error", "shares_open"}
@@ -110,7 +111,11 @@ def decide(status: str | None, days: list[tuple], trades: list[tuple], share: fl
             add("unknown", day)
         if legs:
             add("expired", day)
-    if status is not None and status not in OFF:
+        if data.get("lost") and state not in BOOKED:
+            add("lost", day)                     # not a refusal: the mark never goes away
+    if status == FINISHING:
+        v.refuse("range-edge is switched off, but still finishes its day", LET_IT_FINISH)
+    elif status is not None and status not in OFF:
         v.refuse(f"range-edge is switched on ({status}). The saved \"on\" would start it again at the next upgrade",
                  SWITCH_OFF)
     if "held" in found:
@@ -128,6 +133,9 @@ def decide(status: str | None, days: list[tuple], trades: list[tuple], share: fl
         when = f": {_days(found['shares'])}" if "shares" in found else ""
         v.refuse(f"range-edge has had QQQ shares delivered{when}. An older version would count their sale but not "
                  "their delivery, so its share count would be wrong for good", FORWARD)
+    if "lost" in found:
+        v.warnings.append(f"Alpaca never confirmed an entry order of range-edge's on {_days(found['lost'])}. It may "
+                          "have filled, and no version of the app shows or books that: look in Alpaca first")
     if "expired" in found and not counts:
         v.warnings += [
             f"range-edge's spreads expired, or were closed at Alpaca, on {len(set(found['expired']))} days "
