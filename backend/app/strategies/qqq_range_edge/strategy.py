@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from app.strategies.base import BaseStrategy
 
-NOT_FINISHED = ("Not finished: the app can't keep the records of two QQQ strategies apart "
-                "yet.")
+NOT_FINISHED = "Not finished: the app can't keep two QQQ strategies apart yet."
 
 
 class NotFinished(RuntimeError):
@@ -23,14 +22,12 @@ class QqqRangeEdgeStrategy(BaseStrategy):
     ready = True                      # shown as a normal card, with the reason it is off
     category = "Options · 0DTE credit spread"
     universe = ("QQQ",)
-    description = ("Not trading, and it can't be switched on yet. The plan: the same trade as the "
-                   "QQQ first-hour spread, with the sold strike at the edge of the first hour's "
-                   "range and always at least two strikes further out. Its strike and entry rules "
-                   "are in the app and tested, but nothing uses them yet.")
+    description = ("Not trading: it can't be switched on yet. The plan is the same trade as the QQQ "
+                   "first-hour spread, sold further away from the price.")
     rules = ["Same day, same direction as the QQQ first-hour spread, $1 wide",
              "Sold strike: the first hour's low (puts) or high (calls), whole dollar",
              "Always at least two strikes further out than the first-hour spread",
-             "Off: it can't be switched on until its records are kept apart"]
+             "Off: it can't be switched on until the app can keep both apart"]
     # Without this the page would offer the general share backtest, which fetches prices.
     backtest_note = "Its results are on the Backtests tab, computed outside this page."
 
