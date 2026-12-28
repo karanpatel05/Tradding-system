@@ -406,6 +406,7 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         sess = await store.get_session(self.key, today)
         return ({"status": sess["status"], "reason": sess["reason"],
                  "realized_pnl": sess["realized_pnl"],
+                 **_entry_fields(sess["data"], sess["status"]),
                  **_held_fields(sess["data"], sess["status"])}
                 if sess else None)
 
@@ -601,6 +602,18 @@ class QqqCreditSpreadStrategy(BaseStrategy):
 # the close, then expiry_pending. Closed (the capped order filled after all), settled
 # (expiry booked) or error (it left the money) never show it.
 HELD_VISIBLE = ("open", "closing", "expiry_pending")
+
+
+def _entry_fields(data: dict, status: str) -> dict:
+    """An entry of several spreads that filled only in part: how many are held of how many
+    wanted, and whether the rest still works ("3 of 10 held, still filling"). Empty for every
+    other day, so for every day with one spread."""
+    held, wanted = int(data.get("open_qty") or 0), int(data.get("entry_target") or 0)
+    working = bool(data.get("entry_working"))
+    filled = int(data.get("entry_quantity") or 0)      # Alpaca may have closed some since
+    if status != "open" or not wanted or not (working or filled < wanted):
+        return {}
+    return {"entry_held": held, "entry_wanted": wanted, "entry_filling": working}
 
 
 def _held_fields(data: dict, status: str) -> dict:

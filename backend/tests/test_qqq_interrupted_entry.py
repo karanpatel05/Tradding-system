@@ -6,7 +6,7 @@ delivered shares. Whole made-up days against the stand-in Alpaca (tests/qqq_alpa
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -113,22 +113,82 @@ async def test_emergency_stop_sells_the_delivered_shares(monkeypatch, tmp_path, 
     assert s["realized_pnl"] == pytest.approx(held * (CREDIT + 100 - FEES), abs=0.011)
 
 
+@pytest.mark.parametrize("back", ["15:50", "16:01", "16:20", "next 08:00"])
 @pytest.mark.parametrize("qty, closed", [(2, 1), (3, 2), (10, 6)])
-@pytest.mark.parametrize("ending", ["worthless", "between"])
-async def test_a_day_alpaca_partly_closed_is_never_booked_wrong_the_next_day(monkeypatch, tmp_path,
-                                                                             qty, closed, ending):
-    """More filled than is still held, and nothing recorded: the app can't say which spread is
-    which. The day stays a visible error with an alert, never a wrong figure."""
+@pytest.mark.parametrize("ending, value", [("worthless", 0), ("max_loss", -100), ("between", None)])
+async def test_a_day_alpaca_partly_closed_is_booked_right(monkeypatch, tmp_path, back, qty, closed,
+                                                          ending, value):
+    """Nothing was recorded, and Alpaca closed part of it at 15:46: its part is booked at its
+    price (0.50), the rest as it ends."""
     day = await _interrupted(monkeypatch, tmp_path, qty=qty)
     day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 15, 46, tzinfo=L.ET)
     day.alpaca.liquidate(0.90, 0.40, qty=closed)
-    await _back_at(day, "next 08:00")
+    await _back_at(day, back)
     day.alpaca.expire(ending)
     await day.next_morning()
+    s, held = await day.session(), qty - closed
+    assert s["data"]["broker_liquidation"]["qty"] == closed
+    booked = closed * (CREDIT - 50 - 2 * FEES) + held * (CREDIT - FEES)
+    if ending == "between":
+        assert s["status"] == "shares_open" and day.alpaca.shares == 100 * held
+        await day.clock.sleep(300)
+        assert (await dashboard.kill_switch())["fully_flat"]
+        await day.expiry_pass()
+        s, value = await day.session(), 100
+    assert s["status"] == "settled", s["reason"]
+    assert s["realized_pnl"] == pytest.approx(booked + held * value, abs=0.06)
+
+
+async def test_a_close_that_does_not_explain_the_difference_stays_an_error(monkeypatch, tmp_path):
+    """3 filled, 1 held, Alpaca's own close is 1: one spread is unexplained."""
+    day = await _interrupted(monkeypatch, tmp_path, qty=3)
+    day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 15, 46, tzinfo=L.ET)
+    day.alpaca.liquidate(0.90, 0.40, qty=1)
+    real = day.runner.broker.leg_quantities
+
+    async def one_less(s, l):
+        return tuple(n - 1 for n in await real(s, l))
+    monkeypatch.setattr(day.runner.broker, "leg_quantities", one_less)
+    await _back_at(day, "next 08:00")
     s = await day.session()
-    assert s["status"] == "error" and s["reason"].startswith("legs still held after expiry day")
-    assert s["realized_pnl"] is None and await _legs() == []
-    assert [a for a in day.alerts if "still shows legs at Alpaca after its expiry day" in a]
+    assert s["status"] == "error" and s["reason"].startswith("legs still held") and await _legs() == []
+
+
+async def test_a_day_alpaca_closed_in_full_is_booked_on_its_own_day(monkeypatch, tmp_path):
+    """Also after a normal entry: the app is down from 15:00 until the next morning."""
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(15, 0)
+    day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 15, 46, tzinfo=L.ET)
+    day.alpaca.liquidate(0.90, 0.40)
+    await _back_at(day, "next 08:00")
+    s = await day.session()
+    assert s["status"] == "closed" and s["realized_pnl"] == pytest.approx(-17.16)
+    assert {t.exit_time.replace(tzinfo=None).date() for t in await _legs()} == {DAY}
+
+
+@pytest.mark.parametrize("back", ["16:01", "16:20", "next 08:00"])
+@pytest.mark.parametrize("seconds", [6, 200])
+async def test_an_order_that_cannot_be_read_for_a_while_is_booked_later(monkeypatch, tmp_path, back,
+                                                                        seconds):
+    """The order list works, the single order doesn't: never recorded at a guessed price."""
+    day = await _interrupted(monkeypatch, tmp_path)
+    broker, on = day.runner.broker, NEXT if back.startswith("next") else DAY
+    hour, minute = map(int, back.split()[-1].split(":"))
+    until = datetime(on.year, on.month, on.day, hour, minute, tzinfo=L.ET) + timedelta(seconds=seconds)
+    real = broker.get_order
+
+    async def get_order(oid):
+        return None if day.clock.now() < until else await real(oid)
+    monkeypatch.setattr(broker, "get_order", get_order)
+    await _back_at(day, back)
+    if on == NEXT:
+        assert (await day.session())["status"] == "entering"           # today isn't held up
+        day.clock.t += timedelta(minutes=6)
+        await day.runner.step()
+    day.alpaca.expire("between")
+    await day.next_morning()
+    assert (await day.session())["status"] == "shares_open"
+    assert {t.entry_price for t in await _legs()} == {0.73, 0.40}
 
 
 async def test_two_interrupted_orders_are_both_booked(monkeypatch, tmp_path):

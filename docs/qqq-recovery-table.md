@@ -148,7 +148,7 @@ alert per session per issue.
 | **R11** (adversarial review) | – | a found or known order shows fills | 0 (killed, or liquidated while `entering`) | the fills (`filled_qty`, `entry_order.filled`) are carried into the settle: anything ever filled with `held=0` → R10 (broker close, booked) or `error` + alert; never a quiet `skipped` (I6, I8) |
 | R11b (QQQ LIVE's re-check) | – | part of the fills were liquidated by Alpaca, the rest closed elsewhere | 0 | book Alpaca's part (R10) and mark the day `error` + alert for the rest; never "closed, already flat" with part of the P&L |
 | R9c (accepted departure) | a ref still unreadable after the close | Alpaca liquidation fills exist | 0 | `error` + alert, not an R10 booking: the entry's own prices can't be read, so a booking would be a guess (safe under I6) |
-| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6). Legs still held: recorded at their own fills, dated to their own day, when Alpaca's fills are exactly what is held (the expiry booking needs the records); otherwise, also when Alpaca closed part of it, only the "legs still held" error |
+| **R12** (adversarial review) | – | a stale `entering` row seen on a later start | – | routed through R9b (look up `U` and the activities); never a quiet `closed` (I6). Legs still held: recorded at their own fills, dated to their own day, when Alpaca's fills are exactly what is held, or Alpaca's own close explains the difference (its part is then booked at its price); otherwise only the "legs still held" error |
 
 ### Close (hold=false, the 15:50/15:55 path; and any close the runner sends): scope **ADR-0022 build** (#154-core leaves the close path as on `main`)
 
@@ -225,3 +225,43 @@ without a replacement or `held=0` (I3), no second close while a close is in `U` 
 `entering` with `held>0` after the window (I5), never `skipped` / `closed` without the
 evidence (I6), an error never removing an order from `U` (I1), and no entry order in `U`
 at a close or 16:00 without an alert (I7). The surviving mutations should be killed by asserting I1–I10 directly.
+
+## Part-filled entry (more than 1 spread)
+
+As soon as part of an entry fills, the day is `open` with that part, and its working order stays in
+`U` (E13, E14, I5): the state recovery already had, now reached by the normal entry too. `entering`
+still means that nothing is booked. With 1 spread there is never a part, and nothing changes.
+
+| Event with 3 of 10 held and 7 working | Result |
+|---|---|
+| 2 more fill | the records grow to 5, those 2 at their own price |
+| a re-price | cancel, confirm, send only the rest, then book what filled meanwhile |
+| 15:00, Pause | the rest is cancelled, the part is held |
+| crash or restart | `U` is cancelled, a late fill is added, the rest is never sent again |
+| Emergency stop | every fill of the entry orders is booked first, also one the worker never read; then its closes are booked at their real prices. An order it can't confirm cancelled, or a fill without a price, is reported and alerted. What the first pass can't read is added by the pass a minute later, also to records the kill has closed but not priced yet |
+| the ledger is behind, unreadable or slow (3 s), or the save fails | nothing is booked now and the orders go on; tried again after 2, 4, 8, 15 and then every 30 s |
+| the two legs differ | not recorded as whole spreads while the rest works; the entry's end books what the entry orders filled, and alerts the difference |
+| an order fills once more after its cancel was confirmed | the entry's end reads its orders again and adds the fill; an alert if more is held than wanted |
+
+- **One count.** `entry_late_fills` (each order's cumulative fill) is the only list that counts.
+  `entry_order` keeps the entry's own history; a fill in both counts once.
+- **One write.** Leg records, booked fills and the day's row are one transaction. A failed one puts
+  the worker's copy back to what is stored.
+- **On the row:** `entry_target`, `entry_working`; the reason reads "sold 3 of 10 @ 0.33 credit,
+  still filling". The API gives `entry_held`, `entry_wanted`, `entry_filling` in today's session.
+- **An older version** reads such a day as E14: it cancels the rest and holds the part. Only fix 1's
+  version also books it the next morning; `5a5ba6a` and `313fde2` can't, so go back to fix 1 at most.
+- **Prices of the legs** can come after the net price. They are taken when they come; until then the short
+  leg stands at the net credit and the long leg at 0, so the day's credit is always right.
+
+**Coming back after a stop** (from CODE REVIEWER's review of fix 1):
+- Alpaca closed part of an unrecorded day: what filled is opened, then Alpaca's part is booked at its
+  own price. Only when its close explains exactly what is missing.
+- A close found on a later day is booked on the day it happened.
+- An entry order that can't be read after the close is read again: for half an hour the same day, every
+  5 minutes for an earlier day. Until then nothing is recorded at a guessed price.
+- Back only after the close, the same day or later, with recorded parts: its last orders are settled first, then
+  Alpaca's own closes are booked and the day is classified (from 16:04 on the same day).
+- **Known limit:** a save that is written and then still reports an error leaves the worker with the older day.
+  A fill after that can be booked at the limit price, and the next morning may not book the day. No natural
+  cause is known.
