@@ -41,7 +41,8 @@ def _missing(app: Path = APP) -> tuple[str, ...]:
     Alpaca are booked; a version for main alone hasn't got it. The old Emergency stop knew only
     main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
     ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
-    books = _says(app / "strategies" / "qqq_credit_spread" / "hand_closes.py", "BOOKS_CLOSES_FOR")
+    main = QqqCreditSpreadStrategy.key                 # its folder has the same name
+    books = _says(app / "strategies" / main / "hand_closes.py", "BOOKS_CLOSES_FOR")
     gone = _says(app / "routers" / "dashboard.py", "EMERGENCY_STOP_REMOVED")
     return ((() if isinstance(books, (tuple, list)) and "qqq_range_edge" in books else
              ("booking of a spread closed at Alpaca",))
