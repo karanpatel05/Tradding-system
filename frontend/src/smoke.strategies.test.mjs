@@ -125,6 +125,50 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
         api.strategiesCache.clear();
       }
     });
+    await t.test("range-edge's first version: its reason in plain text, no usable switch, the other cards as before", async () => {
+      const reason = "Not finished: made-up reason.";
+      const edge = { ...ROWS.blocked, key: "qqq_range_edge", name: "QQQ range-edge", execution: "Not connected", month_pnl: 0, year_pnl: 0,
+        controls: { ...ROWS.blocked.controls, blocked_reason: reason },
+        sizing: { method: "none", editable: false, applies_to_allocated_capital: false, amount: 0, units: 0, unit_label: "spread", rule: null } };
+      const card = (s) => render("/src/components/StrategyListCard.jsx", { s, record: null, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop, onOpenPositions: noop });
+      const html = await card(edge);
+      assert.ok(html.includes(`<p class="sr-blocked">${reason}</p>`));
+      assert.match(html, /role="switch"[^>]*aria-checked="false"[^>]*disabled=""/);
+      assert.doesNotMatch(html, /Daily cap|Edit</, "no share and no cap to edit");
+      assert.doesNotMatch(await card(ROWS.blocked), /sr-blocked/);
+      const { executionsOf } = await vite.ssrLoadModule("/src/components/rangeEdge.js");
+      assert.deepEqual(executionsOf([ROWS.on, edge]), ["Alpaca live"]);
+      // The page itself: exactly one range-edge card once the server lists it, never none and never two.
+      const { api } = await vite.ssrLoadModule("/src/api.js");
+      const { default: Tab } = await vite.ssrLoadModule("/src/components/StrategiesTab.jsx");
+      const realFetch = globalThis.fetch;
+      const page = async (strategies) => {
+        globalThis.fetch = async () => new Response(JSON.stringify({ strategies }), { headers: { "content-type": "application/json" } });
+        await api.strategiesCache.load({ force: true });
+        return renderToString(React.createElement(Tab, { onOpenAllocation: noop, onOpenPositions: noop })).replace(/<!-- -->/g, "");
+      };
+      const cards = (html) => html.match(/<article.*?<\/article>/gs) || [];
+      try {
+        const qqq = { ...ROWS.on, key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread" };
+        const before = await page([ROWS.off, qqq]);
+        const listed = await page([ROWS.off, qqq, edge]);
+        assert.equal(cards(listed).length, 3);
+        assert.equal(cards(listed).filter((c) => /range-edge/i.test(c)).length, 1);
+        assert.ok(cards(listed)[2].includes(reason));
+        assert.deepEqual(cards(listed).slice(0, 2), cards(before).slice(0, 2), "XSP and QQQ as before");
+        // Before: #295's display-only card. After: only the server's, in the same render.
+        assert.deepEqual([before, listed].map((h) => cards(h).filter((c) => /range-edge/i.test(c)).length), [1, 1]);
+        assert.match(cards(before)[2], /still being built/);
+        assert.doesNotMatch(listed, /still being built/);
+        for (const html of [before, listed]) assert.match(html, /1 of 2 on · Alpaca live ·/);
+        assert.match(await page([ROWS.off, qqq, { ...edge, controls: ROWS.off.controls }]), /1 of 3 on/);
+      } finally {
+        globalThis.fetch = realFetch;
+        api.strategiesCache.clear();
+      }
+      const { hasPerformanceOverview } = await vite.ssrLoadModule("/src/components/strategyUi.jsx");
+      assert.ok(hasPerformanceOverview(edge.key), "its Backtests view offers no Run button");
+    });
     await t.test("StrategyDetail (loading) and its tab mapping", async () => {
       assert.ok((await render("/src/components/StrategyDetail.jsx", { keyName: "xsp_iron_fly", summary: ROWS.on, record: RECORD, onBack: noop })).length > 0);
       const { tabOf } = await vite.ssrLoadModule("/src/components/StrategyDetail.jsx");
