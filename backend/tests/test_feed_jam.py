@@ -573,8 +573,9 @@ async def test_a_read_of_one_that_goes_wrong_leaves_the_other_with_prices(feed, 
 
 @pytest.mark.asyncio
 async def test_how_long_main_is_without_new_prices_when_range_edges_request_hangs(feed, monkeypatch):
-    """With the app's real limits: 3 s until the request is given up, then a new connection. The
-    made-up server takes 0.5 s to connect and 0.2 s to open a channel."""
+    """With the app's real limits: 3 s until the request is given up, then what is left of main's
+    own wait for a fresher price (at most 3 s: it asks for a connection only with its next read),
+    then a new connection. The made-up server takes 0.5 s to connect and 0.2 s to open a channel."""
     slow = {"connect": 0.5, "opens": {"Quote": 0.2}}
     f = feed(Server(**slow, quotes=server_with(0.0).quotes), Server(**slow, quotes=server_with(1.0).quotes))
     main, edge = two_feeds(monkeypatch, f)
@@ -587,11 +588,11 @@ async def test_how_long_main_is_without_new_prices_when_range_edges_request_hang
     began = time.monotonic()
     hanging = asyncio.create_task(bids(edge, EDGES))
     while await bids(main, MAINS) != [1.1, 1.2]:
-        assert time.monotonic() - began < 6, "main has no new prices"
+        assert time.monotonic() - began < 9, "main has no new prices"
         await asyncio.sleep(0.05)
     took = time.monotonic() - began
     print(f"main without new prices for {took:.2f} s")
-    assert 3.0 < took < 4.6
+    assert 3.0 < took < 7.5
     await hanging
     await f.teardown()
 
