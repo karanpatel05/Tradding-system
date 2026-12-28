@@ -27,6 +27,7 @@ from datetime import date, datetime, time, timedelta
 import httpx
 
 from app.broker import latency
+from app.engine import entry_block
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.broker import (TERMINAL_UNFILLED, filled_qty,
                                                      leg_fill_prices, net_fill_price,
@@ -237,6 +238,7 @@ class RealClock:
 GATE_STEP = 1.0                 # seconds between two questions to the entry gate
 GATE_LIMIT = 5.0                # an answer later than this counts as "wait"
 GATE_LOOK = 0.25                # seconds between two looks for a Pause while it is asked
+GATE_OLD = 2.0                  # its "go" doesn't outlive a read of Pause that took this long
 # How long a reason that asks for a person lasts before the alert, in seconds. Longer once it
 # has an order: what Alpaca lists can lag behind that. Never at once: one failed read isn't news.
 GATE_ALERT_BEFORE, GATE_ALERT_AFTER = 15.0, 180.0
@@ -266,6 +268,8 @@ class QqqSpreadRunner:
         self._u_fail_since: dict[str, datetime] = {}     # day -> re-check failing since
         self._u_fail_alerted: set[str] = set()
         self._paused_cache: tuple[bool, datetime] | None = None
+        self._pause_number = entry_block.number(key)
+        self._pause_unread, self._pause_unread_day = False, None
         self._after_close_logged: dict[str, datetime] = {}
         self._close_u_fail_since: dict[str, datetime] = {}  # day -> close booking failing since
         self._close_u_fail_alerted: set[str] = set()
@@ -351,7 +355,11 @@ class QqqSpreadRunner:
     async def _entries_paused(self, *, fresh: bool = False) -> bool:
         """Pause/Stop seen (no new entry). A failed read is "not paused" for this check
         (logged): a transient DB error must not abort an entry already in flight; the
-        next check reads again."""
+        next check reads again (``_pause_read`` tells the two apart). Pause's block in memory
+        counts at once, and so does any Pause since this worker began, also after a Start."""
+        unread, self._pause_unread = self._pause_unread, False
+        if entry_block.blocked(self.key) or entry_block.number(self.key) != self._pause_number:
+            return True
         if self.entries_paused_fn is None:
             return False
         now = self.clock.now()
@@ -361,10 +369,26 @@ class QqqSpreadRunner:
         try:
             value = bool(await self.entries_paused_fn())
         except Exception:  # noqa: BLE001
-            logger.exception("QQQ entries-paused read failed; treated as not paused")
+            if not unread:                       # once, not every second
+                logger.exception("QQQ entries-paused read failed; no new entry order until it works")
+            self._pause_unread = True
             return False
         self._paused_cache = (value, now)
         return value
+
+    async def _pause_read(self) -> bool | None:
+        """Right before an entry order: paused, not paused, or None when it can't be read. None
+        sends nothing and ends nothing: it is asked again until the entry deadline."""
+        if self._manage_only or await self._entries_paused(fresh=True):
+            return True
+        if not self._pause_unread:
+            return False
+        day = self.clock.now().date()
+        if self._pause_unread_day != day:                # one alert a day
+            self._pause_unread_day = day
+            await self._alert("QQQ entry waits: the app's database can't say whether QQQ is "
+                              "paused. No entry order is sent until it can")
+        return None
 
     async def run_forever(self, *, manage_only: bool = False) -> None:
         """The worker loop. ``manage_only`` (manage_existing) or a Pause/Stop seen while
@@ -850,7 +874,20 @@ class QqqSpreadRunner:
         # No floor at the signal's natural (the user, 2026-12-15: "i don't want to skip
         # any day"): every try sells at the fresh natural, never below min_credit. Fills
         # below the signal's natural are accepted.
-        if self._manage_only or await self._entries_paused(fresh=True):
+        since = self.clock.now()
+        paused = await self._pause_read()
+        if paused is False and self._gate_old(since):
+            await self._mark_waiting(sess, "pause", "reading Pause took too long")
+            return                       # the next step decides again, and asks the gate again
+        if paused is None:
+            await self._mark_waiting(sess, "pause", "Pause can't be read")
+            while await self._pause_read() is None:
+                if self.clock.now() + timedelta(seconds=STUB_STEP) >= last_send:
+                    await self._unfilled(sess, f"Pause can't be read at {entry_deadline:%H:%M}")
+                    return
+                await self.clock.sleep(STUB_STEP)
+            return                       # the next step decides again, on fresh bars and quotes
+        if paused:
             await self._finish(sess, "skipped", "strategy paused before the entry "
                                                 "(no order was sent)")
             return
@@ -1041,6 +1078,11 @@ class QqqSpreadRunner:
         if since is not None and (now - since).total_seconds() >= lasts:
             self._gate_alerts[said.reason] = None
             await self._alert(f"QQQ entry waits: {said.reason}")
+
+    def _gate_old(self, since: datetime) -> bool:
+        """Reading Pause took so long that the gate's answer from before it no longer counts."""
+        return (self.gate is not None
+                and (self.clock.now() - since).total_seconds() >= GATE_OLD)
 
     def _may_send(self, sess: dict, qty: int):
         plan, signal, _ = self._gate_day
@@ -1750,8 +1792,27 @@ class QqqSpreadRunner:
           track it - never leave it resting untracked.
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
+        sent: dict = {"transmitted": False, "detail": "Pause can't be read"}
         while True:
-            if opening and (self._manage_only or await self._entries_paused(fresh=True)):
+            since = self.clock.now()
+            paused = await self._pause_read() if opening else False
+            if paused is None or (opening and paused is False and self._gate_old(since)):
+                if self.clock.now() + timedelta(seconds=STUB_STEP) >= deadline:
+                    return await self._resolve_opening_ref(
+                        ref, {"transmitted": False, "too_late": True,
+                              "detail": "Pause can't be read"}, price, info)
+                await self.clock.sleep(STUB_STEP)
+                if self.gate is not None:        # its last answer is old by now
+                    over, ref = await self._gate_resend(ref, qty, sent, price, info, deadline,
+                                                        track)
+                    if over is not None:
+                        return over
+                if ref is None:                  # nothing landed: price at the fresh book
+                    new, new_info = _pricing(await reprice(attempt))
+                    if new is not None:
+                        price, info = new, new_info
+                continue
+            if paused:
                 # Pause/Stop (E15): never transmit a NEW opening order - neither the
                 # first, a resend nor a re-price replacement. An earlier submit whose
                 # reply was lost (``ref``) may have landed: resolve it first.
@@ -1944,7 +2005,7 @@ class QqqSpreadRunner:
                             sent.get("detail", ""))
             if opening and sent.get("paused"):
                 return done("paused", sent.get("detail", ""))
-            if opening and sent.get("gate"):
+            if opening and (sent.get("gate") or sent.get("too_late")):
                 return done("unfilled_by_deadline", sent.get("detail", ""))
             if not opening and sent.get("not_landed"):
                 return done("not_landed", sent.get("detail", ""))
@@ -2034,8 +2095,10 @@ class QqqSpreadRunner:
                 if (attempt > self.p.quick_tries and (self.clock.now() - replaced_at)
                         .total_seconds() < self.p.min_replace_seconds):
                     continue                     # hold phase: the request budget's guard
-                if opening and self.gate is not None and not await self._gate_replace(
-                        remaining - filled_qty(o), price, new):
+                if opening and self._pause_unread:
+                    continue                     # the resting order stays until Pause can be read
+                if opening and self.gate is not None and (not await self._gate_replace(
+                        remaining - filled_qty(o), price, new) or self._pause_unread):
                     continue                     # the resting order stays as it is
                 if not opening and not self._close_may_cancel():
                     continue      # C7a/b: capped or backing off - the resting close stays
@@ -2065,7 +2128,7 @@ class QqqSpreadRunner:
                                     sent.get("detail", ""))
                     if opening and sent.get("paused"):
                         return done("paused", sent.get("detail", ""))
-                    if opening and sent.get("gate"):
+                    if opening and (sent.get("gate") or sent.get("too_late")):
                         return done("unfilled_by_deadline", sent.get("detail", ""))
                     if not opening and sent.get("not_landed"):
                         return done("not_landed", sent.get("detail", ""))

@@ -549,7 +549,7 @@ def routing_on(monkeypatch):
     monkeypatch.setattr(st, "apca_api_base_url", "https://paper-api.alpaca.markets")
     sent = []
 
-    async def fake_transmit(body, ref, what):
+    async def fake_transmit(body, ref, what, **whose):
         sent.append(body)
         return {"transmitted": True, "order_id": "id1", "ref": ref}
 
