@@ -323,6 +323,19 @@ export function heldToExpiry(row) {
   };
 }
 
+// A trade that went into its expiry with a result nobody can know before the broker reports
+// it (a pin, or the sold option already closed by Alpaca). The server's figure is 0 then.
+export function resultOpen(session) {
+  const h = heldToExpiry(session);
+  return Boolean(h) && !h.settled && h.expectedPnl === null && session.pnl_status !== "provisional";
+}
+// The live-positions rows without those figures: unknown, not $0.
+export function withoutOpenResults(rows, strategies) {
+  const open = new Set((strategies || []).filter((s) => resultOpen(s?.session)).map((s) => s.key));
+  if (!rows || !open.size) return rows;
+  return Object.fromEntries(Object.entries(rows).map(([key, r]) => [key, r && open.has(key) ? { ...r, realized_pnl: null, unrealized_pnl: null } : r]));
+}
+
 // "Tue, Dec 15" for an ISO session date, or null.
 export function sessionDayLabel(iso) {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;

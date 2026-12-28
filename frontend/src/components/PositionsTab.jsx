@@ -9,7 +9,7 @@ import { api } from "../api.js";
 import { useAccountFigures } from "../hooks/useAccountFigures.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositions.jsx";
-import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
+import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing, resultOpen, withoutOpenResults } from "./strategyData.js";
 import { CLOSE_AT_ALPACA, closeByHand } from "./strategySwitch.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
@@ -135,6 +135,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
       <div className="pos-group-body">
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
+          {resultOpen(s.session) && <>. {held.kind === "one_leg" ? "Alpaca closed the sold option, and the bought one expires. " : ""}The result isn&apos;t known yet: it comes with the broker&apos;s records.</>}
         </p>}
         {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
@@ -156,7 +157,8 @@ export default function PositionsTab({ onOpenStrategy }) {
   const risks = useStrategyRisk(keys);
   const orders = useOrdersToday();
   // A strategy that can't trade yet is listed below, but isn't part of the totals.
-  const rows = countedRows(live.snapshot?.strategies, tracked);
+  const known = withoutOpenResults(live.snapshot?.strategies, tracked);
+  const rows = countedRows(known, tracked);
   const totals = todayTotals(rows);
   const fees = totalFees(rows);
   const broker = usePositions();
@@ -191,7 +193,7 @@ export default function PositionsTab({ onOpenStrategy }) {
         <div className="card empty">{directory.data ? "No strategy holdings are tracked by this app." : "Loading…"}</div>
       ) : tracked.map((s) => (
         <StrategyGroup key={s.key} s={s}
-          data={live.snapshot?.strategies?.[s.key]}
+          data={known?.[s.key]}
           loading={!live.snapshot && !live.error}
           stale={live.error}
           stops={stops[s.key]}
