@@ -4,6 +4,7 @@ The days are made up (tests/qqq_two_day.py), with the real routes, engine and Pa
 from __future__ import annotations
 
 import asyncio
+from time import monotonic
 
 import pytest
 from fastapi import HTTPException
@@ -98,11 +99,10 @@ async def on(two, *who):
 
 
 async def begun(two, w):
-    for _ in range(1000):
-        if w in two.clock.tasks:
-            return
+    since = monotonic()                               # real time: a slow database takes more steps
+    while w not in two.clock.tasks:
+        assert monotonic() - since < 10, f"{w} never began"
         await asyncio.sleep(0)
-    raise AssertionError(f"{w} never began")
 
 
 async def pause(two, w, *until):
