@@ -1144,7 +1144,7 @@ class QqqSpreadRunner:
         await self.store.save(sess)
         self._share_entry_ids(sess)
         if given_up:
-            await self._given_up_alert(ref)
+            await self._given_up_alert(sess, ref)
 
     @staticmethod
     def _ever_filled(data: dict, work: dict | None = None) -> bool:
@@ -1216,9 +1216,13 @@ class QqqSpreadRunner:
         lost.append({"ref": ref})
         return True
 
-    async def _given_up_alert(self, ref: str) -> None:
-        await self._alert(f"Alpaca never confirmed the QQQ entry order (ref {ref}); it may still fill. "
-                          f"Check Alpaca for an open order or a spread")
+    async def _given_up_alert(self, sess: dict, ref: str) -> None:
+        s, l = self._syms(sess)
+        await self._alert(
+            f"QQQ entry: Alpaca never confirmed an entry order of today. It may still arrive and fill. "
+            f"Look in Alpaca in a minute, and again at the close: cancel the order if it is open. The app "
+            f"won't do it. Sell {s}, buy {l}, {sess['data'].get('sized_qty') or 1} spread(s) at most "
+            f"(ref {ref})")
 
     async def _found_alert(self, oid: str) -> None:
         await self._alert(f"QQQ entry order {oid}: Alpaca's reply was lost, but the order arrived; "
@@ -1298,7 +1302,7 @@ class QqqSpreadRunner:
             data.pop("entry_late_fills", None)
         await self.store.save(sess)
         for ref in given_up:
-            await self._given_up_alert(ref)
+            await self._given_up_alert(sess, ref)
 
     async def _reconcile_entry(self, sess: dict, plan: L.SessionPlan | None = None) -> None:
         """One pass of the entry state machine (rows E1-E16, R1-R11).
