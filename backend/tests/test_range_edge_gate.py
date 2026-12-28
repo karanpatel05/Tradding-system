@@ -8,6 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from app import qqq_keys
 from app.broker import account_mode, alpaca_client, ledger
@@ -16,11 +17,36 @@ from app.services import strategy_caps
 from app.strategies.qqq_credit_spread import logic as L
 from app.strategies.qqq_credit_spread.entry_gate import GO, NO, WAIT, Own, Said
 from app.strategies.qqq_range_edge import gate as G
+from tests.test_feed_mix import Jump
 from tests.test_qqq_spread_runner import DAY, PLAN, FakeClock, day_bars
 
 BARS = day_bars()                               # a first hour from 648.40 up to 650.60
 MAINS, _ = L.first_hour_signal(BARS, PLAN)      # sells the 650 put
 LOW = 646.0                                     # a lower low, so that nothing has to move
+
+
+class _JumpingLoops(asyncio.DefaultEventLoopPolicy):
+    """Each test's loop has a clock that jumps to the next timer, so the speed of the machine
+    decides nothing: neither whether an answer fits the gate's limit, nor how long it took."""
+
+    def new_event_loop(self):
+        clock = Jump()
+        loop = asyncio.SelectorEventLoop(clock)
+        loop.jumping = clock
+        loop.time = lambda: 1000.0 + clock.passed
+        return loop
+
+
+@pytest.fixture(scope="module")
+def event_loop_policy():
+    return _JumpingLoops()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _one_clock(monkeypatch):
+    """``time.monotonic``, which the gate and these tests read, goes by the loop's clock too."""
+    if (clock := getattr(asyncio.get_running_loop(), "jumping", None)) is not None:
+        monkeypatch.setattr(time, "monotonic", lambda: 1000.0 + clock.passed)
 
 
 def signal(**change) -> dict:

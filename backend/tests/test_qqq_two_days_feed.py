@@ -3,11 +3,13 @@ runners, range-edge's real gate, QQQ's own feed objects, the real streamer and t
 code. Only the socket (``test_feed_jam``) and Alpaca are stand-ins. Nothing connects.
 
 Two clocks: the day's is simulated, and so are the waits between tries. What happens inside a
-connection runs in real time with short limits (``fast``), and takes no time of the day."""
+connection runs in real time and takes no time of the day. Its limits are far above what a healthy
+connection needs, so a busy machine changes nothing; only a channel that never opens waits them out."""
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +32,7 @@ STREAM = {occ: f".{occ[:9]}P{int(occ[-8:]) // 1000}" for occ in (SHORT, LONG, E_
 PRICES = {STREAM[SHORT]: (0.80, 0.84), STREAM[LONG]: (0.46, 0.48),
           STREAM[E_SHORT]: (0.24, 0.27), STREAM[E_LONG]: (0.12, 0.14)}
 STEPS = tt.Wait.STEPS                       # the app's own waits: ``fast`` shortens them
+PLENTY = 20.0                               # real seconds for what comes at once on a healthy connection
 
 
 class StreamFeed(feed_mod.TastytradeSpreadFeed):
@@ -51,6 +54,9 @@ def wired(monkeypatch, feed, fast):         # noqa: F811
     for module in (st_mod, feed_mod, jam):
         monkeypatch.setattr(module, "asyncio", in_real_time)
     monkeypatch.setattr(tt.Wait, "STEPS", STEPS)
+    for name, limit in {"_OPEN_LIMITS": (PLENTY,) * 3, "_TAPE_LIMIT": PLENTY, "_SEND_LIMIT": PLENTY,
+                        "_CONNECT_TIMEOUT": PLENTY, "_CLOSE_LIMIT": PLENTY}.items():
+        monkeypatch.setattr(TTStreamer, name, limit)
     made = []
 
     def wire(day, *servers: Server) -> jam.Feed:
@@ -93,9 +99,26 @@ def vars_of(s: Server) -> dict:
     return {"opens": s.opens, "connect": s.connect, "fails": s.fails, "prices": s.prices}
 
 
-def drop(f: jam.Feed) -> None:
-    if f.made and f.made[-1] is not None:
-        f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+@pytest.fixture
+def jammed(monkeypatch, wired):
+    """For channels that never open: that is noticed after a second."""
+    monkeypatch.setattr(TTStreamer, "_OPEN_LIMITS", (1.0,) * 3)
+
+
+async def comes(what: str, there) -> None:
+    """Waits for the thing itself, however slow the machine is."""
+    since = monotonic()
+    while not there():
+        assert monotonic() - since < PLENTY, f"never came: {what}"
+        await _real_sleep(0)
+
+
+async def drop(f: jam.Feed) -> None:
+    """The server closes the socket, and the app has noticed."""
+    link = f._link()
+    assert link is not None, "no connection to drop"
+    f.made[-1].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await comes("the end of the connection", lambda: f._link() is not link)
 
 
 def main_fills(day) -> None:
@@ -135,8 +158,7 @@ async def test_the_connection_drops(both, wired, at):                   # noqa: 
         feeds.append(f)
         day.start()
         await day.until(*at)
-        drop(f)
-        await _real_sleep(0.02)
+        await drop(f)
         await day.until(10, 40)
         main_fills(day)
         await day.until(10, 45)
@@ -149,7 +171,7 @@ async def test_the_connection_drops(both, wired, at):                   # noqa: 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel, jams", [("Quote", 1), ("Quote", 3), ("Candle", 1), ("Candle", 5)])
 @pytest.mark.parametrize("at", [(10, 29, 30), (10, 30, 30)])
-async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, channel, jams, at):  # noqa: F811
+async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, jammed, channel, jams, at):  # noqa: F811
     feeds = []
 
     async def script(day, _both):
@@ -157,8 +179,7 @@ async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, ch
         feeds.append(f)
         day.start()
         await day.until(*at)
-        drop(f)
-        await _real_sleep(0.02)
+        await drop(f)
         await day.until(10, 40)
         main_fills(day)
         await day.until(10, 45)
@@ -169,7 +190,7 @@ async def test_a_channel_that_never_opens_while_both_need_prices(both, wired, ch
 
 
 @pytest.mark.asyncio
-async def test_a_chart_on_a_dead_candle_channel_never_touches_the_quotes_of_a_working_order(both, wired):  # noqa: F811
+async def test_a_chart_on_a_dead_candle_channel_never_touches_the_quotes_of_a_working_order(both, wired, jammed):  # noqa: F811
     """The channel dies with the connection at 10:31:30, when main has its bars and its order
     rests. A chart asks every second: it gets nothing, and that connection stays all day."""
     feeds = []
@@ -180,8 +201,7 @@ async def test_a_chart_on_a_dead_candle_channel_never_touches_the_quotes_of_a_wo
         day.start()
         await day.until(10, 31, 30)
         assert any(o["status"] == "new" for o in day.alpaca.ours("main"))
-        drop(f)
-        await _real_sleep(0.02)
+        await drop(f)
         start = PLAN.open
         for second in range(31, 91):
             assert await f.candles("SPY", "1m", start) == []
@@ -208,23 +228,30 @@ async def test_one_is_cancelled_in_the_middle_of_a_subscribe(both, wired, who): 
         f = wired(day, Server(opens={"Quote": 0.1}))
         day.start()
 
+        def subscribing() -> bool:
+            link = f._link()
+            return link is not None and any(k == "Quote" and s in mine for k, s in link.joined)
+
         async def stop():
-            for _ in range(20_000):
-                link = f._link()
-                if link is not None and any(k == "Quote" and s in mine for k, s in link.joined):
-                    seen.append(len(link.joined))
-                    await day.stop(who)
-                    return
+            while not subscribing():             # by 10:33 it has come: the day waits for its reads
                 await _real_sleep(0)
+            seen.append(len(f._link().joined))
+            await day.stop(who)
         stopping = asyncio.ensure_future(stop()) if who == "main" or with_edge else None
-        await day.until(10, 33)
-        if stopping is not None:
-            await stopping
-            day.start(who)
+        already = len(seen)
+        try:
+            await day.until(10, 33)
+            if stopping is not None:
+                assert len(seen) == already + 1, f"{who} never subscribed, so it was never stopped"
+                await stopping
+                day.start(who)
+        finally:
+            if stopping is not None:
+                stopping.cancel()
         await day.until(10, 40)
         main_fills(day)
         await day.until(10, 45)
         await f.teardown()
     day = await both(script, main=("rest",))
-    assert seen and await day.status() == {"main": "open", "edge": "open"}, day.alerts
+    assert len(seen) == (2 if who == "main" else 1) and await day.status() == {"main": "open", "edge": "open"}, day.alerts
     print("CANCEL", who, seen, entry_times(day))
