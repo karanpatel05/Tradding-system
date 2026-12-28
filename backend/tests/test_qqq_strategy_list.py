@@ -307,6 +307,23 @@ def test_main_alone_can_use_up_the_limit_but_is_never_reduced(monkeypatch, edge)
     assert numbers(p) == (2, 3, 0, 300)
 
 
+def test_the_largest_loss_follows_the_spreads_width(monkeypatch, edge):
+    wide = {"short_strike": 650, "long_strike": 648}
+    day(QQQ, "entering", sized_qty=3, entry_quantity=1, filled_credit=0.30, signal=wide)
+    assert numbers(pair(monkeypatch, {QQQ: 3}))[3] == 570                    # 170 + 2 x 200
+    from app.strategies.qqq_credit_spread import logic
+    monkeypatch.setattr(logic, "WIDTH", 2.0)
+    day(QQQ, "pending")
+    assert numbers(pair(monkeypatch, {QQQ: 3}, {QQQ: 1}))[3] == 200
+
+
+def test_when_the_caps_cant_be_read_nothing_is_sized(monkeypatch, edge):
+    state(EDGE, "scanning")
+    am.set_db_caps(None)
+    assert pair(monkeypatch, am.db_caps())["known"] is False
+    assert am.strategy_cap(EDGE) == 0 == am.capped(EDGE, 5) == am.strategy_cap(QQQ)
+
+
 def test_what_isnt_known_is_null_never_0(monkeypatch, edge):
     p = pair(monkeypatch, None)                                              # caps not readable
     assert p == {"key": BOTH, "known": False, "limit": None, "follows_main": None,

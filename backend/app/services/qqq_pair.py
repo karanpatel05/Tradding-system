@@ -62,14 +62,18 @@ async def _units(key: str, day: date, rows: dict[str, int], row) -> int | None:
 def _largest_loss(row, units: int | None) -> float | None:
     """Dollars, before fees: a filled spread can lose its width less its credit, one that may
     still be sent its whole width."""
+    from app.strategies.qqq_credit_spread.logic import WIDTH
     status, data = row or ("pending", {})
+    signal = data.get("signal") or {}
+    width = (abs(signal["short_strike"] - signal["long_strike"])
+             if signal.get("short_strike") and signal.get("long_strike") else WIDTH)
     filled, credit = int(data.get("entry_quantity") or 0), data.get("filled_credit")
     if units is None or (filled and credit is None):
         return None
     entering = (status in ("pending", "entering") or data.get("entry_working")
                 or data.get("unsettled"))
     left = max(0, units - filled) if entering else 0
-    return round(filled * (1 - float(credit or 0)) * 100 + left * 100, 2)
+    return round((filled * (width - float(credit or 0)) + left * width) * 100, 2)
 
 
 async def pair(rows: dict[str, int] | None) -> dict | None:
