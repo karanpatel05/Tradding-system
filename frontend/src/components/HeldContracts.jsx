@@ -8,7 +8,7 @@ export default function HeldContracts({ name, openLegs, row, loading, asOf = nul
   if (held.unknown) return <p className="re-warn sr-held-unknown" role="alert">{NOT_KNOWN}</p>;
   return (
     <div className="sr-held">
-      <h4>Holds now</h4>
+      <h4>{name} holds now</h4>
       <ul aria-label={`${name} holds`}>
         {held.lines.map((l) => (
           <li key={`${l.side}${l.symbol}`}>
@@ -17,6 +17,7 @@ export default function HeldContracts({ name, openLegs, row, loading, asOf = nul
           </li>
         ))}
       </ul>
+      {held.advice && <p className={held.advice.ok ? "sr-held-pair" : "re-warn"}>{held.advice.text}</p>}
       {asOf && <p className="re-warn">This is from {asOf}; the app can&apos;t update it right now. Check Alpaca.</p>}
     </div>
   );

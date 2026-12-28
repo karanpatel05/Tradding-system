@@ -19,6 +19,7 @@
 .sr-held h4 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .sr-held ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 14px; line-height: 1.45; }
 .sr-held p { margin: 8px 0 0; font-size: 12px; }
+.sr-held-pair { color: var(--text); }
 .sr-held b { font-weight: 600; }
 .sr-held small { display: block; font-family: var(--num); font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }
 .sr-held-unknown { margin: 0; font-size: 13px; line-height: 1.5; }

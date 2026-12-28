@@ -29,8 +29,21 @@ export function heldContracts({ openLegs, row, loading = false }) {
     return { lines: [...legs].sort((a, b) => sold(a) - sold(b)).map((leg) => {
       const c = parseContract(leg.symbol);
       return { side: sideWord(leg), quantity: leg.quantity ?? "?", name: c ? contractName(c) : String(leg.symbol), expiry: c?.expiry || null, symbol: c?.symbol || String(leg.symbol) };
-    }) };
+    }), advice: pairAdvice(legs) };
   }
   if (openLegs === 0 && (legs === undefined || Array.isArray(legs))) return null;
   return loading ? { loading: true } : { unknown: true };
+}
+
+// What to do with the options one strategy holds: a complete pair (as many sold as bought,
+// same expiry, same kind) is closed as one order. Anything else isn't called a pair.
+export function pairAdvice(legs) {
+  const options = (legs || []).map((l) => ({ l, c: parseContract(l.symbol) })).filter((x) => x.c);
+  if (!options.length) return null;
+  const sold = options.filter((x) => x.l.side === "short"), bought = options.filter((x) => x.l.side !== "short");
+  const [a, b] = [sold[0], bought[0]];
+  if (options.length === 2 && a && b && a.l.quantity > 0 && a.l.quantity === b.l.quantity
+    && a.c.expiry === b.c.expiry && a.c.right === b.c.right && a.c.root === b.c.root) return { ok: true, text: "Close these two as one order." };
+  return { ok: false, text: sold.length ? "This isn't a complete pair: a sold option may be without its protection. Check Alpaca."
+    : "This isn't a complete pair: only bought options are held. Check Alpaca." };
 }

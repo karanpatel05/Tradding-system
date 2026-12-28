@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { contractName, heldContracts, parseContract, sideWord } from "./contracts.js";
+import { contractName, heldContracts, pairAdvice, parseContract, sideWord } from "./contracts.js";
 
 const S = { symbol: "QQQ261228P00520000", side: "short", quantity: 1 };
 const L = { symbol: "QQQ   261228P00519500", side: "long", quantity: 1 };
@@ -30,4 +30,15 @@ test("not knowing is said, and never looks like holding nothing", () => {
   assert.deepEqual(heldContracts({ openLegs: 2, row: undefined, loading: true }), { loading: true });
   assert.equal(heldContracts({ openLegs: 0, row: { positions: [] } }), null);
   assert.equal(heldContracts({ openLegs: 0, row: undefined }), null);
+});
+
+test("only a complete pair is said to be closed as one order", () => {
+  assert.deepEqual(pairAdvice([L, S]), { ok: true, text: "Close these two as one order." });
+  assert.equal(pairAdvice([{ ...S, quantity: 3 }, { ...L, quantity: 3 }]).ok, true);
+  const call = { ...L, symbol: "QQQ261228C00519000" }, later = { ...L, symbol: "QQQ261229P00519000" };
+  for (const legs of [[S], [S, { ...L, quantity: 2 }], [{ ...S, quantity: 2 }, L], [S, L, L], [S, call], [S, later], [{ ...S, quantity: null }, { ...L, quantity: null }]]) {
+    assert.match(pairAdvice(legs).text, /isn't a complete pair: a sold option may be without its protection/);
+  }
+  assert.match(pairAdvice([L]).text, /only bought options/);
+  for (const none of [null, [], [{ symbol: "QQQ", side: "long", quantity: 100 }]]) assert.equal(pairAdvice(none), null);
 });

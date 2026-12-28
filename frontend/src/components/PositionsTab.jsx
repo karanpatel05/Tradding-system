@@ -2,7 +2,8 @@
 // Today only (one home per figure): month/year are on Overview, rules and history on
 // Strategies. Broker stops come from today's session (/sessions); today's orders from
 // /api/orders/today once the server has it.
-import { movedText } from "./rangeEdge.js";
+import { pairAdvice } from "./contracts.js";
+import { isQqqSpread, movedText } from "./rangeEdge.js";
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useAccountFigures } from "../hooks/useAccountFigures.js";
@@ -138,6 +139,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
         <UnpricedLine data={data} />
         <FeesLine data={data} />
         {data?.positions?.length > 0 && <p className="strat-expiry-note">{closeByHand(s)}</p>}
+        {isQqqSpread(s.key) && pairAdvice(data?.positions) && <p className={pairAdvice(data.positions).ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {pairAdvice(data.positions).text.replace(/^./, (c) => c.toLowerCase())}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
