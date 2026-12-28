@@ -129,7 +129,8 @@ def decide(status: str | None, days: list[tuple], trades: list[tuple], *, counts
                  "their delivery, so its share count would be wrong for good", FORWARD)
     if "expired" in found and not counts:
         v.warnings += [
-            f"range-edge held spreads to expiry on {len(set(found['expired']))} days ({_days(found['expired'])}). The "
+            f"range-edge's spreads expired, or were closed at Alpaca, on {len(set(found['expired']))} days "
+            f"({_days(found['expired'])}). The "
             "target version takes them for open ones. Nothing is really held, and nothing needs closing",
             "it will report at every start that the account doesn't match",
             "Emergency stop still closes what is open, but it will never report that everything is flat: check Alpaca "
