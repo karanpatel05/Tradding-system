@@ -50,9 +50,10 @@ class Waiting(NotConnected):
 
 class Wait:
     """How long to leave Tastytrade alone after failures in a row. The first is tried again at
-    once: a single failure is often just that. A refused login (a revoked grant, a wrong secret)
-    then gets the longest wait at any time of day: trying again can't fix it, and Tastytrade
-    blocks an address for hours after many of those. New credentials start a new session."""
+    once: a single failure is often just that. A login refused twice in a row (a revoked grant, a
+    wrong secret) gets the longest wait at any time of day: trying again can't fix it, and
+    Tastytrade blocks an address for hours after many of those. One refusal, also after other
+    failures, isn't proof yet. New credentials start a new session."""
     STEPS = (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
     LONG, LONG_CAP = 3600.0, 120.0  # an outage this long is asked less often while QQQ may enter
     # Connect needn't sit out a wait, but tries no more often than this.
@@ -61,12 +62,13 @@ class Wait:
     def __init__(self, what: str) -> None:
         self.what = what
         self.failures = 0           # in a row
-        self.refused = False        # the last one was
+        self.refusals = 0           # in a row
         self._since = self._began = 0.0
         self._pressed = False
 
     def failed(self, refused: bool = False) -> None:
-        self.failures, self.refused = self.failures + 1, refused
+        self.failures += 1
+        self.refusals = self.refusals + 1 if refused else 0
         self._since, self._pressed = _now(), False
         if self.failures == 1:
             self._began = self._since
@@ -77,7 +79,7 @@ class Wait:
     def ok(self) -> None:
         if self.failures >= 2:
             logger.warning("%s works again after %d failures", self.what, self.failures)
-        self.failures, self._pressed = 0, False
+        self.failures, self.refusals, self._pressed = 0, 0, False
 
     def left(self) -> float:
         """Seconds until the next attempt may start. Worked out anew each time somebody asks,
@@ -85,11 +87,11 @@ class Wait:
         if not self.failures:
             return 0.0
         wait = self.STEPS[min(self.failures, len(self.STEPS)) - 1]
-        if self.refused and self.failures >= 2:
+        if self.refusals >= 2:
             wait = self.STEPS[-1]
         if self._pressed:
-            wait = min(wait, self.PRESS_GAP_REFUSED if self.refused else self.PRESS_GAP)
-        if wait > 10.0 and not self.refused:
+            wait = min(wait, self.PRESS_GAP_REFUSED if self.refusals else self.PRESS_GAP)
+        if wait > 10.0 and self.refusals < 2:
             cap = _cap()
             if cap == 30.0 and _now() - self._began >= self.LONG:
                 cap = self.LONG_CAP
