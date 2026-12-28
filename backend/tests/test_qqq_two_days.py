@@ -2,7 +2,7 @@
 its own contracts and records, and main sends exactly what it sends without range-edge."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -44,9 +44,7 @@ def both(monkeypatch, tmp_path):
         for who, legs in ((MAIN, {SHORT, LONG}), (EDGE, {E_SHORT, E_LONG})):
             used = {x["symbol"] for o in day.alpaca.orders.values() if who in o["client_order_id"] for x in o.get("legs") or [o]}
             assert used <= legs | {"QQQ"}, who                 # never the other's contracts
-        first = min([o["submitted_at"] for o in day.alpaca.ours("main")], default=None)
-        first = datetime.fromisoformat(first.replace("Z", "+00:00")) if first else PLAN.entry
-        assert all(t <= first - timedelta(hours=23) for t in day.history_starts("main"))
+        day.check_history_starts()
         with_edge = day.requests("main")
         alone = await mains_requests(tmp_path, script, **kw)
         diff = [(i, a, b) for i, (a, b) in enumerate(zip(with_edge, alone)) if a != b][:2]
@@ -373,3 +371,19 @@ async def test_both_closed_early_by_alpaca_are_each_booked(both):
     day = await both(script)
     assert await day.status() == {"main": "closed", "edge": "closed"}
     assert await ledger.app_net_positions() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_history_check_can_fail(monkeypatch, tmp_path):
+    """It reads something, and a start that is too late is noticed."""
+    day = await two_day(monkeypatch, tmp_path)
+    try:
+        day.start()
+        await day.until(15, 46)
+        assert day.check_history_starts() > 0
+        monkeypatch.setattr(ledger, "_REFETCH_MARGIN", timedelta(hours=1))
+        await day.until(16, 6)
+        with pytest.raises(AssertionError):
+            day.check_history_starts()
+    finally:
+        await day.stop()

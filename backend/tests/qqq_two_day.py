@@ -91,6 +91,7 @@ class Both(StandIn):
         self.plans = {who: list(p) for who, p in plans.items()}
         self.power = lambda: 10_000.0
         self.seen: list[tuple] = []
+        self.then: list[tuple] = []          # with each: the newest order, the oldest unfinished one
         self.refuse: dict[str, list[httpx.Response]] = {"main": [], "edge": []}
 
     def fill(self, oid, qty, prices):
@@ -109,6 +110,9 @@ class Both(StandIn):
     def _answer(self, req):
         self.seen.append((_who.get(), self.clock.now(L.ET).strftime("%m-%d %H:%M:%S.%f")[:-4], req.method,
                           req.url.path, dict(req.url.params), json.loads(req.content) if req.content else None))
+        at = {o["id"]: datetime.fromisoformat(o["submitted_at"].replace("Z", "+00:00")) for o in self.orders.values()}
+        live = [at[o["id"]] for o in self.orders.values() if o["status"] not in qqq_alpaca_day._CLOSING]
+        self.then.append((max(at.values(), default=None), min(live, default=None)))
         if (req.method, req.url.path) == ("GET", "/v2/account"):
             return httpx.Response(200, json={"options_buying_power": str(self.power())})
         return super()._answer(req)
@@ -169,7 +173,7 @@ class TwoDay:
         One value is left out: where the order history starts (``after``). The app keeps one
         history for the whole account and asks from its newest known order on, so an order of
         the other strategy moves that by seconds, or lets one full read be a short one.
-        ``history_starts`` checks that it is still early enough."""
+        ``check_history_starts`` says whether it is still early enough."""
         ids: dict[str, str] = {}
 
         def plain(x):
@@ -184,9 +188,16 @@ class TwoDay:
         """The account's whole order history, not the orders on one symbol."""
         return path == "/v2/orders" and params.get("status") == "all" and "symbols" not in params
 
-    def history_starts(self, who: str) -> list[datetime]:
-        return [datetime.fromisoformat(params["after"]) for w, _, _, path, params, _ in self.alpaca.seen
-                if w == who and self._history(path, params) and "after" in params]
+    def check_history_starts(self) -> int:
+        """Each read of the history starts almost a day before the newest order, and before
+        every order that could still change then: nothing can be missed. Returns how many."""
+        n = 0
+        for (_, at, _, path, params, _), (newest, live) in zip(self.alpaca.seen, self.alpaca.then):
+            if self._history(path, params) and "after" in params:
+                start, n = datetime.fromisoformat(params["after"]), n + 1
+                for must in (newest, live):
+                    assert must is None or start <= must - timedelta(hours=23), (at, params["after"], must)
+        return n
 
 
 async def two_day(monkeypatch, tmp_path, *, main=("fill",), edge=("fill",), who=("main", "edge"),
