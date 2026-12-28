@@ -11,7 +11,7 @@ import { useRangeEdge } from "../hooks/useRangeEdge.js";
 import HeldContracts from "./HeldContracts.jsx";
 import { RANGE_EDGE_KEY, cardReason, isQqqSpread, switchNote } from "./rangeEdge.js";
 import "./strategies-redesign.css";
-import { closedOutsideText } from "./closedOutside.js";
+import { closedOutside, closedOutsideText } from "./closedOutside.js";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const etTime = (ms) => `${new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} ET`;
@@ -22,6 +22,10 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
   const pausing = usePauseWaiting(s.key);
   const f = fundSizing(s);
   const r = recordFigures(record);
+  // The list or the live answer, whichever knows of a close at Alpaca first.
+  const liveRow = live?.snapshot?.strategies?.[s.key];
+  const outside = closedOutside(liveRow) === "waiting" ? liveRow : s.session;
+  const unbooked = closedOutside(outside) === "waiting";
   const edge = useRangeEdge(s.key, reload);
   // Range-edge's tiles use the short forms, which fit on a phone.
   const short = s.key === RANGE_EDGE_KEY;
@@ -42,8 +46,9 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
       <PauseNotice keyName={s.key} s={row} />
       {live && isQqqSpread(s.key) && <HeldContracts name={s.name} openLegs={s.holdings ? s.holdings.open_legs : 0}
         row={live.snapshot?.strategies?.[s.key]} loading={!live.snapshot && !live.error}
-        asOf={live.error && live.receivedAt ? etTime(live.receivedAt) : null} />}
-      {closedOutsideText(s.session, s.holdings?.open_legs) && <p className="sr-desc" role="status">{closedOutsideText(s.session, s.holdings?.open_legs)}</p>}
+        asOf={live.error && live.receivedAt ? etTime(live.receivedAt) : null}
+        unsure={unbooked} />}
+      {closedOutsideText(outside, s.holdings?.open_legs) && <p className={unbooked && s.holdings?.open_legs > 0 ? "re-warn" : "sr-desc"} role="status">{closedOutsideText(outside, s.holdings?.open_legs)}</p>}
       {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">
@@ -67,7 +72,7 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
         </div>
       </dl>
       {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} onEditLimit={onEditLimit} />}
-      {s.holdings?.open_legs > 0 && <p className="sr-desc">{closePosition(s)}</p>}
+      {s.holdings?.open_legs > 0 && !unbooked && <p className="sr-desc">{closePosition(s)}</p>}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}

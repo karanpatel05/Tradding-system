@@ -137,7 +137,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         </div>
       </header>
       <div className="pos-group-body">
-        {outside && <p className="strat-expiry-note" role="status">{outside}</p>}
+        {outside && <p className={holds && closedOutside(data || s.session) === "waiting" ? "strat-expiry-note re-warn" : "strat-expiry-note"} role="status">{outside}</p>}
         {held && <p className="strat-expiry-note">
           Held to expiry{held.expectedPnl != null ? ` · expected ${signedUsd(held.expectedPnl)}` : ""} · settles {held.settlesOn || held.settles}
           {resultOpen(s.session) && <>. {held.kind === "one_leg" ? "Alpaca closed the sold option, and the bought one expires. " : ""}The result isn&apos;t known yet: it comes with the broker&apos;s records.</>}
@@ -146,7 +146,7 @@ function StrategyGroup({ s, data, loading, stale, stops, risk, onOpenStrategy, b
         <UnpricedLine data={data} />
         <FeesLine data={data} />
         {holds && closedOutside(data || s.session) !== "waiting" && <p className="strat-expiry-note">{closeByHand(s)}</p>}
-        {advice && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
+        {advice && !(advice.ok && closedOutside(data || s.session) === "waiting") && <p className={advice.ok ? "strat-expiry-note" : "strat-expiry-note re-warn"}>{s.name}: {advice.text}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>

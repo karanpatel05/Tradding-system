@@ -7,13 +7,15 @@ import { unpricedCount } from "./unpriced.js";
 // session: both carry the same two fields. The second is only there while it isn't booked.
 export const closedOutside = (row) => (row?.closed_outside !== true ? null : row.closed_outside_booked === false ? "waiting" : "booked");
 
-// The sentence for a card or page. `openLegs`: what the app still counts as held.
+// The sentence for a card or page. `openLegs`: what the app still lists. When the closes can't
+// be counted (the user also traded one of the contracts), the server lists the whole spread
+// although it may be gone, so the page never says that something is still held.
 export function closedOutsideText(row, openLegs = 0) {
   const state = closedOutside(row);
   if (!state) return null;
   if (state === "booked") return "Closed at Alpaca, and booked at the prices Alpaca reports.";
   return openLegs > 0
-    ? "Partly closed at Alpaca, not booked yet. The result isn't known. What is listed here is still held; check Alpaca."
+    ? "Closed at Alpaca, all or a part of it; not booked yet. The result isn't known. What the app still lists may no longer be held: check Alpaca before you close anything."
     : "Closed at Alpaca, not booked yet. The result isn't known. A whole spread closed together is booked within about five minutes while the app is running; a part or one leg isn't booked by itself.";
 }
 

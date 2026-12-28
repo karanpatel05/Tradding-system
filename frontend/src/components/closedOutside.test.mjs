@@ -18,7 +18,9 @@ test("closed at Alpaca: waiting only while the server says it isn't booked", () 
 
 test("the words: no figure while it isn't booked, and what is still held stays said", () => {
   assert.match(closedOutsideText(waiting, 0), /^Closed at Alpaca, not booked yet\. The result isn't known\..*about five minutes while the app is running; a part or one leg isn't booked by itself\.$/);
-  assert.match(closedOutsideText(waiting, 1), /^Partly closed at Alpaca.*still held; check Alpaca\.$/);
+  // One leg left, or both legs of a spread that may be gone: true for either.
+  for (const legs of [1, 2, 4]) assert.match(closedOutsideText(waiting, legs), /^Closed at Alpaca, all or a part of it; not booked yet\..*may no longer be held: check Alpaca before you close anything\.$/);
+  for (const legs of [0, 1, 2, undefined]) for (const row of [waiting, booked]) assert.doesNotMatch(closedOutsideText(row, legs), /still held|holds/);
   assert.match(closedOutsideText(booked, 0), /^Closed at Alpaca, and booked/);
 });
 

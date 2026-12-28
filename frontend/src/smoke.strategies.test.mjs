@@ -78,6 +78,17 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       assert.match(await card(s, { snapshot: { strategies: rows }, error: true, receivedAt: Date.parse("2026-12-28T15:31:00Z") }), /Sold 1.*from 10:31 ET/s);
       assert.match(await card(s, { snapshot: { strategies: {} }, error: false }), /can&#x27;t tell right now what this strategy holds/);
       assert.doesNotMatch(await card({ ...s, key: "xsp_iron_fly" }, { snapshot: { strategies: {} }, error: false }), /can&#x27;t tell|holds now/);
+      // Closed at Alpaca, but the closes can't be counted: both legs are still listed, and gone.
+      const waiting = { closed_outside: true, closed_outside_booked: false };
+      const unsure = { snapshot: { strategies: { qqq_range_edge: { ...rows.qqq_range_edge, ...waiting } } }, error: false };
+      for (const row of [s, { ...s, session: waiting }, { ...s, session: waiting, status: "exiting", controls: { ...s.controls, state: "managing_exits" } }]) {
+        const said = await card(row, unsure);
+        assert.match(said, /still listed, may be closed.*Sold 1<\/b> QQQ 518 put.*class="re-warn"[^>]*>Closed at Alpaca.*may no longer be held: check Alpaca before you close anything/s);
+        assert.doesNotMatch(said, /holds now|still held|close these two|close it at Alpaca/);
+      }
+      const booked = await card({ ...s, holdings: { open_legs: 0 }, session: { closed_outside: true } }, { snapshot: { strategies: { qqq_range_edge: { closed_outside: true, positions: [] } } }, error: false });
+      assert.match(booked, /Closed at Alpaca, and booked/);
+      assert.doesNotMatch(booked, /still listed|holds now/);
     });
     await t.test("range-edge lines: off, on and moved, no room, unknown", async () => {
       const { default: RangeEdgeLines } = await vite.ssrLoadModule("/src/components/RangeEdgeNotes.jsx");
