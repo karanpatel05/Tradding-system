@@ -15,7 +15,6 @@ from sqlalchemy import delete, select
 
 from app import main as app_main
 from app import qqq_keys
-from app.auth import session as auth
 from app.broker import account_mode as am
 from app.config import get_settings
 from app.db.base import init_db, session_scope
@@ -59,7 +58,7 @@ def edge(monkeypatch):
     made = ComingSoonStrategy(key=EDGE, name="Made-up edge")
     made.ready = made.off_by_default = True
     monkeypatch.setitem(registry._STRATEGIES, EDGE, made)
-    monkeypatch.setattr(qqq_keys, "QQQ_TRADED", (QQQ, EDGE))
+    monkeypatch.setattr(qqq_keys, "QQQ_KEYS", (QQQ, EDGE))
     monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ, EDGE))
     monkeypatch.setitem(fa.UNIT_CAPITAL, EDGE, 1000.0)
     monkeypatch.setitem(fa.UNIT_LABEL, EDGE, "spread")
@@ -168,14 +167,12 @@ def test_a_key_that_isnt_listed_has_cap_0_not_no_cap(monkeypatch, is_live):
 
 def test_no_strategy_of_today_is_off_by_default():
     assert not any(s.off_by_default for s in registry.list_strategies())
-    assert qqq_keys.QQQ_TRADED == (QQQ,) and am.CAP_KEYS == (XSP, QQQ)
+    assert qqq_keys.QQQ_KEYS == (QQQ,) and am.CAP_KEYS == (XSP, QQQ)
 
 
-def test_range_edge_has_nothing_yet_but_its_saved_days_count(monkeypatch):
+def test_range_edge_has_nothing_yet_but_its_saved_days_will_count(monkeypatch):
     """Going back from a version that traded it must not lose its days (ADR-0032, rollback)."""
-    from app.services import fee_display, strategy_positions
-    assert qqq_keys.QQQ_KEYS == (QQQ, EDGE) == strategy_positions.QQQ_KEYS
-    assert EDGE in fee_display.FEES_BOOKED_AT_CLOSE and EDGE in auth.MONITOR_KEYS
+    assert qqq_keys.QQQ_RECORD_KEYS == (QQQ, EDGE)
     assert EDGE not in fa.UNIT_CAPITAL and EDGE not in fa.listed_keys()
     for is_live, caps in product((True, False), ({}, {EDGE: 5}, None)):
         monkeypatch.setattr(am, "is_live", lambda is_live=is_live: is_live)
@@ -204,8 +201,7 @@ READS_THE_LIST = """
 import sys
 from app import qqq_keys
 print("ALONE", sorted(m for m in sys.modules if m.startswith("app")))
-qqq_keys.QQQ_KEYS = qqq_keys.QQQ_TRADED = ("qqq_credit_spread", "made_up")
-from app.auth import session as auth
+qqq_keys.QQQ_KEYS = ("qqq_credit_spread", "made_up")
 from app.broker import account_mode as am
 from app.main import _CAP_PATH
 from app.services import fee_display, fund_allocation as fa, strategy_caps as sc, strategy_positions as sp

@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.base import session_scope
 from app.db.models import FundAllocation, FundSnapshot
-from app.qqq_keys import QQQ_TRADED
+from app.qqq_keys import QQQ_KEYS
 from app.services.strategy_positions import tracked
 from app.strategies.registry import list_strategies
 
@@ -26,8 +26,8 @@ MAX_SLEEP_SECONDS = 3600
 
 # Capital one unit needs, per strategy (literal; not the per-unit env settings).
 # XSP: $3,000 per fly (the user, 2026-12-22; was $5,000).
-UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, **{k: 1000.0 for k in QQQ_TRADED}}
-UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", **{k: "spread" for k in QQQ_TRADED}}
+UNIT_CAPITAL: dict[str, float] = {"xsp_iron_fly": 3000.0, **{k: 1000.0 for k in QQQ_KEYS}}
+UNIT_LABEL: dict[str, str] = {"xsp_iron_fly": "fly", **{k: "spread" for k in QQQ_KEYS}}
 
 
 class AllocationError(ValueError):

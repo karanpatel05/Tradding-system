@@ -2,12 +2,13 @@
 about QQQ spreads reads these instead of naming main. Imports nothing, so anything may read it."""
 from __future__ import annotations
 
-# Whose saved days, positions and shares the app counts, books and closes. Range-edge is here
-# before it can trade, so a version gone back to still counts the days a newer one saved.
-QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
+# The spreads with a cap and a share of the money. One added here also needs its entry in the
+# strategy registry; until it has one, its cap is 0 (``account_mode.strategy_cap``).
+QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread",)
 
-# Who has a cap and a share of the money. Only these can open anything.
-QQQ_TRADED: tuple[str, ...] = ("qqq_credit_spread",)
+# Whose saved days the app counts, books and closes. Range-edge is here before it can trade,
+# so a version gone back to still counts the days a newer one saved.
+QQQ_RECORD_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
 
 # Not a strategy: the saved limit for all QQQ spreads together (services/qqq_pair.py).
 QQQ_BOTH = "qqq_both"
