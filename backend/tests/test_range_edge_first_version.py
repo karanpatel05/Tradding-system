@@ -205,6 +205,25 @@ def test_it_is_last_in_the_list_and_in_no_list_that_sizes(without):
     assert [s.key for s in registry.list_strategies()] == after[:-1] and fa.listed_keys() == listed
 
 
+def test_the_strategies_page_says_the_same_about_the_others(quiet, without):
+    """Only two things may differ: its own row, and the count of strategies."""
+    def answers():
+        client = TestClient(main.app)
+        listed = client.get("/api/strategies").json()
+        live = client.get("/api/strategies/live-positions").json()
+        return listed, live["strategies"]
+    after, positions = answers()
+    without()
+    before, positions_before = answers()
+    own = after["strategies"].pop()
+    assert own["key"] == EDGE and after["totals"].pop("ready") == before["totals"].pop("ready") + 1
+    assert after == before
+    assert positions.pop(EDGE)["positions"] == [] and positions.keys() == positions_before.keys()
+    # Zero, not unknown: one unknown figure would blank the totals of all strategies.
+    assert (own["session_pnl"], own["month_pnl"], own["year_pnl"]) == (0, 0, 0)
+    assert (own["session"]["realized_pnl"], own["holdings"]["open_legs"]) == (0, 0)
+
+
 CAPS = {"none saved": {}, "0 and 1": {XSP: 0, QQQ: 1}, "4 and 10": {XSP: 4, QQQ: 10},
         "only xsp": {XSP: 2}, "not read": None}
 ENV = {"no env": (None, None), "env 2 and 3": (2, 3), "env 0 and 1": (0, 1)}

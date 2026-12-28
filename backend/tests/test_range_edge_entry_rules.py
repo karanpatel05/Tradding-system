@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -11,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.strategies.qqq_range_edge import entry_rules as R
+from tests._subprocess import run_python
 
 ET = ZoneInfo("America/New_York")
 DAY = date(2027, 1, 20)
@@ -246,6 +245,5 @@ def test_it_imports_only_the_strike_rule_and_loads_no_broker_or_price_code():
     assert names == {"__future__", "math", "collections.abc", "dataclasses", "datetime", "app.strategies.qqq_range_edge"}
     code = ("import sys, app.strategies.qqq_range_edge.entry_rules; "
             "print([m for m in sys.modules if m.startswith(('app.broker', 'app.tastytrade', 'app.marketdata'))])")
-    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
-                          capture_output=True, text=True, check=True)
-    assert done.stdout.strip() == "[]", done.stdout
+    done = run_python(code)
+    assert done.returncode == 0 and done.stdout.strip() == "[]", done.stdout + done.stderr
