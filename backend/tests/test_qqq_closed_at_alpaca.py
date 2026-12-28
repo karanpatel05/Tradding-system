@@ -414,3 +414,18 @@ async def screens_before(day) -> dict:
     return {"legs": [(p["side"], p["quantity"]) for p in snap["positions"]],
             "session": {k: v for k, v in (await strategy_directory.held_of(strat, DAY)).items()
                         if k.startswith("closed_outside")}}
+
+
+@pytest.mark.parametrize("trades", [[BUY, SELL], [BUY]])
+async def test_the_journal_names_it_under_the_days_own_strategy(monkeypatch, tmp_path, trades):
+    from app.db.models import LogEntry
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(14, 0)
+    by_hand(day, *trades)
+    for _ in range(2):
+        await day.expiry_pass()
+    async with base.session_scope() as s:
+        rows = [(r.strategy_key, r.message) for r in (await s.execute(select(LogEntry))).scalars()
+                if "closed at Alpaca" in r.message]
+    assert len(rows) == 1 and rows[0][0] == KEY and rows[0][1] in day.alerts
+    assert rows[0][1].startswith(f"QQQ spread {DAY}: closed at Alpaca")

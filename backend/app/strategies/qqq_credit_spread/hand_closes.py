@@ -265,7 +265,7 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
             if row is None:
                 return "wait"                          # the row changed meanwhile: look again
             _seen.pop((key, day), None)
-            await _tell(sess, "booked", f"QQQ spread {day}: {row['reason']}", info=True)
+            await _tell(sess, "booked", row["reason"], info=True)
             return "booked"
         why = found.why
         if final and not str(sess.get("reason") or "").startswith(NOT_BOOKED):
@@ -275,8 +275,7 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
         alone = ""
         if found.qty("long") > found.qty("short"):
             alone = " THE SHORT OPTION IS NO LONGER PROTECTED: buy it back at Alpaca."
-        await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"QQQ spread {day}: "
-                    f"{NOT_BOOKED} ({why}).{alone} The app shows no result for this day; book it "
+        await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"{NOT_BOOKED} ({why}).{alone} The app shows no result for this day; book it "
                     f"by hand.")
         if final:                                      # the pin check doesn't see such a day
             await _tell_left(sess, found)
@@ -290,12 +289,12 @@ async def _tell_left(sess: dict, found: Found) -> None:
     left = {role: max(0, int(records[side]["quantity"] or 0) - found.qty(role))
             for role, side in (("short", "sell"), ("long", "buy")) if side in records}
     if not found.counted:
-        await _tell(sess, "left", f"QQQ spread {sess['session_date']}: it isn't clear whether "
+        await _tell(sess, "left", "it isn't clear whether "
                     f"contracts were still held at the close. If so, QQQ shares may be delivered the "
                     f"next morning, and the app won't report or sell them: check the account at "
                     f"Alpaca.")
     elif any(left.values()):
-        await _tell(sess, "left", f"QQQ spread {sess['session_date']}: by the orders at Alpaca, short "
+        await _tell(sess, "left", "by the orders at Alpaca, short "
                     f"{left.get('short', 0)} / long {left.get('long', 0)} contracts were still held at "
                     f"the close. QQQ shares may be delivered the next morning, and the app won't "
                     f"report or sell them: check the account at Alpaca.")
@@ -334,8 +333,15 @@ def _closes(found: Found) -> dict:
                         "price": f.price, "time": f.at.isoformat()} for f in found.fills]}
 
 
+def _who(sess: dict) -> str:
+    """How the texts name the day's spread: the one place for it."""
+    return f"QQQ spread {sess['session_date']}"
+
+
 async def _tell(sess: dict, what: str, message: str, *, info: bool = False) -> None:
-    """Once per day and situation, also over a restart."""
+    """Alert and journal line under the day's own strategy. Once per day and situation, also over
+    a restart."""
+    message = f"{_who(sess)}: {message}"
     if (sess["id"], what) in _alerted:
         return
     _alerted.add((sess["id"], what))
@@ -347,9 +353,16 @@ async def _tell(sess: dict, what: str, message: str, *, info: bool = False) -> N
     (logger.info if info else logger.warning)(message)
     try:
         from app.services.alerts import send_alert
-        await send_alert("qqq_spread", message, {"session_date": str(sess["session_date"])})
+        await send_alert("qqq_spread", message, {"session_date": str(sess["session_date"]),
+                                                 "strategy_key": sess["strategy_key"]})
     except Exception:  # noqa: BLE001 - an alert channel must not stop the booking
         logger.exception("The alert about a close at Alpaca failed")
+    try:
+        from app.services.journal import log_event
+        await log_event(message, level="info" if info else "error", category="trade",
+                        strategy_key=sess["strategy_key"])
+    except Exception:  # noqa: BLE001
+        logger.exception("The journal line about a close at Alpaca failed")
 
 
 def shown(key: str, day: date, status: str, reason: str | None, data: dict | None) -> dict:
