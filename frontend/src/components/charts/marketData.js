@@ -1,7 +1,7 @@
 import { positionsState } from "./positionsState.js";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api.js";
-import { subscribeMarketTicks } from "../../hooks/marketTicks.js";
+import { pricesDownSince, subscribeMarketTicks } from "../../hooks/marketTicks.js";
 import { aggregate, applyTradeTicks, barIndexAt, normalizeBars, reconcileHistory } from "./chartMath.js";
 import { getBars } from "./chartData.js";
 
@@ -15,6 +15,8 @@ export const FEED_INTERVAL = {
 // Selected panes refresh at these rates and background panes at most every 5 min.
 const REFRESH_MS = { "1m": 60000, "5m": 60000, "15m": 120000, "1d": 600000 };
 const BACKGROUND_MS = 300000;
+// Quotes are asked for half as often while live prices are down.
+const QUOTES_DOWN_MS = 30000;
 
 // One fetch per (symbol, feed interval) shared by every pane that shows it.
 const cache = new Map();
@@ -233,7 +235,7 @@ export function useQuotes(symbols, onUpdate) {
       const real = Object.keys(quotes).length > 0;
       publish({ quotes: real ? quotes : sample(), live: real,
         stale: real && !received && !available, note: available || received ? null : note });
-      timer = setTimeout(refresh, 15000);
+      timer = setTimeout(refresh, pricesDownSince() ? QUOTES_DOWN_MS : 15000);
     }
     refresh();
     return () => { alive = false; clearTimeout(timer); unsubscribe(); };

@@ -47,8 +47,7 @@ FEE_PER_CONTRACT = QqqSpreadParams.fees_per_contract
 INTERVAL = 300.0
 # The ledger counts delivered shares from the evidence: the kill switch's tagged sale (booked
 # by book_kill_share_sales) or Alpaca's own liquidation (ADR-0022 section 8) nets them out.
-CLOSE_SHARES = ("Kill sells them at market and books the sale; Alpaca may also liquidate "
-                "them. A sale by hand in the Alpaca UI is not booked; resolve it manually")
+# What the user is told to do about them: store.shares_advice.
 
 _alerted: set[tuple[int, str]] = set()
 
@@ -442,7 +441,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
     note = f"{note}held to expiry - " if note else ""
     if shares:
         result.update(status="shares_open", realized_pnl=None,
-                      reason=f"{note}Broker confirmed delivery of {shares:+d} QQQ shares; {CLOSE_SHARES}")
+                      reason=f"{note}Broker confirmed delivery of {shares:+d} QQQ shares. "
+                             f"{store.shares_advice(shares)}")
         if provisional:
             result["data"]["provisional_pnl"] = {**provisional, "status": "superseded",
                                                  "actual": None, "booked_at": now.isoformat()}
@@ -485,8 +485,8 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
         if unpriced:
             await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
-            msg = (f"Delivered {shares:+d} QQQ shares from the {day} {_spread(sess)}; {CLOSE_SHARES}. "
-                   f"{XSP_BUYING_POWER_NOTE}")
+            msg = (f"Delivered {shares:+d} QQQ shares from the {day} {_spread(sess)}. "
+                   f"{store.shares_advice(shares)} {XSP_BUYING_POWER_NOTE}")
             await _journal(sess, msg, level="error")
             try:
                 from app.services.alerts import send_alert
@@ -1035,8 +1035,8 @@ XSP_BUYING_POWER_NOTE = ("Open QQQ shares can reduce the account's buying power 
 
 
 def _lot_message(n: int, day, spread: str = "spread") -> str:
-    return (f"{n:+d} QQQ shares delivered by the {day} {spread} are still open: "
-            f"the kill switch sells and books them; Alpaca's own liquidation is booked when it matches the lot exactly; a sale by hand is not booked - book it by hand. "
+    return (f"{n:+d} QQQ shares delivered by the {day} {spread} are still open. "
+            f"{store.shares_advice(n)} "
             f"{XSP_BUYING_POWER_NOTE}")
 
 

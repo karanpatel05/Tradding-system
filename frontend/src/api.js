@@ -31,8 +31,10 @@ async function send(path, options) {
   });
   if (!res.ok) {
     let detail;
+    let said = false;
     try {
       detail = (await res.json()).detail;
+      said = typeof detail === "string" && detail.trim() !== "";
     } catch {
       detail = res.statusText;
     }
@@ -40,6 +42,7 @@ async function send(path, options) {
       : Array.isArray(detail) && detail.length ? detail.map((d) => d?.msg).filter(Boolean).join("; ") : "";
     const err = new Error(message || "Request failed");
     err.status = res.status;
+    err.serverSaid = said; // the message is the app server's own text, not a proxy's or the browser's
     if (res.status === 429 || res.status === 503) err.retryAfter = Number(res.headers.get("Retry-After"));
     // A missing or expired app session: show the login screen (not for the login
     // call itself, whose 401 means a wrong password).

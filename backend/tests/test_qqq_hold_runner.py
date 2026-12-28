@@ -117,7 +117,8 @@ async def test_h5_a_short_only_close_is_a_normal_outcome_unless_the_long_is_itm(
     assert "short leg closed by Alpaca" in sess["reason"]
     assert qexpiry.eligible(sess, PLAN.close + timedelta(minutes=10))   # the reconciler books it
     assert not any("still open after the close" in m for m in r.alerts)
-    assert any("may be exercised into shares" in m for m in r.alerts) is shares
+    assert any("may be exercised into shares" in m and "Buy them back at Alpaca" in m
+               for m in r.alerts) is shares                 # an exercised long put: short shares
     assert sess["data"]["held_to_expiry"]["kind"] == ("pin" if shares else "one_leg")
 
 
@@ -142,7 +143,7 @@ async def test_h6_h9_the_day_is_classified_from_the_15_59_close(px, kind, pnl):
     assert held["expected_pnl"] == (pytest.approx(pnl) if pnl is not None else None)
     assert ("provisional_pnl" in sess["data"]) is (pnl is not None)
     if kind == "pin":
-        assert any("PIN at the close" in m and "by hand" in m and "XSP" in m for m in r.alerts)
+        assert any("PIN at the close" in m and "Sell them at Alpaca" in m and "XSP" in m for m in r.alerts)
     assert _closes(broker) == []
 
 
