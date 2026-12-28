@@ -72,6 +72,36 @@ test("one shared, slower retry for the whole tab", async (t) => {
     sockets.at(-1).onclose({ code: 1006 });
     await pass(1);
     assert.equal(sockets.length, n + 1);
+    // Accepted, but never answered: given up after half a minute, and the waits go on.
+    mode = "drops";
+    for (const x of sockets.filter((x) => !x.closed)) x.onclose?.({ code: 1006 });
+    await pass(200);
+    assert.notEqual(pricesDownSince(), null);
+    mode = "silent";
+    await pass(70);
+    const silent = sockets.at(-1);
+    assert.ok(!silent.closed || sockets.length > n);
+    n = sockets.length;
+    await pass(200);
+    assert.ok(silent.closed, "the silent stream is closed");
+    const more = sockets.length - n;
+    assert.ok(more >= 1 && more <= 4, `${more} tries in 200 s of silence`);
+    mode = "works";
+    await pass(95);
+    assert.equal(pricesDownSince(), null, "it recovers by itself");
+    // A late close of a stream that was given up changes nothing.
+    n = sockets.length;
+    silent.onclose({ code: 1006 });
+    await pass(70);
+    assert.equal(sockets.length, n);
+    assert.equal(pricesDownSince(), null);
+    // A working stream that says "not connected" and stays open is given up too.
+    sockets.at(-1).say({ type: "status", connected: false });
+    await pass(29);
+    assert.equal(sockets.length, n);
+    await pass(3);
+    assert.equal(sockets.length, n + 1);
+    assert.equal(pricesDownSince(), null);
     // Refused for login: no more tries.
     mode = "none";
     n = sockets.length;

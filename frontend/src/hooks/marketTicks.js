@@ -12,6 +12,7 @@ let reconcilePending = false;
 // Every stream of this tab shares one retry (feedRetry.js). While prices are down a single
 // stream tries; the others follow as soon as it works. Nothing is tried in a hidden tab.
 const STEADY_MS = 10000; // connected this long without a trade also counts as working
+const ANSWER_MS = 30000; // open this long without "connected": given up, like a failed try
 const feed = createFeedRetry();
 const feedListeners = new Set();
 let retryTimer = null;
@@ -81,15 +82,32 @@ function openChannel(key, symbols) {
   function connect() {
     const socket = new WebSocket(wsUrl() + "/market?symbols=" + encodeURIComponent(key));
     channel.socket = socket;
+    const current = () => channels.get(key) === channel && channel.socket === socket;
+    // A silent stream would otherwise hold up every other try of this tab.
+    const giveUpLater = () => {
+      clearTimeout(channel.timer);
+      channel.timer = setTimeout(() => {
+        if (!current()) return;
+        ended();
+        socket.close();
+      }, ANSWER_MS);
+    };
+    giveUpLater();
     socket.onmessage = ({ data }) => {
-      if (channels.get(key) !== channel) return;
+      if (!current()) return;
       let message;
       try { message = JSON.parse(data); } catch { return; }
       if (message?.type === "status") {
         flush();
         channel.connected = message.connected === true;
         clearTimeout(channel.timer);
-        if (channel.connected) channel.timer = setTimeout(() => works(channel), STEADY_MS);
+        if (!channel.connected) {
+          // It should close now; if it doesn't, it is given up.
+          channel.steady = false;
+          giveUpLater();
+        } else if (!channel.steady) {
+          channel.timer = setTimeout(() => works(channel), STEADY_MS);
+        }
         publishStatus();
       } else if (channel.connected && message?.type === "ticks" && Array.isArray(message.ticks)) {
         for (const tick of message.ticks) {
@@ -104,8 +122,7 @@ function openChannel(key, symbols) {
         else if (pending.length && frame === null) frame = requestAnimationFrame(flush);
       }
     };
-    socket.onclose = (ev) => {
-      if (channels.get(key) !== channel) return;
+    function ended(ev) {
       flush();
       channel.connected = false;
       channel.steady = false;
@@ -121,7 +138,8 @@ function openChannel(key, symbols) {
       feed.failed();
       publishFeed();
       connectIdle();
-    };
+    }
+    socket.onclose = (ev) => { if (current()) ended(ev); };
     socket.onerror = () => socket.close();
   }
   channel.stop = () => {
