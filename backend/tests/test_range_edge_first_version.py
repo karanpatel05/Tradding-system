@@ -209,7 +209,44 @@ def test_it_is_last_in_the_list_and_in_no_list_that_sizes(without):
     assert [s.key for s in registry.list_strategies()] == after[:-1] and fa.listed_keys() == listed
 
 
-def test_the_strategies_page_says_the_same_about_the_others(quiet, without):
+MAINS_DAY = {"no trade": None, "zero": ("closed", 0.0, {}), "a gain": ("closed", 41.5, {}),
+             "provisional": ("expiry_pending", -75.08, {"provisional_pnl": {"pnl": -75.08}}),
+             "unreadable": ("closed", 41.5, {})}
+
+
+@pytest.fixture
+def mains_day(request, monkeypatch):
+    from app.services import strategy_positions
+    today = strategy_positions.positions_as_of().date()
+    row = MAINS_DAY[request.param]
+
+    async def save():
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(
+                QqqSpreadSession.strategy_key == QQQ, QqqSpreadSession.session_date == today))
+            if row is not None:
+                db.add(QqqSpreadSession(strategy_key=QQQ, session_date=today, status=row[0],
+                                        realized_pnl=row[1], data=row[2]))
+
+    async def clear():
+        async with session_scope() as db:
+            await db.execute(delete(QqqSpreadSession).where(
+                QqqSpreadSession.strategy_key == QQQ, QqqSpreadSession.session_date == today))
+    asyncio.run(save())
+    if request.param == "unreadable":
+        real = strategy_positions.tracked_holdings
+
+        async def fails(strat, *a, **kw):
+            if strat.key == QQQ:
+                raise OSError("made up")
+            return await real(strat, *a, **kw)
+        monkeypatch.setattr(strategy_positions, "tracked_holdings", fails)
+    yield request.param
+    asyncio.run(clear())
+
+
+@pytest.mark.parametrize("mains_day", MAINS_DAY, indirect=True)
+def test_the_strategies_page_says_the_same_about_the_others(quiet, mains_day, without):
     """Only two things may differ: its own row, and the count of strategies."""
     def answers():
         client = TestClient(main.app)
@@ -219,6 +256,11 @@ def test_the_strategies_page_says_the_same_about_the_others(quiet, without):
     after, positions = answers()
     without()
     before, positions_before = answers()
+    # the case is the one it says it is, so the comparison isn't between two empty pages
+    totals = {"no trade": (0, 0), "zero": (0, 0), "a gain": (41.5, 0), "provisional": (-75.08, 0),
+              "unreadable": (None, None)}[mains_day]
+    assert (before["totals"]["session_realized_pnl"], before["totals"]["open_legs"]) == totals
+    assert (before["totals"].get("session_pnl_status") == "provisional") is (mains_day == "provisional")
     own = after["strategies"].pop()
     assert own["key"] == EDGE and after["totals"].pop("ready") == before["totals"].pop("ready") + 1
     assert after == before
