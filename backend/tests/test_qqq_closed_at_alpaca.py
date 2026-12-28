@@ -249,3 +249,34 @@ async def test_alpacas_own_close_and_a_held_spread_are_as_before(monkeypatch, tm
     await day.until(16, 10)
     sess = await day.session()
     assert sess["status"] == "closed" and "hand_close" not in sess["data"]
+
+
+@pytest.mark.parametrize("who", ["Alpaca too", "the app too"])
+async def test_a_spread_closed_twice_is_not_booked(monkeypatch, tmp_path, who):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(15, 45)
+    by_hand(day, BUY, SELL)
+    if who == "Alpaca too":
+        day.alpaca.liquidate(0.50, 0.20)
+    else:
+        oid = by_hand(day, SELL)[0]
+        day.alpaca.orders[oid]["client_order_id"] = "tsys-qqq_credit_spread-QQQ-again"
+    go_to(day, 16, 5)                                   # the contracts' last session is over
+    await hand_closes.check_day(KEY, DAY, now=day.clock.now(), final=True)
+    sess = await day.session()
+    assert sess["status"] == "error" and sess["reason"].startswith(hand_closes.NOT_BOOKED)
+    assert sess["realized_pnl"] is None
+
+
+async def test_a_row_that_changed_meanwhile_is_not_booked(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(13, 0)
+    copy = await day.session()
+    changed = await day.session()
+    changed["data"]["open_qty"] = 2
+    await store.save(changed)
+    closes = {"short": 0.5, "long": 0.2, "qty": 1, "orders": [], "at": day.clock.now()}
+    assert await store.book_hand_close(copy, closes, day.clock.now()) is None
+    assert not await store.mark_hand_close(copy, "x")
+    assert await legs() == [("sell", "open", None), ("buy", "open", None)]
+    assert (await day.session())["status"] == "open"
