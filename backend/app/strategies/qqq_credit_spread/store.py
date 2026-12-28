@@ -484,6 +484,119 @@ async def record_expiry(sess: dict, before: str, closes: list[tuple],
         return _to_dict(row), True
 
 
+async def _hand_close_row(db, sess: dict) -> QqqSpreadSession | None:
+    """The day's row, locked for this write, or None when it isn't the one ``sess`` was read as."""
+    row = await db.get(QqqSpreadSession, sess["id"])
+    changed = await db.execute(update(QqqSpreadSession).where(
+        QqqSpreadSession.id == sess["id"], QqqSpreadSession.status == sess["status"],
+    ).values(status=sess["status"]).execution_options(synchronize_session=False))
+    await db.refresh(row)
+    same = (row.data or {}).get("open_qty") == (sess.get("data") or {}).get("open_qty")
+    return row if changed.rowcount and same else None
+
+
+def _without_provisional(data: dict, realized: float | None, now: datetime) -> float | None:
+    """Take back the figure of a held spread; returns the P&L booked before it."""
+    figure = data.get("provisional_pnl")
+    if not figure:
+        return realized
+    data["provisional_pnl"] = {**figure, "status": "superseded", "actual": None,
+                               "booked_at": now.astimezone(timezone.utc).isoformat()}
+    return figure.get("base")
+
+
+async def book_hand_close(sess: dict, closes: dict, now: datetime) -> dict | None:
+    """The whole spread was closed at Alpaca: both leg records, the order ids, the quantity, the
+    status and the P&L in ONE transaction. None (nothing written) when the row changed since
+    ``sess`` was read.
+
+    The day ends ``settled`` and its contracts are named in ``data.expiry`` the way a confirmed
+    expiry names them. So ``expiry_adjustments`` takes them out of the app's count, a stale copy
+    can't overwrite the day (``save``), and an older version of the app does both as well."""
+    from app.strategies.qqq_credit_spread.params import QqqSpreadParams
+    fee_each = QqqSpreadParams.fees_per_contract
+    async with session_scope() as db:
+        row = await _hand_close_row(db, sess)
+        if row is None:
+            return None
+        data = copy.deepcopy(row.data or {})
+        n, ids = int(closes["qty"]), data.get("trade_ids") or {}
+        legs, total, fees = {}, 0.0, 0.0
+        for role, side, action in (("short", "sell", "SELL"), ("long", "buy", "BUY")):
+            tr = await db.get(TradeRecord, ids.get(side))
+            if tr is None or tr.status != "open" or int(tr.quantity or 0) != n:
+                return None
+            sign, px = (1 if side == "sell" else -1), float(closes[role])
+            original = _original(data.get("leg_quantity"), tr.id)
+            fee = row_fee(fee_each, n, tr.pnl is not None, original, final_fill=True)
+            gross = round(sign * ((tr.entry_price or 0) - px) * n * 100, 2)
+            _finish_leg(tr, px, gross, closes["at"].astimezone(timezone.utc), original, fee)
+            total, fees = total + gross - fee, fees + fee
+            legs[role] = {"symbol": tr.symbol, "quantity": n, "action": action, "events": [],
+                          "settlement_price": px, "trade_id": tr.id}
+        base = _without_provisional(data, row.realized_pnl, now)
+        realized, debit = round((base or 0.0) + total, 2), round(closes["short"] - closes["long"], 4)
+        at = now.astimezone(timezone.utc).isoformat()
+        data["expiry"] = {"status": "confirmed", "issues": [], "source": "hand_close", "shares": 0,
+                          "cash": 0.0, "legs": legs, "fees": round(fees, 2), "booked_at": at}
+        data["hand_close"] = {"qty": n, "short_price": closes["short"], "long_price": closes["long"],
+                              "debit": debit, "orders": closes["orders"], "booked_at": at}
+        data["fees"] = round(float(data.get("fees") or 0.0) + round(fee_each * 2 * n, 2), 2)
+        data["fees_status"], data["open_qty"], data["exit_debit"] = "estimated", 0, debit
+        row.status, row.data, row.realized_pnl = "settled", data, realized
+        row.reason = f"closed at Alpaca by hand @ {debit:.2f} debit; P&L ${realized:+,.2f}"
+        await db.flush()
+        return _to_dict(row)
+
+
+async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
+    """(day, data) of the error days whose reason starts like this."""
+    async with session_scope() as db:
+        return [(d, data or {}) for d, data in (await db.execute(select(
+            QqqSpreadSession.session_date, QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status == "error",
+            QqqSpreadSession.reason.startswith(reason)))).all()]
+
+
+async def days_without_figure(key: str, today: date | None = None) -> set[date]:
+    """Days that are over, held contracts and have no result: waiting for the broker's expiry booking
+    without a provisional figure, or ended as an error, or never finished, with a leg record still
+    open. However long the booking takes, such a day stays here. ``today``: the caller's day."""
+    from app.services.strategy_summary import today_et
+    async with session_scope() as db:
+        rows = (await db.execute(select(
+            QqqSpreadSession.session_date, QqqSpreadSession.status, QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status.in_(EXPIRY_CANDIDATES)))).all()
+        still_open = set((await db.execute(select(TradeRecord.id).where(
+            TradeRecord.strategy_key == key, TradeRecord.status == "open"))).scalars())
+    today, out = today or today_et(), set()
+    for day, status, data in rows:
+        data = data or {}
+        if status == "expiry_pending":
+            unknown = not data.get("provisional_pnl")
+        else:                       # today's open trade is simply still running
+            unknown = (status == "error" or day < today) and bool(
+                still_open & set((data.get("trade_ids") or {}).values()))
+        if unknown:
+            out.add(day)
+    return out
+
+
+async def mark_hand_close(sess: dict, reason: str, so_far: dict) -> bool:
+    """Closed at Alpaca, but not explained: an error day without the result of a held spread. The
+    leg records stay open for booking by hand. False when the row changed since it was read."""
+    async with session_scope() as db:
+        row = await _hand_close_row(db, sess)
+        if row is None:
+            return False
+        data = copy.deepcopy(row.data or {})
+        row.realized_pnl = None             # also what was booked before: a part is no result
+        _without_provisional(data, None, datetime.now(timezone.utc))
+        data["hand_close_so_far"] = so_far
+        row.status, row.reason, row.data = "error", reason, data
+        return True
+
+
 async def note_expiry_alert(session_id: int, issue: str) -> bool:
     """Record an expiry-reconciliation issue on the session row. True the first time
     this issue is seen for the session (alert now), False after (already alerted),
