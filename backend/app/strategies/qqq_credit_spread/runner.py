@@ -243,9 +243,11 @@ GATE_PRICE_OLD = 5.0            # and at a price younger than this
 GATE_BARS_AFTER = timedelta(minutes=1)      # after 10:30, before it works the first hour out itself
 # A lost order can land seconds after its request: only then does "not there" mean it never will.
 LANDS_WITHIN = 20.0
+SAVED_BEFORE = 10.0             # its saved time can be this much earlier than the request itself
 # How long a reason that asks for a person lasts before the alert, in seconds. Longer once it
 # has an order: what Alpaca lists can lag behind that. Never at once: one failed read isn't news.
 GATE_ALERT_BEFORE, GATE_ALERT_AFTER = 15.0, 180.0
+GATE_ALERT_GAP = 30.0           # not heard for this long, or a "go" since: it begins anew
 
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
 
@@ -267,7 +269,7 @@ class QqqSpreadRunner:
         self._answer_at: datetime | None = None          # when the gate gave its last answer
         self._go_at: datetime | None = None              # its "go" that no order has used yet
         self._posted: dict | None = None                 # the last entry request: ref, time, prices
-        self._gate_alerts: dict[str, datetime | None] = {}    # reason -> since; None: sent
+        self._gate_alerts: dict[str, dict] = {}          # reason -> since when, last heard, sent
         # Pause/Stop with a session in flight (managed_exit): no NEW entry; the session
         # in flight is managed to its end. None = never paused (tests and replays).
         self.entries_paused_fn = entries_paused_fn
@@ -1010,7 +1012,7 @@ class QqqSpreadRunner:
             answer = await self._ask(question)
             said, value = (self._said(answer and answer[0]), answer and answer[1])
             if said.decision == GO and self.clock.now() < last_send:
-                self._go_at = self._answer_at
+                self._gone()
                 return value, waited
             if self._manage_only or await self._entries_paused():
                 await self._finish(sess, "skipped", "strategy paused before the entry "
@@ -1085,12 +1087,13 @@ class QqqSpreadRunner:
         """Alert once for a reason that asks for a person, when it has lasted."""
         if not said.alert:
             return
-        now, since = self.clock.now(), self._gate_alerts.get(said.reason, False)
-        if since is False:
-            since = self._gate_alerts[said.reason] = now
+        now, a = self.clock.now(), self._gate_alerts.get(said.reason)
+        if a is None or (now - a["heard"]).total_seconds() >= GATE_ALERT_GAP:
+            a = self._gate_alerts[said.reason] = {"since": now, "sent": False}
+        a["heard"] = now
         lasts = GATE_ALERT_AFTER if self._gate_ids else GATE_ALERT_BEFORE
-        if since is not None and (now - since).total_seconds() >= lasts:
-            self._gate_alerts[said.reason] = None
+        if not a["sent"] and (now - a["since"]).total_seconds() >= lasts:
+            a["sent"] = True
             await self._alert(f"QQQ entry waits: {said.reason}")
 
     def _gate_old(self, since: datetime) -> bool:
@@ -1115,36 +1118,41 @@ class QqqSpreadRunner:
         if said.decision != GO:
             await self._gate_alert(said)
             return False
-        self._go_at = self._answer_at
+        self._gone()
         return True
 
-    async def _gate_ready(self, ref: str | None, unsent: str | None, qty: int, sent: dict,
-                          price: float, info: dict, deadline: datetime, track, reprice):
+    def _gone(self) -> None:
+        """The gate said "go": what it had to wait for is over."""
+        self._go_at = self._answer_at
+        self._gate_alerts.clear()
+
+    async def _gate_ready(self, ref: str | None, unsent: str | None, qty: int, price: float,
+                          info: dict, deadline: datetime, track, reprice):
         """Right before an entry order leaves: time left, a price and a "go" that aren't old, and
         no Pause since. (what ``_send`` returns, or None to go on; the price; its info).
         ``ref``: an earlier order whose reply was lost. ``unsent``: this one's, saved already."""
-        over, asked, since = None, 0, self.clock.now()
+        over, rounds, since = None, 0, self.clock.now()
         if info.get("decided_at"):
             since = datetime.fromisoformat(info["decided_at"])
         while over is None:
-            now = self.clock.now()
+            now, rounds = self.clock.now(), rounds + 1
             if now >= deadline:
-                if asked > 2:
-                    await self._alert("QQQ entry: no order went out in time; the checks before it "
-                                      "took too long")
+                if rounds > 4:
+                    await self._alert("QQQ entry: no order went out in time; the price, Pause or "
+                                      "the checks before it couldn't be read")
                 over = await self._resolve_opening_ref(
                     ref, {"transmitted": False, "too_late": True,
                           "detail": "the entry window closed"}, price, info, track=track)
             elif (now - since).total_seconds() >= GATE_PRICE_OLD:
                 new, new_info = _pricing(await reprice())
                 if new is not None:
-                    price, info = new, new_info
-                since = self.clock.now()
+                    price, info, since = new, new_info, self.clock.now()
+                elif (over := await self._meanwhile(ref, price, info, track)) is None:
+                    await self.clock.sleep(STUB_STEP)      # never at the old price: read it again
             elif self._go_at is not None and (now - self._go_at).total_seconds() < GATE_OLD:
                 return None, price, info
             else:
-                asked += 1
-                over = await self._gate_resend(ref, qty, sent, price, info, deadline, track)
+                over = await self._gate_resend(ref, qty, price, info, deadline, track)
                 paused = await self._pause_read() if over is None else False
                 if paused:
                     over = await self._resolve_opening_ref(
@@ -1157,7 +1165,22 @@ class QqqSpreadRunner:
             await track({"ref": unsent, "gone": True})
         return over, price, info
 
-    async def _gate_resend(self, ref: str | None, qty: int, sent: dict, price: float, info: dict,
+    async def _meanwhile(self, ref: str | None, price: float, info: dict, track) -> tuple | None:
+        """While an order has to wait: what ``_send`` returns when a lost one has landed or a
+        Pause has come, else None. The order just found is handed on, never asked for again."""
+        if ref is not None:
+            state, o = await self.broker.order_by_ref(ref)
+            if state == "found" and (o or {}).get("id"):
+                price, info = self._as_posted(o)
+                return ({"transmitted": True, "order_id": str(o["id"]), "ref": ref, "resolved": True},
+                        price, info)
+        if self._manage_only or await self._entries_paused(fresh=True):
+            return await self._resolve_opening_ref(
+                ref, {"transmitted": False, "paused": True,
+                      "detail": "entries paused by Pause/Stop"}, price, info, track=track)
+        return None
+
+    async def _gate_resend(self, ref: str | None, qty: int, price: float, info: dict,
                            deadline: datetime, track) -> tuple | None:
         """May the next order go out? None: yes; else what ``_send`` returns. While it waits, a
         lost order is looked up, so one that landed is never left resting unnoticed. "Not there"
@@ -1167,18 +1190,16 @@ class QqqSpreadRunner:
             answer = await self._ask(ask)
             said = self._said(answer and answer[0])
             if said.decision == GO:
-                self._go_at = self._answer_at
+                self._gone()
                 return None
-            if ref is not None and (await self.broker.order_by_ref(ref))[0] == "found":
-                return await self._resolve_opening_ref(ref, sent, price, info, track=track)
-            paused = self._manage_only or await self._entries_paused(fresh=True)
+            if (over := await self._meanwhile(ref, price, info, track)) is not None:
+                return over
             late = self.clock.now() + timedelta(seconds=GATE_STEP) >= deadline
-            if paused or late or said.decision == NO:
-                end = ({"transmitted": False, "paused": True,
-                        "detail": "entries paused by Pause/Stop"} if paused else
-                       {"transmitted": False, "gate": True, "detail": said.reason})
-                over = await self._resolve_opening_ref(ref, end, price, info, track=track)
-                if not paused and (said.decision == WAIT or said.alert) and not over[0].get("transmitted"):
+            if late or said.decision == NO:
+                over = await self._resolve_opening_ref(
+                    ref, {"transmitted": False, "gate": True, "detail": said.reason}, price, info,
+                    track=track)
+                if (said.decision == WAIT or said.alert) and not over[0].get("transmitted"):
                     await self._alert(f"QQQ entry: no further order today: {said.reason}")
                 return over
             if said.reason != told:
@@ -1187,22 +1208,23 @@ class QqqSpreadRunner:
             await self._gate_alert(said)
             await self.clock.sleep(GATE_STEP)
 
-    def _note_post(self, ref: str | None, at: datetime, price: float, info: dict) -> None:
-        """An entry request left. It used up its "go"."""
+    def _note_post(self, ref: str | None, price: float, info: dict) -> None:
+        """An entry request has ended, answered or not (that can take long). It used up its "go"."""
         self._go_at = None
         if self._posted is None or ref is None or self._posted["ref"] != ref:
             self._posted = {"ref": ref, "tries": []}
-        self._posted["at"] = at
+        self._posted["at"] = self.clock.now()
         self._posted["tries"].append((price, info))
 
     def _older(self, at: datetime, seconds: float) -> bool:
         return (self.clock.now() - at).total_seconds() >= seconds
 
-    def _may_land(self, m: dict) -> bool:
-        """An unsettled order whose request is so recent that "not there" doesn't mean it never
-        lands. Without a saved time (an older day) that counts from the first look."""
-        at = m.setdefault("sent_at", self.clock.now().isoformat())
-        return not self._older(datetime.fromisoformat(at), LANDS_WITHIN)
+    @staticmethod
+    def _may_land(m: dict, asked: datetime) -> bool:
+        """An unsettled order that wasn't there when ``asked``, too soon after its request to mean
+        it never lands. Without a saved time (an older day) that counts from the first look."""
+        at = datetime.fromisoformat(m.setdefault("sent_at", asked.isoformat()))
+        return (asked - at).total_seconds() < LANDS_WITHIN + SAVED_BEFORE
 
     def _as_posted(self, o: dict | None) -> tuple[float, dict]:
         """The price of the request that became this order: the same ref can go out at two."""
@@ -1510,8 +1532,9 @@ class QqqSpreadRunner:
                 f.update(n=n, px=net_fill_price(o, True), legs=leg_fill_prices(o))
         for m in list(u):
             if not m.get("id"):
+                asked = self.clock.now()         # it can land while the answer is on its way
                 state, o = await self.broker.order_by_ref(m["ref"])
-                if state == "missing" and not (self.gate is not None and self._may_land(m)):
+                if state == "missing" and not (self.gate is not None and self._may_land(m, asked)):
                     u.remove(m)                  # confirmed: it never landed
                     continue
                 if state != "found" or not (o or {}).get("id"):
@@ -1884,7 +1907,6 @@ class QqqSpreadRunner:
         Returns (submit result, the limit sent, its pricing info)."""
         ref, wait = None, 0
         gated = opening and self.gate is not None
-        sent: dict = {"transmitted": False}
         while True:
             paused = await self._pause_read() if opening else False
             if paused is None:
@@ -1906,7 +1928,7 @@ class QqqSpreadRunner:
                     ref, {"transmitted": False, "paused": True,
                           "detail": "entries paused by Pause/Stop"}, price, info)
             if gated:
-                over, price, info = await self._gate_ready(ref, None, qty, sent, price, info, deadline,
+                over, price, info = await self._gate_ready(ref, None, qty, price, info, deadline,
                                                            track, lambda: reprice(attempt))
                 if over is not None:
                     return over
@@ -1919,24 +1941,29 @@ class QqqSpreadRunner:
                 pre = await self.broker.new_ref(opening, qty)
                 await track({"ref": pre, "state": "sending"})
                 kw = {"ref": pre}
-            saved_at = None
-            while gated and (saved_at is None or self._older(saved_at, GATE_OLD)):
+            saved_at, saves = None, 0
+            while gated and (saved_at is None or self._older(saved_at, SAVED_BEFORE)):
                 # The time of the request, for a lookup after a restart; saving it can take long.
-                saved_at = self.clock.now()
+                saved_at, saves = self.clock.now(), saves + 1
+                if saves == 4:
+                    await self._alert("QQQ entry waits: the app's database takes too long to save "
+                                      "the order. No order is sent until it is faster")
                 if ref or pre:
                     await track({"ref": ref or pre, "state": "unknown" if ref else "sending",
                                  "sent_at": saved_at.isoformat()})
-                over, price, info = await self._gate_ready(ref, pre, qty, sent, price, info, deadline,
+                over, price, info = await self._gate_ready(ref, pre, qty, price, info, deadline,
                                                            track, lambda: reprice(attempt))
                 if over is not None:
                     return over
-            posted_at = self.clock.now()
             with latency.order_context(limit=price, mid_at_send=info.get("mid"),
                                        natural_at_send=info.get("natural"),
                                        legs=info.get("legs"), attempt=attempt):
                 sent = await self.broker.submit_spread(s, l, qty, price, opening, **kw)
             if gated:
-                self._note_post(kw.get("ref") or sent.get("ref"), posted_at, price, info)
+                self._note_post(kw.get("ref") or sent.get("ref"), price, info)
+                if sent.get("unknown_state") and sent.get("ref"):
+                    await track({"ref": sent["ref"], "state": "unknown",
+                                 "sent_at": self._posted["at"].isoformat()})
                 if sent.get("transmitted") and len(self._posted["tries"]) > 1:
                     price, info = self._as_posted(await self.broker.get_order(sent["order_id"]))
             if sent.get("transmitted"):
@@ -1997,10 +2024,13 @@ class QqqSpreadRunner:
         stands); error -> unknown_state with the ref (it stays unsettled: I1)."""
         if ref is None:
             return sent, price, info
+        asked = self.clock.now()                 # it can land while the answer is on its way
         state, o = await self.broker.order_by_ref(ref)
         if self._posted is not None and self._posted["ref"] == ref:            # only with a gate
-            while state == "missing" and not self._older(self._posted["at"], LANDS_WITHIN):
+            while (state == "missing"
+                   and (asked - self._posted["at"]).total_seconds() < LANDS_WITHIN):
                 await self.clock.sleep(GATE_STEP)
+                asked = self.clock.now()
                 state, o = await self.broker.order_by_ref(ref)
             price, info = self._as_posted(o)
         if state == "found" and (o or {}).get("id"):
