@@ -14,6 +14,7 @@ from app.db.base import session_scope
 from app.db.models import StrategyState, SystemFlag
 from app.strategies.base import BaseStrategy, ComingSoonStrategy
 from app.strategies.qqq_credit_spread import QqqCreditSpreadStrategy
+from app.strategies.qqq_range_edge import QqqRangeEdgeStrategy
 from app.strategies.iron_fly.strategy import XspIronFlyStrategy
 
 settings = get_settings()
@@ -23,6 +24,7 @@ settings = get_settings()
 # history through app.broker.legacy_spy.
 _qqq = QqqCreditSpreadStrategy()
 _xsp = XspIronFlyStrategy()
+_edge = QqqRangeEdgeStrategy()          # listed so it shows; it can't trade (ADR-0032)
 _STRATEGIES: dict[str, BaseStrategy] = {
     _qqq.key: _qqq,
     _xsp.key: _xsp,
@@ -30,6 +32,7 @@ _STRATEGIES: dict[str, BaseStrategy] = {
         f"strategy_{i}": ComingSoonStrategy(key=f"strategy_{i}", name=f"Strategy {i}")
         for i in range(2, settings.max_strategies)
     },
+    _edge.key: _edge,
 }
 
 

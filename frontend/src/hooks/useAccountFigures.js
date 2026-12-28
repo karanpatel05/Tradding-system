@@ -4,6 +4,7 @@ import { useStrategies } from "./useStrategies.js";
 import { useLiveStrategyPositions } from "../components/LiveStrategyPositions.jsx";
 import { todayOf } from "../components/StrategyCard.jsx";
 import { accountPeriods, fundTotals, listedStrategies, provisionalPart, sumKnown } from "../components/strategyData.js";
+import { countedStrategies } from "../components/rangeEdge.js";
 import { sumUnpriced, unpricedCount } from "../components/unpriced.js";
 
 export function useAccountFigures() {
@@ -12,7 +13,9 @@ export function useAccountFigures() {
   const cards = listed.filter((s) => s.ready && !s.archived);
   const live = useLiveStrategyPositions(cards.some((s) => !s.external_runner), directory.data?.session_date);
   const liveRow = (key) => (live.error ? undefined : live.snapshot?.strategies?.[key]);
-  const todays = cards.map((s) => todayOf(s, liveRow(s.key), Boolean(live.error)));
+  // The totals leave out a strategy that can't trade yet; the pages still list it.
+  const counted = countedStrategies(cards);
+  const todays = counted.map((s) => todayOf(s, liveRow(s.key), Boolean(live.error)));
   const todayTotal = sumKnown(todays.map((t) => t.value));
   return {
     directory,
@@ -25,11 +28,11 @@ export function useAccountFigures() {
       value: todayTotal,
       // Strategies without a figure are left out of the total; say so rather than hide it.
       missing: todayTotal == null ? 0
-        : todays.filter((t, i) => t.value == null && !unpricedCount(liveRow(cards[i].key))).length,
-      unpriced: sumUnpriced(cards.map((s) => liveRow(s.key))),
+        : todays.filter((t, i) => t.value == null && !unpricedCount(liveRow(counted[i].key))).length,
+      unpriced: sumUnpriced(counted.map((s) => liveRow(s.key))),
       provisional: provisionalPart(todays),
       live: todays.some((t) => t.live),
     },
-    periods: directory.data ? accountPeriods(listed) : null,
+    periods: directory.data ? accountPeriods(countedStrategies(listed)) : null,
   };
 }
