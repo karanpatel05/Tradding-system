@@ -19,11 +19,11 @@ SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
 # What must be in the running version before it may be switched on. Emptied by hand, in a
 # change of its own, when each is live; no setting does it.
 NOT_READY: tuple[str, ...] = (
-    "Pause stops every new order at once",
-    "an entry that was interrupted or filled in parts is recorded",
-    "a spread closed at Alpaca is noticed and booked",
-    "the records of the two QQQ strategies are kept apart",
-    "it is proven that the main QQQ spread doesn't change",
+    "a Pause that stops every new order at once",
+    "records of interrupted or partly filled entries",
+    "booking of a spread closed at Alpaca",
+    "separate records for the two QQQ strategies",
+    "proof that the main QQQ spread doesn't change",
 )
 
 
@@ -54,7 +54,7 @@ class QqqRangeEdgeStrategy(QqqCreditSpreadStrategy):
     # --- may it run ---------------------------------------------------------------------
     @staticmethod
     def not_ready() -> str | None:
-        return f"Range-edge isn't ready yet. Still missing: {'; '.join(NOT_READY)}." if NOT_READY else None
+        return f"Range-edge isn't ready yet. Still to come: {'; '.join(NOT_READY)}." if NOT_READY else None
 
     def activation_block_reason(self) -> str | None:
         if (why := self.not_ready() or super().activation_block_reason()):
