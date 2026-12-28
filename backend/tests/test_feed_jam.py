@@ -85,8 +85,8 @@ def _row(name: str, a: dict, server: Server) -> list:
     if name == "Candle" and server.bars:        # newest first, as a snapshot comes
         rows = [b for b in reversed(server.bars()) if b["time"] >= a["fromTime"]]
         return [x for n, b in enumerate(rows) for x in (
-            sym, 0, 4 * (n == 0) | 8 * (n == len(rows) - 1), n, b["time"], 0, 1, b["open"], b["high"],
-            b["low"], b["close"], b["volume"], 0, 1.0, 1.0, 1.0, 1.0)]
+            sym, 0, 4 * (n == 0) | 8 * (n == len(rows) - 1), n, b["time"], 0, 1, b["volume"], 1.0, 1.0,
+            1.0, 0.0, 0, b["open"], b["high"], b["low"], b["close"])]
     if name == "Candle":                        # the whole snapshot in one candle (begin and end)
         return [sym, 0, 4 | 8, 1, a["fromTime"], 0, 1, 1.0, 1.0, 1.0, 1.0, 0.0, 0, 1.0, 1.0, 1.0, 1.0]
     return []
