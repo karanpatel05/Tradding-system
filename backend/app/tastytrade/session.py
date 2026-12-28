@@ -53,18 +53,22 @@ class Wait:
     then gets the longest wait at any time of day: trying again can't fix it, and Tastytrade
     blocks an address for hours after many of those. New credentials start a new session."""
     STEPS = (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
-    PRESS_GAP = 5.0                 # Connect needn't sit out a wait, but tries no more often
+    LONG, LONG_CAP = 3600.0, 120.0  # an outage this long is asked less often while QQQ may enter
+    # Connect needn't sit out a wait, but tries no more often than this.
+    PRESS_GAP, PRESS_GAP_REFUSED = 5.0, 60.0
 
     def __init__(self, what: str) -> None:
         self.what = what
         self.failures = 0           # in a row
         self.refused = False        # the last one was
-        self._since = 0.0
+        self._since = self._began = 0.0
         self._pressed = False
 
     def failed(self, refused: bool = False) -> None:
         self.failures, self.refused = self.failures + 1, refused
         self._since, self._pressed = _now(), False
+        if self.failures == 1:
+            self._began = self._since
         if self.failures == 2:
             logger.warning("%s failed twice: waiting between tries from now on, longer each time; "
                            "next one from %s", self.what, self.next_try())
@@ -83,9 +87,12 @@ class Wait:
         if self.refused and self.failures >= 2:
             wait = self.STEPS[-1]
         if self._pressed:
-            wait = min(wait, self.PRESS_GAP)
+            wait = min(wait, self.PRESS_GAP_REFUSED if self.refused else self.PRESS_GAP)
         if wait > 10.0 and not self.refused:
-            wait = min(wait, _cap())
+            cap = _cap()
+            if cap == 30.0 and _now() - self._began >= self.LONG:
+                cap = self.LONG_CAP
+            wait = min(wait, cap)
         return max(0.0, self._since + wait - _now())
 
     def next_try(self) -> str:
@@ -135,7 +142,8 @@ class Session(_SdkSession):
             async with asyncio.timeout(self.LOGIN_LIMIT):
                 await super().refresh(force=True)
         except Exception as exc:  # noqa: BLE001 - whatever it is, the callers get "not connected"
-            self._error = str(exc) or type(exc).__name__
+            # "timeout" is the word the status check knows: it asks again soon after one.
+            self._error = "timeout" if isinstance(exc, TimeoutError) else str(exc) or type(exc).__name__
             if not self.wait.failures:              # one line for an outage, not one for each try
                 logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
             self.tries += 1

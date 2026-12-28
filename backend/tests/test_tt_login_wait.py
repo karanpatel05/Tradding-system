@@ -139,8 +139,12 @@ async def test_a_refused_login_is_left_alone_at_any_hour(server, monkeypatch):
     await open_for(server, 700)
     assert [t - began for t in server.logins] == [0, 0, 300, 600]
     assert "invalid_grant" in status._cache["result"]
-    await status.probe(force=True)                          # a press still may
+    await status.probe(force=True)                          # a press still may, once a minute
     assert len(server.logins) == 5
+    for _ in range(300):
+        await status.probe(force=True)
+        server.now += 1.0
+    assert len(server.logins) == 9
     tt.reset_tt_session()                                   # and new credentials start afresh
     server.refuses, server.up = False, True
     await (await tt.get_tt_session()).refresh()
@@ -250,6 +254,31 @@ async def test_a_failed_check_while_the_login_is_valid_holds_up_nobody(server, c
 
 
 @pytest.mark.asyncio
+async def test_ten_presses_after_a_refusal_and_then_new_credentials(server):
+    server.refuses = True
+    for _ in range(10):
+        await status.probe(force=True)
+        server.now += 1.0
+    assert len(server.logins) == 2                          # the first, and once more at once
+    server.refuses, server.up = False, True
+    tt.reset_tt_session()                                   # as saving new credentials does
+    assert await status.probe(force=True) == "ok" and len(server.logins) == 3
+
+
+@pytest.mark.asyncio
+async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch):
+    """Its result is asked for again at every look, not kept for five minutes; the wait decides."""
+    server.delay = 60.0
+    session = await tt.get_tt_session()
+    monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
+    assert await status.probe(force=True) == status.TIMEOUT_RESULT
+    server.delay, server.up, server.now = 0.0, True, server.now + 60.0
+    assert await status.probe() == status.TIMEOUT_RESULT    # the last known, and a check begins
+    await status._inflight
+    assert await status.probe() == "ok"
+
+
+@pytest.mark.asyncio
 async def test_new_credentials_are_tried_at_once(server):
     await open_for(server, 100)
     tt.reset_tt_session()
@@ -271,7 +300,7 @@ async def test_a_login_that_never_answers_ends_and_counts(server, monkeypatch):
     server.delay = 60.0
     session = await tt.get_tt_session()
     monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
-    with pytest.raises(NotConnected, match="TimeoutError"):
+    with pytest.raises(NotConnected, match="^timeout$"):
         await session.refresh()
     for _ in range(3):
         with pytest.raises(NotConnected):
@@ -296,6 +325,26 @@ def test_the_most_it_waits_depends_on_when_somebody_asks(monkeypatch, at, most):
     for _ in range(12):
         wait.failed()
     assert wait.left() == most
+
+
+def test_after_an_hour_the_day_waits_two_minutes_but_never_around_the_entry(monkeypatch):
+    now, cap = [0.0], [30.0]
+    monkeypatch.setattr(tt, "_now", lambda: now[0])
+    monkeypatch.setattr(tt, "_cap", lambda: cap[0])
+    wait = Wait("made up")
+    while now[0] < 3500:
+        wait.failed()
+        now[0] += 30.0
+    assert wait.left() == 0.0
+    now[0] = 3600.0
+    wait.failed()
+    assert wait.left() == 120.0
+    for cap[0], want in ((10.0, 10.0), (300.0, 300.0), (30.0, 120.0)):      # 10:25, the evening
+        assert wait.left() == want
+    wait.ok()
+    for _ in range(12):
+        wait.failed()
+    assert wait.left() == 30.0                              # a new outage starts afresh
 
 
 # --- the price connection, and QQQ's entry ------------------------------------------------
@@ -404,6 +453,7 @@ async def test_after_a_long_bad_night_the_short_limits_apply_at_once(server, clo
         for at, most in (("09:14:59", 300), ("09:15:00", 30), ("10:24:59", 30), ("10:25:00", 10)):
             clock.t = et(at)
             wait.failures, wait._since = 20, clock.t.timestamp()
+            wait._began = wait._since                       # the last hour's bad luck, not all night's
             assert wait.left() == most, (wait.what, at)
         clock.t = et("09:14:50")                            # failed then; asked at 09:15:20
         wait._since, clock.t = clock.t.timestamp(), et("09:15:20")
@@ -432,15 +482,36 @@ async def test_another_readers_failed_login_holds_up_the_entry_10_seconds_at_mos
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ends, slow, within", [
-    ("10:29:30", 0, 15), ("10:30:30", 0, 15), ("11:00:00", 0, 35),
+async def test_a_day_that_is_down_from_0915_to_1500(server, clock):
+    """With a reader every second, on an app that had no trouble before."""
+    clock.t, session, tries = et("09:15:00"), await tt.get_tt_session(), []
+    while clock.t < et("15:00:00"):
+        if not session.resting():
+            with pytest.raises(NotConnected):
+                await session.refresh()
+            tries.append(clock.t)
+        await clock.sleep(1.0)
+
+    def between(a, b):
+        return len([t for t in tries if et(a) <= t < et(b)])
+    print("tries", len(tries), between("09:15:00", "10:15:00"), between("10:25:00", "10:40:00"))
+    assert between("09:15:00", "10:15:00") <= 126           # every 30 s, and a few at the start
+    assert 85 <= between("10:25:00", "10:40:00") <= 91      # every 10 s
+    assert between("10:40:00", "15:00:00") <= 131           # every 2 minutes
+    assert len(tries) == len(server.logins) <= 360
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("since, ends, slow, within", [
+    ("09:00:00", "10:29:30", 0, 15), ("09:00:00", "10:30:30", 0, 15), ("10:20:00", "11:00:00", 0, 35),
+    ("09:00:00", "11:00:00", 0, 125),                       # after an hour it asks every 2 minutes
     # The last try before the end takes 14.9 s and still fails: that, then 10 s of waiting, and
     # up to 5 s until the runner asks for its bars again.
-    ("10:30:30", 14.9, 30)])
+    ("09:00:00", "10:30:30", 14.9, 30)])
 async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, clock, connection, monkeypatch,
-                                                            ends, slow, within):
+                                                            since, ends, slow, within):
     """QQQ's real entry over a simulated morning; its feed first needs the app's real connect."""
-    clock.t, end = et("09:00:00"), et(ends)                 # down since 09:00
+    clock.t, end = et("09:00:00"), et(ends)
     slowed = []
 
     async def answer(request, real=server.__call__):
@@ -455,7 +526,10 @@ async def test_after_an_outage_qqq_enters_as_soon_as_it_can(server, clock, conne
     class Feed(FakeFeed):
         async def connected(self) -> bool:
             server.now = clock.t.timestamp()
-            server.up = server.connects_up = clock.t >= end
+            server.up = server.connects_up = not et(since) <= clock.t < end
+            if server.connects_up is False and connection and st_mod.get_streamer()._dx:
+                await drop(connection)
+                tt._session.session_expiration = 0.0
             return await st_mod.get_streamer()._ensure()
 
         async def option_quotes(self, *a, **kw):
