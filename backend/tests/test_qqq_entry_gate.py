@@ -689,6 +689,156 @@ async def test_a_lost_order_isnt_forgotten_by_the_check_of_open_orders_either(ti
     await clock.sleep(3)
     await r._settle_unsettled(sess, adopt=True)
     assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
-    await clock.sleep(runner_mod.LANDS_WITHIN - (3 if time_saved else 0))
+    await clock.sleep(runner_mod.LANDS_WITHIN)
+    await r._settle_unsettled(sess, adopt=True)
+    assert len(sess["data"]["unsettled"]) == 1               # its saved time can be a few seconds early
+    await clock.sleep(runner_mod.SAVED_BEFORE)
     await r._settle_unsettled(sess, adopt=True)
     assert sess["data"]["unsettled"] == []
+
+
+# --- the review of 15214ddb ------------------------------------------------------------------------------
+HELD = [(PLAN.open, GO()), (after(seconds=1), WAIT("no money")), (after(seconds=10), GO())]    # until the price is old
+
+
+class Lands(Refuses):
+    """The first request gets no reply after ``takes`` s. The order is there from ``lands`` s after
+    it ended. A lookup takes ``slow`` s and answers what was true when it was asked."""
+
+    def __init__(self, *, lands, slow=0.0, takes=0.0, then="found"):
+        super().__init__(LOST)
+        self.lands, self.slow, self.takes, self.then, self.ended, self.between = lands, slow, takes, then, None, False
+
+    async def submit_spread(self, s, l, qty, price, opening, ref=None):
+        clock = self.feed.clock
+        if self.ended is None:
+            await clock.sleep(self.takes)
+            self.ended = clock.now()
+        elif self.there():
+            return {"transmitted": True, "order_id": await self.order(), "ref": "R7"}
+        return await super().submit_spread(s, l, qty, price, opening, ref)
+
+    def there(self):
+        return (self.feed.clock.now() - self.ended).total_seconds() >= self.lands
+
+    async def order(self):
+        if not self.landed:
+            self.landed = (await FakeBroker.submit_spread(self, SHORT, LONG, 1, 0.25, True))["order_id"]
+        return self.landed
+
+    async def order_by_ref(self, ref):
+        self.looked_up.append(self.feed.clock.now())
+        asked = (self.looked_up[-1] - self.ended).total_seconds()
+        if asked < 20 <= asked + self.slow:              # the answer that would seem late enough
+            self.lands = max(asked + self.slow / 2, 0.1)
+            self.between = True
+        found = self.there()
+        if found:
+            await self.order()
+        await self.feed.clock.sleep(self.slow)
+        if not found:
+            return "missing", None
+        if len([x for x in self.looked_up if (x - self.ended).total_seconds() >= self.lands]) > 1 and self.then != "found":
+            return self.then, None
+        return "found", {"id": self.landed, "limit_price": "-0.25"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [0, 30])
+@pytest.mark.parametrize("slow", [0, 2.2, 7])
+async def test_not_there_counts_by_when_it_was_asked(slow, takes):
+    """The order lands in the middle of a lookup that was asked too early and answered late enough."""
+    broker = Lands(lands=19.5, slow=slow, takes=takes)
+    r, clock, feed, _ = a_day(broker=broker, may_send=[(PLAN.open, GO()), (after(seconds=1), NO("no more today"))])
+    await run_until(r, clock, after(minutes=5), max_steps=5000)
+    assert broker.between is (slow > 0) and (await row())["status"] == "open" and len(broker.orders) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_found_order_isnt_asked_for_again():
+    """One lookup finds it, the next one fails: it must not matter."""
+    broker = Lands(lands=3, then="error")
+    r, clock, feed, _ = a_day(broker=broker, may_send=[(PLAN.open, GO()), (after(seconds=1), WAIT("no money"))])
+    await run_until(r, clock, after(minutes=5), max_steps=5000)
+    assert (await row())["status"] == "open" and len(broker.orders) == 1 and not broker.cancels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prices_back", [True, False])
+async def test_no_order_leaves_at_an_old_price(prices_back):
+    """The price can't be read for 20 minutes after a refusal."""
+    r, clock, feed, broker = a_day(broker=Refuses(RATE), may_send=HELD)
+    real, end = feed.option_quotes, after(minutes=20)
+
+    async def quotes(occs, expiry, max_age=30):
+        if broker.sent_at and (clock.now() < end or not prices_back):
+            return {}
+        return await real(occs, expiry, max_age)
+    feed.option_quotes = quotes
+    await day_until(r, clock, LAST + timedelta(minutes=1) if not prices_back else after(minutes=25))
+    if prices_back:
+        assert len(broker.sent_at) == 2 and broker.sent_at[1] >= end and (await row())["status"] == "open"
+    else:
+        assert len(broker.sent_at) == 1 and (await row())["status"] == "skipped"
+        assert len([a for a in r.alerts if "no order went out in time" in a]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pause_ends_the_wait_for_a_price():
+    r, clock, feed, broker = a_day(broker=Refuses(RATE), may_send=HELD)
+    real = feed.option_quotes
+
+    async def quotes(occs, expiry, max_age=30):
+        return {} if broker.sent_at else await real(occs, expiry, max_age)
+
+    async def paused():
+        return clock.now() >= after(minutes=3)
+    feed.option_quotes, r.entries_paused_fn = quotes, paused
+    await run_until(r, clock, after(minutes=4), max_steps=5000)
+    s = await row()
+    assert s["status"] == "skipped" and "paused" in s["reason"] and len(broker.sent_at) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes, sent, alerts", [(4, 1, 0), (12, 0, 1)])
+async def test_slow_saves_of_the_order(takes, sent, alerts):
+    """A few seconds each: the order leaves. Too long for its saved time to mean anything: one alert."""
+    r, clock, feed, broker = a_day()
+    submit, track = broker.submit_spread, r._track
+
+    async def new_ref(opening, qty):
+        return "R1"
+
+    async def slow(sess, m):
+        if m.get("state") == "sending":
+            await clock.sleep(takes)
+        return await track(sess, m)
+
+    async def plain(*a, ref=None, **kw):
+        return await submit(*a, **kw)
+    broker.new_ref, broker.submit_spread, r._track = new_ref, plain, slow
+    await day_until(r, clock, after(minutes=8))
+    assert len(broker.submits) == sent and len([a for a in r.alerts if "too long to save" in a]) == alerts
+
+
+@pytest.mark.asyncio
+async def test_an_alert_needs_a_wait_without_a_break_and_a_later_one_is_told_again():
+    r, clock, feed, broker = a_day()
+    slow = WAIT("the account can't be read in time", True)
+    r._answer_at = clock.now()
+    await r._gate_alert(slow)
+    r._gone()                                            # a "go" in between
+    await clock.sleep(20)
+    await r._gate_alert(slow)
+    await clock.sleep(40)                                # nothing heard for a while
+    await r._gate_alert(slow)
+    assert r.alerts == []
+    for _ in range(40):
+        await clock.sleep(1)
+        await r._gate_alert(slow)
+    assert len(r.alerts) == 1
+    await clock.sleep(600)
+    for _ in range(20):
+        await clock.sleep(1)
+        await r._gate_alert(slow)
+    assert len(r.alerts) == 2
