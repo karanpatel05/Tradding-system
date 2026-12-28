@@ -127,7 +127,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
       onSaved?.();
     } catch (err) {
       setPending(null);
-      setError(capErrorText(err));
+      setError(capErrorText(err, both ? "limit" : "cap"));
       // Show what the cap is now before the user can start again.
       if (err?.status === 409) await Promise.all([loadView(), loadHistory()]);
     } finally {
@@ -139,7 +139,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
     <div className="sd-cap" aria-label={title} ref={box}>
       <div className="sd-size-figure">
         <span>{title}</span>
-        <b>{!view ? "…" : both ? pair?.limit || "Unknown" : capText(view.cap, view.unit)}</b>
+        <b>{!view ? "…" : both ? pair?.limit.replace(/^At most /, "") || "Unknown" : capText(view.cap, view.unit)}</b>
         {pair && <p>{[pair.follows, pair.loss].filter(Boolean).join(". ")}.</p>}
         {both && view?.cap != null && <p>No longer follows the main spread&apos;s limit. It can be changed, not removed.</p>}
         {view && (!both || view.updated_at) && (

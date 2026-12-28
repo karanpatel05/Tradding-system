@@ -40,9 +40,9 @@ export function confirmText({ name, cap, next, unit, applies, both = false }) {
 }
 
 // An error from PUT …/cap, as text for the editor.
-export function capErrorText(err) {
+export function capErrorText(err, what = "cap") {
   if (!err) return null;
-  if (err.status === 409) return "The cap was changed meanwhile. Check the current value and confirm again.";
+  if (err.status === 409) return `The ${what} was changed meanwhile. Check the current value and confirm again.`;
   if (err.status === 401) return "Your session ended. Log in again.";
   if (err.status === 403) return "This address isn't allowed to change caps (origin check).";
   return err.message || "Could not save the cap";

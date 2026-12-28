@@ -13,7 +13,7 @@ export function RangeEdgeLines({ s, pair, priceRecord, failed = false }) {
   return (
     <div className="re-lines">
       {moved && <p>{moved}</p>}
-      {p && <p><b>Both QQQ spreads:</b> {p.limit}{p.follows ? ` (${p.follows.toLowerCase()})` : ""}. {p.loss}.</p>}
+      {p && <p><b>Both QQQ spreads:</b> {p.limit.charAt(0).toLowerCase() + p.limit.slice(1)}{p.follows ? ` (${p.follows.toLowerCase()})` : ""}. {p.loss}.</p>}
       {!p && failed && <p><b>Both QQQ spreads:</b> limit unknown right now.</p>}
       {p?.noRoom && <p className="re-warn">{p.noRoom}</p>}
       {record && <p>{record}</p>}
@@ -28,7 +28,7 @@ export default function RangeEdgeNotes({ s, reload = 0 }) {
     const load = () => Promise.allSettled([api.cap(s.key), api.strategy(s.key)]).then(([cap, detail]) => {
       if (!alive) return;
       setState({ pair: cap.value?.pair ?? null, priceRecord: detail.value?.price_record ?? null,
-        failed: cap.status === "rejected" });
+        failed: cap.status === "rejected" && cap.reason?.status !== 404 });
     });
     load();
     const id = setInterval(load, 60000);

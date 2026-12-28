@@ -70,11 +70,11 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       const lines = (props) => renderToString(React.createElement(RangeEdgeLines, props)).replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ");
       const pair = { key: "qqq_both", known: true, limit: 3, follows_main: false, used_by_main: 1, room: 2, max_loss_today: 240 };
       const priceRecord = { days: 7, to: "2027-01-21", gap_cents: 1.4, no_credit_days: 2, not_comparable: 1 };
-      assert.match(lines({ s: ROWS.blocked, pair, priceRecord }), /At most 3 spreads per day\..*\$240\.00.*7 days to Jan 21, 2027.*1\.4¢ below.*2 days couldn/s);
+      assert.match(lines({ s: ROWS.blocked, pair, priceRecord }), /at most 3 spreads per day\..*\$240\.00.*7 days to Jan 21, 2027.*1\.4¢ below.*2 days couldn/s);
       const on = lines({ s: { ...ROWS.on, session: { moved_by: 1 } }, pair: { ...pair, limit: 1, room: 0 }, priceRecord });
       assert.match(on, /one strike further out.*No room today/s);
       assert.doesNotMatch(on, /Real prices/, "the price record shows only while it is off");
-      assert.match(lines({ s: ROWS.on, pair: { ...pair, known: false, limit: null, room: null, max_loss_today: null } }), /Unknown right now.*unknown/s);
+      assert.match(lines({ s: ROWS.on, pair: { ...pair, known: false, limit: null, room: null, max_loss_today: null } }), /unknown right now.*unknown/s);
       assert.equal(lines({ s: ROWS.on, pair: null, priceRecord: null }), "");
     });
     await t.test("StrategyDetail (loading) and its tab mapping", async () => {

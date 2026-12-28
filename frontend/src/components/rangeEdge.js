@@ -14,7 +14,7 @@ const whole = (n) => Number.isInteger(n) && n >= 0;
 export function pairView(pair) {
   if (!pair) return null;
   const known = pair.known === true;
-  const limit = !known ? "Unknown right now: the saved limits can't be read"
+  const limit = !known ? "Unknown right now"
     : pair.limit == null ? "No limit"
     : pair.limit === 0 ? "No new entries"
     : `At most ${spreads(pair.limit)} per day`;
