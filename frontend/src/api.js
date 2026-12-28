@@ -82,7 +82,6 @@ export const api = {
   marketQuotes: (symbols) =>
     request(`/api/market/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
   positions: () => request("/api/positions"),
-  kill: () => request("/api/kill", { method: "POST" }),
 
   allocation: () => request("/api/allocation"),
   saveAllocation: (allocations) =>

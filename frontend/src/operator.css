@@ -224,7 +224,7 @@ code {
   gap: 8px;
   max-width: 100%;
 }
-.layout-chart .operator-toolbar:has(.kill-confirm, .banner, .operator-tools > .btn) { flex-wrap: wrap; }
+.layout-chart .operator-toolbar:has(.operator-tools > .btn) { flex-wrap: wrap; }
 .layout-chart .operator-tools .muted { color: var(--faint); }
 .layout-chart .operator-toolbar .btn.big {
   min-height: 30px;
@@ -257,7 +257,7 @@ code {
   .layout-chart .nav-item span { display: none; }
   .layout-chart .operator-toolbar { gap: 4px; padding-inline: 4px; }
   .layout-chart .operator-tools { gap: 4px; }
-  .layout-chart .operator-toolbar:has(.kill-confirm, .operator-tools > .btn) .nav { flex-basis: 100%; }
+  .layout-chart .operator-toolbar:has(.operator-tools > .btn) .nav { flex-basis: 100%; }
 }
 .operator-toolbar {
   min-height: 70px;
@@ -647,13 +647,6 @@ select:focus {
   color: var(--amber);
   border-color: var(--warn-line);
   flex-wrap: wrap;
-}
-.kill-confirm {
-  max-width: 510px;
-}
-.killswitch .banner {
-  max-width: 510px;
-  text-align: left;
 }
 .overview.card {
   background: var(--card);
@@ -1189,17 +1182,6 @@ select:focus {
   background: var(--panel);
   color: var(--muted);
 }
-.killswitch .btn.danger.big {
-  border-radius: 999px;
-  padding: 7px 16px;
-  border-color: var(--neg-line);
-  background: var(--neg-soft);
-  color: var(--neg);
-}
-.killswitch .btn.danger.big:hover {
-  background: #2e1719;
-  border-color: var(--neg);
-}
 .main h1 {
   font-size: 40px;
   line-height: 1.15;
@@ -1455,9 +1437,6 @@ select:focus {
   .positions-periods { grid-template-columns: minmax(0, 1fr); }
 }
 .overview-head-actions { display: flex; gap: 8px; }
-.kill-followup { margin: 6px 0; padding-left: 18px; font-family: var(--num); font-size: 12px; }
-.kill-followup-note { display: block; margin-top: 6px; font-size: 12px; opacity: 0.85; }
-.kill-followup-tag { font-weight: 600; }
 .stale-build { position: sticky; top: 0; z-index: 50; margin: 0; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 0; }
 
 /* ---- Overview: account-only layout (one home per figure) ---- */
@@ -1485,4 +1464,8 @@ select:focus {
 .crash p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .crash-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .crash-app { min-height: 100vh; display: grid; place-items: center; }
+.pause-all { display: grid; gap: 12px; width: 100%; padding-top: 16px; border-top: 1px solid var(--border-soft); justify-items: start; }
+.pause-all-confirm { display: grid; gap: 12px; }
+.pause-all ul { margin: 0; padding-left: 18px; line-height: 1.6; overflow-wrap: anywhere; }
+.pause-all .pause-all-bad { color: var(--amber); }
 .crash-part { font-size: 12px; color: var(--amber); }
