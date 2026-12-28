@@ -12,6 +12,7 @@ import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { usePositions } from "./charts/marketData.js";
+import { countedRows, countedStrategies } from "./rangeEdge.js";
 import { feesText, rowFees, totalFees } from "./feesData.js";
 import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./positions.css";
@@ -149,11 +150,13 @@ export default function PositionsTab({ onOpenStrategy }) {
   const stops = useStops(keys);
   const risks = useStrategyRisk(keys);
   const orders = useOrdersToday();
-  const totals = todayTotals(live.snapshot?.strategies);
-  const fees = totalFees(live.snapshot?.strategies);
+  // A strategy that can't trade yet is listed below, but isn't part of the totals.
+  const rows = countedRows(live.snapshot?.strategies, tracked);
+  const totals = todayTotals(rows);
+  const fees = totalFees(rows);
   const broker = usePositions();
   const warning = brokerWarning(broker.positions, broker.note, orders);
-  const missing = live.snapshot ? missingFigures(live.snapshot.strategies, keys) : 0;
+  const missing = live.snapshot ? missingFigures(rows, countedStrategies(tracked).map((s) => s.key)) : 0;
   const partial = missing ? ` · partial: ${missing} without data` : "";
   const unpriced = sumUnpriced(keys.map((k) => live.snapshot?.strategies?.[k]));
   const left = (value) => (unpriced ? ` · ${unpricedNote(unpriced, value != null)}` : "");

@@ -14,6 +14,13 @@ export const cardReason = (s) =>
 // server lets it be switched on, so nothing looks missing until then.
 export const countedStrategies = (strategies) => strategies.filter((s) => !cardReason(s));
 
+// The live-positions rows that make up the day's totals. A strategy that can't trade has
+// only zeros, and a zero must not stand in for others that can't be read.
+export function countedRows(rows, strategies) {
+  const out = new Set((strategies || []).filter(cardReason).map((s) => s.key));
+  return rows && out.size ? Object.fromEntries(Object.entries(rows).filter(([key]) => !out.has(key))) : rows;
+}
+
 // Where the listed strategies trade, for the page's top line. One that isn't connected
 // says so on its own Details page, not beside "Alpaca live".
 export const NOT_CONNECTED = "Not connected";
