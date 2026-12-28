@@ -559,11 +559,27 @@ async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
 
 
 async def days_without_figure(key: str) -> set[date]:
-    """Days waiting for the broker's expiry booking that carry no provisional result."""
+    """Days that are over, held contracts and have no result: waiting for the broker's expiry booking
+    without a provisional figure, or ended as an error, or never finished, with a leg record still
+    open. However long the booking takes, such a day stays here."""
+    from app.services.strategy_summary import today_et
     async with session_scope() as db:
-        rows = (await db.execute(select(QqqSpreadSession.session_date, QqqSpreadSession.data).where(
-            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status == "expiry_pending"))).all()
-    return {d for d, data in rows if not (data or {}).get("provisional_pnl")}
+        rows = (await db.execute(select(
+            QqqSpreadSession.session_date, QqqSpreadSession.status, QqqSpreadSession.data).where(
+            QqqSpreadSession.strategy_key == key, QqqSpreadSession.status.in_(EXPIRY_CANDIDATES)))).all()
+        still_open = set((await db.execute(select(TradeRecord.id).where(
+            TradeRecord.strategy_key == key, TradeRecord.status == "open"))).scalars())
+    today, out = today_et(), set()
+    for day, status, data in rows:
+        data = data or {}
+        if status == "expiry_pending":
+            unknown = not data.get("provisional_pnl")
+        else:                       # today's open trade is simply still running
+            unknown = (status == "error" or day < today) and bool(
+                still_open & set((data.get("trade_ids") or {}).values()))
+        if unknown:
+            out.add(day)
+    return out
 
 
 async def mark_hand_close(sess: dict, reason: str, so_far: dict) -> bool:

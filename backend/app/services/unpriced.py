@@ -49,8 +49,9 @@ async def unpriced_days(key: str) -> set[date]:
 
 
 async def unsettled_days(key: str) -> set[date]:
-    """QQQ days that went into their expiry without a figure, until the broker's booking: a pin, or
-    one leg left over. Their records are open and their result isn't known, so it is never $0."""
+    """QQQ days that are over without a result, until they are booked: a pin, one leg left over, an
+    error with contracts still on record. An ordinary held day has its provisional figure and isn't
+    here. Never $0, however long it takes."""
     from app.qqq_keys import QQQ_RECORD_KEYS
     if key not in QQQ_RECORD_KEYS:
         return set()

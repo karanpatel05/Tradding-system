@@ -208,3 +208,63 @@ async def test_a_day_without_a_figure_is_unpriced_until_it_is_booked(day, how):
     assert booked_edge is not None
     cal, rows = await look()
     assert rows[EDGE] == (booked_edge, 0) and cal["unpriced_count"] == 0
+
+
+async def every_figure(day) -> dict:
+    from app.routers import strategies as R
+    from app.services import journal, strategy_positions
+    from app.strategies.registry import get_strategy
+    out = {"calendar": await journal.get_calendar(DAY, DAY), "day": await journal.get_day_detail(DAY)}
+    out["day"].pop("logs")
+    for key in (MAIN, EDGE):
+        strat = get_strategy(key)
+        out[key] = (await strategy_positions.tracked_holdings(strat, day.clock.now(L.ET)),
+                    await R._daily_rows(strat))
+    return out
+
+
+@pytest.mark.parametrize("when", ["holding", "after 16:04", "the next morning"])
+async def test_an_ordinary_held_day_shows_exactly_what_it_did(day, when, monkeypatch):
+    """The same with and without the rule for days that have no figure."""
+    from app.services import unpriced
+    if when != "holding":
+        await day.until(16, 10)
+    if when == "the next morning":
+        day.alpaca.expire_spread("main", "worthless")
+        day.alpaca.expire_spread("edge", "max_loss")
+        await day.next_morning()
+    now = await every_figure(day)
+
+    async def none(key):
+        return set()
+    with monkeypatch.context() as m:
+        m.setattr(unpriced, "unsettled_days", none)
+        assert await every_figure(day) == now
+    assert now["calendar"][0]["unpriced_count"] == 0
+
+
+@pytest.mark.parametrize("ended", ["expiry_pending", "error", "open"])
+async def test_a_day_that_is_never_booked_stays_unknown(day, ended):
+    from datetime import timedelta
+
+    from app.services import journal
+    from app.strategies.qqq_credit_spread import store
+    day.feeds["main"].spot_price, day.feeds["edge"].spot_price = 652.0, 647.5
+    await day.until(16, 10)
+    await day.stop()
+    row = await day.row("edge")
+    assert row["status"] == "expiry_pending" and row["realized_pnl"] is None
+    if ended != "expiry_pending":
+        row["status"], row["reason"] = ended, "position still open after the close"
+        await store.save(row)
+    for days in (1, 2, 30):                                    # nothing is ever posted
+        day.clock.t = datetime(DAY.year, DAY.month, DAY.day, 12, 0, tzinfo=L.ET) + timedelta(days=days)
+        await a_pass(day)
+        cal = (await journal.get_calendar(DAY, DAY))[0]
+        rows = {r["key"]: (r["pnl"], r["unpriced_count"]) for r in cal["by_strategy"]}
+        assert rows[EDGE] == (None, 1) and cal["unpriced_count"] >= 1, (days, rows)
+
+
+async def test_a_trade_that_still_runs_today_is_not_unknown(day):
+    from app.services.unpriced import unsettled_days
+    assert await unsettled_days(MAIN) == set() == await unsettled_days(EDGE)
