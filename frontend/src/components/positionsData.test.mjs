@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { brokerWarning, missingFigures, nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
+import { brokerWarning, missingFigures, missingOpen, nyDate, orderRows, stopState, stopStatus, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { countedRows, countedStrategies } from "./rangeEdge.js";
 import { accountPeriods } from "./strategyData.js";
 
@@ -45,6 +45,13 @@ test("today's account totals add the strategies' realized and open P&L", () => {
   const left = { closed_outside: true, closed_outside_booked: false, realized_pnl: null, unrealized_pnl: -40 };
   assert.deepEqual(todayTotals({ a: left, b: { realized_pnl: 0, unrealized_pnl: 4 } }), { realized: 0, open: -36, total: 4 });
   assert.deepEqual(todayTotals({ a: left }), { realized: null, open: -40, total: null });
+  // The leg that is left has no price either: "price unknown" once, and the open sum is partial.
+  const rows = { a: { ...left, unrealized_pnl: null, unpriced_count: 1 }, b: { realized_pnl: 0, unrealized_pnl: 4 } };
+  assert.deepEqual(todayTotals(rows), { realized: 0, open: 4, total: 4 });
+  assert.deepEqual([missingFigures(rows, ["a", "b"]), missingOpen(rows, ["a", "b"])], [0, 1]);
+  // Known result, unknown open figure, or no row at all: still missing from both.
+  for (const bad of [{ realized_pnl: 5, unrealized_pnl: null, unpriced_count: 1 }, { realized_pnl: null, unrealized_pnl: 0 }, undefined])
+    assert.equal(missingFigures({ a: bad }, ["a"]), 1);
 });
 
 test("orders: newest first, ET time, price text", () => {
