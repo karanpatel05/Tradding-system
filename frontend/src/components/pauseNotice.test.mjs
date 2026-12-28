@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { closeNotice, pauseAnswer, pauseStrategy, readNotices, subscribeNotices } from "./pauseNotice.js";
+import { closeNotice, dropNotice, pauseAnswer, pauseFailed, pauseStrategy, readNotices, subscribeNotices, withUnsavedPause } from "./pauseNotice.js";
 
 const entry = (order_may_fill, text = "made-up words") => ({ status: "exiting", entry: { order_may_fill, held: null, text } });
 
@@ -51,4 +51,31 @@ test("no answer at all: not confirmed, after 20 seconds, for one strategy and fo
   assert.deepEqual((await all).rows.map((r) => [r.ok, r.text]), [[false, text], [true, "Paused."]]);
   assert.match((await noList).error, /^Nothing was paused: .*no answer after 20 seconds/);
   closeNotice("qqq");
+});
+
+test("a pause that couldn't be saved: the server's words as they are, and never shown as off", async () => {
+  const { switchModel } = await import("./strategySwitch.js");
+  const said = "New orders are held, but the pause could not be saved: don't restart the app, and press Pause again.";
+  const refuse = (status, message) => async () => { throw Object.assign(new Error(message), { status, serverSaid: Boolean(status) }); };
+  const off = { key: "qqq", name: "QQQ", ready: true, running: false, controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } };
+  await pauseStrategy("qqq", refuse(503, said));
+  assert.equal(readNotices().qqq.text, said);
+  for (const step of ["open", "closed"]) {
+    const m = switchModel(withUnsavedPause(off, readNotices()), "live");
+    assert.deepEqual([m.on, m.enabled, m.confirm.label], [true, true, "Pause"], step);
+    closeNotice("qqq");
+  }
+  assert.equal(readNotices().qqq.closed, true);
+  await pauseStrategy("qqq", refuse(undefined, "Failed to fetch"));
+  assert.match(readNotices().qqq.text, /^Pause couldn't be confirmed/);
+  assert.equal(withUnsavedPause(off, readNotices()).running, true, "still not saved after another failure");
+  await pauseStrategy("qqq", async () => ({ status: "stopped" }));
+  assert.equal(withUnsavedPause(off, readNotices()), off, "saved now: the server's own state again");
+  dropNotice("qqq");
+  // Any other failure, a bare 503 included, keeps the general words.
+  for (const e of [[503, "Service Unavailable"], [500, "It broke."], [undefined, "Failed to fetch"]]) {
+    const n = pauseFailed(Object.assign(new Error(e[1]), { status: e[0], serverSaid: e[0] === 500 }));
+    assert.match(n.text, /^Pause couldn't be confirmed\. Check Alpaca\./);
+    assert.equal(n.again, undefined);
+  }
 });

@@ -21,7 +21,10 @@ export function pauseAnswer(result) {
   return { tone: warn ? "warn" : "ok", text: parts.join(" ") };
 }
 
-export const pauseFailed = (err) => ({ tone: "error",
+// 503 with the server's own text: it holds new orders but couldn't save the pause. Its
+// words stand as they are, and the strategy isn't shown as off: Pause must be pressed again.
+const notSaved = (err) => err?.status === 503 && err.serverSaid === true;
+export const pauseFailed = (err) => (notSaved(err) ? { tone: "error", text: err.message, again: true } : { tone: "error",
   text: `Pause couldn't be confirmed. Check Alpaca.${err?.message ? ` (${err.message})` : ""}` });
 
 // A pause normally answers within about 8 seconds. With no answer at all it isn't confirmed;
@@ -40,7 +43,12 @@ const listeners = new Set();
 const set = (next) => { notices = next; listeners.forEach((fn) => fn()); };
 export const readNotices = () => notices;
 export const subscribeNotices = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-export const closeNotice = (key) => { const { [key]: _gone, ...rest } = notices; set(rest); };
+export const dropNotice = (key) => { const { [key]: _gone, ...rest } = notices; set(rest); };
+// Closed by the user. That a pause wasn't saved is still remembered.
+export const closeNotice = (key) => (notices[key]?.again ? set({ ...notices, [key]: { ...notices[key], closed: true } }) : dropNotice(key));
+// The strategy as its switch should show it: still on while its pause isn't saved.
+export const withUnsavedPause = (s, all) => (all[s?.key]?.again
+  ? { ...s, running: true, status: "active", controls: { ...s.controls, state: "running", label: "Pause not saved", running: true, can_pause: true, can_start: false } } : s);
 
 // Pause one strategy and keep its answer. Never throws: a failure is an answer too.
 export async function pauseStrategy(key, stop) {
@@ -49,6 +57,9 @@ export async function pauseStrategy(key, stop) {
     said = pauseAnswer(await within(stop(key)));
   } catch (err) {
     said = pauseFailed(err);
+    // Not saved before, and this try didn't settle it either.
+    if (notices[key]?.again) said = { ...said, again: true };
   }
   set({ ...notices, [key]: said });
+  return said;
 }

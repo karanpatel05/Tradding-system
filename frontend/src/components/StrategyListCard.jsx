@@ -5,6 +5,7 @@ import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import PauseNotice from "./PauseNotice.jsx";
+import { useShown } from "../hooks/usePauseNotices.js";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
 import { useRangeEdge } from "../hooks/useRangeEdge.js";
 import { RANGE_EDGE_KEY, cardReason, switchNote } from "./rangeEdge.js";
@@ -13,7 +14,8 @@ import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onOpenPositions }) {
+  const s = useShown(row);
   const f = fundSizing(s);
   const r = recordFigures(record);
   const edge = useRangeEdge(s.key, reload);
