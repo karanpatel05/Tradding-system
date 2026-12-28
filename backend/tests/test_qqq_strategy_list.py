@@ -288,7 +288,6 @@ STILL_NAMES_MAIN = {
     "qqq_keys.py", "broker/account_mode.py", "services/strategy_caps.py", "routers/qqq_spread.py",
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
     "strategies/qqq_credit_spread/runner.py",          # phase 3b
-    "strategies/qqq_range_edge/record.py",             # #291: reads main's row and nothing else
 }
 
 
