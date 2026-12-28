@@ -82,7 +82,7 @@ def a_day(start=PLAN.open + timedelta(minutes=5), size=1, broker=None, **script)
     broker = broker or FakeBroker(feed)
     broker.feed = feed
     r = make(clock, feed, broker, max_contracts=size)
-    r.gate, r.name, r._cap_key = Gate(clock, **script), NAME, KEY
+    r.gate, r.name, r._cap_key = Gate(clock, **script), NAME, "qqq_credit_spread"      # a key with a cap
     return r, clock, feed, broker
 
 

@@ -89,6 +89,21 @@ def default_percents(keys: list[str]) -> dict[str, float]:
     return out
 
 
+_known: dict[str, float] | None = None       # the shares as last read or saved, see known_percent
+
+
+def known_percent(key: str) -> float | None:
+    """A strategy's share as this process last read or saved it, for a check that can't wait
+    for the database. None: not read yet."""
+    return None if _known is None else _known.get(key, 0.0)
+
+
+def _note(percents: dict[str, float]) -> dict[str, float]:
+    global _known
+    _known = dict(percents)
+    return percents
+
+
 async def get_percents() -> tuple[dict[str, float], bool]:
     """(percent per listed strategy, saved?). Nothing saved for any listed key: the even
     default split, with 0% for a strategy that is off by default. Otherwise the saved values; a listed key with no saved row (a newly
@@ -100,12 +115,18 @@ async def get_percents() -> tuple[dict[str, float], bool]:
     if not any(k in rows for k in keys):
         from app.broker.account_mode import off_by_default
         split = default_percents([k for k in keys if not off_by_default(k)])
-        return {k: split.get(k, 0.0) for k in keys}, False
-    return {k: round(float(rows.get(k, 0.0)), 2) for k in keys}, True
+        return _note({k: split.get(k, 0.0) for k in keys}), False
+    return _note({k: round(float(rows.get(k, 0.0)), 2) for k in keys}), True
 
 
 async def save_percents(percents: dict[str, float]) -> dict[str, float]:
+    from app.broker.account_mode import off_by_default
     keys = listed_keys()
+    # A strategy that is off by default keeps its share when it isn't named: a page opened
+    # before it was listed can still save the others.
+    if (unnamed := [k for k in keys if k not in percents and off_by_default(k)]):
+        now, _ = await get_percents()
+        percents = {**percents, **{k: now[k] for k in unnamed}}
     missing = [k for k in keys if k not in percents]
     if missing:
         raise AllocationError(f"Missing percentage for: {', '.join(missing)}")
@@ -131,7 +152,7 @@ async def save_percents(percents: dict[str, float]) -> dict[str, float]:
                 db.add(FundAllocation(strategy_key=key, percent=value, updated_at=now))
             else:
                 row.percent, row.updated_at = value, now
-    return clean
+    return _note(clean)
 
 
 @dataclass(frozen=True)

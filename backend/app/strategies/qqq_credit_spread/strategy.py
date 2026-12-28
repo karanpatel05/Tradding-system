@@ -283,6 +283,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         return await self.build_runner().after_kill_reconcile(today_et())
 
     def build_runner(self):
+        return self._runner()
+
+    def _runner(self, *, name: str | None = None, gate=None):
+        """``name`` and ``gate`` (clock -> EntryGate): only a second QQQ spread has them."""
         from app.services.alerts import send_alert
         from app.services.journal import log_event
         from app.strategies.qqq_credit_spread import store
@@ -291,9 +295,10 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         from app.strategies.qqq_credit_spread.runner import QqqSpreadRunner, RealClock
 
         from app.services import fund_allocation
-        p = self.params
+        p, clock = self.params, RealClock()
         return QqqSpreadRunner(
-            self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), RealClock(),
+            self.key, p, TastytradeSpreadFeed(), AlpacaSpreadBroker(self.key), clock,
+            name=name, gate=gate and gate(clock),
             store=store, alert_fn=send_alert, log_fn=log_event,
             entry_guard_fn=self._entry_guard, entries_paused_fn=self._entries_paused,
             fund_fn=lambda d: fund_allocation.fund_sizing(self.key, d))

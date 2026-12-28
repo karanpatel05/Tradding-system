@@ -53,6 +53,14 @@ def _clean(monkeypatch):
 
 
 @pytest.fixture
+def only_main(monkeypatch):
+    """The list as it was before range-edge."""
+    monkeypatch.setattr(qqq_keys, "QQQ_KEYS", (QQQ,))
+    monkeypatch.setattr(am, "CAP_KEYS", (XSP, QQQ))
+    monkeypatch.delitem(fa.UNIT_CAPITAL, EDGE)
+
+
+@pytest.fixture
 def no_most(monkeypatch):
     """As once an entry that fills in parts is recorded part by part."""
     monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
@@ -99,8 +107,7 @@ SHARES = {"none saved": {}, "0 and 100": {XSP: 0.0, QQQ: 100.0}, "60 and 40": {X
 
 @pytest.fixture(params=["only main", "with a second spread"])
 def either(request):
-    if request.param != "only main":
-        request.getfixturevalue("edge")
+    request.getfixturevalue("only_main" if request.param == "only main" else "edge")
 
 
 def test_mains_and_xsps_caps_are_what_they_were(monkeypatch, either, no_most):
@@ -216,12 +223,12 @@ def test_a_key_that_isnt_listed_has_cap_0_not_no_cap(monkeypatch, is_live):
     assert am.strategy_cap("other") == 0
 
 
-def test_no_strategy_of_today_is_off_by_default():
-    assert not any(s.off_by_default for s in registry.list_strategies())
-    assert qqq_keys.QQQ_KEYS == (QQQ,) and am.CAP_KEYS == (XSP, QQQ)
+def test_only_range_edge_is_off_by_default():
+    assert [s.key for s in registry.list_strategies() if s.off_by_default] == [EDGE]
+    assert qqq_keys.QQQ_KEYS == (QQQ, EDGE) and am.CAP_KEYS == (XSP, QQQ, EDGE)
 
 
-def test_range_edge_has_nothing_yet_but_its_saved_days_will_count(monkeypatch):
+def test_without_range_edge_its_saved_days_still_count(monkeypatch, only_main):
     """Going back from a version that traded it must not lose its days (ADR-0032, rollback)."""
     assert qqq_keys.QQQ_RECORD_KEYS == (QQQ, EDGE)
     assert EDGE not in fa.UNIT_CAPITAL and EDGE not in fa.listed_keys()
@@ -283,6 +290,7 @@ STILL_NAMES_MAIN = {
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
     "strategies/qqq_credit_spread/runner.py",          # phase 3b
     "strategies/qqq_range_edge/record.py",             # #291: reads main's row and nothing else
+    "strategies/qqq_range_edge/gate.py",               # asks about main, and only main, on purpose
 }
 
 
@@ -294,7 +302,7 @@ def test_no_other_file_names_main_as_the_qqq_strategy():
 
 
 # --- the limit for both ------------------------------------------------------------------------------
-def test_while_only_main_trades_there_is_no_limit_for_both(client):       # noqa: F811
+def test_while_only_main_trades_there_is_no_limit_for_both(client, only_main):       # noqa: F811
     assert client.get(f"/api/strategies/{QQQ}/cap").json()["pair"] is None
     assert "pair" not in client.get(f"/api/strategies/{XSP}/cap").json()
     assert client.get(f"/api/strategies/{BOTH}/cap").status_code == 404
@@ -419,6 +427,20 @@ def test_paper_has_no_saved_limit(monkeypatch, edge, no_most):
     monkeypatch.setattr(get_settings(), "qqq_spread_max_spreads", None)
     p = pair(monkeypatch, {BOTH: 3}, {QQQ: 4}, is_live=False)
     assert p["known"] and p["follows_main"] and numbers(p)[:3] == (None, 4, None)
+
+
+# --- the money split ---------------------------------------------------------------------------------
+def test_a_split_saved_without_range_edge_leaves_its_share_alone():
+    async def go():
+        first = await fa.save_percents({XSP: 40.0, QQQ: 60.0})                # an old page: two strategies
+        named = await fa.save_percents({XSP: 40.0, QQQ: 40.0, EDGE: 20.0})
+        with pytest.raises(fa.AllocationError, match="120.00"):               # its 20% still counts
+            await fa.save_percents({XSP: 40.0, QQQ: 60.0})
+        with pytest.raises(fa.AllocationError, match="Missing percentage for: xsp_iron_fly"):
+            await fa.save_percents({QQQ: 80.0, EDGE: 20.0})
+        return first, named, (await fa.get_percents())[0]
+    first, named, now = asyncio.run(go())
+    assert first == {QQQ: 60.0, XSP: 40.0, EDGE: 0.0} and now == named == {QQQ: 40.0, XSP: 40.0, EDGE: 20.0}
 
 
 # --- the Journal ------------------------------------------------------------------------------------

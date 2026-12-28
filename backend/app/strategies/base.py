@@ -80,6 +80,10 @@ class BaseStrategy(ABC):
         label = account_label()                  # "Alpaca paper" / "Alpaca LIVE"
         return label if ac.configured() else f"{label} (keys missing)"
 
+    def extra_detail(self) -> dict:
+        """More fields for ``GET /api/strategies/{key}``, only for this strategy."""
+        return {}
+
     async def research_record(self) -> dict | None:
         """Research snapshot from a strategy's own session store, or None to let the
         Strategies screen fall back to the stored backtest / trade ledger."""

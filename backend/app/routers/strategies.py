@@ -407,6 +407,7 @@ async def detail(key: str) -> dict:
         "controls": controls(strat, st, running, sizing, blocked=blocked),
         "sizing": sizing,
         "holdings": holdings,
+        **strat.extra_detail(),
         # Legacy: the most recently entered open trade only. Read ``holdings`` (or the
         # live-positions ledger) for every open leg.
         "position": position,

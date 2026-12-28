@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # The spreads with a cap and a share of the money. One added here also needs its entry in the
 # strategy registry; until it has one, its cap is 0 (``account_mode.strategy_cap``).
-QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread",)
+QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
 
 # Whose saved days the app counts, books and closes. Range-edge is here before it can trade,
 # so a version gone back to still counts the days a newer one saved.
