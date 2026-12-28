@@ -130,7 +130,7 @@ def feed(monkeypatch):
 @pytest.fixture
 def fast(monkeypatch):
     """The same rules with short times."""
-    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
                         "_WAITS": (0.1, 0.2, 0.4), "_CANDLE_REST": 0.4, "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
 
@@ -327,6 +327,53 @@ async def test_a_tape_that_never_opens_costs_only_its_own_viewers(feed, fast):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("opens", [None, 0.25], ids=["never", "too late"])
+async def test_a_viewer_that_keeps_asking_for_a_dead_tape_costs_main_one_limit(feed, fast, opens):
+    """Too late is the worse case: the library then takes the channel for ready, skips its setup,
+    and its reader dies of the answer. So the tape isn't asked for again on that connection."""
+    f = feed(Server(opens={"TimeAndSale": opens}))
+    f._too_slow["Trade"] = 2                                # others' longer limits aren't the tape's
+    assert await f.quote("SPY")
+
+    async def viewer():
+        while True:
+            async with f.listen_ticks(["SPY"]) as ticks:
+                await ticks.next_batch()
+            await asyncio.sleep(0.001)
+    watching = [asyncio.create_task(viewer()) for _ in range(3)]
+    await asyncio.sleep(0.01)
+    took = []
+    for symbol in ("QQQ", "A", "B", "C"):
+        began = time.monotonic()
+        assert await f.quote(symbol, timeout=0.5)
+        took.append(time.monotonic() - began)
+        await asyncio.sleep(0.1)
+    # 0.1 s of each is the reader's own look at the prices, every 0.1 s
+    assert took[0] < 0.4 and max(took[1:]) < 0.2, took
+    assert [m[0] for m in f.sent if m[1] == "TimeAndSale"] == ["CHANNEL_REQUEST"]
+    assert len(f.made) == 1 and f._failures == 0 and "TimeAndSale" not in f._too_slow
+    for w in watching:
+        w.cancel()
+    await asyncio.gather(*watching, return_exceptions=True)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_second_ask_for_a_channel_that_never_opened_ends_by_our_limit(feed, fast, monkeypatch):
+    """The library's own event stays unset, and it would wait for it without a limit."""
+    monkeypatch.setattr(TTStreamer, "_usable", lambda *_: True)     # as if it were asked again
+    f = feed(Server(opens={"TimeAndSale": None}))
+    assert await f._ensure()
+    for _ in range(2):
+        began = time.monotonic()
+        async with f.listen_ticks(["SPY"]) as ticks:
+            assert await ticks.next_batch() == []
+        assert time.monotonic() - began < 0.4
+    assert await f.quote("QQQ") and len(f.made) == 1
+    await f.teardown()
+
+
+@pytest.mark.asyncio
 async def test_candles_get_new_connections_but_not_at_everyone_elses_cost(feed, fast):
     """Quotes work, the candle channel doesn't open: three tries on new connections, then it is
     left alone, and tried again after a rest."""
@@ -371,7 +418,8 @@ async def test_an_outage_is_met_with_waits_and_few_words(feed, fast, caplog, ser
         await asyncio.sleep(0.005)
     assert asked > 20 and 3 <= len(f.made) <= 8             # not one connection for each reader
     assert longest < 0.75                                   # the longest limit, never the wait
-    assert len([r for r in caplog.records if r.levelno >= logging.WARNING]) == 1
+    said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(said) == 2 and "waiting until" not in said[0] and "waiting until" in said[1], said
     f.servers = []                                          # Tastytrade is back
     end = time.monotonic() + 1.0
     while not await f.quote("QQQ", timeout=0.2) and time.monotonic() < end:

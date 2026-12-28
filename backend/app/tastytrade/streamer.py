@@ -3,7 +3,7 @@ in-memory caches (subscribe once per symbol, read many); Candle events serve his
 All failures degrade to None/[] - the facade decides about fallback. DXFeed keeps
 serving last-known quotes after hours, which is the point of this migration.
 
-A reader may stop waiting at any moment (a time limit, a stopped worker, Emergency stop).
+A reader may stop waiting at any moment (a time limit, a stopped worker).
 That never stops a call to the library half way: the calls and the connecting run in the
 streamer's own tasks, one after the other, and readers only wait beside them. The streamer
 alone decides when a call has taken too long; the connection is then dropped, and everything
@@ -17,7 +17,7 @@ import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import anyio
 from tastytrade import DXLinkStreamer
@@ -117,13 +117,14 @@ class _Link:
 
 
 class TTStreamer:
-    # How long the server may take to open a channel. The first limit leaves Emergency stop time
-    # for a second connection. It rises for a channel that keeps missing it, or a server that is
+    # How long the server may take to open a channel. The first limit leaves a reader with
+    # 6 s, such as the closing code, time for a second connection. It rises for a channel that keeps missing it, or a server that is
     # only slow would be dropped just before every answer. The library itself gives up after 10 s.
     _OPEN_LIMITS = (3.0, 6.0, 10.0)
     # A candle channel that missed all of them, on connections that may be giving everyone else
     # prices, is left alone for this long before another connection is spent on it.
     _CANDLE_REST = 60.0
+    _TAPE_LIMIT = 3.0                   # the browser's tape: never more, whatever the others get
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
     # Seconds to wait before connecting again, from the second failure in a row: each attempt is
     # also a login. A little random, and never more than the last.
@@ -230,20 +231,24 @@ class TTStreamer:
     def _failed(self, what: str | None, exc: BaseException | None = None) -> None:
         """A connection didn't come up, or was lost. The next reader connects at once after the
         first failure in a row, and only after a wait from the second on. An outage is logged
-        when it begins and then once a minute. ``what`` None: logged already."""
+        when it begins, when the waiting begins (until when), and then once a minute.
+        ``what`` None: logged already."""
         now = time.monotonic()
         self._failures += 1
+        then = "the next reader connects again"
         if self._failures >= 2:
-            wait = self._WAITS[min(self._failures - 2, len(self._WAITS) - 1)]
-            self._retry_at = now + wait * random.uniform(0.8, 1.0)
+            wait = self._WAITS[min(self._failures - 2, len(self._WAITS) - 1)] * random.uniform(0.8, 1.0)
+            self._retry_at = now + wait
+            then = f"waiting until {datetime.now() + timedelta(seconds=wait):%H:%M:%S} before connecting again"
         if self._down_since is None:
             self._down_since = now
-        if what is None:
+        if what is None and self._failures == 1:
             self._said_at = now
-        elif self._failures == 1 or now - self._said_at >= self._SAY_EVERY:
+        elif self._failures <= 2 or now - self._said_at >= self._SAY_EVERY:
             self._said_at = now
-            logger.warning("%s (failure %d in a row, %.0f s without a price)", what, self._failures,
-                           now - self._down_since, exc_info=exc)
+            logger.warning("%s (failure %d in a row, %.0f s without a price); %s",
+                           what or "DXLink is down", self._failures, now - self._down_since, then,
+                           exc_info=exc)
 
     def _received(self, name: str) -> None:
         """A price or a candle came in: only that proves the feed works again."""
@@ -328,15 +333,19 @@ class TTStreamer:
                     return False
                 name, began = cls.__name__, time.monotonic()
                 opening, missed = name not in link.opened, self._too_slow.get(name, 0)
-                # The tape gets the first limit only: others wait for the lock meanwhile.
-                turn = 0 if cls is TimeAndSale else min(missed, len(self._OPEN_LIMITS) - 1)
-                limit = self._OPEN_LIMITS[turn] if opening else self._SEND_LIMIT
+                if not opening:
+                    limit = self._SEND_LIMIT
+                elif cls is TimeAndSale:                    # others wait for the lock meanwhile
+                    limit = self._TAPE_LIMIT
+                else:
+                    limit = self._OPEN_LIMITS[min(missed, len(self._OPEN_LIMITS) - 1)]
                 try:
                     async with asyncio.timeout(limit):
                         used = await send(link.dx)
                 except Exception as exc:  # noqa: BLE001 - a dead socket, or no answer in time
                     if opening and isinstance(exc, TimeoutError):
-                        self._too_slow[name] = missed + 1
+                        if cls is not TimeAndSale:
+                            self._too_slow[name] = missed + 1
                         if cls is TimeAndSale or (cls is Candle and missed + 1 > len(self._OPEN_LIMITS)):
                             # Not worth everyone's prices: go on without this channel.
                             logger.warning("DXLink didn't open the %s channel within %.0f s; going "
@@ -358,8 +367,9 @@ class TTStreamer:
 
     def _usable(self, link: _Link, cls) -> bool:
         """Whether this connection still has the channel. A channel that didn't open can't be
-        asked for again on it (the library would wait without a limit). The browser's tape waits
-        for the next connection; candles, which the first-hour signal needs, get a new one after
+        asked for again on it: the library would wait without a limit, or, if the server opened
+        it late, skip the channel's setup and die of the answer. The browser's tape waits for the
+        next connection; candles, which the first-hour signal needs, get a new one after
         a rest."""
         since = link.dead.get(cls.__name__)
         if since is None:
