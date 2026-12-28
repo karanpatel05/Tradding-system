@@ -57,6 +57,15 @@ async def _to(day, done, steps=300_000):
     raise AssertionError("it never happened")
 
 
+async def _booked(day):
+    """Until the fill is in the app's own records, however many steps this machine needs."""
+    for _ in range(300_000):
+        if ((await day.session()) or {}).get("status") == "open":
+            return
+        await day.clock.sleep(0)
+    raise AssertionError((await day.session())["status"])
+
+
 def _entries(day):
     return [o for o in day.alpaca.orders.values() if o.get("order_class") == "mleg"]
 
@@ -140,8 +149,7 @@ async def test_a_slow_cancel_is_said(monkeypatch, tmp_path):
 async def test_a_held_spread_is_said(monkeypatch, tmp_path):
     day = await _begin(monkeypatch, tmp_path, ("fill",))
     await _to(day, lambda: _entries(day))
-    for _ in range(200):
-        await day.clock.sleep(0)
+    await _booked(day)
     out = await strategy_controls.pause(QqqCreditSpreadStrategy())
     assert out["entry"] == {"order": "none", "order_ids": [], "order_may_fill": False, "held": 1,
                             "text": "No entry order is working. 1 spread is held; pausing "
@@ -343,8 +351,9 @@ async def test_the_database_fails_at_1030_then_one_entry_goes_out(monkeypatch, t
     begin, asked = day.clock.now().timestamp(), _unreadable(day, monkeypatch, seconds)
     await _to(day, lambda: _entries(day), 3_000_000)
     assert asked and day.clock.now().timestamp() - begin >= seconds
-    for _ in range(300):
-        await day.clock.sleep(0)
+    await _booked(day)
+    later = day.clock.now().timestamp() + 60                 # and no second one after it
+    await _to(day, lambda: day.clock.now().timestamp() >= later or not engine_manager.is_running(KEY))
     assert len(_entries(day)) == 1 and (await day.session())["status"] == "open"
     assert len([a for a in day.alerts if "can't say whether QQQ is paused" in a]) == alerts
     await engine_manager.stop_worker(KEY)
