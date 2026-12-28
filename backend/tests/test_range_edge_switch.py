@@ -59,7 +59,9 @@ def day(monkeypatch, tmp_path):
         monkeypatch.setattr(trader_lock, "observer_reason", lambda: None)
         monkeypatch.setattr(QqqCreditSpreadStrategy, "activation_block_reason", lambda self: None)
         monkeypatch.setattr(fa, "_known", {EDGE: 40.0})
-        am.set_db_caps({KEYS["main"]: 1, EDGE: 1})
+        caps = am.strategy_cap                       # these days run as paper, where its cap is always 0
+        monkeypatch.setattr(am, "strategy_cap", lambda key, saved=None: (
+            1 if key == EDGE and not am.is_live() else caps(key, saved)))
         async with base.session_scope() as db:       # only what a Start saves counts here
             await db.execute(delete(StrategyState))
         await registry.seed_strategy_state()
