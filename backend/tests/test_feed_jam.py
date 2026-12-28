@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import selectors
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
+import pytest_asyncio
 from tastytrade import DXLinkStreamer
 
 from app.broker import orders
@@ -23,6 +25,44 @@ from app.marketdata import facade
 from app.strategies.qqq_credit_spread.feed import TastytradeSpreadFeed
 from app.tastytrade import streamer as st_mod
 from app.tastytrade.streamer import TTStreamer
+
+
+class Jump(selectors.DefaultSelector):
+    """The clock of a test's event loop: with nothing to do until the next timer, it is there at
+    once. So a busy machine can't make anything late, and a "slow" server costs no time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.passed = 0.0
+
+    def select(self, timeout=None):
+        got = super().select(0)
+        if not got and timeout != 0:
+            self.passed += timeout or 0.01
+        return got
+
+
+class _JumpingLoops(asyncio.DefaultEventLoopPolicy):
+    def new_event_loop(self):
+        clock = Jump()
+        loop = asyncio.SelectorEventLoop(clock)
+        loop.jumping = clock
+        loop.time = lambda: 1000.0 + clock.passed
+        return loop
+
+
+@pytest.fixture(scope="module")
+def event_loop_policy():
+    return _JumpingLoops()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _one_clock(monkeypatch):
+    """``time`` goes by the loop's clock too."""
+    clock = getattr(asyncio.get_running_loop(), "jumping", None)
+    if clock is not None:
+        monkeypatch.setattr(time, "monotonic", lambda: 1000.0 + clock.passed)
+        monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0 + clock.passed)
 
 
 @dataclass
@@ -438,6 +478,7 @@ async def test_a_chart_without_candles_costs_nobody_a_price(feed, fast):
         began = time.monotonic()
         assert await f.candles("SPY", "1m", START) == [] and time.monotonic() - began < 0.05
         assert await f.quote(f"S{int(began * 1000)}", timeout=0.5)
+        await asyncio.sleep(0.02)
     assert len(f.made) == 1 and f.wait.failures == 0
     f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
     await asyncio.sleep(0.02)
