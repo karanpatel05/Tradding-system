@@ -180,6 +180,10 @@ def test_the_card_says_why_it_is_off_and_offers_nothing(quiet):
         assert (card["controls"]["state"], card["controls"]["can_start"], card["controls"]["actions"]) == (
             "blocked", False, [])
         assert card["sizing"]["units"] == 0 and card["sizing"]["editable"] is False
+    # The page decides by these words and values (frontend, #300).
+    assert listed[EDGE]["category"].startswith("Options")
+    assert listed[EDGE]["sizing"]["method"] != "fund_allocation"
+    assert client.get(f"/api/strategies/{EDGE}/backtest/reports").json()["can_run"] is False
     assert listed[EDGE]["execution"] == "Not connected" and "Not trading" in listed[EDGE]["description"]
     assert client.get(f"/api/strategies/{EDGE}/backtest/stream").status_code == 409
     for path in ("record", "performance", "pnl", "position", "positions", "risk", "backtest"):
@@ -218,7 +222,9 @@ def test_the_strategies_page_says_the_same_about_the_others(quiet, without):
     own = after["strategies"].pop()
     assert own["key"] == EDGE and after["totals"].pop("ready") == before["totals"].pop("ready") + 1
     assert after == before
-    assert positions.pop(EDGE)["positions"] == [] and positions.keys() == positions_before.keys()
+    held = positions.pop(EDGE)
+    assert (held["positions"], held["realized_pnl"], held["unrealized_pnl"]) == ([], 0, 0)
+    assert positions.keys() == positions_before.keys()
     # Zero, not unknown: one unknown figure would blank the totals of all strategies.
     assert (own["session_pnl"], own["month_pnl"], own["year_pnl"]) == (0, 0, 0)
     assert (own["session"]["realized_pnl"], own["holdings"]["open_legs"]) == (0, 0)
