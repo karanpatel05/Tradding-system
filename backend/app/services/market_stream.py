@@ -45,8 +45,11 @@ class MarketStream:
     def keep_alive(self) -> None:
         """Called every WS tick. After a DXLink drop the shared streamer clears its
         connection and subscriptions; re-reading the overview symbols reconnects and
-        resubscribes them, so the board recovers without a page reload."""
-        if not self.connected:
+        resubscribes them, so the board recovers without a page reload. The new connection can
+        be there before the next tick, made by another reader, or have only some of the symbols:
+        so it asks for each of them."""
+        streamer = _streamer()
+        if not all(streamer.subscribed(s, quote=s not in CASH_INDICES) for s in _SYMBOLS):
             self.ensure_started()
 
     async def stop(self) -> None:
