@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import time
 from datetime import timedelta
 
 import pytest
@@ -171,6 +172,7 @@ async def test_an_answer_it_cant_use_is_a_wait(bad):
 @pytest.mark.asyncio
 async def test_an_answer_that_never_comes_is_a_wait_and_is_never_cancelled(monkeypatch):
     monkeypatch.setattr(runner_mod, "GATE_LIMIT", 0.02)
+    monkeypatch.setattr(runner_mod, "GATE_LOOK", 0.01)
     r, clock, feed, broker = a_day()
     release, calls = asyncio.Event(), []
 
@@ -341,11 +343,89 @@ async def test_with_an_order_out_an_alert_waits_three_minutes(minutes, alerts):
 
 
 @pytest.mark.asyncio
-async def test_before_the_first_order_an_alert_comes_at_once_and_once():
-    r, clock, feed, broker = a_day(may_send=WAIT("somebody else holds the contract", True))
+async def test_before_the_first_order_an_alert_comes_soon_and_once_but_not_for_one_failed_read():
+    r, clock, feed, broker = a_day(may_send=[
+        (PLAN.open, WAIT("the account can't be read", True)),
+        (after(seconds=10), WAIT("somebody else holds the contract", True))])
+    at, real = [], r.alert_fn
+
+    async def alert(*args):
+        at.append(clock.now())
+        await real(*args)
+    r.alert_fn = alert
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
     while clock.now() < after(minutes=9):
         await asyncio.sleep(0)
     assert r.alerts == [f"{NAME} entry waits: somebody else holds the contract"]
+    assert at and after(seconds=25) <= at[0] <= after(seconds=30)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
+
+
+# --- a gate that hangs never holds up a Pause -----------------------------------------------------------
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["signal", "room", "may_send", "may_replace"])
+async def test_a_pause_wins_over_a_gate_that_hangs(what):
+    r, clock, feed, broker = a_day()
+    broker.fill_open = False
+    moving(feed, clock)
+    pressed, hung, cancelled_at = [], [], []
+    cancel = broker.cancel_confirmed
+
+    async def cancel_at(*args, **kw):
+        cancelled_at.append(clock.now())
+        return await cancel(*args, **kw)
+    broker.cancel_confirmed = cancel_at
+
+    async def hang(*args):
+        hung.append(time.monotonic())
+        await asyncio.Event().wait()
+
+    async def paused():
+        return bool(pressed)
+    setattr(r.gate, what, hang)
+    r.entries_paused_fn = paused
+    day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
+    while not hung:
+        await asyncio.sleep(0.001)
+    out = len(broker.submits)
+    assert out == (what == "may_replace")
+    await asyncio.sleep(0.05)
+    at, clock_at = time.monotonic(), clock.now()
+    pressed.append(1)
+    while (await row())["status"] in ("pending", "entering") and time.monotonic() - at < 4:
+        await asyncio.sleep(0.01)
+    assert time.monotonic() - at < 2
+    assert all(c - clock_at <= timedelta(seconds=2) for c in cancelled_at)
+    assert (await row())["status"] == "skipped" and len(broker.submits) == out
+    assert broker.cancels == (["o1"] if out else [])
+    day.cancel()
+    await asyncio.gather(day, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_while_an_order_rests_an_unanswered_question_is_not_waited_for_again():
+    """The order goes on being read; the question already asked is the only one open."""
+    r, clock, feed, broker = a_day()
+    broker.fill_open = False
+    moving(feed, clock)
+    asked = []
+
+    async def hang(*args):
+        asked.append(time.monotonic())
+        await asyncio.Event().wait()
+    r.gate.may_replace = hang
+    runner_mod.GATE_LIMIT, limit = 0.3, runner_mod.GATE_LIMIT
+    try:
+        day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
+        while not asked:
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.35)
+        before = clock.now()
+        await asyncio.sleep(0.2)                      # real time: many reads fit into it
+        assert clock.now() - before > timedelta(seconds=20) and len(asked) == 1
+        assert broker.cancels == []
+    finally:
+        runner_mod.GATE_LIMIT = limit
+        day.cancel()
+        await asyncio.gather(day, return_exceptions=True)

@@ -236,7 +236,10 @@ class RealClock:
 
 GATE_STEP = 1.0                 # seconds between two questions to the entry gate
 GATE_LIMIT = 5.0                # an answer later than this counts as "wait"
-GATE_ALERT_AFTER = 180.0        # seconds: once it has an order, Alpaca's lists can lag behind it
+GATE_LOOK = 0.25                # seconds between two looks for a Pause while it is asked
+# How long a reason that asks for a person lasts before the alert, in seconds. Longer once it
+# has an order: what Alpaca lists can lag behind that. Never at once: one failed read isn't news.
+GATE_ALERT_BEFORE, GATE_ALERT_AFTER = 15.0, 180.0
 
 FUND_UNAVAILABLE = "fund snapshot unavailable: Alpaca equity not readable"
 
@@ -915,23 +918,31 @@ class QqqSpreadRunner:
                                  "No spread was opened and the entry is not tried again today"))
 
     # ------------------------------------------------ the entry gate (a second QQQ spread)
-    async def _ask(self, question):
-        """The gate's answer, or None when there is none in time. A late one is left to
-        finish, never cancelled (it may be reading from the shared quote stream), and
-        nothing else is asked until it has."""
-        if self._gate_task is not None and not self._gate_task.done():
-            await asyncio.wait({self._gate_task}, timeout=GATE_LIMIT)
-            if not self._gate_task.done():
-                return None
+    async def _ask(self, question, *, queue: bool = True):
+        """The gate's answer, or None: none in time, or a Pause came first. A late one is left
+        to finish, never cancelled (it may be reading from the shared quote stream), and
+        nothing else is asked until it has. ``queue`` False: then don't wait for it either."""
+        old = self._gate_task
+        if old is not None and not old.done() and not (queue and await self._answered(old)):
+            return None
         task = self._gate_task = asyncio.ensure_future(question())
-        await asyncio.wait({task}, timeout=GATE_LIMIT)
-        if not task.done():
+        if not await self._answered(task):
             return None
         if task.cancelled() or task.exception() is not None:
             logger.warning("%s: the entry gate failed", self.name or self.key,
                            exc_info=None if task.cancelled() else task.exception())
             return None
         return task.result()
+
+    async def _answered(self, task: asyncio.Task) -> bool:
+        """Wait for it, but not past GATE_LIMIT and never past a Pause."""
+        for _ in range(max(1, round(GATE_LIMIT / GATE_LOOK))):
+            await asyncio.wait({task}, timeout=GATE_LOOK)
+            if task.done():
+                return True
+            if self._manage_only or await self._entries_paused(fresh=True):
+                return False
+        return False
 
     @staticmethod
     def _said(said: Said | None) -> Said:
@@ -1020,15 +1031,14 @@ class QqqSpreadRunner:
                    {s: -n, l: n} if n else {})
 
     async def _gate_alert(self, said: Said) -> None:
-        """Alert once for a reason that asks for a person: at once before the first order, else
-        when it has lasted (what the account shows can lag behind this strategy's own order)."""
+        """Alert once for a reason that asks for a person, when it has lasted."""
         if not said.alert:
             return
         now, since = self.clock.now(), self._gate_alerts.get(said.reason, False)
         if since is False:
             since = self._gate_alerts[said.reason] = now
-        if since is not None and (not self._gate_ids
-                                  or (now - since).total_seconds() >= GATE_ALERT_AFTER):
+        lasts = GATE_ALERT_AFTER if self._gate_ids else GATE_ALERT_BEFORE
+        if since is not None and (now - since).total_seconds() >= lasts:
             self._gate_alerts[said.reason] = None
             await self._alert(f"QQQ entry waits: {said.reason}")
 
@@ -1045,7 +1055,7 @@ class QqqSpreadRunner:
 
         async def ask():
             return await self.gate.may_replace(plan, signal, remaining, more)
-        said = self._said(await self._ask(ask))
+        said = self._said(await self._ask(ask, queue=False))
         if said.decision != GO:
             await self._gate_alert(said)
         return said.decision == GO
