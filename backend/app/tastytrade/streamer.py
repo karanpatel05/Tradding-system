@@ -115,6 +115,15 @@ class _Link:
         self.subscribed: dict[str, set[str]] = {"Quote": set(), "Trade": set()}
         self.opened: set[str] = set()                           # channels the server has opened
         self.dead: set[str] = set()                             # channels it does without
+        self.opening: set[asyncio.Task] = set()                 # quote and trade channels under way
+
+    def forget_closed(self) -> None:
+        """The server can close a channel. The library then forgets it, and asks for it anew."""
+        known = getattr(self.dx, "_subscription_state", None)
+        if known is not None:
+            for name in [n for n in self.opened if n not in known]:
+                self.opened.discard(name)
+                self.subscribed.get(name, set()).clear()
 
 
 class TTStreamer:
@@ -129,7 +138,7 @@ class TTStreamer:
     # each in turn: right after the channel is back, a long try still waits for the answer to a
     # request from before, but a server that is only slow must get one now and then.
     _TAPE_LIMIT = 3.0
-    _CANDLE_LIMITS = (3.0, 6.0, 10.0)
+    _BARS_FOR = 20.0                    # QQQ's call for its bars begins no new try after this
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
 
     def __init__(self) -> None:
@@ -143,7 +152,12 @@ class TTStreamer:
         # Between connections made only because QQQ needs its bars: 5 s at least, for all readers
         # together, as each one costs everybody a moment without prices.
         self.bars_wait = Wait("DXLink candles", 5.0, least=5.0)
-        self._too_slow: dict[str, int] = {}         # per channel: openings missed in a row
+        # Which limit each channel's opening needs, by what it did last: missed one, or opened in
+        # good time. All go by the highest, because a server that is slow with one is mostly slow
+        # with all; else each would climb the limits by itself, on connections it then drops.
+        self._too_slow: dict[str, int] = {}
+        # Prices the connections had that QQQ's bars had replaced; until it has its bars.
+        self._had: set[tuple[type, str]] = set()
         self._candle_lock = asyncio.Lock()
         self._pumps: list[asyncio.Task] = []
         self._quotes: dict[str, dict] = {}
@@ -235,10 +249,9 @@ class TTStreamer:
             if not ready.done():
                 ready.set_result(False)
 
-    def _received(self, name: str) -> None:
+    def _received(self) -> None:
         """A price or a candle came in: only that proves the feed works."""
         self._worked = True
-        self._too_slow.pop(name, None)
         self.wait.ok()
 
     def _link(self) -> _Link | None:
@@ -328,25 +341,29 @@ class TTStreamer:
                 if link is not self._link() or not self._usable(link, cls):
                     return False
                 name, began = cls.__name__, time.monotonic()
-                side = cls in (TimeAndSale, Candle)
-                opening, missed = name not in link.opened, self._too_slow.get(name, 0)
+                link.forget_closed()
+                opening, missed = name not in link.opened, max(self._too_slow.values(), default=0)
                 if not opening:
                     limit = self._SEND_LIMIT
                 elif cls is TimeAndSale:
                     limit = self._TAPE_LIMIT
                 elif cls is Candle:
-                    turn = missed % len(self._CANDLE_LIMITS) if around_the_entry() else -1
-                    limit = self._CANDLE_LIMITS[turn]
+                    limit = self._OPEN_LIMITS[missed if around_the_entry() else -1]
                 else:
-                    limit = self._OPEN_LIMITS[min(missed, len(self._OPEN_LIMITS) - 1)]
+                    limit = self._OPEN_LIMITS[missed]
+                    if opening:
+                        link.opening.add(asyncio.current_task())
                 try:
                     async with asyncio.timeout(limit):
                         used = await send(link.dx)
                 except Exception as exc:  # noqa: BLE001 - a dead socket, or no answer in time
                     if opening and isinstance(exc, TimeoutError):
-                        if cls is not TimeAndSale:
-                            self._too_slow[name] = missed + 1
-                        if side:
+                        last = len(self._OPEN_LIMITS) - 1
+                        if cls is Candle:               # starts over after the last
+                            self._too_slow[name] = 0 if limit == self._OPEN_LIMITS[last] else missed + 1
+                        elif cls is not TimeAndSale:
+                            self._too_slow[name] = min(missed + 1, last)
+                        if cls in (TimeAndSale, Candle):
                             # Not worth everyone's prices: go on without this channel.
                             logger.warning("DXLink didn't open the %s channel within %.0f s; %s", name, limit,
                                            "the live trade tape is off until the next connection"
@@ -357,9 +374,14 @@ class TTStreamer:
                             return False
                     self._lose(link, f"DXLink {what} failed; dropping connection", exc)
                     return False
+                finally:
+                    link.opening.discard(asyncio.current_task())
                 if opening and used is not False:
                     link.opened.add(name)
-                    logger.info("DXLink %s channel open after %.2f s", name, time.monotonic() - began)
+                    took = time.monotonic() - began
+                    if cls is not TimeAndSale:
+                        self._too_slow[name] = sum(took * 1.2 > x for x in self._OPEN_LIMITS[:-1])
+                    logger.info("DXLink %s channel open after %.2f s", name, took)
                 return link is self._link()
         task = self._own(work(), f"DXLink {what}")
         link.calls.add(task)
@@ -378,6 +400,7 @@ class TTStreamer:
         link, name = self._link(), cls.__name__
         if link is None:
             return False
+        link.forget_closed()
         if symbol in link.subscribed[name]:
             return True
         task = link.joined.get((name, symbol))
@@ -403,8 +426,8 @@ class TTStreamer:
             return
         try:
             async for ev in link.dx.listen(cls):
-                if cls is not TimeAndSale and (self._too_slow or not self._worked):
-                    self._received(cls.__name__)
+                if cls is not TimeAndSale and not self._worked:
+                    self._received()
                 if cls is Quote:
                     self._quotes[ev.event_symbol] = {
                         "bid": _num(ev.bid_price), "ask": _num(ev.ask_price),
@@ -563,31 +586,51 @@ class TTStreamer:
         (``TastytradeSpreadFeed.minute_bars``); a question to ask at that moment for all others
         (``marketdata.replacing``)."""
         how = (symbol, interval, start, end, idle_seconds, first_event_timeout, max_seconds)
-        bars = await self._snapshot(*how)
-        link = self._link()
-        if replaces and not bars and link is not None and not self._usable(link, Candle) \
-                and self.bars_wait.left() == 0 and (replaces is True or replaces()):
-            logger.log(logging.DEBUG if self.bars_wait.failures else logging.WARNING,
-                       "DXLink: a new connection, because the candle channel didn't open")
-            self.bars_wait.failed()
-            self._worked = True                     # our choice: not a connection that failed
-            self._drop(link)
-            bars = await self._snapshot(*how)
+        until = time.monotonic() + self._BARS_FOR
+        bars, link = await self._snapshot(*how)
+        while replaces and not bars and link is not None and time.monotonic() < until:
+            if link is self._link():
+                if self._usable(link, Candle):
+                    break                           # the channel is fine: there are no bars
+                if link.opening and replaces is True:
+                    # Quotes may be about to come on this one: replaced now, they start again.
+                    await asyncio.wait(set(link.opening))
+                    continue
+                if self.bars_wait.left() > 0 or not (replaces is True or replaces()):
+                    break
+                logger.log(logging.DEBUG if self.bars_wait.failures else logging.WARNING,
+                           "DXLink: a new connection, because the candle channel didn't open")
+                self.bars_wait.failed()
+                self._worked = True                 # our choice: not a connection that failed
+                self._drop(link)
+            elif replaces is not True:
+                break                               # somebody else's drop: a chart just asks again
+            self._had |= {(cls, s) for cls in (Quote, Trade) for s in link.subscribed[cls.__name__]}
+            self._own(self._take_over(), "DXLink subscribe again")
+            bars, link = await self._snapshot(*how)
         if bars:
             self.bars_wait.ok()
+            self._had.clear()
         return bars
+
+    async def _take_over(self) -> None:
+        """While QQQ's bars need new connections: ask the new connection for the prices the old one
+        had, now and not only at each reader's next look. They need the time the candles take."""
+        if await self._ensure():
+            await asyncio.gather(*(self._subscribe(cls, symbol) for cls, symbol in sorted(
+                self._had, key=lambda x: (x[0].__name__, x[1]))))
 
     async def _snapshot(self, symbol: str, interval: str, start: datetime, end: datetime | None,
                         idle_seconds: float, first_event_timeout: float,
-                        max_seconds: float) -> list[dict]:
-        """Read one candle snapshot.
+                        max_seconds: float) -> tuple[list[dict], _Link | None]:
+        """Read one candle snapshot; and the connection it was asked on, None without one.
 
         A completed DXLink snapshot can be returned immediately. For streams without
         snapshot flags, keep collecting until the last matching candle has gone quiet.
         """
         dx_interval = _INTERVALS.get(interval)
         if dx_interval is None:
-            return []
+            return [], None
         lo = int(start.timestamp() * 1000)
         # DXLink canonicalizes "=1d" and "=1m" to "=d" and "=m".
         aliases = {dx_interval, {"1d": "d", "1m": "m"}.get(dx_interval, dx_interval)}
@@ -595,14 +638,14 @@ class TTStreamer:
         bars = {}
         async with self._candle_lock:
             if not await self._ensure() or (link := self._link()) is None:
-                return []
+                return [], None
             events = asyncio.Queue()
             self._candle_events = events
             try:
                 if not await self._result(self._call(
                         link, Candle, f"subscribe candles {symbol} {interval}",
                         lambda dx: dx.subscribe_candle([symbol], dx_interval, start_time=start))):
-                    return []
+                    return [], link
                 loop = asyncio.get_running_loop()
                 stop = loop.time() + max_seconds
                 deadline = min(stop, loop.time() + first_event_timeout)
@@ -614,7 +657,7 @@ class TTStreamer:
                     except TimeoutError:
                         break
                     if event is None:  # connection dropped during the snapshot
-                        return []
+                        return [], link
                     if event.event_symbol not in names:
                         continue
                     if getattr(event, "snapshot_begin", False):
@@ -637,7 +680,7 @@ class TTStreamer:
                             break
                     deadline = stop if started or pending else min(stop, loop.time() + idle_seconds)
                 if pending or (started and not ended):
-                    return []
+                    return [], link
             finally:
                 self._candle_events = None
                 if link is self._link():            # after the subscribe, even one still under way
@@ -645,7 +688,7 @@ class TTStreamer:
                     self._call(link, Candle, f"unsubscribe candles {symbol} {interval}",
                                lambda dx: dx.unsubscribe_candle(symbol, dx_interval))
         hi = int((end or datetime.now(timezone.utc)).timestamp() * 1000)
-        return [bars[t] for t in sorted(bars) if lo <= t <= hi and (bars[t]["close"] or 0) > 0]
+        return [bars[t] for t in sorted(bars) if lo <= t <= hi and (bars[t]["close"] or 0) > 0], link
 
 
 _streamer: TTStreamer | None = None

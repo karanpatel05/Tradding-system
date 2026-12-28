@@ -141,7 +141,7 @@ def feed(monkeypatch):
 @pytest.fixture
 def fast(monkeypatch):
     """The same rules with short times."""
-    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_CANDLE_LIMITS": (0.15, 0.3, 0.6), "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
                         "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
     monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
@@ -477,7 +477,7 @@ async def test_a_server_that_is_only_slow_with_candles_still_gives_the_bars(feed
         assert asked < 6
         assert None not in await bids(main, MAINS)
         await asyncio.sleep(0.25)
-    assert len(bars) == 1 and asked == 1 and len(f.made) == 3
+    assert len(bars) == 1 and asked == 0 and len(f.made) == 3
     await f.teardown()
 
 
@@ -516,18 +516,81 @@ async def test_replacements_are_limited_for_all_readers_together(feed, fast, mon
 
 
 @pytest.mark.asyncio
-async def test_a_quote_call_that_waits_during_a_replacement_ends_and_the_next_one_works(
-        feed, fast, monkeypatch):
+async def test_quotes_that_are_about_to_come_are_waited_for_before_a_replacement(feed, fast, monkeypatch):
+    """Replaced under them, they would start again on the new connection."""
     f = feed(Server(opens={"Candle": None, "Quote": 0.12}), Server(opens={"Quote": 0.12}))
     main, edge = two_feeds(monkeypatch, f)
     assert await f.candles("SPY", "1m", START) == []        # a chart found the channel dead
     waiting = asyncio.create_task(f.quote(MAINS["QQQ261223P00600000"]))
     await asyncio.sleep(0.03)
-    began = time.monotonic()
     replacing = asyncio.create_task(edge.minute_bars(START, START + timedelta(minutes=61)))
-    assert await waiting is None and time.monotonic() - began < 0.1
-    assert None not in await bids(main, MAINS)
+    assert (await waiting)["bid"] == 0.10
     assert len(await replacing) == 1 and len(f.made) == 2
+    assert None not in await bids(main, MAINS)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_asks_for_the_same_prices_again_by_itself(feed, fast, monkeypatch):
+    """With nobody looking: QQQ reads its option quotes only once it has its bars."""
+    f = feed(NO_CANDLES)
+    main, edge = two_feeds(monkeypatch, f)
+    assert None not in await bids(main, MAINS) and await main.spot() == 600.0
+    await edge.minute_bars(START, START + timedelta(minutes=61))
+    await asyncio.sleep(0.05)
+    again = {(m[1], m[2]) for m in f.made[1].sent if m[0] == "add" and m[1] != "Candle"}
+    assert again == {*(("Quote", s) for s in MAINS.values()), ("Trade", "QQQ")}
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [True, False])
+async def test_a_server_slow_on_every_channel_gives_bars_and_quotes_on_the_third_connection(
+        feed, fast, monkeypatch, warm):
+    """In real time 9 s for each, against 3, 6 and 10: the channels climb the limits together, and
+    don't restart each other. Charts and other readers ask all the time."""
+    slow = Server(opens={"Quote": 0.5, "Trade": 0.5, "Candle": 0.5})
+    first = Server(opens={"Quote": 0.0, "Trade": 0.0, "Candle": 0.5}) if warm else slow
+    f = feed(first, *[slow] * 20)
+    main, edge = two_feeds(monkeypatch, f)
+    if warm:
+        assert None not in await bids(main, MAINS) and await main.spot()
+
+    async def crowd(read):
+        while True:
+            await read()
+            await asyncio.sleep(0.05)
+    around = [asyncio.create_task(crowd(r)) for r in (
+        lambda: f.quote("SPY"), lambda: f.trade_price("SPY"), lambda: f.candles("SPY", "1m", START))]
+    began = time.monotonic()
+
+    async def enters(strategy, contracts):
+        while not await strategy.minute_bars(START, START + timedelta(minutes=61)):
+            await asyncio.sleep(0.25)
+        while None in await bids(strategy, contracts):
+            await asyncio.sleep(0.05)
+        return time.monotonic() - began
+    took = await asyncio.gather(enters(main, MAINS), enters(edge, EDGES))
+    assert max(took) < 1.6 and len(f.made) == 3, (took, len(f.made))
+    for task in around:
+        task.cancel()
+    await asyncio.gather(*around, return_exceptions=True)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_channel_the_server_closed_is_opened_anew(feed, fast):
+    """A closed candle channel that doesn't open again is a dead one, not a dead connection; and a
+    closed quote channel is asked for its symbols again."""
+    f = feed()
+    assert await f.quote("QQQ") and await f.candles("SPY", "1m", START)
+    dx, server = f._dx, f.made[0].server
+    for name in ("Candle", "Quote"):
+        f.made[0].inbox.put_nowait({"type": "CHANNEL_CLOSED", "channel": dx._channels[name]})
+    await asyncio.sleep(0.02)
+    server.opens = {"Candle": None}
+    assert await f.candles("SPY", "1m", START) == [] and f._dx is dx
+    assert await f.quote("QQQ") and [m[2] for m in f.sent if m[:2] == ("add", "Quote")] == ["QQQ", "QQQ"]
     await f.teardown()
 
 
@@ -584,7 +647,7 @@ async def test_a_slow_server_is_given_more_time_until_it_answers(feed, fast):
     while not (q := await f.quote("QQQ", timeout=0.3)) and time.monotonic() < end:
         await asyncio.sleep(0.01)
     assert q and len(f.made) == 3                           # 0.15 s and 0.3 s weren't enough, 0.6 s is
-    assert f.wait.failures == 0 and f._too_slow == {}
+    assert f.wait.failures == 0
     await f.teardown()
 
 

@@ -59,6 +59,30 @@ async def test_keep_alive_is_a_noop_while_connected(monkeypatch):
     assert stream._task is None and fake.reads == []
 
 
+@pytest.mark.asyncio
+async def test_keep_alive_sees_a_connection_that_was_replaced_between_two_ticks(monkeypatch):
+    fake = _DropStreamer(connected=True)
+    monkeypatch.setattr(ms, "_streamer", lambda: fake)
+
+    async def quote(sym):
+        fake.reads.append(("quote", sym))
+    fake.quote = quote
+    stream = ms.MarketStream()
+    stream.ensure_started()
+    await stream._task
+    asked = len(fake.reads)
+    stream.keep_alive()
+    await stream._task
+    assert len(fake.reads) == asked                 # the same connection: nothing to do
+    fake._dx = object()
+    stream.keep_alive()
+    await stream._task
+    assert len(fake.reads) == 2 * asked
+    stream.keep_alive()
+    await stream._task
+    assert len(fake.reads) == 2 * asked
+
+
 def test_overview_day_change_from_prev_close(monkeypatch):
     class _S:
         _quotes = {"SPY": {"bid": 728.6, "ask": 728.7}}
