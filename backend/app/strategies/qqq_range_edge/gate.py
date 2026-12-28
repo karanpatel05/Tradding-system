@@ -108,7 +108,7 @@ class RangeEdgeGate:
         async def ask(until: float) -> Chosen:
             main, xsp = await self._day(plan)
             own = None
-            if not main.data.get("signal") and (main.status in rules.NOT_SENT
+            if not main.signal and (main.status in rules.NOT_SENT
                                                 or main.never_starts(self.clock.now())):
                 own, why = await self._mains_signal(plan, bars, until)
                 if own is None:
@@ -119,7 +119,7 @@ class RangeEdgeGate:
             turn = self._turn(plan, main, xsp)
             if not turn.go:
                 return Chosen(_said(turn))
-            base = own if pick.own else L.Signal.from_dict(dict(main.data["signal"]))
+            base = own if pick.own else L.Signal.from_dict(dict(main.signal))
             short, long = pick.strikes.short, pick.strikes.long
             signal = replace(base, short_strike=short, long_strike=long,
                              short_symbol=L.occ_symbol(plan.day, pick.right, short, base.ticker),
