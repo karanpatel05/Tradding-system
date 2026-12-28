@@ -116,9 +116,10 @@ class _Link:
 
 
 class TTStreamer:
-    # How long the server may take to open a channel. The first limit leaves a reader with
-    # 6 s, such as the closing code, time for a second connection. It rises for a channel that keeps missing it, or a server that is
-    # only slow would be dropped just before every answer. The library itself gives up after 10 s.
+    # How long the server may take to open a channel. The first limit leaves a reader with 6 s,
+    # such as the closing code, time for a second connection. It rises for a channel that keeps
+    # missing it, or a server that is only slow would be dropped just before every answer. The
+    # library itself gives up after 10 s.
     _OPEN_LIMITS = (3.0, 6.0, 10.0)
     # A candle channel that missed all of them, on connections that may be giving everyone else
     # prices, is left alone for this long before another connection is spent on it.
