@@ -22,7 +22,7 @@ import anyio
 from tastytrade import DXLinkStreamer
 from tastytrade.dxfeed import Candle, Quote, TimeAndSale, Trade
 
-from app.tastytrade.session import NotConnected, Session, Wait, get_tt_session
+from app.tastytrade.session import NotConnected, Session, Wait, around_the_entry, get_tt_session
 
 logger = logging.getLogger("trading.tt_streamer")
 
@@ -124,9 +124,10 @@ class TTStreamer:
     # library itself gives up after 10 s.
     _OPEN_LIMITS = (3.0, 6.0, 10.0)
     # The connection goes on without these two when they don't open: the browser's tape, until the
-    # next connection, and candles (``candles``). Those get longer tries now and then, for a server
-    # that is only slow, and then start over: right after the channel is back, a long one still
-    # waits for the answer to a request from before.
+    # next connection, and candles (``candles``). Those get the last limit: only other candle readers
+    # wait behind them. Around QQQ's entry its bars may be the ones that wait, so there they get
+    # each in turn: right after the channel is back, a long try still waits for the answer to a
+    # request from before, but a server that is only slow must get one now and then.
     _TAPE_LIMIT = 3.0
     _CANDLE_LIMITS = (3.0, 6.0, 10.0)
     _SEND_LIMIT = 3.0                   # a message on a channel that is open
@@ -334,7 +335,8 @@ class TTStreamer:
                 elif cls is TimeAndSale:
                     limit = self._TAPE_LIMIT
                 elif cls is Candle:
-                    limit = self._CANDLE_LIMITS[missed % len(self._CANDLE_LIMITS)]
+                    turn = missed % len(self._CANDLE_LIMITS) if around_the_entry() else -1
+                    limit = self._CANDLE_LIMITS[turn]
                 else:
                     limit = self._OPEN_LIMITS[min(missed, len(self._OPEN_LIMITS) - 1)]
                 try:
@@ -552,7 +554,7 @@ class TTStreamer:
                       idle_seconds: float = 2.0,
                       first_event_timeout: float = 10.0,
                       max_seconds: float = 30.0,
-                      replaces: bool | Callable[[], Awaitable[bool]] = False) -> list[dict]:
+                      replaces: bool | Callable[[], bool] = False) -> list[dict]:
         """One regular-session candle snapshot, oldest first (``_snapshot``).
 
         When the server doesn't open the candle channel, everybody goes on without candles: the
@@ -564,8 +566,7 @@ class TTStreamer:
         bars = await self._snapshot(*how)
         link = self._link()
         if replaces and not bars and link is not None and not self._usable(link, Candle) \
-                and self.bars_wait.left() == 0 and (replaces is True or await replaces()) \
-                and link is self._link():
+                and self.bars_wait.left() == 0 and (replaces is True or replaces()):
             logger.log(logging.DEBUG if self.bars_wait.failures else logging.WARNING,
                        "DXLink: a new connection, because the candle channel didn't open")
             self.bars_wait.failed()
