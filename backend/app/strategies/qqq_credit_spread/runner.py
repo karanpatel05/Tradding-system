@@ -3850,6 +3850,14 @@ class QqqSpreadRunner:
         want = int(data.get("open_qty") or 0)
         s, l = self._syms(sess)
         ledger = tuple(await self.broker.leg_quantities(s, l))      # a failure: retried
+        if want > 0 and hasattr(self.broker, "closed_by_hand"):
+            # Before anything is said about expiry: a spread the user closed at Alpaca was not
+            # held. Booked or marked there; the stored day is the truth then.
+            hand = await self.broker.closed_by_hand(self.key, plan.day, self.clock.now())
+            if hand == "wait":
+                raise _RetryLater()
+            if await self._taken_over(sess):            # also when the five-minute pass was faster
+                return True
         account = tuple(await self.broker.account_leg_quantities(s, l))
         if want > 0 and ledger == (want, want) and account == (0, 0):
             await self.clock.sleep(FLAT_CONFIRM_DELAY)      # flat: confirm it twice
@@ -4055,6 +4063,10 @@ class QqqSpreadRunner:
             if state == "unknown":
                 await self._log(f"QQQ spread {old['session_date']}: a close order's state is "
                                 f"still unknown on a later start; retrying", level="warning")
+                return
+        if hasattr(self.broker, "closed_by_hand"):      # closed at Alpaca while the app was off
+            hand = await self.broker.closed_by_hand(self.key, old["session_date"], self.clock.now())
+            if hand == "wait" or await self._taken_over(old):
                 return
         if sq == 0 and lq == 0:
             if await self._book_broker_liquidation(old, s, l):

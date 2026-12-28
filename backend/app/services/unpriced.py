@@ -44,4 +44,25 @@ async def unpriced_days(key: str) -> set[date]:
     async with session_scope() as db:
         rows = (await db.execute(select(TradeRecord).where(
             TradeRecord.strategy_key == key, TradeRecord.status == "closed"))).scalars().all()
-    return {et_date(t.entry_time) or et_date(t.exit_time) for t in rows if is_unpriced(t)} - {None}
+    return ({et_date(t.entry_time) or et_date(t.exit_time) for t in rows if is_unpriced(t)}
+            | set(await unbooked_closes(key)) | await unsettled_days(key)) - {None}
+
+
+async def unsettled_days(key: str, today: date | None = None) -> set[date]:
+    """QQQ days that are over without a result, until they are booked: a pin, one leg left over, an
+    error with contracts still on record. An ordinary held day has its provisional figure and isn't
+    here. Never $0, however long it takes."""
+    from app.qqq_keys import QQQ_RECORD_KEYS
+    if key not in QQQ_RECORD_KEYS:
+        return set()
+    from app.strategies.qqq_credit_spread import store
+    return await store.days_without_figure(key, today)
+
+
+async def unbooked_closes(key: str) -> dict[date, dict]:
+    """The days closed at Alpaca that aren't booked yet (the QQQ spreads' ``hand_closes``). Their
+    records are still open, so ``is_unpriced`` can't see them."""
+    from app.strategies.qqq_credit_spread import hand_closes
+    if key not in hand_closes.BOOKS_CLOSES_FOR:
+        return {}
+    return await hand_closes.unbooked(key)

@@ -210,6 +210,12 @@ class AlpacaSpreadBroker:
         net = await app_net_positions()
         return max(0, -int(net.get(short_occ, 0))), max(0, int(net.get(long_occ, 0)))
 
+    async def closed_by_hand(self, key: str, day, now) -> str:
+        """The 16:04 step's check for a spread closed at Alpaca, from the orders that
+        ``leg_quantities`` has just read (``hand_closes.check_day``)."""
+        from app.strategies.qqq_credit_spread import hand_closes
+        return await hand_closes.check_day(key, day, now=now, refresh=False, final=True)
+
     async def account_leg_quantities(self, short_occ: str, long_occ: str) -> tuple[int, int]:
         """(short qty, long qty) the whole shared paper ACCOUNT holds in these legs
         (GET /v2/positions). Unlike ``leg_quantities`` this sees fills from untagged
