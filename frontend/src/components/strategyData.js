@@ -329,11 +329,12 @@ export function resultOpen(session) {
   const h = heldToExpiry(session);
   return Boolean(h) && !h.settled && h.expectedPnl === null && session.pnl_status !== "provisional";
 }
-// The live-positions rows without those figures: unknown, not $0.
+// The live-positions rows without those figures: unknown, not $0. A row the server already
+// counts as unpriced stays as it is, so it isn't reported a second time as missing.
 export function withoutOpenResults(rows, strategies) {
   const open = new Set((strategies || []).filter((s) => resultOpen(s?.session)).map((s) => s.key));
   if (!rows || !open.size) return rows;
-  return Object.fromEntries(Object.entries(rows).map(([key, r]) => [key, r && open.has(key) ? { ...r, realized_pnl: null, unrealized_pnl: null } : r]));
+  return Object.fromEntries(Object.entries(rows).map(([key, r]) => [key, r && open.has(key) && !unpricedCount(r) ? { ...r, realized_pnl: null, unrealized_pnl: null } : r]));
 }
 
 // "Tue, Dec 15" for an ISO session date, or null.
