@@ -141,8 +141,8 @@ def feed(monkeypatch):
 @pytest.fixture
 def fast(monkeypatch):
     """The same rules with short times."""
-    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_TAPE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
-                        "_CANDLE_REST": 0.4, "_CLOSE_LIMIT": 0.5}.items():
+    for name, value in {"_OPEN_LIMITS": (0.15, 0.3, 0.6), "_SIDE_LIMIT": 0.15, "_SEND_LIMIT": 0.15, "_CONNECT_TIMEOUT": 0.5,
+                        "_CLOSE_LIMIT": 0.5}.items():
         monkeypatch.setattr(TTStreamer, name, value)
     monkeypatch.setattr(st_mod.Wait, "STEPS", (0.0, 0.1, 0.2, 0.4))
 
@@ -344,8 +344,14 @@ async def test_after_a_reconnect_qqqs_own_read_gets_the_new_prices_of_the_right_
 async def test_candles_nobody_waits_for_are_unsubscribed_after_their_subscribe(feed, fast):
     f = feed(Server(opens={"Candle": 0.08}))
     start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
-    await give_up(f.candles("SPY", "1m", start), 0.03)
-    await asyncio.sleep(0.15)
+    reader = asyncio.create_task(f.candles("SPY", "1m", start))
+    while not f.sent:                                       # until its channel is being opened
+        await asyncio.sleep(0)
+    reader.cancel()
+    await asyncio.gather(reader, return_exceptions=True)
+    end = time.monotonic() + 2
+    while len(f.sent) < 3 and time.monotonic() < end:
+        await asyncio.sleep(0.01)
     assert [m[0] for m in f.sent if m[1] == "Candle"] == ["CHANNEL_REQUEST", "add", "remove"]
     bars = await f.candles("QQQ", "1m", start)
     assert len(bars) == 1 and bars[0]["symbol"] == "QQQ" and len(f.made) == 1
@@ -413,20 +419,80 @@ async def test_a_second_ask_for_a_channel_that_never_opened_ends_by_our_limit(fe
     await f.teardown()
 
 
+START = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
+NO_CANDLES = Server(opens={"Candle": None})
+
+
 @pytest.mark.asyncio
-async def test_candles_get_new_connections_but_not_at_everyone_elses_cost(feed, fast):
-    """Quotes work, the candle channel doesn't open: three tries on new connections, then it is
-    left alone, and tried again after a rest."""
-    f = feed(*[Server(opens={"Candle": None}) for _ in range(4)])
-    start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
-    for tries in range(1, 5):
-        assert await price(f) and len(f.made) == tries
-        assert await f.candles("SPY", "1m", start) == []
-    assert await f.quote("SPY") and len(f.made) == 4        # still there after the fourth
-    assert await f.candles("SPY", "1m", start) == [] and len(f.made) == 4
-    await asyncio.sleep(0.45)
-    assert await f.candles("SPY", "1m", start) == []        # drops it, for a new one
-    assert len(await f.candles("SPY", "1m", start)) == 1 and len(f.made) == 5
+async def test_candles_go_over_a_spare_connection_while_their_channel_is_dead(feed, fast):
+    """In the same call. Quotes keep their connection, and nothing changes for them."""
+    f = feed(NO_CANDLES)
+    assert await f.quote("QQQ")
+    assert len(await f.candles("SPY", "1m", START)) == 1 and len(f.made) == 2
+    began = time.monotonic()
+    assert len(await f.candles("QQQ", "1m", START)) == 1    # at once now, over the same spare one
+    assert time.monotonic() - began < 0.1 and len(f.made) == 2
+    assert [m[1] for m in f.made[1].sent if m[0] == "CHANNEL_REQUEST"] == ["Candle"]
+    assert await f.quote("DIA") and ("add", "Quote", "DIA") in f.made[0].sent
+    assert f.wait.failures == 0 and f._too_slow == {}
+    f.made[0].inbox.put_nowait(ConnectionError("socket closed by server"))
+    await asyncio.sleep(0.02)
+    spare = f._spare
+    assert len(await f.candles("QQQ", "1m", START)) == 1    # the new shared connection has them
+    await asyncio.sleep(0.05)
+    assert f._spare is None and spare._dx is None and len(f.made) == 3
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+async def test_a_dead_candle_channel_everywhere_costs_nobody_a_price(feed, fast):
+    """The spare connections miss too: replaced with waits, while quotes keep the one they had."""
+    f = feed(*[NO_CANDLES] * 30)
+    assert await f.quote("QQQ")
+    end, first = time.monotonic() + 1.5, f._dx
+    while time.monotonic() < end:
+        assert await f.candles("SPY", "1m", START) == []
+        began = time.monotonic()
+        assert await f.quote(f"S{int(began * 1000)}", timeout=0.5) and time.monotonic() - began < 0.2
+        await asyncio.sleep(0.02)
+    assert f._dx is first and f.wait.failures == 0
+    assert 3 <= len(f.made) <= 8 and f._spare.wait.failures >= 2
+    f.servers = []
+    while not await f.candles("SPY", "1m", START):
+        assert time.monotonic() < end + 2
+        await asyncio.sleep(0.02)
+    await f.teardown()
+    assert f._spare is None
+
+
+@pytest.mark.asyncio
+async def test_option_quotes_never_wait_behind_a_charts_candles(feed, fast, monkeypatch):
+    f = feed(*[NO_CANDLES] * 30)
+    main, _ = two_feeds(monkeypatch, f)
+    charts = [asyncio.create_task(f.candles(s, "1m", START)) for s in ("SPY", "DIA")]
+    while not any(m[1] == "Candle" for m in f.sent):
+        await asyncio.sleep(0)
+    began = time.monotonic()
+    assert None not in await bids(main, MAINS)
+    assert time.monotonic() - began < 0.14                  # less than the candles' own limit
+    await asyncio.gather(*charts)
+    await f.teardown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server", [NO_CANDLES, Server(opens={"Candle": 0.1})], ids=["dead", "slow"])
+async def test_a_worker_that_is_stopped_in_a_candle_read_leaves_at_once(feed, fast, server):
+    """Its unsubscribe is sent later, by the streamer: a Pause or a shutdown doesn't wait for it."""
+    f = feed(server)
+    worker = asyncio.create_task(f.candles("QQQ", "1m", START))
+    while not f.sent:
+        await asyncio.sleep(0)
+    began = time.monotonic()
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+    assert time.monotonic() - began < 0.05
+    await asyncio.sleep(0.25)
+    assert [m[0] for m in f.made[0].sent if m[1] == "Candle"][1:] == ([] if server is NO_CANDLES else ["add", "remove"])
     await f.teardown()
 
 

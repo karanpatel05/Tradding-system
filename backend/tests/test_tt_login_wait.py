@@ -35,6 +35,7 @@ class Tastytrade:
     def __init__(self) -> None:
         self.now, self.up, self.delay = 1000.0, False, 0.0
         self.connects_up = self.refuses = False
+        self.raises: Exception | None = None
         self.logins: list[float] = []
         self.connects: list[float] = []
 
@@ -42,6 +43,8 @@ class Tastytrade:
         if request.url.path == "/oauth/token":
             self.logins.append(self.now)
             await asyncio.sleep(self.delay)
+            if self.raises:
+                raise self.raises
             if self.refuses:
                 return httpx.Response(400, json={"error_code": "invalid_grant",
                                                  "error_description": "Grant revoked"})
@@ -148,6 +151,37 @@ async def test_a_refused_login_is_left_alone_at_any_hour(server, monkeypatch):
     tt.reset_tt_session()                                   # and new credentials start afresh
     server.refuses, server.up = False, True
     await (await tt.get_tt_session()).refresh()
+
+
+@pytest.mark.asyncio
+async def test_one_refusal_after_another_failure_does_not_cost_the_entry(server, clock):
+    """A 503 at 10:29:00 and a refusal at 10:29:01 must not mean no login until 10:34. Only the
+    second refusal in a row does."""
+    session, tries = await tt.get_tt_session(), []
+
+    async def until(at):
+        while clock.t < et(at):
+            if not session.resting():
+                n = len(server.logins)
+                try:
+                    await session.refresh()
+                except NotConnected:
+                    pass
+                tries.extend([clock.t.strftime("%M:%S")] * (len(server.logins) - n))
+            await clock.sleep(1.0)
+    clock.t = et("10:29:00")
+    session.wait.failures = 1                               # so the 503 isn't the first
+    await until("10:29:01")
+    server.refuses = True
+    session.wait.failures = 1
+    await until("10:29:02")
+    server.refuses, server.up = False, True
+    await until("10:29:10")
+    assert tries[:2] == ["29:00", "29:01"] and session.wait.failures == 0, tries
+    server.refuses, session.session_expiration = True, 0.0
+    began = len(tries)
+    await until("10:39:00")
+    assert len(tries) - began == 3, tries[began:]           # at once, once more, and after 5 minutes
 
 
 @pytest.mark.asyncio
@@ -266,12 +300,16 @@ async def test_ten_presses_after_a_refusal_and_then_new_credentials(server):
 
 
 @pytest.mark.asyncio
-async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch):
+@pytest.mark.parametrize("how", [None, httpx.ReadTimeout(""), httpx.ConnectTimeout("")],
+                         ids=["our limit", "read", "connect"])
+async def test_the_badge_is_back_a_minute_after_a_login_that_hung(server, monkeypatch, how):
     """Its result is asked for again at every look, not kept for five minutes; the wait decides."""
-    server.delay = 60.0
+    server.delay, server.raises = 0.0 if how else 60.0, how
     session = await tt.get_tt_session()
     monkeypatch.setattr(type(session), "LOGIN_LIMIT", 0.05)
     assert await status.probe(force=True) == status.TIMEOUT_RESULT
+    assert status.explain(status._cache["result"]) == "Tastytrade didn't answer in time."
+    server.raises = None
     server.delay, server.up, server.now = 0.0, True, server.now + 60.0
     assert await status.probe() == status.TIMEOUT_RESULT    # the last known, and a check begins
     await status._inflight
