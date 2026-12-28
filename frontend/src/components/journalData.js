@@ -28,6 +28,13 @@ export function shortName(key, name) {
   return first || String(key || "—");
 }
 
+// Whether a day's trades table must say whose each trade is: more than one strategy traded,
+// or the second QQQ strategy did (its contracts look like the main spread's).
+export const tellApart = (trades) => {
+  const keys = new Set((trades || []).map((t) => t?.strategy_key || ""));
+  return keys.size > 1 || keys.has("qqq_range_edge");
+};
+
 export const splitOf = (row) => (Array.isArray(row?.by_strategy) ? row.by_strategy : null);
 export const hasSplit = (rows) => (rows || []).some((r) => splitOf(r) !== null);
 
