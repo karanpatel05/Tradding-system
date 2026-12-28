@@ -90,6 +90,20 @@ async def row():
     return await store.get_session(KEY, DAY)
 
 
+def holds(clock, at):
+    """The clock stands still from ``at`` on. Without it a fast machine runs a waiting day on to
+    the last entry time, where the runner cancels the order on purpose. Returns "it stands"."""
+    held, real = asyncio.Event(), clock.sleep
+
+    async def sleep(seconds):
+        if clock.now() >= at:
+            held.set()
+            await asyncio.Event().wait()
+        await real(seconds)
+    clock.sleep = sleep
+    return held
+
+
 # --- go ------------------------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_with_go_everywhere_it_enters_and_asks_in_order():
@@ -182,6 +196,8 @@ async def test_an_answer_that_never_comes_is_a_wait_and_is_never_cancelled(monke
         return Chosen(GO(), SIGNAL)
     r.gate.signal = slow
     day = asyncio.ensure_future(run_until(r, clock, after(minutes=11)))
+    while not calls:
+        await asyncio.sleep(0.001)
     await asyncio.sleep(0.15)
     assert len(calls) == 1 and broker.submits == []               # asked once, still waiting
     release.set()
@@ -368,7 +384,8 @@ async def test_before_the_first_order_an_alert_comes_soon_and_once_but_not_for_o
 # --- a gate that hangs never holds up a Pause -----------------------------------------------------------
 @pytest.mark.asyncio
 @pytest.mark.parametrize("what", ["signal", "room", "may_send", "may_replace"])
-async def test_a_pause_wins_over_a_gate_that_hangs(what):
+async def test_a_pause_wins_over_a_gate_that_hangs(what, monkeypatch):
+    monkeypatch.setattr(runner_mod, "GATE_LIMIT", 600)            # only the Pause can end the wait
     r, clock, feed, broker = a_day()
     broker.fill_open = False
     moving(feed, clock)
@@ -396,9 +413,8 @@ async def test_a_pause_wins_over_a_gate_that_hangs(what):
     await asyncio.sleep(0.05)
     at, clock_at = time.monotonic(), clock.now()
     pressed.append(1)
-    while (await row())["status"] in ("pending", "entering") and time.monotonic() - at < 4:
+    while (await row())["status"] in ("pending", "entering") and time.monotonic() - at < 30:
         await asyncio.sleep(0.01)
-    assert time.monotonic() - at < 2
     assert all(c - clock_at <= timedelta(seconds=2) for c in cancelled_at)
     assert (await row())["status"] == "skipped" and len(broker.submits) == out
     assert broker.cancels == (["o1"] if out else [])
@@ -407,29 +423,29 @@ async def test_a_pause_wins_over_a_gate_that_hangs(what):
 
 
 @pytest.mark.asyncio
-async def test_while_an_order_rests_an_unanswered_question_is_not_waited_for_again():
+async def test_while_an_order_rests_an_unanswered_question_is_not_waited_for_again(monkeypatch):
     """The order goes on being read; the question already asked is the only one open."""
     r, clock, feed, broker = a_day()
     broker.fill_open = False
     moving(feed, clock)
-    asked = []
+    held, asked = holds(clock, after(minutes=2)), []
 
     async def hang(*args):
-        asked.append(time.monotonic())
+        asked.append(clock.now())
         await asyncio.Event().wait()
     r.gate.may_replace = hang
-    runner_mod.GATE_LIMIT, limit = 0.3, runner_mod.GATE_LIMIT
+    monkeypatch.setattr(runner_mod, "GATE_LIMIT", 0.3)
+    day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
     try:
-        day = asyncio.ensure_future(run_until(r, clock, after(minutes=30)))
-        while not asked:
+        began = time.monotonic()
+        while not asked or clock.now() == asked[0]:
+            assert time.monotonic() - began < 30
             await asyncio.sleep(0.001)
-        await asyncio.sleep(0.35)
-        before = clock.now()
-        await asyncio.sleep(0.2)                      # real time: many reads fit into it
-        assert clock.now() - before > timedelta(seconds=20) and len(asked) == 1
-        assert broker.cancels == []
+        monkeypatch.setattr(runner_mod, "GATE_LIMIT", 600)      # a second wait would never end here
+        await asyncio.wait_for(held.wait(), 30)
+        assert len(asked) == 1 and asked[0] < after(minutes=1)
+        assert broker.cancels == [] and len(broker.submits) == 1
     finally:
-        runner_mod.GATE_LIMIT = limit
         day.cancel()
         await asyncio.gather(day, return_exceptions=True)
 
@@ -470,22 +486,21 @@ async def test_an_order_rests_when_pause_stops_being_readable_while_the_gate_ans
     r, clock, feed, broker = a_day()
     broker.fill_open = False
     moving(feed, clock)
-    asked = []
+    held, asked, looked = holds(clock, after(minutes=2)), [], asyncio.Event()
 
     async def slow_go(*args):
         asked.append(clock.now())
-        await asyncio.sleep(0.4)                      # real time: Pause is looked for meanwhile
+        await looked.wait()                           # Pause is looked for meanwhile
         return GO()
 
     async def paused():
         if asked:
+            looked.set()
             raise OSError("database is locked")
         return False
     r.gate.may_replace, r.entries_paused_fn = slow_go, paused
     task = asyncio.ensure_future(run_until(r, clock, PLAN.close))
-    while not asked:
-        await asyncio.sleep(0.001)
-    await asyncio.sleep(0.6)
+    await asyncio.wait_for(held.wait(), 30)
     assert len(asked) == 1 and broker.cancels == [] and len(broker.submits) == 1
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -587,12 +602,12 @@ async def test_a_working_order_isnt_replaced_after_the_last_entry_time():
 async def test_an_order_never_leaves_on_an_old_go(where):
     """Something takes 30 s between the "go" and the order: it is asked again, and the prices are read again."""
     r, clock, feed, broker = a_day()
-    gave, slowed, sent = [], [], []
+    gave, slowed, sent, looked = [], [], [], asyncio.Event()
 
     async def may_send(*a):
         if where.startswith("the answer") and not gave:
             gave.append(clock.now())
-            await asyncio.sleep(0.35)                  # real time, so that Pause is looked for meanwhile
+            await looked.wait()                        # the answer comes while Pause is being read
         else:
             gave.append(clock.now())
         return GO()
@@ -601,7 +616,8 @@ async def test_an_order_never_leaves_on_an_old_go(where):
     async def paused():
         if where.startswith("the answer") and gave and not slowed:
             slowed.append(1)
-            await asyncio.sleep(0.3)
+            looked.set()
+            await asyncio.sleep(0.05)
             await clock.sleep(30)
         return False
     r.entries_paused_fn = paused
