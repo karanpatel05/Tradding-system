@@ -707,7 +707,7 @@ async def test_a_failed_morning_check_blocks_new_entries_only(monkeypatch):
     monkeypatch.setattr("app.services.alerts.send_alert", send_alert)
     try:
         assert await am.morning_recheck(engine=object(), sleep=sleep) == "the live account read failed"
-        assert slept == [60, 180] and len(alerts) == 1 and "Kill and closes still work" in alerts[0]
+        assert slept == [60, 180] and len(alerts) == 1 and "close at Alpaca" in alerts[0]
         assert am.entries_block_reason().startswith("the morning live account check failed")
         assert not trader_lock.is_observer() and ac.trading_base() and ac.configured()
         assert await am.morning_recheck(engine=object(), sleep=sleep) is None

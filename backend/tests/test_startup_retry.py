@@ -315,7 +315,7 @@ async def test_the_refusal_alert_says_a_restart_is_needed_and_kill_does_not_work
     monkeypatch.setattr(trader_lock, "force_observer", lambda reason: None)
     await am.refuse_trading("the database is locked; still so after 3 minutes of retries")
     assert "still so after 3 minutes" in sent[0]
-    assert "Kill doesn't work until the service is restarted" in sent[0]
+    assert "Nothing trades until the service is restarted" in sent[0]
 
 
 # --- a real process, a real signal ---------------------------------------------------
