@@ -82,13 +82,16 @@ class Main:
     start_by: datetime              # it may begin until then (10:30 plus its grace)
 
     def never_starts(self, now: datetime) -> bool:
-        """It has no day and won't get one that trades. A running worker always saves its day,
-        however slowly; one switched on after ``start_by`` saves it as missed."""
-        return self.status is None and not self.running and now > self.start_by
+        """It has sent nothing and won't today. A running worker always saves its day, however
+        slowly; one switched on after ``start_by`` saves it as missed. So does one that comes back
+        to a "pending" day, stopped before it had begun to wait for prices; a day that had begun
+        (``entry_waiting``) is taken up again at any time."""
+        begun = self.status is not None and (self.status != "pending" or self.data.get("entry_waiting"))
+        return not begun and not self.running and now > self.start_by
 
     def finished(self, now: datetime) -> bool:
         """Its entry is over: no order of it can fill any more, and none will be sent."""
-        if self.status is None:
+        if self.status in (None, "pending"):
             return self.never_starts(now)
         return (self.status in NOT_SENT | _SENT - {"entering"}
                 and not self.data.get("entry_working") and not self.data.get("unsettled"))
@@ -118,11 +121,11 @@ def strikes(day: date, now: datetime, main: Main, own: Mapping | None = None) ->
     def wait(reason: str) -> Pick:
         return Pick(Answer(WAIT, reason))
     status = main.status
-    if status == "pending":
+    if status == "pending" and not main.never_starts(now):
         return wait("the main spread hasn't started its entry, so its strikes can still change")
     if status is None and not main.never_starts(now):
         return wait("the main spread hasn't begun its day yet")
-    if status is not None and status not in _SENT | NOT_SENT:
+    if status not in _SENT | NOT_SENT | {None, "pending"}:
         return wait(f"the main spread's day has a status this version doesn't know ({status})")
     signal, worked_out = main.data.get("signal"), False
     if not signal:
