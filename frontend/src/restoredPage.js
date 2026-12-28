@@ -1,7 +1,7 @@
 // Back or Forward can bring a page back exactly as it was left, account figures and all,
 // even after a logout or an expired login. So the dashboard blanks itself as it is left.
 // If that same page is ever in front of someone again, it stays blank and loads again,
-// which checks the session: then the dashboard with Emergency stop, or the login.
+// which checks the session: then the dashboard, or the login.
 //
 // It is never simply un-hidden, because a restored page may be shown before the browser
 // says it was restored. Switching apps or tabs doesn't leave the page, so nothing happens.
