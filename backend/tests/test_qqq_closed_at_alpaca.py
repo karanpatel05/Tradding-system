@@ -201,6 +201,10 @@ async def test_the_rest_is_shown_but_never_booked(monkeypatch, tmp_path, case, s
         assert [s for _, s, _ in await legs()] == ["open", "open"]
         await day.next_morning()
     assert len([a for a in day.alerts if hand_closes.NOT_BOOKED in a]) == 1, day.alerts
+    left = [a for a in day.alerts if "may be delivered" in a]
+    want = {"only the short": "short 0 / long 1", "only the long": "short 1 / long 0",
+            "a part": "short 2 / long 2", "the user's own trade too": "isn't clear"}.get(case)
+    assert len(left) == (want is not None) and (not left or want in left[0]), left
 
 
 async def test_the_second_leg_follows_later_and_then_it_is_booked(monkeypatch, tmp_path):
@@ -304,3 +308,34 @@ async def test_nothing_is_booked_while_an_order_of_the_app_is_not_settled(monkey
     assert await check(final=True) == "noted"
     sess = await day.session()
     assert sess["status"] == "error" and sess["realized_pnl"] is None
+
+
+async def test_the_app_is_back_only_the_next_morning(monkeypatch, tmp_path):
+    """The start books it at once: no alert that the spread is still held."""
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(11, 0)
+    by_hand(day, BUY, SELL)
+    restart(day)
+    nxt = L.next_session_day(DAY)
+    day.clock.t = datetime(nxt.year, nxt.month, nxt.day, 9, 0, tzinfo=L.ET)
+    for old in await store.unresolved_before(KEY, nxt):
+        await day.runner._resolve_stale(old)
+    await settled(day)
+    assert not [a for a in day.alerts if "still shows legs" in a]
+
+
+async def test_the_five_minute_pass_books_it_during_the_1604_step(monkeypatch, tmp_path):
+    day = await open_day(monkeypatch, tmp_path)
+    await day.until(15, 59)
+    by_hand(day, BUY, SELL)
+    go_to(day, 16, 5)
+    real = type(day.runner.broker).closed_by_hand
+
+    async def later(self, key, at, now):
+        await day.expiry_pass()
+        await real(self, key, at, now)
+        return "none"
+    monkeypatch.setattr(type(day.runner.broker), "closed_by_hand", later)
+    monkeypatch.setattr(type(day.runner), "_mark_flat", None)          # must not get that far
+    assert await day.runner.classify_once(DAY) == "settled"
+    await settled(day)

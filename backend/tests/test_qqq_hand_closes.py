@@ -99,3 +99,16 @@ def test_a_spread_that_is_still_there_whole_was_not_closed():
     """The user closed contracts of their own in the same series."""
     assert judge(both(), account={"short": -1, "long": 1}).state == "none"
     assert judge(both(), account={"short": -1, "long": 3}).state == "none"
+
+
+@pytest.mark.parametrize("filled, state", [("0", "none"), ("1", "wait")])
+def test_an_order_filled_in_part_so_far_is_noticed_too(filled, state):
+    o = {**order("a", S, "buy", 3), "status": "partially_filled", "filled_qty": filled}
+    assert judge([o], n=3).state == state
+
+
+def test_a_missing_price_still_says_what_was_closed():
+    found = judge([{**both()[0], "filled_avg_price": None}, both()[1]])
+    assert found.state == "refused" and found.counted and found.price("short") is None
+    assert (found.qty("short"), found.qty("long")) == (1, 1) and found == judge(
+        [{**both()[0], "filled_avg_price": None}, both()[1]])

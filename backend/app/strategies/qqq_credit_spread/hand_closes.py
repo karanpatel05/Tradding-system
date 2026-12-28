@@ -40,7 +40,7 @@ class Fill:
     leg_id: str                    # the leg's own id: what a FILL activity names
     role: str                      # "short" or "long"
     qty: int
-    price: float
+    price: float | None
     at: datetime
 
 
@@ -51,13 +51,17 @@ class Found:
     state: str
     why: str = ""
     fills: list[Fill] = field(default_factory=list)
+    counted: bool = False          # ``fills`` surely are the closes of the app's spread, although a
+    #                                part of it is still missing, or a price
 
     def qty(self, role: str) -> int:
         return sum(f.qty for f in self.fills if f.role == role)
 
     def price(self, role: str) -> float | None:
-        n = self.qty(role)
-        return round(sum(f.qty * f.price for f in self.fills if f.role == role) / n, 4) if n else None
+        fills = [f for f in self.fills if f.role == role]
+        if not fills or any(f.price is None for f in fills):
+            return None
+        return round(sum(f.qty * f.price for f in fills) / self.qty(role), 4)
 
 
 def _parts(order: dict) -> list[dict]:
@@ -84,7 +88,8 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
     role_of = {occ_unpadded(short): "short", occ_unpadded(long): "long"}
     closing = {"short": "buy", "long": "sell"}
     fills: list[Fill] = []
-    working = others = False
+    working = others = started = False
+    no_price = ""
     if account is not None and account["short"] <= -held["short"] and account["long"] >= held["long"]:
         return Found("none")                           # the app's spread is still there, whole
     for order in orders:
@@ -100,6 +105,7 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
                 return Found("refused", f"order {order.get('id')} has an unreadable quantity")
             if status in OPEN_STATUSES or order.get("status") in OPEN_STATUSES:
                 working = True                         # it can still fill: judge it when it has ended
+                started = started or (qty > 0 and part.get("side") == closing[role])
                 continue
             if qty == 0:
                 continue
@@ -119,18 +125,20 @@ def judge(orders: list[dict], *, short: str, long: str, opened_at: datetime,
             try:
                 price = float(part.get("filled_avg_price"))
             except (TypeError, ValueError):
-                price = float("nan")
+                price = -1.0
             if not isfinite(price) or price < 0:
-                return Found("refused", f"order {order.get('id')} has a fill without a price")
+                price = None
+                no_price = f"order {order.get('id')} has a fill without a price"
             fills.append(Fill(str(order.get("id")), leg_id, role, qty, price, at))
-    if not fills:
+    if not fills and not started:
         return Found("none")
     if working:
         return Found("wait", "an order in these contracts is still working", fills)
     if others:
         return Found("refused", "the account has other trades in the same contracts, so the app's "
                                 "part can't be told apart", fills)
-    found = Found("closed", fills=sorted(fills, key=lambda f: f.at))
+    found = Found("refused" if no_price else "closed", no_price, sorted(fills, key=lambda f: f.at),
+                  counted=True)
     for role in ("short", "long"):
         if found.qty(role) > held[role]:
             return Found("refused", f"{found.qty(role)} {role} contracts were closed at Alpaca, but "
@@ -187,9 +195,9 @@ async def look(sess: dict, *, now: datetime, refresh: bool) -> Found:
             return Found("wait", "an order filled during the check")
         found = judge(orders, short=short, long=long, opened_at=_opened(orders, short, long),
                       held=held, account=account)
-        if found.state != "closed":
+        if not found.counted:
             return found
-    if found.state == "closed":
+    if found.counted:
         if any(is_broker_expiration_close(o) and any(int(float(p.get("filled_qty") or 0))
                                                      for p in _parts(o)) for o in orders):
             return Found("refused", "Alpaca closed a part itself", found.fills)
@@ -202,7 +210,8 @@ async def look(sess: dict, *, now: datetime, refresh: bool) -> Found:
                                     "contracts", found.fills)
         if not found.qty("short") == found.qty("long") == held["short"] == held["long"]:
             return Found("refused", f"closed so far: short {found.qty('short')} of {held['short']}, "
-                                    f"long {found.qty('long')} of {held['long']}", found.fills)
+                                    f"long {found.qty('long')} of {held['long']}", found.fills,
+                         counted=True)
     return found
 
 
@@ -268,7 +277,27 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
         await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"QQQ spread {day}: "
                     f"{NOT_BOOKED} ({why}).{alone} The app shows no result for this day; book it "
                     f"by hand.")
+        if final:                                      # the pin check doesn't see such a day
+            await _tell_left(sess, found)
         return "noted"
+
+
+async def _tell_left(sess: dict, found: Found) -> None:
+    """What went into the expiry although a part was closed: it can turn into QQQ shares, and no
+    later step reports them for a day that isn't booked."""
+    records = await store.leg_records(sess["data"].get("trade_ids") or {})
+    left = {role: max(0, int(records[side]["quantity"] or 0) - found.qty(role))
+            for role, side in (("short", "sell"), ("long", "buy")) if side in records}
+    if not found.counted:
+        await _tell(sess, "left", f"QQQ spread {sess['session_date']}: it isn't clear whether "
+                    f"contracts were still held at the close. If so, QQQ shares may be delivered the "
+                    f"next morning, and the app won't report or sell them: check the account at "
+                    f"Alpaca.")
+    elif any(left.values()):
+        await _tell(sess, "left", f"QQQ spread {sess['session_date']}: by the orders at Alpaca, short "
+                    f"{left.get('short', 0)} / long {left.get('long', 0)} contracts were still held at "
+                    f"the close. QQQ shares may be delivered the next morning, and the app won't "
+                    f"report or sell them: check the account at Alpaca.")
 
 
 def _may_correct(sess: dict) -> bool:
