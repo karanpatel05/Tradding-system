@@ -17,6 +17,7 @@ from app.auth.routes import connect
 from app.broker import status
 from app.config import get_settings
 from app.marketdata import facade
+from app.services.market_stream import market_stream
 from app.tastytrade import session as tt
 from app.tastytrade import streamer as st_mod
 from app.tastytrade.session import NotConnected, Wait
@@ -33,7 +34,7 @@ class Tastytrade:
 
     def __init__(self) -> None:
         self.now, self.up, self.delay = 1000.0, False, 0.0
-        self.connects_up = False
+        self.connects_up = self.refuses = False
         self.logins: list[float] = []
         self.connects: list[float] = []
 
@@ -41,6 +42,9 @@ class Tastytrade:
         if request.url.path == "/oauth/token":
             self.logins.append(self.now)
             await asyncio.sleep(self.delay)
+            if self.refuses:
+                return httpx.Response(400, json={"error_code": "invalid_grant",
+                                                 "error_description": "Grant revoked"})
             if self.up:
                 return httpx.Response(200, json={"access_token": "made-up", "expires_in": 900})
         elif request.url.path == "/api-quote-tokens":
@@ -75,12 +79,16 @@ async def dashboard() -> None:
     st = st_mod.get_streamer()
     start = datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc)
 
+    market_stream.keep_alive()                              # as the account page does every 2 s
+    if market_stream._task:
+        await market_stream._task
+
     async def tape():
         async with st.listen_ticks(["QQQ"]) as ticks:
             assert await ticks.next_batch() == []
     got = await asyncio.gather(
         facade.stock_quotes(["SPY", "QQQ", "DIA", "IWM", "VIXY"]), facade.chain_strikes("QQQ"),
-        facade.index_quote("XSP"), st.candles("QQQ", "1m", start), st.candles("SPY", "5m", start), tape())
+        facade.index_quote("XSP"), st.candles("QQQ", "1m", start), st.candles("SPY", "5m", start), tape(), tape())
     assert got[1:5] == [[], None, [], []]
     await status.probe()
 
@@ -98,6 +106,7 @@ async def test_an_open_dashboard_costs_a_handful_of_logins_in_an_hour(server, ca
     after = [t - began for t in server.logins]
     assert after[:11] == [0, 0, 1, 3, 8, 18, 38, 68, 128, 248, 548]     # then every 5 minutes
     assert len(after) == 21 and server.connects == []
+    assert st_mod.get_streamer().wait.failures == 0         # a failed login isn't a failed connect too
     said = [r for r in caplog.records if r.levelno >= logging.WARNING and r.name.startswith("trading.t")]
     assert len(said) == 2 and "waiting between tries" in said[1].getMessage(), said
     server.up = True
@@ -120,6 +129,21 @@ async def test_while_qqq_may_enter_the_wait_stays_short(server, monkeypatch):
             break
         server.now += 1.0
     assert tt._session.session_expiration and server.now - back <= 30
+
+
+@pytest.mark.asyncio
+async def test_a_refused_login_is_left_alone_at_any_hour(server, monkeypatch):
+    """Tastytrade blocks an address after many of them, and trying again can't fix it."""
+    monkeypatch.setattr(tt, "_cap", lambda: 10.0)
+    server.refuses, began = True, server.now
+    await open_for(server, 700)
+    assert [t - began for t in server.logins] == [0, 0, 300, 600]
+    assert "invalid_grant" in status._cache["result"]
+    await status.probe(force=True)                          # a press still may
+    assert len(server.logins) == 5
+    tt.reset_tt_session()                                   # and new credentials start afresh
+    server.refuses, server.up = False, True
+    await (await tt.get_tt_session()).refresh()
 
 
 @pytest.mark.asyncio

@@ -49,18 +49,21 @@ class Waiting(NotConnected):
 
 class Wait:
     """How long to leave Tastytrade alone after failures in a row. The first is tried again at
-    once: a single failure is often just that."""
+    once: a single failure is often just that. A refused login (a revoked grant, a wrong secret)
+    then gets the longest wait at any time of day: trying again can't fix it, and Tastytrade
+    blocks an address for hours after many of those. New credentials start a new session."""
     STEPS = (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 300.0)
     PRESS_GAP = 5.0                 # Connect needn't sit out a wait, but tries no more often
 
     def __init__(self, what: str) -> None:
         self.what = what
         self.failures = 0           # in a row
+        self.refused = False        # the last one was
         self._since = 0.0
         self._pressed = False
 
-    def failed(self) -> None:
-        self.failures += 1
+    def failed(self, refused: bool = False) -> None:
+        self.failures, self.refused = self.failures + 1, refused
         self._since, self._pressed = _now(), False
         if self.failures == 2:
             logger.warning("%s failed twice: waiting between tries from now on, longer each time; "
@@ -77,9 +80,11 @@ class Wait:
         if not self.failures:
             return 0.0
         wait = self.STEPS[min(self.failures, len(self.STEPS)) - 1]
+        if self.refused and self.failures >= 2:
+            wait = self.STEPS[-1]
         if self._pressed:
             wait = min(wait, self.PRESS_GAP)
-        if wait > 10.0:
+        if wait > 10.0 and not self.refused:
             wait = min(wait, _cap())
         return max(0.0, self._since + wait - _now())
 
@@ -134,12 +139,13 @@ class Session(_SdkSession):
             if not self.wait.failures:              # one line for an outage, not one for each try
                 logger.warning("Tastytrade login failed: %s", " ".join(self._error.split())[:200])
             self.tries += 1
-            self.wait.failed()
+            self.wait.failed(refused="invalid_grant" in self._error or "invalid_client" in self._error)
             return False
         self.tries += 1
         self.wait.ok()
         self._logged_in_at = _now()
         return True
+
 
 _session: Session | None = None
 _lock = asyncio.Lock()
