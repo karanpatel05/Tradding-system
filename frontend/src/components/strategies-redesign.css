@@ -15,9 +15,9 @@
 .re-lines p { margin: 0; }
 .re-lines b { font-weight: 500; color: var(--text); }
 .re-warn { color: var(--amber); }
-.kill-note { color: var(--muted); }
 .sr-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .sr-switch-wrap { position: relative; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.sr-pause { min-height: 36px; padding: 4px 14px; font-size: 13px; }
 .sr-switch-label { font-size: 12px; color: var(--muted); }
 .sr-switch { width: 38px; height: 20px; border-radius: 999px; border: 0; padding: 0; cursor: pointer; position: relative; background: #3f3f46; flex: none; }
 .sr-switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #a1a1aa; transition: left 0.15s; }

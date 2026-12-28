@@ -6,15 +6,13 @@ import ChartWorkspace from "./components/charts/ChartWorkspace.jsx";
 import Dashboard from "./components/Dashboard.jsx";
 import PositionsTab from "./components/PositionsTab.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
-import QqqStopNote from "./components/QqqStopNote.jsx";
 import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
 import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
-import { AppBoundary, KillBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
+import { AppBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
-import KillSwitch from "./components/KillSwitch.jsx";
 import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
@@ -97,7 +95,7 @@ function ChartFullscreen() {
 }
 
 // A display error stays where it happened: one tab, one small part, or at worst this whole
-// frame, and Emergency stop stays on screen in every case.
+// frame.
 export default function App() {
   return <AppBoundary><Shell /></AppBoundary>;
 }
@@ -248,7 +246,6 @@ function Shell() {
                 </button>
               )}
               {chartOpen && <PartBoundary name="Full screen"><ChartFullscreen /></PartBoundary>}
-              <KillBoundary><KillSwitch note={<QqqStopNote />} /></KillBoundary>
               <LogoutButton />
             </div>
           </header>
@@ -258,7 +255,7 @@ function Shell() {
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
             </div>}
-            <TabBoundary key={tab} name={NAV_LABELS[tab]}>
+            <TabBoundary key={tab} name={NAV_LABELS[tab]} pause={tab === "Strategies"}>
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}

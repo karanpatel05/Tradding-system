@@ -52,6 +52,13 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
         { s: ROWS.on, record: RECORD, onTurnOn: noop, onTurnOff: noop, onDetails: noop, onEditCap: noop });
       assert.ok(!/Today(&#x27;|')s position/.test(html));
     });
+    await t.test("a strategy that is on has a Pause button; one holding a position says how to close it", async () => {
+      const card = (s) => render("/src/components/StrategyListCard.jsx", { s, record: null, onTurnOn: noop, onTurnOff: noop });
+      assert.match(await card(ROWS.on), /<button[^>]*aria-label="Pause XSP 0DTE Iron Fly"[^>]*>Pause<\/button>/);
+      assert.doesNotMatch(await card(ROWS.off), />Pause<\/button>/);
+      assert.match(await card({ ...ROWS.on, holdings: { open_legs: 2 } }), /press Pause first, then close it at Alpaca/);
+      assert.doesNotMatch(await card({ ...ROWS.on, holdings: { open_legs: 0 } }), /close it at Alpaca/);
+    });
     await t.test("StrategySwitch on and off", async () => {
       assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.on }), /role="switch"[^>]*aria-checked="true"/);
       assert.match(await render("/src/components/StrategySwitch.jsx", { s: ROWS.off }), /aria-checked="false"/);

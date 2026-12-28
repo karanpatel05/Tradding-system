@@ -9,6 +9,7 @@ import { useAccountFigures } from "../hooks/useAccountFigures.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import { LiveUpdated, StrategyLegs, liveSessionPnl } from "./LiveStrategyPositions.jsx";
 import { heldToExpiry, netCreditParts, riskFigures, unitsText, fundSizing } from "./strategyData.js";
+import { CLOSE_AT_ALPACA, CLOSE_BY_HAND } from "./strategySwitch.js";
 import { signedUsd, tone, usd } from "./strategyUi.jsx";
 import { brokerWarning, missingFigures, nyDate, orderRows, stopsBySymbol, todayTotals } from "./positionsData.js";
 import { usePositions } from "./charts/marketData.js";
@@ -136,6 +137,7 @@ function StrategyGroup({ s, data, loading, stops, risk, onOpenStrategy, brokerUn
         {movedText(s.session) && <p className="strat-expiry-note">{movedText(s.session)}</p>}
         <UnpricedLine data={data} />
         <FeesLine data={data} />
+        {data?.positions?.length > 0 && <p className="strat-expiry-note">{CLOSE_BY_HAND}</p>}
         <StrategyLegs strategy={s} data={data} loading={loading} stops={stops} brokerUnread={brokerUnread} />
         <RiskToday risk={risk} />
       </div>
@@ -165,7 +167,7 @@ export default function PositionsTab({ onOpenStrategy }) {
       <header className="page-head">
         <div>
           <h1>Positions</h1>
-          <p className="page-description">What's open right now and what happened today. Nothing older than today.</p>
+          <p className="page-description">What's open right now and what happened today. Nothing older than today. {CLOSE_AT_ALPACA}</p>
         </div>
         <LiveUpdated live={live} />
       </header>

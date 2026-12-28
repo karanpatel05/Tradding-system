@@ -11,7 +11,11 @@ export default function StrategySwitch({ s, busy = false, note = null, onTurnOn,
   const m = switchModel(s, mode);
   return (
     <span className="sr-switch-wrap">
-      <span className="sr-switch-label">{m.on ? "On" : "Off"}</span>
+      {/* On: the word itself is a button too, so pausing is easy to find and to hit on a phone. */}
+      {m.on && m.enabled ? (
+        <button type="button" className="btn ghost sr-pause" disabled={busy || confirming} onClick={() => setConfirming(true)}
+          aria-label={`Pause ${s?.name || "strategy"}`}>Pause</button>
+      ) : <span className="sr-switch-label">{m.on ? "On" : "Off"}</span>}
       <button
         type="button"
         role="switch"

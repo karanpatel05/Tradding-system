@@ -1,7 +1,7 @@
 // One strategy on the Strategies list: what it is, whether it's on, how big it trades and
 // how it has done. No live legs or today's P&L (those live on Positions).
 import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from "./strategyData.js";
-import { basisText } from "./strategySwitch.js";
+import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
@@ -55,6 +55,7 @@ export default function StrategyListCard({ s, record, busy, reload, onTurnOn, on
         </div>
       </dl>
       {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} />}
+      {s.holdings?.open_legs > 0 && <p className="sr-desc">{CLOSE_POSITION}</p>}
       <div className="sr-actions">
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}

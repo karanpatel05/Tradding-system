@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { confirmText } from "./capEdit.js";
 import { shortName } from "./journalData.js";
-import { LIMIT_WARNING, movedText, pairView, priceRecordText, stopClosesBoth, switchNote } from "./rangeEdge.js";
+import { LIMIT_WARNING, movedText, pairView, priceRecordText, switchNote } from "./rangeEdge.js";
 
 const PAIR = { key: "qqq_both", known: true, limit: 3, follows_main: false, used_by_main: 1, room: 2, max_loss_today: 240 };
 
@@ -56,26 +56,6 @@ test("the price record: below, above, the same, and the days it couldn't be sold
   assert.match(none, /no day could be compared.*1 day couldn't have been sold at all and isn't/);
   assert.doesNotMatch(none, /¢/);
   assert.equal(priceRecordText(null), null);
-});
-
-test("Emergency stop says it closes both, unless range-edge is clearly off and flat", () => {
-  const idle = { key: "qqq_range_edge", status: "idle", controls: { state: "paused", running: false }, holdings: { available: true, open_legs: 0, pending_settlement: false } };
-  const dir = (s, notices = []) => ({ strategies: [{ key: "qqq_credit_spread" }, ...(s ? [s] : [])], notices });
-  assert.equal(stopClosesBoth(dir(idle)), false);
-  assert.equal(stopClosesBoth(dir(null)), false, "not in this version");
-  assert.equal(stopClosesBoth(null, null), false, "still loading");
-  assert.equal(stopClosesBoth(null, "offline"), true);
-  for (const s of [
-    { ...idle, controls: { state: "running", running: true } },
-    { ...idle, controls: { state: "managing_exits", running: false } },
-    { ...idle, holdings: { ...idle.holdings, open_legs: 2 } },
-    { ...idle, holdings: { ...idle.holdings, open_legs: null } },
-    { ...idle, holdings: { available: false } },
-    { ...idle, holdings: { ...idle.holdings, pending_settlement: true } },
-    { ...idle, holdings: null },
-    { ...idle, controls: null },
-  ]) assert.equal(stopClosesBoth(dir(s)), true);
-  assert.equal(stopClosesBoth(dir(idle, [{ strategy_key: "qqq_range_edge", kind: "delivered_shares", text: "x" }])), true);
 });
 
 test("the first save says what it changes for good", () => {

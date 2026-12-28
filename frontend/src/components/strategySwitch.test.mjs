@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { OFF_TEXT, switchModel } from "./strategySwitch.js";
+import { CLOSE_BY_HAND, OFF_TEXT, STAYS_OPEN, switchModel } from "./strategySwitch.js";
 
 const paused = { key: "x", name: "XSP 0DTE Iron Fly", ready: true,
   controls: { state: "paused", label: "Paused", running: false, can_start: true, can_pause: false } };
@@ -24,7 +24,7 @@ test("turning OFF is the existing pause: no new entries, positions managed as us
   const m = switchModel(running, "live");
   assert.equal(m.on, true);
   assert.equal(m.enabled, true);
-  assert.deepEqual(m.confirm, { lines: [OFF_TEXT], label: "Turn off", realMoney: false });
+  assert.deepEqual(m.confirm, { lines: [OFF_TEXT, STAYS_OPEN, CLOSE_BY_HAND], label: "Pause", realMoney: false });
 });
 
 test("a blocked or external strategy's switch is disabled with the reason", () => {
@@ -50,6 +50,7 @@ test("one fund-basis wording and one 'on' rule", async () => {
 
 test("the OFF text never promises a close (QQQ holds to expiry)", () => {
   assert.doesNotMatch(OFF_TEXT, /managed to close/);
-  assert.match(OFF_TEXT, /no new entries/);
-  assert.match(OFF_TEXT, /holds to expiry/);
+  assert.match(OFF_TEXT, /^Stops new trades\. .*one order can still go through\. Check Alpaca\.$/);
+  assert.match(STAYS_OPEN, /stays open.*holds to expiry/);
+  assert.match(CLOSE_BY_HAND, /Pause first.*all its legs together.*wrong until it's corrected/);
 });

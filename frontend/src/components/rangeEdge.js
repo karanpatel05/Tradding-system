@@ -83,18 +83,3 @@ export function priceRecordText(r) {
   if (r.not_comparable > 0) lines.push(`${days(r.not_comparable)} couldn't be compared.`);
   return lines.join(" ");
 }
-
-export const STOP_NOTE = "Closes both QQQ spreads. To stop only one, use its own switch; an open spread is then held to expiry.";
-
-// Whether to say beside Emergency stop that it closes both. Left out only when the server
-// clearly says that range-edge is off and holds nothing; anything unclear shows it.
-export function stopClosesBoth(directory, error) {
-  if (!Array.isArray(directory?.strategies)) return Boolean(error);
-  const s = directory.strategies.find((x) => x?.key === RANGE_EDGE_KEY);
-  if (!s) return false;
-  const c = s.controls, h = s.holdings;
-  const idle = c && c.running === false && c.state !== "managing_exits" && s.status !== "exiting"
-    && h && h.available !== false && h.open_legs === 0 && !h.pending_settlement
-    && !(directory.notices || []).some((n) => n?.strategy_key === RANGE_EDGE_KEY);
-  return !idle;
-}
