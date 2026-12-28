@@ -89,9 +89,8 @@ def test_kill_switch_keeps_strategy_stopped_after_restart(client, armed, monkeyp
     async def flat():
         return "flat"
     monkeypatch.setattr(dashboard, "flatten_all", flat)
-    r = client.post("/api/kill")
-    assert r.status_code == 200, r.text
-    assert FLY in r.json()["strategies_stopped"]
+    out = asyncio.run(dashboard.kill_switch())               # an earlier press
+    assert FLY in out["strategies_stopped"]
 
     started = []
 

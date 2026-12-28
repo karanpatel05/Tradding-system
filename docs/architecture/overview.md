@@ -126,8 +126,7 @@ process runs its Alpaca-paper copy (`--alpaca-paper`). See
 ### 2.2 Frontend (`frontend/src/`)
 
 Built with React and Vite. `App.jsx` holds the navigation rail and the tabs below. The
-toolbar is always visible and shows connection chips (`DataBrokerChips`) and the
-Emergency stop (`KillSwitch`).
+toolbar is always visible and shows connection chips (`DataBrokerChips`).
 
 | Tab | Main components | Backend |
 | --- | --- | --- |
