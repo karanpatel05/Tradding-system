@@ -27,7 +27,7 @@ MIN_CREDIT, MIN_DAYS = 0.02, 10
 MOMENT = ("10:30:45", "10:31:00")       # see same_moment
 ASK_AGAIN = timedelta(days=7)           # a day without a trade at 10:30 is asked for this long
 TRADES, SUMMARY = "trades.json", "summary.json"
-SAVED = ("days", "no_credit_days", "shortfall", "last_day")      # the dashboard's fields
+SAVED = ("recorded", "days", "no_credit_days", "shortfall", "last_day")   # the dashboard's fields
 
 
 # --- files ---------------------------------------------------------------------------------
@@ -138,7 +138,8 @@ NO_CREDIT = "no credit to take"
 NO_TRADE = "no 10:30 trade"
 NOT_YET = "price not looked up yet"
 NO_SIGNAL = "no signal from the main spread"
-REASONS = (NO_CREDIT, NO_QUOTE, NO_TRADE, STILL_FILLING, NO_ENTRY, NOT_YET, NO_SIGNAL)
+FAILED = "ended before the signal was read"
+REASONS = (NO_CREDIT, NO_QUOTE, NO_TRADE, STILL_FILLING, NO_ENTRY, NOT_YET, NO_SIGNAL, FAILED)
 
 
 def _average(values: list[float]) -> float | None:
@@ -224,7 +225,8 @@ def report(days: list[dict], trades: dict) -> str:
                      f"{_cents(r['main_shortfall']):>6}"
                      + ("" if r["why"] == COMPARED else f"  {r['why']}"))
     s = summary(rows)
-    left_out = [r["why"] for r in rows] + [NO_SIGNAL] * (len(days) - len(rows))
+    left_out = [r["why"] for r in rows] + [
+        NO_SIGNAL if d.get("state") == "no signal" else FAILED for d in days if not d.get("strikes")]
     lines += ["", f"Average shortfall: {_cents(s['shortfall'])} over {s['days']} of {len(days)} "
               f"recorded days. Not in the average:",
               *(f"  {left_out.count(why):>3}  {why}" for why in REASONS),
@@ -235,6 +237,9 @@ def report(days: list[dict], trades: dict) -> str:
               f"Credit of at least 2 cents: {s['enough_credit']} of {s['priced']} days with a quote at 10:31 "
               f"(the aim: 9 in 10)",
               f"Moved out: {s['moved']} days",
+              "Days without the check before the close: "
+              f"{sum(d.get('no_check') == 'entering' for d in days)} main spread still entering, "
+              f"{sum(d.get('no_check') == 'not running' for d in days)} app not running then",
               verdict(s)]
     errors = [d["day"] for d in days if d.get("state") == "error"]
     return "\n".join(lines + ([f"Ended early by an error: {', '.join(errors)}"] if errors else []))

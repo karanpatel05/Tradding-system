@@ -7,6 +7,7 @@ import json
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -215,6 +216,82 @@ async def test_after_a_restart_mains_old_entry_is_not_called_still_filling(tmp_p
     assert "main_was_entering" not in day and day["entry"] == []
 
 
+@pytest.mark.parametrize("last", [600, 1200])
+@pytest.mark.parametrize("day", [DAY, date(2026, 11, 27)])
+def test_mains_entry_deadline_is_mains_own(monkeypatch, day, last):
+    from app import config
+    from app.strategies.qqq_credit_spread import logic, params, runner
+    owner = next(c for c in vars(runner).values() if hasattr(c, "_entry_deadline"))
+    monkeypatch.setattr(config.get_settings(), "qqq_spread_final_close_seconds", last)
+    main = SimpleNamespace(p=params.QqqSpreadParams())
+    plan = logic.session_plan(day, last)
+    assert rec.entry_deadline(rec.session(day)[1]) == owner._entry_deadline(main, plan)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished, first_ask, checked", [
+    ((12, 44, 30), (12, 44, 50), True),          # in time for the check at 12:45
+    ((12, 47), None, False),                     # too late for it: nothing left to ask for
+    (None, None, False)])                        # an order whose end is never confirmed
+async def test_a_half_day_main_may_enter_until_1250(tmp_path, finished, first_ask, checked):
+    half = date(2026, 11, 27)
+
+    def on(*hms):
+        return datetime(2026, 11, 27, *hms, tzinfo=ET)
+    clock = Clock(on(10, 29))
+    q = FakeQuotes(clock)
+    seen = []
+
+    async def row(day):
+        seen.append(clock.now())
+        over = finished is not None and clock.now() >= on(*finished)
+        return ("open", FILLED) if over else ("entering", ORDERED)
+    d = rec.DayRecord(half, *rec.session(half), clock=clock, quotes=q, where=tmp_path, row=row,
+                      late_limit=timedelta(minutes=10))
+    await d.run()
+    assert (q.first_ask is None) if first_ask is None else on(*first_ask) <= q.first_ask < on(12, 45)
+    assert ("before_close" in d.rec) is checked and d.rec["state"] == "done" and "expiry" in d.rec
+    assert d.rec.get("no_check") == (None if checked else "entering")
+    if finished is None:
+        assert on(12, 50) <= seen[-1] < on(12, 51)
+
+
+@pytest.mark.asyncio
+async def test_a_restart_after_the_check_says_why_it_is_missing(tmp_path):
+    day, q = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(10, 29))
+    path = tmp_path / "2026-11-23.json"
+    path.write_text(json.dumps({**{k: v for k, v in day.items() if k not in ("before_close", "expiry")},
+                                "state": "started"}))
+    again, q = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(15, 50))
+    assert "no_check" not in day and again["no_check"] == "not running"
+    assert "before_close" not in again and again["expiry"] and q.first_ask is None
+    path.unlink()                                    # the app's first start that day
+    late, _ = await one_day(tmp_path, (at(10, 30), "open", FILLED), start=at(15, 50))
+    assert late["no_check"] == "not running"
+
+
+@pytest.mark.asyncio
+async def test_a_restart_keeps_when_main_first_finished(tmp_path):
+    row = (at(10, 30), "entering", ORDERED), (at(10, 30, 20), "open", FILLED)
+    first, _ = await one_day(tmp_path, *row)
+    path = tmp_path / "2026-11-23.json"
+    path.write_text(json.dumps({**{k: v for k, v in first.items() if k not in ("before_close", "expiry")},
+                                "state": "started"}))
+    again, _ = await one_day(tmp_path, (at(10, 30), "open", ORDERED), (at(13, 10), "open", FILLED),
+                             start=at(13, 0))
+    assert again["main_finished"] == first["main_finished"] == "10:30:20"
+    assert again["main_was_entering"] is True and again["before_close"]
+
+
+@pytest.mark.asyncio
+async def test_near_needs_a_fresh_price(tmp_path):
+    q = FakeQuotes(None)
+    real = q.price
+    q.price = lambda: {**real(), "age": 30.1}
+    day, _ = await one_day(tmp_path, (at(10, 30), "open", FILLED), quotes=q)
+    assert day["before_close"]["near"] is None and day["before_close"]["qqq"]["age"] == 30.1
+
+
 class Beside:
     """The record's clock beside a main day. It never moves the main day's clock, and the main
     day only moves on once the record has done everything it had to do by then, so the two
@@ -251,6 +328,9 @@ class Stream:
         self.how, self.calls = how, []
 
     async def _ensure(self):
+        return True
+
+    def _alive(self):
         return True
 
     async def _ask(self, what, symbol):
@@ -397,58 +477,91 @@ async def test_a_subscribe_that_fails_after_the_entry_never_touches_main(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_a_subscription_that_hangs_is_given_up_and_never_holds_a_sample(monkeypatch):
-    assert rec.SUBSCRIBE_LIMIT <= 3                              # others' new contracts wait behind it
+async def test_a_subscription_that_hangs_holds_no_sample_and_is_asked_once(monkeypatch):
     stream = Stream("hangs")
     monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
-    monkeypatch.setattr(rec, "SUBSCRIBE_LIMIT", 0.05)
+    monkeypatch.setattr(rec, "SUBSCRIBE_EVERY", 0.0)
     q = rec.Quotes()
     q.want(["a"])
     assert q.quote("a") is None and q.price() is None            # at once
     await _real_sleep(0.02)
     q.want(["a"])
-    assert len(stream.calls) == 1                                # one at a time
-    await _real_sleep(0.1)
-    assert q._task.done() and q._task.exception() is None
+    await _real_sleep(0.02)
+    assert len(stream.calls) == 1 and not q._task.done()         # one at a time, and left alone
     await q.close()
+    assert q._task.cancelled()
 
 
 @pytest.mark.asyncio
-async def test_a_slow_connect_is_waited_for_and_never_leaves_a_second_connection(monkeypatch):
-    """Given up while connecting, the app's stream would connect twice, and quotes on the
-    first connection would later freeze without a word."""
+async def test_a_failed_subscribe_is_asked_again_only_after_a_pause(monkeypatch):
+    stream = Stream("fails")
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+    monkeypatch.setattr(rec, "SUBSCRIBE_EVERY", 0.2)
+    q = rec.Quotes()
+    for _ in range(5):
+        q.want(["a"])
+        await _real_sleep(0.01)
+    assert len(stream.calls) == 1
+    await _real_sleep(0.2)
+    q.want(["a"])
+    await _real_sleep(0.01)
+    assert len(stream.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_only_shutdown_cancels_a_call_on_the_shared_stream(monkeypatch, tmp_path):
+    """Cancelled while a channel opens, the SDK leaves every later subscribe waiting without
+    a limit, the main spread's too. So neither time nor the end of a day cancels one."""
+    stream, clock, days = Stream("hangs"), Clock(at(9, 0)), []
+    monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: stream))
+
+    async def one(self):
+        days.append(self.quotes)
+        self.quotes.want(["a"])
+        await _real_sleep(0.01)
+        clock.t = self.closed
+        if len(days) == 2:
+            raise RuntimeError("a day that fails")
+    monkeypatch.setattr(rec.DayRecord, "run", one)
+    task = asyncio.ensure_future(rec.run(clock=clock, where=tmp_path))
+    while len(days) < 3:
+        await _real_sleep(0.005)
+    assert len({id(q) for q in days}) == 1 and len(stream.calls) == 1
+    held = days[0]._task
+    assert not held.done()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert held.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_a_subscribe_that_fails_leaves_the_connect_to_the_next_try(monkeypatch):
+    """Not one more connect for each contract, on a stream that keeps dropping."""
     from app.tastytrade import streamer as st_mod
     made = []
 
-    class SlowSdk(_FakeDx):
+    class Drops(_FakeDx):
         def __init__(self, session):
             super().__init__()
             made.append(self)
 
         async def __aenter__(self):
-            await _real_sleep(0.2)
             return self
 
-        async def __aexit__(self, *exc):
-            return None
+        async def subscribe(self, cls, symbols):
+            raise RuntimeError("socket closed")
 
     async def session():
         return object()
-    monkeypatch.setattr(st_mod, "DXLinkStreamer", SlowSdk)
+    monkeypatch.setattr(st_mod, "DXLinkStreamer", Drops)
     monkeypatch.setattr(st_mod, "get_tt_session", session)
-    monkeypatch.setattr(rec, "SUBSCRIBE_LIMIT", 0.05)
     st = st_mod.TTStreamer()
     monkeypatch.setattr(rec.Quotes, "_stream", staticmethod(lambda: st))
     q = rec.Quotes()
-    try:
-        q.want(["a"])
-        await _real_sleep(0.1)
-        await st.quote("main", timeout=0.0)                  # someone else, while it connects
-        await q._task
-        assert len(made) == 1 and st._subscribed["Quote"] == {"main", "a"}
-    finally:
-        await q.close()
-        await st.teardown()
+    q.want(["a", "b", "c"])
+    await q._task
+    assert len(made) == 1
+    await st.teardown()
 
 
 # --- it can't trade -------------------------------------------------------------------------------
@@ -466,6 +579,7 @@ class Clock:
         t[0] += timedelta(seconds=s); await asyncio.sleep(0)
 class Stream:
     async def _ensure(self): return True
+    def _alive(self): return True
     async def quote(self, s, timeout=0): pass
     async def trade_price(self, s, timeout=0): pass
     def cached_quote(self, s): return {"bid": .1, "ask": .12}, __import__("time").time()

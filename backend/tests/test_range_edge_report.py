@@ -66,7 +66,7 @@ def test_update_adds_the_backtests_price_and_the_summary(tmp_path):
     assert a.asked == ["2026-11-23", "2026-11-24"]
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": 0.06, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 2, "no_credit_days": 0, "shortfall": 0.025, "last_day": "2026-11-24"}
+        "format": 1, "recorded": 2, "days": 2, "no_credit_days": 0, "shortfall": 0.025, "last_day": "2026-11-24"}
     after = files(tmp_path)
     assert {k: after[k] for k in before} == before                 # the app's files are only read
     assert set(after) - set(before) == {"trades.json", "summary.json"}        # nothing half-written
@@ -125,7 +125,7 @@ def test_a_leg_with_no_trade_in_the_1030_minute_is_asked_for_a_week_and_then_lef
         assert len(a.asked) == asks, through
     assert json.loads((tmp_path / "trades.json").read_text())["2026-11-23"] == {"edge": None, "main": 0.23}
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 0, "no_credit_days": 0, "shortfall": None, "last_day": None}
+        "format": 1, "recorded": 1, "days": 0, "no_credit_days": 0, "shortfall": None, "last_day": None}
 
 
 def test_no_folder_or_no_days_is_quiet(tmp_path):
@@ -214,7 +214,7 @@ def test_a_day_with_no_credit_to_take_is_counted_and_shown_never_dropped(tmp_pat
     put(tmp_path, day(natural=0.05), day("2026-11-24", natural=none), day("2026-11-25", usable=False))
     rep.update(Alpaca().client, tmp_path, THROUGH)
     assert json.loads((tmp_path / "summary.json").read_text()) == {
-        "format": 1, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
+        "format": 1, "recorded": 3, "days": 1, "no_credit_days": 1, "shortfall": 0.01, "last_day": "2026-11-24"}
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
     assert "1.0c over 1 of 3 recorded days" in text and "    1  no credit to take" in text
@@ -232,15 +232,19 @@ def test_the_verdict_uses_the_marks_set_beforehand(natural, n, says):
 
 
 def test_the_printed_report_counts_every_kind_of_day(tmp_path, capsys):
-    put(tmp_path, day(), day("2026-11-24", natural=0.01, distance=1, moved=1),
-        {"day": "2026-11-25", "state": "no signal"}, {**day("2026-11-27", state="error"), "entry": []})
+    put(tmp_path, day(no_check="not running"), day("2026-11-24", natural=0.01, distance=1, moved=1,
+                                                   no_check="not running"),
+        {"day": "2026-11-25", "state": "no signal"}, {**day("2026-11-27", state="error"), "entry": [], "no_check": "entering"},
+        {"day": "2026-11-30", "state": "error", "error": "OSError"})
     rep.update(Alpaca().client, tmp_path, THROUGH)
     assert rep.main([str(tmp_path)]) == 0
     text = capsys.readouterr().out
-    assert "Average shortfall: 3.5c over 2 of 4 recorded days. Not in the average:" in text
+    assert "Average shortfall: 3.5c over 2 of 5 recorded days. Not in the average:" in text
     assert "Credit of at least 2 cents: 1 of 2 days with a quote at 10:31" in text and "Moved out: 1 days" in text
     assert "    1  no entry record" in text and "    1  no signal from the main spread" in text
-    assert "Ended early by an error: 2026-11-27" in text
+    assert "    1  ended before the signal was read" in text
+    assert "check before the close: 1 main spread still entering, 2 app not running then" in text
+    assert "Ended early by an error: 2026-11-27, 2026-11-30" in text
 
 
 def test_every_recorded_day_is_counted_exactly_once(tmp_path, capsys):
@@ -248,16 +252,17 @@ def test_every_recorded_day_is_counted_exactly_once(tmp_path, capsys):
     put(tmp_path, day(), day("2026-11-24", natural=-0.01), day("2026-11-25", at="10:30:06"),
         {**day("2026-11-27"), "entry": []}, {"day": "2026-11-30", "state": "no signal"},
         day("2026-12-01"), day("2026-12-02"),
-        day("2026-12-03", at="10:31:30", main_was_entering=True, main_finished="10:31:29"))
+        day("2026-12-03", at="10:31:30", main_was_entering=True, main_finished="10:31:29"),
+        {"day": "2026-12-04", "state": "error", "error": "OSError"})
     trades = {"2026-11-23": {"edge": 0.06, "main": 0.23}, "2026-11-24": {"edge": None, "main": None},
               "2026-11-25": {"edge": 0.06, "main": 0.23}, "2026-11-27": {"edge": 0.06, "main": 0.23},
               "2026-12-01": {"edge": None, "main": 0.23}}            # 12-02: not looked up yet
     (tmp_path / "trades.json").write_text(json.dumps(trades))
     rep.main([str(tmp_path)])
     text = capsys.readouterr().out
-    assert "over 1 of 8 recorded days" in text
+    assert "over 1 of 9 recorded days" in text
     counts = {line[7:]: int(line[:7]) for line in text.splitlines() if line[7:] in rep.REASONS}
-    assert counts == dict.fromkeys(rep.REASONS, 1) and 1 + sum(counts.values()) == 8
+    assert counts == dict.fromkeys(rep.REASONS, 1) and 1 + sum(counts.values()) == 9
 
 
 def test_an_empty_folder_says_so(tmp_path, capsys):
