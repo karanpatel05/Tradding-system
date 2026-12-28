@@ -16,10 +16,23 @@ permissions:
   contents: read
 
 jobs:
-  backend:
-    name: backend (pytest)
+  # One run of all backend tests takes almost 30 minutes here, so they run in four parts at once.
+  # Every part takes every fourth test file by name, so a new file needs no change here. The job
+  # "backend (pytest)" below is the one that counts: green only if all four parts are green and
+  # every test file ran in exactly one of them.
+  backend-part:
+    name: backend tests, part ${{ matrix.part }} of 4
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false             # show the failures of every part
+      matrix:
+        part: [1, 2, 3, 4]
+    outputs:                       # each part fills in its own
+      part1: ${{ steps.files.outputs.part1 }}
+      part2: ${{ steps.files.outputs.part2 }}
+      part3: ${{ steps.files.outputs.part3 }}
+      part4: ${{ steps.files.outputs.part4 }}
     defaults:
       run:
         working-directory: backend
@@ -51,8 +64,53 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Guard - no backend/.env in CI (not even a dangling symlink)
         run: test ! -e .env && test ! -L .env
+      - name: The test files of this part
+        id: files
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          ls tests/test_*.py | LC_ALL=C sort | awk -v part="$PART" 'NR % 4 == part % 4' > "$RUNNER_TEMP/files"
+          test -s "$RUNNER_TEMP/files"          # without files pytest would run everything
+          if [ "$(head -n 1 "$RUNNER_TEMP/files")" = tests/test_ledger.py ]; then
+            echo "tests/test_ledger.py fails when it runs first: change the split"; exit 1
+          fi
+          cat "$RUNNER_TEMP/files"
+          echo "part$PART=$(paste -sd ' ' "$RUNNER_TEMP/files")" >> "$GITHUB_OUTPUT"
       - name: pytest
-        run: python -m pytest -q -p no:cacheprovider --durations=10
+        shell: bash
+        run: xargs python -m pytest -q -p no:cacheprovider --durations=10 < "$RUNNER_TEMP/files"
+
+  backend:
+    name: backend (pytest)
+    needs: backend-part
+    if: always()                   # a skipped check would look green
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All four parts are green
+        env:
+          RESULT: ${{ needs.backend-part.result }}
+        run: |
+          echo "The four parts: $RESULT"
+          test "$RESULT" = success
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Every test file ran in exactly one part
+        shell: bash
+        working-directory: backend
+        env:
+          RAN: >-
+            ${{ needs.backend-part.outputs.part1 }} ${{ needs.backend-part.outputs.part2 }}
+            ${{ needs.backend-part.outputs.part3 }} ${{ needs.backend-part.outputs.part4 }}
+        run: |
+          # All files pytest would find by itself, also in other folders. "<": in no part; ">": twice.
+          find . -type f \( -name 'test_*.py' -o -name '*_test.py' \) | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/all"
+          tr -s ' ' '\n' <<< "$RAN" | sed '/^$/d' | LC_ALL=C sort > "$RUNNER_TEMP/ran"
+          test -s "$RUNNER_TEMP/all"
+          diff "$RUNNER_TEMP/all" "$RUNNER_TEMP/ran"
+          echo "$(wc -l < "$RUNNER_TEMP/all") test files, each in exactly one part"
 
   frontend:
     name: frontend (build + node tests)
