@@ -4,6 +4,8 @@ import { usd } from "./money.js";
 
 export const RANGE_EDGE_KEY = "qqq_range_edge";
 export const BOTH_KEY = "qqq_both";
+// The two strategies that can hold QQQ options on the same day.
+export const isQqqSpread = (key) => key === RANGE_EDGE_KEY || key === "qqq_credit_spread";
 
 // The server's reason it can't be switched on, for its card. The other cards keep theirs
 // as hover text, as before.

@@ -8,13 +8,15 @@ import PauseNotice from "./PauseNotice.jsx";
 import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
 import { useRangeEdge } from "../hooks/useRangeEdge.js";
-import { RANGE_EDGE_KEY, cardReason, switchNote } from "./rangeEdge.js";
+import HeldContracts from "./HeldContracts.jsx";
+import { RANGE_EDGE_KEY, cardReason, isQqqSpread, switchNote } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { unpricedCount, unpricedNote } from "./unpriced.js";
 
+const etTime = (ms) => `${new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} ET`;
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onEditLimit, onOpenPositions }) {
+export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onEditLimit, onOpenPositions, live }) {
   const s = useShown(row);
   const pausing = usePauseWaiting(s.key);
   const f = fundSizing(s);
@@ -37,6 +39,9 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
         </div>
       </div>
       <PauseNotice keyName={s.key} />
+      {live && isQqqSpread(s.key) && <HeldContracts name={s.name} openLegs={s.holdings ? s.holdings.open_legs : 0}
+        row={live.snapshot?.strategies?.[s.key]} loading={!live.snapshot && !live.error}
+        asOf={live.error && live.receivedAt ? etTime(live.receivedAt) : null} />}
       {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
       <dl className="sr-figs">

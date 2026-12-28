@@ -67,6 +67,18 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
     await t.test("StrategiesTab (loading)", async () => {
       assert.ok((await render("/src/components/StrategiesTab.jsx", { focus: null, onFocusHandled: noop, onOpenAllocation: noop, onOpenPositions: noop })).length > 0);
     });
+    await t.test("a QQQ card names the contracts it holds, also without prices or updates; XSP's card doesn't", async () => {
+      const leg = (strike, side) => ({ symbol: `QQQ261228P00${strike}000`, side, quantity: 1, mark: null, entry_price: null });
+      const s = { ...ROWS.on, key: "qqq_range_edge", name: "QQQ range-edge", holdings: { open_legs: 2 } };
+      const card = (row, live) => render("/src/components/StrategyListCard.jsx", { s: row, record: null, onTurnOn: noop, onTurnOff: noop, live }).then((h) => h.replace(/<!-- -->/g, ""));
+      const rows = { qqq_range_edge: { positions: [leg(517, "long"), leg(518, "short")] } };
+      const html = await card(s, { snapshot: { strategies: rows }, error: false, receivedAt: 1 });
+      assert.match(html, /<b>Sold 1<\/b> QQQ 518 put.*expires Dec 28, 2026.*<b>Bought 1<\/b> QQQ 517 put/s);
+      assert.doesNotMatch(html, /can&#x27;t update/);
+      assert.match(await card(s, { snapshot: { strategies: rows }, error: true, receivedAt: Date.parse("2026-12-28T15:31:00Z") }), /Sold 1.*from 10:31 ET/s);
+      assert.match(await card(s, { snapshot: { strategies: {} }, error: false }), /can&#x27;t tell right now what this strategy holds/);
+      assert.doesNotMatch(await card({ ...s, key: "xsp_iron_fly" }, { snapshot: { strategies: {} }, error: false }), /can&#x27;t tell|Holds now/);
+    });
     await t.test("range-edge lines: off, on and moved, no room, unknown", async () => {
       const { default: RangeEdgeLines } = await vite.ssrLoadModule("/src/components/RangeEdgeNotes.jsx");
       const lines = (props) => renderToString(React.createElement(RangeEdgeLines, props)).replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ");

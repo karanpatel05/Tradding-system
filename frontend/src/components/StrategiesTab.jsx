@@ -9,7 +9,8 @@ import StrategyListCard from "./StrategyListCard.jsx";
 import { listedStrategies } from "./strategyData.js";
 import { isOn } from "./strategySwitch.js";
 import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
-import { countedStrategies, executionsOf } from "./rangeEdge.js";
+import { countedStrategies, executionsOf, isQqqSpread } from "./rangeEdge.js";
+import { useLiveStrategyPositions } from "./LiveStrategyPositions.jsx";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel } from "./accountMode.js";
 import "./strategies.css";
@@ -29,6 +30,8 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   // Above the detail view's early return: hooks must run on every render (React #300).
   const mode = useAccountMode();
   const ready = strategies.filter((s) => s.ready && !s.archived);
+  // What the QQQ strategies hold, read only while one of them may hold something.
+  const live = useLiveStrategyPositions(ready.some((s) => isQqqSpread(s.key) && s.holdings && s.holdings.open_legs !== 0), directory.data?.session_date);
   const records = useStrategyRecords(ready.map((s) => s.key), reloads);
 
   // Explicit reloads (Refresh, after on/off) bypass the cache.
@@ -134,6 +137,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
               onEditCap={() => openStrategy(s.key, "rules", true)}
               onEditLimit={() => openStrategy(s.key, "rules", "both")}
               onOpenPositions={onOpenPositions}
+              live={live}
             />
           ))
         )}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { signedUsd, tone } from "./strategyUi.jsx";
+import { NOT_KNOWN, contractName, parseContract, sideWord } from "./contracts.js";
 import { PRICE_UNKNOWN } from "./unpriced.js";
 
 const refreshMs = 5000;
@@ -58,13 +59,12 @@ export function liveSessionPnl(strategy) {
 }
 
 function Contract({ symbol }) {
-  const occ = /^([A-Z]+)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(symbol);
-  if (!occ) return symbol;
-  const [, root, year, month, day, right, strike] = occ;
+  const c = parseContract(symbol);
+  if (!c) return symbol;
   return (
     <span title={symbol}>
-      {root} {Number(strike) / 1000} {right === "C" ? "call" : "put"}
-      <small className="strat-leg-expiry">{month}/{day}/{year}</small>
+      {contractName(c)}
+      <small className="strat-leg-expiry">{c.expiry}</small>
     </span>
   );
 }
@@ -78,10 +78,12 @@ function PnlFigure({ label, value, title, approx = false }) {
   );
 }
 
-function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread = false }) {
+function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread = false, openLegs = 0 }) {
   if (!Array.isArray(legs)) {
-    return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : "Open positions unavailable"}</p>;
+    return <p className="strat-live-empty">{closed ? "Closed positions unavailable" : NOT_KNOWN}</p>;
   }
+  // The strategy list counts legs that aren't in this answer: not "nothing open".
+  if (!closed && !legs.length && openLegs !== 0) return <p className="strat-live-empty">{NOT_KNOWN}</p>;
   if (!legs.length) {
     return <p className="strat-live-empty">{closed ? "No positions closed today" : brokerUnread ? "No open positions in the app's records. Alpaca can't confirm it right now." : "No open positions"}</p>;
   }
@@ -106,7 +108,7 @@ function PositionLegs({ name, legs, closed = false, stops = null, brokerUnread =
               return (
                 <tr key={leg.symbol + ":" + i}>
                   <td><Contract symbol={leg.symbol} /></td>
-                  <td>{leg.side === "short" ? "Short" : "Long"}</td>
+                  <td>{sideWord(leg)}</td>
                   <td className="num">{leg.quantity ?? "—"}</td>
                   <td className="num">{premium(leg.entry_price)}</td>
                   <td className="num">
@@ -151,9 +153,10 @@ export function StrategyLegs({ strategy, data, loading, stops = null, brokerUnre
         Awaiting the final outcome of expired contracts.
       </p>}
       {loading || !data ? (
-        <p className="strat-live-empty">{loading ? "Loading positions…" : "Positions unavailable"}</p>
+        <p className="strat-live-empty">{loading ? "Loading positions…" : NOT_KNOWN}</p>
       ) : <>
-        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} brokerUnread={brokerUnread} />
+        <PositionLegs name={strategy.name} legs={data?.positions} stops={stops} brokerUnread={brokerUnread}
+          openLegs={strategy.holdings ? strategy.holdings.open_legs : 0} />
         <PositionLegs name={strategy.name} legs={data?.closed_positions} closed />
       </>}
     </>
