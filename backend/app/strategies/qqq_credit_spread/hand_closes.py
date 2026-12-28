@@ -23,10 +23,14 @@ from app.broker import alpaca_client as ac
 from app.broker.alpaca_client import is_app_owned, occ_unpadded
 from app.broker.ledger import (FINAL_STATUSES, OPEN_STATUSES, _parse_ts, contract_orders,
                                is_broker_expiration_close, option_past_close)
+from app.qqq_keys import QQQ_RECORD_KEYS
 from app.strategies.qqq_credit_spread import store
 
 logger = logging.getLogger("trading.qqq_spread.hand_closes")
 
+# Whose days are checked and booked here. Range-edge's switch looks for its key in this: the file
+# alone isn't enough, a version that only covers main has it too.
+COVERS: tuple[str, ...] = QQQ_RECORD_KEYS
 NOT_BOOKED = "closed at Alpaca, not booked yet"
 CHECKED = ("open", "closing", "expiry_pending", "error")
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step
@@ -229,7 +233,6 @@ def _app_parts(orders: list[dict], short: str, long: str):
 
 
 def _of_another(order: dict, key: str) -> bool:
-    from app.qqq_keys import QQQ_RECORD_KEYS
     tag = str(order.get("client_order_id"))
     return any(tag.startswith(ac.tag(f"{k}-")) for k in QQQ_RECORD_KEYS if k != key)
 

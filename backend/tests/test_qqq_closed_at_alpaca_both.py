@@ -156,3 +156,7 @@ async def test_a_contract_both_traded_is_never_booked(day):
     await hand_closes.check_day(MAIN, DAY, now=day.clock.now(), final=True)
     row = await day.row("main")
     assert row["status"] == "error" and "another strategy" in row["reason"] and row["realized_pnl"] is None
+
+
+async def test_it_says_whose_days_it_covers():
+    assert set(hand_closes.COVERS) == {MAIN, EDGE}

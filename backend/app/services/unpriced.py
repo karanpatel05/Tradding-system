@@ -51,8 +51,7 @@ async def unpriced_days(key: str) -> set[date]:
 async def unbooked_closes(key: str) -> dict[date, dict]:
     """The days closed at Alpaca that aren't booked yet (the QQQ spreads' ``hand_closes``). Their
     records are still open, so ``is_unpriced`` can't see them."""
-    from app.qqq_keys import QQQ_RECORD_KEYS
-    if key not in QQQ_RECORD_KEYS:
-        return {}
     from app.strategies.qqq_credit_spread import hand_closes
+    if key not in hand_closes.COVERS:
+        return {}
     return await hand_closes.unbooked(key)
