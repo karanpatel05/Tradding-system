@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { subscribeMarketTicks } from "../hooks/marketTicks.js";
+import { pricesDownSince, subscribeMarketTicks } from "../hooks/marketTicks.js";
 
 const tradeTime = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", hourCycle: "h23",
@@ -71,7 +71,11 @@ export default function MarketOverview({ snapshot, compact = false }) {
       return;
     }
     let alive = true;
-    const load = () =>
+    let skipped = false;
+    const load = () => {
+      // While live prices are down: every second time only.
+      skipped = pricesDownSince() !== null && !skipped;
+      if (skipped) return;
       api
         .marketOverview()
         .then((d) => {
@@ -81,6 +85,7 @@ export default function MarketOverview({ snapshot, compact = false }) {
           }
         })
         .catch(() => alive && setLoading(false));
+    };
     load();
     const id = setInterval(load, 15000);
     return () => {

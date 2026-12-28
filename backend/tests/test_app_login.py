@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.auth import login_guard
 from app.auth import session as auth
+from tests._subprocess import run_python
 
 DEFAULT_SCRYPT_N = auth._SCRYPT_N        # read at import, before the _fast_scrypt fixture
 PASSWORD = "correct horse battery staple"
@@ -325,6 +326,22 @@ def test_a_password_change_ends_every_session(client, password):
     login(client)
     auth.set_password("a brand new password")
     assert client.get("/api/system/status").status_code == 401
+
+
+def test_the_running_app_takes_a_password_set_by_the_users_script_without_a_restart(client, password):
+    """The script is a process of its own: nothing tells the running app about it."""
+    login(client)
+    assert client.get("/api/system/status").status_code == 200
+    code = ("import getpass, sys\nfrom scripts import set_password\nsys.stdin.isatty = lambda: True\n"
+            "getpass.getpass = lambda prompt='': 'a brand new password'\nsys.exit(set_password.main([]))\n")
+    assert os.environ["TS_SECRETS_DIR"]                         # conftest's scratch folder, inherited
+    out = run_python(code)
+    assert out.returncode == 0, out.stderr
+    assert client.get("/api/system/status").status_code == 401  # the old login ended
+    assert login(client).status_code == 401                     # the old password too
+    auth._failures.clear()                                      # skip the backoff delay
+    assert login(client, "a brand new password").status_code == 204
+    assert client.get("/api/system/status").status_code == 200
 
 
 def test_sessions_expire_idle_and_absolute(client, password):

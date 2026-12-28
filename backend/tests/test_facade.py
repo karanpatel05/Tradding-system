@@ -168,7 +168,7 @@ async def test_bars_not_cut_off_while_queued_for_the_candle_collector(monkeypatc
     lock = asyncio.Lock()
 
     class _SerialCandles:
-        async def candles(self, symbol, timeframe, start=None, end=None):
+        async def candles(self, symbol, timeframe, start=None, end=None, replaces=False):
             async with lock:            # stands in for TTStreamer._candle_lock
                 await asyncio.sleep(0.2)
             return [{"time": 1, "close": 1.0, "symbol": symbol}]

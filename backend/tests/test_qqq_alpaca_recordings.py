@@ -27,8 +27,13 @@ class TooLong(BaseException):
 @contextlib.contextmanager
 def _time_limit(seconds: float):
     """Real time, main thread only (``signal.signal`` raises elsewhere); no limit on a system
-    without SIGALRM. A stop that lands in a background task doesn't end the test, so it comes
-    again every 5 s, and one that nothing raised fails the test at the end."""
+    without SIGALRM.
+
+    A running event loop is never raised into: that can hit asyncio's own code and leave the
+    loop marked as running, which breaks every later async test of the process. Its tasks are
+    cancelled from inside instead, and again every 5 s for a task that goes on. Only code that
+    never gives the loop a turn is raised into, at the third stop. The test fails at the end
+    if nothing raised."""
     if not hasattr(signal, "SIGALRM"):
         yield
         return
@@ -36,11 +41,19 @@ def _time_limit(seconds: float):
 
     def stop(*_):
         fired.append(1)
-        raise TooLong(f"the day took more than {seconds} s")
+        loop = asyncio._get_running_loop()
+        if loop is None or len(fired) > 2:
+            raise TooLong(f"the day took more than {seconds} s")
+        # As asyncio's own signal handlers do: it also wakes a loop that waits for nothing.
+        loop.call_soon_threadsafe(lambda: [t.cancel() for t in asyncio.all_tasks(loop)])
     handler = signal.signal(signal.SIGALRM, stop)
     timer = signal.setitimer(signal.ITIMER_REAL, seconds, 5)
     try:
         yield
+    except asyncio.CancelledError as exc:
+        if fired:
+            raise TooLong(f"the day took more than {seconds} s") from exc
+        raise
     finally:
         signal.setitimer(signal.ITIMER_REAL, *timer)
         signal.signal(signal.SIGALRM, handler)
@@ -55,6 +68,8 @@ def _never_hangs():
 
 @pytest.mark.parametrize("wait", ["idle", "busy"])
 def test_the_time_limit_stops_a_wait_and_leaves_nothing_behind(wait):
+    """Many short limits: whenever it fires, also inside asyncio's own code, no running loop
+    stays behind."""
     async def hang():
         while True:
             try:
@@ -62,8 +77,10 @@ def test_the_time_limit_stops_a_wait_and_leaves_nothing_behind(wait):
             except Exception:  # noqa: BLE001 - as the app does: it must not swallow the stop
                 pass
     before = signal.getsignal(signal.SIGALRM)
-    with pytest.raises(TooLong), _time_limit(0.2):
-        asyncio.run(hang())
+    for n in range(100):
+        with pytest.raises(TooLong), _time_limit(0.001 + n * 0.00005):
+            asyncio.run(hang())
+        assert asyncio._get_running_loop() is None
     assert signal.getsignal(signal.SIGALRM) is before
     assert signal.getitimer(signal.ITIMER_REAL)[1] == 5      # this test's own limit is back
 

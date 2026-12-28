@@ -17,6 +17,7 @@ import ModeBadge from "./components/ModeBadge.jsx";
 import { LogoutButton } from "./components/SessionGate.jsx";
 import SystemDot from "./components/SystemDot.jsx";
 import { accountState } from "./components/accountData.js";
+import PriceFeedBanner from "./components/PriceFeedBanner.jsx";
 
 // Minimal stroke icons — keeps the sidebar crisp without an icon dependency.
 const Icon = ({ name }) => {
@@ -250,6 +251,7 @@ function Shell() {
             </div>
           </header>
           <PartBoundary name="The connection status"><ConnectionBanner auth={auth} /></PartBoundary>
+          <PartBoundary name="The price notice"><PriceFeedBanner /></PartBoundary>
           <PartBoundary name="Strategy notices"><StrategyNotices /></PartBoundary>
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">
@@ -290,7 +292,6 @@ function Shell() {
                 onFocusHandled={() => setStrategyFocus(null)}
                 onOpenAllocation={() => setTab("Allocation")}
                 onOpenPositions={() => setTab("Positions")}
-                onOpenBacktests={() => setTab("Backtests")}
               />
             )}
             {tab === "Allocation" && <AllocationTab />}

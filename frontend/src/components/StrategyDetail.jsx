@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import BacktestResults from "./backtests/BacktestResults.jsx";
@@ -19,9 +19,14 @@ import {
 } from "./strategyUi.jsx";
 import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import PauseNotice from "./PauseNotice.jsx";
+import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
+import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
+import { useRangeEdge } from "../hooks/useRangeEdge.js";
+import { BOTH_KEY, LIMIT_WARNING, NO_ROOM, RANGE_EDGE_KEY, movedText, pairView, priceRecordText, switchNote } from "./rangeEdge.js";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
-import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
+import { basisText, closePosition } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
@@ -67,6 +72,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   const [loadError, setLoadError] = useState(null);
   const [busy, setBusy] = useState(false);
   const risk = useStrategyRisk([keyName])[keyName];
+  const [capSaved, setCapSaved] = useState(0);
+  const edge = useRangeEdge(keyName, capSaved);
 
   const load = (active = () => true) =>
     api
@@ -114,6 +121,11 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     };
   }, [ready, keyName, tab]);
 
+  const shown = useShown(detail && { key: keyName, name: detail.overview.name, ready: detail.overview.ready, running: detail.running, status: detail.status,
+    archived: Boolean(detail.archived), external_runner: detail.external_runner, activation_blocked: detail.activation_blocked, controls: detail.controls });
+
+  const pausing = usePauseWaiting(keyName);
+
   // Runs an action and reloads. A text it returns is shown as a warning.
   const act = async (fn) => {
     setMsg(null);
@@ -121,7 +133,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     try {
       const note = await fn();
       if (typeof note === "string") setMsg({ tone: "warn", text: note });
-      await load();
+      await within(load(), 5000).catch(() => {});
     } catch (err) {
       setMsg({ tone: "error", text: err.message });
     } finally {
@@ -141,17 +153,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 
   const ov = detail.overview;
   const archived = Boolean(detail.archived);
-  const s = {
-    key: keyName,
-    name: ov.name,
-    ready: ov.ready,
-    running: detail.running,
-    status: detail.status,
-    archived,
-    external_runner: detail.external_runner,
-    activation_blocked: detail.activation_blocked,
-    controls: detail.controls,
-  };
+  const s = shown;
   const meta = [summary?.category, summary?.universe?.join(", "), summary?.execution].filter(Boolean);
   const k = riskFigures(risk);
   const r = recordFigures(record);
@@ -170,17 +172,22 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
           {ready && !detail.external_runner && !archived && (
             <StrategySwitch
               s={s}
-              busy={busy}
-              onTurnOn={() => act(() => api.activate(keyName))}
-              onTurnOff={() => act(() => api.stop(keyName).then((r) => r?.note))}
+              busy={busy || pausing}
+              note={switchNote(s, edge.pair)}
+              onTurnOn={() => act(() => api.activate(keyName).then(() => dropNotice(keyName)))}
+              onTurnOff={() => act(() => pauseStrategy(keyName, api.stop))}
             />
           )}
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
-      {detail.holdings?.open_legs > 0 && <p className="muted small">{CLOSE_POSITION}</p>}
+      <PauseNotice keyName={keyName} />
+      {detail.holdings?.open_legs > 0 && <p className="muted small">{closePosition(detail)}</p>}
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
+
+      {movedText(detail.session) && <p className="muted small">Today: {movedText(detail.session)}</p>}
+      {!detail.running && priceRecordText(detail.price_record) && <p className="muted small">{priceRecordText(detail.price_record)}</p>}
 
       {!ready ? (
         <section className="card sd-soon">
@@ -247,7 +254,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                     onSet={() => act(() => api.allocate(keyName, Number(alloc)).then(() => setAlloc("")))}
                     keyName={keyName}
                     focusCap={focusCap}
-                    onCapSaved={() => load()}
+                    onCapSaved={() => { setCapSaved((n) => n + 1); load(); }}
+                    running={detail.running}
                   />
                 )}
               </aside>}
@@ -329,9 +337,21 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 // How the strategy sizes its positions. QQQ and XSP size from their share of the
 // daily fund snapshot (set on the Allocation tab); any other strategy sizes from the
 // allocation set here.
-function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap }) {
+function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, busy, onSet, keyName, onCapSaved, focusCap, running }) {
   const mode = useAccountMode();
   const [confirmLive, setConfirmLive] = useState(false);
+  // The limit shared by both QQQ spreads comes with each one's own cap; saving either re-reads the other.
+  const [pair, setPair] = useState(null);
+  const [capSaves, setCapSaves] = useState({ own: 0, both: 0 });
+  const onCapView = useCallback((v) => setPair(v?.pair ?? null), []);
+  if (keyName === RANGE_EDGE_KEY && !fund) {
+    return (
+      <section className="card sd-controls sd-sizing" aria-label="Position sizing">
+        <h2>Sizing</h2>
+        <p className="strat-caption">No share of the account and no cap: it can&apos;t trade yet.</p>
+      </section>
+    );
+  }
   const current = detail.capital_allocation || 0;
   const amount = Number(alloc);
   const valid = alloc !== "" && Number.isFinite(amount) && amount >= 0 && amount !== current;
@@ -352,7 +372,12 @@ function SizingCard({ detail, summary, fund, onOpenAllocation, alloc, setAlloc, 
               <p>{basisText(fund.basis) || "\u2014"}</p>
             </div>
           </div>
-          <CapEditor keyName={keyName} name={summary?.name || detail.name} onSaved={onCapSaved} focus={focusCap} />
+          <CapEditor key={`own-${capSaves.both}`} keyName={keyName} name={summary?.name || detail.name} focus={focusCap === true && !capSaves.both}
+            onView={onCapView} onSaved={() => { setCapSaves((n) => ({ ...n, own: n.own + 1 })); onCapSaved?.(); }} />
+          {pair && <CapEditor key={`both-${capSaves.own}`} keyName={BOTH_KEY} both focus={focusCap === "both" && !capSaves.own}
+            onSaved={() => { setCapSaves((n) => ({ ...n, both: n.both + 1 })); onCapSaved?.(); }} />}
+          {keyName === RANGE_EDGE_KEY && running && pairView(pair)?.full && <p className="re-warn small">{NO_ROOM}</p>}
+          {keyName === RANGE_EDGE_KEY && pairView(pair)?.tight && <p className="strat-caption">{LIMIT_WARNING}</p>}
           {onOpenAllocation && (
             <button type="button" className="btn" onClick={onOpenAllocation}>
               Set percentages on the Allocation tab

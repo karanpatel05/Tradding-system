@@ -19,7 +19,7 @@ export const signedUsdWhole = (n) =>
     : (n > 0 ? "+" : n < 0 ? "−" : "") +
       Math.abs(Number(n)).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0, minimumFractionDigits: 0 });
 
-const SHORT = { qqq_credit_spread: "QQQ", xsp_iron_fly: "XSP", spy_iron_fly: "SPY", unattributed: "Other" };
+const SHORT = { qqq_credit_spread: "QQQ", qqq_range_edge: "QQQ edge", xsp_iron_fly: "XSP", spy_iron_fly: "SPY", unattributed: "Other" };
 
 // "QQQ", "XSP", …; otherwise the name's first word, else the key.
 export function shortName(key, name) {
@@ -27,6 +27,13 @@ export function shortName(key, name) {
   const first = String(name || "").trim().split(/\s+/)[0];
   return first || String(key || "—");
 }
+
+// Whether a day's trades table must say whose each trade is: more than one strategy traded,
+// or the second QQQ strategy did (its contracts look like the main spread's).
+export const tellApart = (trades) => {
+  const keys = new Set((trades || []).map((t) => t?.strategy_key || ""));
+  return keys.size > 1 || keys.has("qqq_range_edge");
+};
 
 export const splitOf = (row) => (Array.isArray(row?.by_strategy) ? row.by_strategy : null);
 export const hasSplit = (rows) => (rows || []).some((r) => splitOf(r) !== null);

@@ -33,7 +33,12 @@ POSITIONS_EVERY = 5     # refresh positions every Nth tick (they hit the API)
 
 
 async def _send_market_ticks(websocket: WebSocket, subscription: TickSubscription) -> None:
-    if not subscription.gapped:
+    if (until := subscription.tape_off) is not None:
+        # No outage: quotes and trades come, only the tape of this connection doesn't. Said once,
+        # and only on a stream that never had ticks (the page would keep the last one's price).
+        await websocket.send_json({"type": "status", "connected": True, "tape": False})
+        await until.wait()
+    elif not subscription.gapped:
         await websocket.send_json({"type": "status", "connected": True})
         while batch := await subscription.next_batch():
             await websocket.send_json({"type": "ticks", "ticks": batch})

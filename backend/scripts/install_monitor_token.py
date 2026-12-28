@@ -20,6 +20,7 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rotate", action="store_true", help="replace an existing token")
     args = parser.parse_args(argv)
+    app_login.this_is_the_users_script()
     path = app_login.secrets_dir() / app_login.MONITOR_TOKEN_FILE
     if app_login.install_token(app_login.MONITOR_TOKEN_FILE, rotate=args.rotate):
         print(f"Monitor token written to {path} (0600).")

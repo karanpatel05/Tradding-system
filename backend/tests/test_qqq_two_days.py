@@ -442,7 +442,8 @@ async def test_each_ending_is_booked_to_its_own_strategy(both, main_ends, edge_e
         if how != "between":
             assert r["realized_pnl"] == pytest.approx((credit - (how == "max_loss")) * 100 - 0.08, abs=0.02)
     told = [m for m in day.alerts if m.startswith("Delivered")]
-    assert [f"from the {PLAN.day} spread;" in m or f"from the {PLAN.day} QQQ edge spread;" in m for m in told] == [True] * len(told)
+    assert [f"from the {PLAN.day} spread. The app doesn't sell them. Sell them at Alpaca" in m
+            or f"from the {PLAN.day} QQQ edge spread. The app doesn't sell them. Sell them at Alpaca" in m for m in told] == [True] * len(told)
     assert sorted("QQQ edge" in m for m in told) == sorted(w == "edge" for w, how in (("main", main_ends), ("edge", edge_ends))
                                                            if how == "between")
     async with session_scope() as db:

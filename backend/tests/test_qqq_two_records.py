@@ -230,3 +230,13 @@ async def test_a_refused_share_booking_is_alerted_on_the_day_that_caused_it(brok
     assert (err.value.strategy_key, err.value.session_date) == (EDGE, DAY)
     await expiry.book_alpaca_share_liquidations(MORNING)
     assert [m.split(" 2026")[0] for _, m in broker["alerts"]] == ["QQQ edge spread"]
+
+
+@pytest.mark.parametrize("key, name", [(expiry.KEY, "spread"), ("qqq_range_edge", "QQQ edge spread")])
+@pytest.mark.parametrize("shares, do, kind", [(100, "Sell them", "sale"), (-100, "Buy them back", "purchase")])
+def test_the_texts_about_delivered_shares_name_the_spread_and_the_right_side(key, name, shares, do, kind):
+    """A put spread delivers shares to sell, a call spread shares to buy back."""
+    text = expiry._lot_message(shares, date(2026, 12, 21), expiry._spread({"strategy_key": key}))
+    assert text.startswith(f"{shares:+d} QQQ shares delivered by the 2026-12-21 {name} are still open. ")
+    assert f"{do} at Alpaca" in text and f"A {kind} by hand isn't booked yet" in text
+    assert "Kill" not in text and "kill switch" not in text
