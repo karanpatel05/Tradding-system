@@ -165,6 +165,40 @@ async def test_make(tmp_path):
     out["both held, then range-edge's sold option was closed by Alpaca"] = await _day(
         tmp_path / "j", short_gone("Alpaca"))
 
+    def by_hand_at_two(who, part=False):
+        async def script(two, show):
+            from app.strategies.qqq_credit_spread import expiry
+            from tests.test_qqq_closed_at_alpaca import by_hand
+            (short, long), px = LEGS[WHO[who]], ((0.50, 0.20) if who == "main" else (0.12, 0.05))
+            two.start()
+            await two.until(14, 0)
+            by_hand(two, *[(short, "buy", px[0]), (long, "sell", px[1])][:1 if part else 2])
+            await expiry.reconcile_pending_qqq_expiries(now=two.clock.now(timezone.utc))
+            show()
+            during = await _answers(two)
+            if not part:
+                return {"14:00, booked": during}
+            await two.until(16, 10)
+            show()
+            return {"14:00, noticed": during, "16:10, not booked": await _answers(two)}
+        return script
+    for n, who in enumerate(("edge", "main")):
+        name = {"edge": "range-edge", "main": "main"}[who]
+        out[f"both held, then {name} closed whole at Alpaca by hand"] = await _day(
+            tmp_path / f"k{n}", by_hand_at_two(who))
+        out[f"both held, then only {name}'s sold option bought back by hand"] = await _day(
+            tmp_path / f"l{n}", by_hand_at_two(who, part=True))
+
+    async def pin(two, show):
+        two.start()
+        await two.until(15, 0)
+        two.feeds["main"].spot_price, two.feeds["edge"].spot_price = 652.0, 647.5
+        await two.until(16, 10)
+        show()
+        return await _answers(two)
+    out["range-edge ends as a pin, main worthless, 16:10: range-edge's result unknown"] = await _day(
+        tmp_path / "m", pin)
+
     def clean(x):
         if isinstance(x, dict):
             return {k: ([] if k == "logs" else clean(v)) for k, v in x.items()}
