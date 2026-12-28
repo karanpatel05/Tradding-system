@@ -11,6 +11,7 @@ import CalendarTab from "./components/CalendarTab.jsx";
 import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
+import PriceFeedBanner from "./components/PriceFeedBanner.jsx";
 import { AppBoundary, KillBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
 import StrategyNotices from "./components/StrategyNotices.jsx";
 import KillSwitch from "./components/KillSwitch.jsx";
@@ -252,6 +253,7 @@ function Shell() {
             </div>
           </header>
           <PartBoundary name="The connection status"><ConnectionBanner auth={auth} /></PartBoundary>
+          <PartBoundary name="The price notice"><PriceFeedBanner /></PartBoundary>
           <PartBoundary name="Strategy notices"><StrategyNotices /></PartBoundary>
           <main className="main" id="workspace" tabIndex={-1}>
             {!chartOpen && <div className="workspace-breadcrumb">

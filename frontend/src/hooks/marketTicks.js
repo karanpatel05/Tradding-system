@@ -1,5 +1,6 @@
 import { wsUrl } from "../api.js";
 import { sessionCloseReason, signalUnauthorized } from "../session.js";
+import { createFeedRetry } from "./feedRetry.js";
 
 // The market endpoint accepts up to 20 symbols. All panes on a page share these
 // sockets, including two charts showing the same symbol at different intervals.
@@ -7,6 +8,43 @@ const MAX_SYMBOLS = 20;
 const listeners = new Set();
 const channels = new Map();
 let reconcilePending = false;
+
+// Every stream of this tab shares one retry (feedRetry.js). While prices are down a single
+// stream tries; the others follow as soon as it works. Nothing is tried in a hidden tab.
+const STEADY_MS = 10000; // connected this long without a trade also counts as working
+const feed = createFeedRetry();
+const feedListeners = new Set();
+let retryTimer = null;
+const hidden = () => globalThis.document?.visibilityState === "hidden";
+globalThis.document?.addEventListener?.("visibilitychange", () => connectIdle());
+
+// Since when live prices are missing (ms), or null.
+export const pricesDownSince = () => (channels.size ? feed.downSince() : null);
+export function subscribeFeed(listener) {
+  feedListeners.add(listener);
+  return () => feedListeners.delete(listener);
+}
+const publishFeed = () => feedListeners.forEach((fn) => fn(pricesDownSince()));
+
+function connectIdle() {
+  clearTimeout(retryTimer);
+  const idle = [...channels.values()].filter((c) => !c.socket);
+  if (!idle.length || hidden()) return;
+  const trying = [...channels.values()].some((c) => c.socket && !c.steady);
+  if (feed.failing() && trying) return;
+  const wait = feed.waitMs();
+  if (wait > 0) retryTimer = setTimeout(connectIdle, wait);
+  else (feed.failing() ? idle.slice(0, 1) : idle).forEach((c) => c.connect());
+}
+
+function works(channel) {
+  if (channel.steady) return;
+  channel.steady = true;
+  clearTimeout(channel.timer);
+  feed.worked();
+  publishFeed();
+  connectIdle();
+}
 
 function publishStatus() {
   const ready = new Set();
@@ -23,9 +61,8 @@ function publishStatus() {
 }
 
 function openChannel(key, symbols) {
-  const channel = { symbols, connected: false, socket: null, timer: null };
+  const channel = { symbols, connected: false, steady: false, socket: null, timer: null };
   channels.set(key, channel);
-  let backoff = 1000;
   let pending = [];
   let frame = null;
 
@@ -51,7 +88,8 @@ function openChannel(key, symbols) {
       if (message?.type === "status") {
         flush();
         channel.connected = message.connected === true;
-        if (channel.connected) backoff = 1000;
+        clearTimeout(channel.timer);
+        if (channel.connected) channel.timer = setTimeout(() => works(channel), STEADY_MS);
         publishStatus();
       } else if (channel.connected && message?.type === "ticks" && Array.isArray(message.ticks)) {
         for (const tick of message.ticks) {
@@ -59,6 +97,7 @@ function openChannel(key, symbols) {
               && tick.time > 0 && Number.isFinite(tick.price) && tick.price > 0
               && Number.isFinite(tick.size) && tick.size > 0) pending.push(tick);
         }
+        if (pending.length) works(channel);
         // Keep every print but update React at display speed. Bound the buffer
         // when the browser suspends animation frames in a background tab.
         if (pending.length >= 1024) flush();
@@ -69,6 +108,8 @@ function openChannel(key, symbols) {
       if (channels.get(key) !== channel) return;
       flush();
       channel.connected = false;
+      channel.steady = false;
+      clearTimeout(channel.timer);
       publishStatus();
       // Refused for login (4401) or origin (4403): don't retry; the gate takes over.
       const reason = sessionCloseReason(ev?.code);
@@ -76,17 +117,19 @@ function openChannel(key, symbols) {
         signalUnauthorized(reason);
         return;
       }
-      channel.timer = setTimeout(connect, backoff);
-      backoff = Math.min(backoff * 2, 15000);
+      channel.socket = null;
+      feed.failed();
+      publishFeed();
+      connectIdle();
     };
     socket.onerror = () => socket.close();
   }
   channel.stop = () => {
     clearTimeout(channel.timer);
     flush();
-    channel.socket.close();
+    channel.socket?.close();
   };
-  connect();
+  channel.connect = connect;
 }
 
 function scheduleSubscriptions() {
@@ -109,7 +152,9 @@ function scheduleSubscriptions() {
     for (const [key, group] of groups) {
       if (!channels.has(key)) openChannel(key, group);
     }
+    connectIdle();
     publishStatus();
+    publishFeed();
   });
 }
 
