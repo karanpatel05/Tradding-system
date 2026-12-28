@@ -3,6 +3,7 @@
 // with and without fund sizing). Same Vite SSR pattern as smoke.render.test.mjs; effects
 // (fetches) don't run, so StrategiesTab/StrategyDetail render their loading states.
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
@@ -60,6 +61,63 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
     await t.test("StrategiesTab (loading)", async () => {
       assert.ok((await render("/src/components/StrategiesTab.jsx", { focus: null, onFocusHandled: noop, onOpenAllocation: noop, onOpenPositions: noop })).length > 0);
     });
+    await t.test("The range-edge card can't send anything", async () => {
+      const { default: Card } = await vite.ssrLoadModule("/src/components/RangeEdgeCard.jsx");
+      const opened = () => {};
+      const buttons = [];
+      const walk = (n) => {
+        if (Array.isArray(n)) return n.forEach(walk);
+        if (!n?.props) return;
+        assert.equal(typeof n.type, "string", "plain elements only: no component that could load or send");
+        const handlers = Object.keys(n.props).filter((k) => /^on[A-Z]/.test(k));
+        if (n.type === "button") buttons.push([n.props, handlers]);
+        else assert.deepEqual(handlers, []);
+        walk(n.props.children);
+      };
+      walk(Card({ onOpenBacktests: opened }));
+      assert.equal(buttons.length, 2);
+      const [[sw, swHandlers], [link, linkHandlers]] = buttons;
+      assert.equal(sw.role, "switch");
+      assert.equal(sw.disabled, true);
+      assert.equal(sw["aria-checked"], false);
+      assert.deepEqual(swHandlers, []);
+      assert.deepEqual(linkHandlers, ["onClick"]);
+      assert.equal(link.onClick, opened);
+      const source = await readFile(new URL("./components/RangeEdgeCard.jsx", import.meta.url), "utf8");
+      const imports = [...source.matchAll(/^import .*$/gm)].map((m) => m[0]);
+      assert.ok(imports.length && imports.every((l) => /^import "\.\/[\w-]+\.css";$/.test(l)), "styles are its only imports");
+      assert.doesNotMatch(source, /fetch|XMLHttpRequest|WebSocket|sendBeacon/);
+      const html = await render("/src/components/RangeEdgeCard.jsx", { onOpenBacktests: opened });
+      assert.match(html, /Not trading\. This strategy is still being built and can(&#x27;|')t be switched on yet\./);
+    });
+    await t.test("StrategiesTab shows the range-edge card once, and leaves the rest as it was", async () => {
+      const { api } = await vite.ssrLoadModule("/src/api.js");
+      const { default: Tab } = await vite.ssrLoadModule("/src/components/StrategiesTab.jsx");
+      const realFetch = globalThis.fetch;
+      const page = async (strategies) => {
+        globalThis.fetch = async () => new Response(JSON.stringify({ strategies }), { headers: { "content-type": "application/json" } });
+        await api.strategiesCache.load({ force: true });
+        return renderToString(React.createElement(Tab, { onOpenAllocation: noop, onOpenPositions: noop, onOpenBacktests: noop }));
+      };
+      const cards = (html) => html.match(/<article.*?<\/article>/gs) || [];
+      const names = (html) => cards(html).map((c) => /<h3[^>]*>(.*?)<\/h3>/.exec(c)[1]);
+      const qqq = { ...ROWS.off, key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread" };
+      const real = { ...ROWS.off, key: "qqq_range_edge", name: "QQQ range-edge" };
+      try {
+        const now = await page([ROWS.on, qqq]);
+        assert.deepEqual(names(now), [ROWS.on.name, qqq.name, "QQQ range-edge spread $1"]);
+        assert.match(now.replace(/<!-- -->/g, ""), /1 of 2 on/);
+        const later = await page([ROWS.on, qqq, real]);
+        assert.deepEqual(names(later), [ROWS.on.name, qqq.name, real.name]);
+        assert.deepEqual(cards(later).slice(0, 2), cards(now).slice(0, 2), "the other cards don't change");
+        // Listed but not ready yet: the server's own "in development" line is enough.
+        assert.deepEqual(names(await page([ROWS.on, qqq, { ...real, ready: false }])), [ROWS.on.name, qqq.name]);
+        assert.deepEqual(names(await page([])), []);
+      } finally {
+        globalThis.fetch = realFetch;
+        api.strategiesCache.clear();
+      }
+    });
     await t.test("range-edge's first version: its reason in plain text, no usable switch, the other cards as before", async () => {
       const reason = "Not finished: made-up reason.";
       const edge = { ...ROWS.blocked, key: "qqq_range_edge", name: "QQQ range-edge", execution: "Not connected", month_pnl: 0, year_pnl: 0,
@@ -91,6 +149,10 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
         assert.equal(cards(listed).filter((c) => /range-edge/i.test(c)).length, 1);
         assert.ok(cards(listed)[2].includes(reason));
         assert.deepEqual(cards(listed).slice(0, 2), cards(before).slice(0, 2), "XSP and QQQ as before");
+        // Before: #295's display-only card. After: only the server's, in the same render.
+        assert.deepEqual([before, listed].map((h) => cards(h).filter((c) => /range-edge/i.test(c)).length), [1, 1]);
+        assert.match(cards(before)[2], /still being built/);
+        assert.doesNotMatch(listed, /still being built/);
         for (const html of [before, listed]) assert.match(html, /1 of 2 on · Alpaca live ·/);
         assert.match(await page([ROWS.off, qqq, { ...edge, controls: ROWS.off.controls }]), /1 of 3 on/);
       } finally {
