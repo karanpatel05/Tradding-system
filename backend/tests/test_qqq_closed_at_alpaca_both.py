@@ -159,4 +159,4 @@ async def test_a_contract_both_traded_is_never_booked(day):
 
 
 async def test_it_says_whose_days_it_covers():
-    assert set(hand_closes.COVERS) == {MAIN, EDGE}
+    assert set(hand_closes.BOOKS_CLOSES_FOR) == {MAIN, EDGE}

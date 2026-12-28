@@ -1003,7 +1003,7 @@ async def reconcile_pending_qqq_expiries(*, now: datetime | None = None) -> None
     """One pass over every past QQQ session that may hold expired legs."""
     now = now or datetime.now(timezone.utc)
     from app.strategies.qqq_credit_spread import hand_closes
-    for key in hand_closes.COVERS:      # a spread the user closed at Alpaca (part H)
+    for key in hand_closes.BOOKS_CLOSES_FOR:      # a spread the user closed at Alpaca (part H)
         try:
             await hand_closes.run_pass(key, now)
         except Exception:  # noqa: BLE001 - one strategy's days must not hold up the other's

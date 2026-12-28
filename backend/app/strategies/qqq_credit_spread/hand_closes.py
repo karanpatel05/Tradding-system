@@ -30,7 +30,7 @@ logger = logging.getLogger("trading.qqq_spread.hand_closes")
 
 # Whose days are checked and booked here. Range-edge's switch looks for its key in this: the file
 # alone isn't enough, a version that only covers main has it too.
-COVERS: tuple[str, ...] = QQQ_RECORD_KEYS
+BOOKS_CLOSES_FOR: tuple[str, ...] = QQQ_RECORD_KEYS
 NOT_BOOKED = "closed at Alpaca, not booked yet"
 CHECKED = ("open", "closing", "expiry_pending", "error")
 WAIT_AFTER_CLOSE = timedelta(minutes=30)     # how long a working order holds up the 16:04 step
