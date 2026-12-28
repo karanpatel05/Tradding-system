@@ -288,6 +288,8 @@ STILL_NAMES_MAIN = {
     "qqq_keys.py", "broker/account_mode.py", "services/strategy_caps.py", "routers/qqq_spread.py",
     "services/qqq_backtest_report.py", "strategies/qqq_credit_spread/strategy.py",
     "strategies/qqq_credit_spread/runner.py",          # phase 3b
+    # the switch reads its list of both keys as text (BOOKS_CLOSES_FOR)
+    "strategies/qqq_credit_spread/hand_closes.py",
 }
 
 
