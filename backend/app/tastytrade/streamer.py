@@ -18,6 +18,7 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import anyio
 from tastytrade import DXLinkStreamer
@@ -26,6 +27,7 @@ from tastytrade.dxfeed import Candle, Quote, TimeAndSale, Trade
 from app.tastytrade.session import get_tt_session
 
 logger = logging.getLogger("trading.tt_streamer")
+_ET = ZoneInfo("America/New_York")
 
 
 def _accept_fractional_trade_sizes() -> None:
@@ -239,7 +241,7 @@ class TTStreamer:
         if self._failures >= 2:
             wait = self._WAITS[min(self._failures - 2, len(self._WAITS) - 1)] * random.uniform(0.8, 1.0)
             self._retry_at = now + wait
-            then = f"waiting until {datetime.now() + timedelta(seconds=wait):%H:%M:%S} before connecting again"
+            then = f"waiting until {datetime.now(_ET) + timedelta(seconds=wait):%H:%M:%S} ET before connecting again"
         if self._down_since is None:
             self._down_since = now
         if what is None and self._failures == 1:
@@ -348,8 +350,9 @@ class TTStreamer:
                             self._too_slow[name] = missed + 1
                         if cls is TimeAndSale or (cls is Candle and missed + 1 > len(self._OPEN_LIMITS)):
                             # Not worth everyone's prices: go on without this channel.
-                            logger.warning("DXLink didn't open the %s channel within %.0f s; going "
-                                           "on without it", name, limit)
+                            logger.warning("DXLink didn't open the %s channel within %.0f s; %s", name, limit,
+                                           "the live trade tape is off until the next connection"
+                                           if cls is TimeAndSale else "going on without it for now")
                             link.dead[name] = time.monotonic()
                             if cls is TimeAndSale:
                                 self._end_tape()

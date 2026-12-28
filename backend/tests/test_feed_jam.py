@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -328,7 +329,7 @@ async def test_a_tape_that_never_opens_costs_only_its_own_viewers(feed, fast):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("opens", [None, 0.25], ids=["never", "too late"])
-async def test_a_viewer_that_keeps_asking_for_a_dead_tape_costs_main_one_limit(feed, fast, opens):
+async def test_a_viewer_that_keeps_asking_for_a_dead_tape_costs_main_one_limit(feed, fast, caplog, opens):
     """Too late is the worse case: the library then takes the channel for ready, skips its setup,
     and its reader dies of the answer. So the tape isn't asked for again on that connection."""
     f = feed(Server(opens={"TimeAndSale": opens}))
@@ -352,6 +353,7 @@ async def test_a_viewer_that_keeps_asking_for_a_dead_tape_costs_main_one_limit(f
     assert took[0] < 0.4 and max(took[1:]) < 0.2, took
     assert [m[0] for m in f.sent if m[1] == "TimeAndSale"] == ["CHANNEL_REQUEST"]
     assert len(f.made) == 1 and f._failures == 0 and "TimeAndSale" not in f._too_slow
+    assert len([r for r in caplog.records if "off until the next connection" in r.getMessage()]) == 1
     for w in watching:
         w.cancel()
     await asyncio.gather(*watching, return_exceptions=True)
@@ -419,7 +421,7 @@ async def test_an_outage_is_met_with_waits_and_few_words(feed, fast, caplog, ser
     assert asked > 20 and 3 <= len(f.made) <= 8             # not one connection for each reader
     assert longest < 0.75                                   # the longest limit, never the wait
     said = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert len(said) == 2 and "waiting until" not in said[0] and "waiting until" in said[1], said
+    assert len(said) == 2 and "waiting until" not in said[0] and re.search(r"waiting until \d\d:\d\d:\d\d ET", said[1]), said
     f.servers = []                                          # Tastytrade is back
     end = time.monotonic() + 1.0
     while not await f.quote("QQQ", timeout=0.2) and time.monotonic() < end:
