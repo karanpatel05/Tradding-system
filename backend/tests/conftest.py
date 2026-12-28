@@ -42,6 +42,16 @@ def _never_armed(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def _hand_closes_forget():
+    """What one test noticed as closed at Alpaca isn't known in the next."""
+    yield
+    import sys
+    if (mod := sys.modules.get("app.strategies.qqq_credit_spread.hand_closes")) is not None:
+        mod._seen.clear()
+        mod._alerted.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_live_key_file(monkeypatch, tmp_path):
     """No test reads the user's live keys, whatever the account mode (ADR-0029)."""
     from app.broker import account_mode
