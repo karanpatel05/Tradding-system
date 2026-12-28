@@ -21,7 +21,7 @@ import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from 
 import CapEditor from "./CapEditor.jsx";
 import { anyFees, feesText, sessionFees } from "./feesData.js";
 import StrategySwitch from "./StrategySwitch.jsx";
-import { basisText } from "./strategySwitch.js";
+import { CLOSE_POSITION, basisText } from "./strategySwitch.js";
 import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
@@ -178,6 +178,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
         </div>
       </header>
       {ready && ov.description && <p className="sd-lede">{ov.description}</p>}
+      {detail.holdings?.open_legs > 0 && <p className="muted small">{CLOSE_POSITION}</p>}
       {msg && <div className={"banner " + msg.tone} role="alert">{msg.text}</div>}
       {ready && !canToggle(s) && !detail.external_runner && strategyStatus(s).title && <p className="muted small">{strategyStatus(s).title}</p>}
 
@@ -434,7 +435,6 @@ function ExternalRunnerCard({ detail }) {
         <span>Run in this app: <b>Off</b></span>
       </label>
       {detail.activation_blocked && <p className="strat-caption">{detail.activation_blocked}</p>}
-      <p className="strat-caption">The app's emergency stop does not stop the external runner.</p>
       {!ext.found ? (
         <p className="strat-caption">Runner folder not found on this host ({fmt(ext.live_dir)})</p>
       ) : (

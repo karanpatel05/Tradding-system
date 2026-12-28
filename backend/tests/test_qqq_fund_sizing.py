@@ -37,7 +37,8 @@ def _runner(fund_fn, max_contracts=1):
     clock = FakeClock(PLAN.open + timedelta(minutes=5))
     feed = FakeFeed(clock, day_bars())
     broker = FakeBroker(feed)
-    r = make(clock, feed, broker, max_contracts=max_contracts)
+    r = make(clock, feed, broker, max_contracts=max_contracts,
+             hold_to_expiry=True)        # as live: with hold off the day trades 1 spread
     r.fund_fn = fund_fn
     return r, clock, broker
 
