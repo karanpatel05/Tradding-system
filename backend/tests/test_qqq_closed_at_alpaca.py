@@ -203,6 +203,9 @@ async def test_the_rest_is_shown_but_never_booked(monkeypatch, tmp_path, case, s
         await day.next_morning()
     assert len([a for a in day.alerts if hand_closes.NOT_BOOKED in a]) == 1, day.alerts
     left = [a for a in day.alerts if "may be delivered" in a]
+    # told during the day: a second alert after the close; otherwise both in one
+    said = [a for a in day.alerts if hand_closes.NOT_BOOKED in a or "may be delivered" in a]
+    assert len(said) == 1 + (seen_by_day and bool(left)), said
     want = {"only the short": "short 0 / long 1", "only the long": "short 1 / long 0",
             "a part": "short 2 / long 2", "the user's own trade too": "isn't clear"}.get(case)
     assert len(left) == (want is not None) and (not left or want in left[0]), left

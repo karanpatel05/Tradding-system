@@ -296,29 +296,28 @@ async def check_day(key: str, day: date, *, now: datetime, refresh: bool = True,
         alone = ""
         if found.qty("long") > found.qty("short"):
             alone = " THE SHORT OPTION IS NO LONGER PROTECTED: buy it back at Alpaca."
-        await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"{NOT_BOOKED} ({why}).{alone} The app shows no result for this day; book it "
-                    f"by hand.")
-        if final:                                      # the pin check doesn't see such a day
-            await _tell_left(sess, found)
+        # The pin check doesn't see such a day, so what went into the expiry is said here: in the
+        # same alert, or in one of its own when the close was already told during the day.
+        left = await _left(sess, found) if final else ""
+        told = await _tell(sess, f"{found.qty('short')}/{found.qty('long')}", f"{NOT_BOOKED} ({why}).{alone} "
+                           f"The app shows no result for this day; book it by hand.{left}")
+        if left:
+            await _tell(sess, "left", left.strip(), silent=told)
         return "noted"
 
 
-async def _tell_left(sess: dict, found: Found) -> None:
+async def _left(sess: dict, found: Found) -> str:
     """What went into the expiry although a part was closed: it can turn into QQQ shares, and no
-    later step reports them for a day that isn't booked."""
+    later step reports them for a day that isn't booked. "" when nothing was left."""
+    after = ("QQQ shares may be delivered the next morning, and the app won't report or close them: "
+             "check the account at Alpaca.")
+    if not found.counted:
+        return f" It isn't clear whether contracts were still held at the close. If so, {after}"
     records = await store.leg_records(sess["data"].get("trade_ids") or {})
     left = {role: max(0, int(records[side]["quantity"] or 0) - found.qty(role))
             for role, side in (("short", "sell"), ("long", "buy")) if side in records}
-    if not found.counted:
-        await _tell(sess, "left", "it isn't clear whether "
-                    f"contracts were still held at the close. If so, QQQ shares may be delivered the "
-                    f"next morning, and the app won't report or close them: check the account at "
-                    f"Alpaca.")
-    elif any(left.values()):
-        await _tell(sess, "left", "by the orders at Alpaca, short "
-                    f"{left.get('short', 0)} / long {left.get('long', 0)} contracts were still held at "
-                    f"the close. QQQ shares may be delivered the next morning, and the app won't "
-                    f"report or close them: check the account at Alpaca.")
+    return (f" By the orders at Alpaca, short {left.get('short', 0)} / long {left.get('long', 0)} contracts "
+            f"were still held at the close. {after}") if any(left.values()) else ""
 
 
 def _so_far(found: Found) -> dict:
@@ -360,18 +359,20 @@ def _who(sess: dict) -> str:
     return f"{expiry._who(sess)} {sess['session_date']}"
 
 
-async def _tell(sess: dict, what: str, message: str, *, info: bool = False) -> None:
+async def _tell(sess: dict, what: str, message: str, *, info: bool = False, silent: bool = False) -> bool:
     """Alert and journal line under the day's own strategy. Once per day and situation, also over
-    a restart."""
+    a restart. True when it was told now. ``silent``: only remember it, another alert said it."""
     message = f"{_who(sess)}: {message}"
     if (sess["id"], what) in _alerted:
-        return
+        return False
     _alerted.add((sess["id"], what))
     try:
         if not await store.note_expiry_alert(sess["id"], f"hand-close:{what}"):
-            return
+            return False
     except Exception:  # noqa: BLE001 - tell twice rather than not at all
         logger.exception("The alert about a close at Alpaca could not be recorded")
+    if silent:
+        return True
     (logger.info if info else logger.warning)(message)
     try:
         from app.services.alerts import send_alert
@@ -385,6 +386,7 @@ async def _tell(sess: dict, what: str, message: str, *, info: bool = False) -> N
                         strategy_key=sess["strategy_key"])
     except Exception:  # noqa: BLE001
         logger.exception("The journal line about a close at Alpaca failed")
+    return True
 
 
 def shown(key: str, day: date, status: str, reason: str | None, data: dict | None) -> dict:
