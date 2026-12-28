@@ -98,5 +98,7 @@ def test_nothing_in_the_app_presses_it_any_more():
     assert found == {("routers/dashboard.py", "kill_switch", "kill_all"),
                      ("routers/dashboard.py", "kill_switch", "_kill_nothing_sent"),
                      ("routers/dashboard.py", "_kill_nothing_sent", "kill_all")}
+    lines = Path(dashboard.__file__).read_text().splitlines()
+    assert lines.count("EMERGENCY_STOP_REMOVED = True") == 1        # what range-edge's switch looks for
     assert [r.endpoint.__name__ for r in dashboard.router.routes if r.path == "/api/kill"] == [
         "emergency_stop_gone"]

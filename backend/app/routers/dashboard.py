@@ -116,6 +116,8 @@ def _now_et():
     return datetime.now(L.ET)
 
 
+# Range-edge's switch reads this line and refuses while it is missing.
+EMERGENCY_STOP_REMOVED = True
 EMERGENCY_STOP_GONE = ("Emergency stop was removed. Pause the strategy here, then close its position "
                        "at Alpaca.")
 
