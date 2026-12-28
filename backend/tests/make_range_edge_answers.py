@@ -192,7 +192,8 @@ async def test_make(tmp_path):
     async def pin(two, show):
         two.start()
         await two.until(15, 0)
-        two.feeds["main"].spot_price, two.feeds["edge"].spot_price = 652.0, 647.5
+        from tests.test_qqq_closed_at_alpaca_both import ends_at
+        ends_at(two, "edge", 647.5)
         await two.until(16, 10)
         show()
         return await _answers(two)

@@ -48,7 +48,7 @@ async def unpriced_days(key: str) -> set[date]:
             | set(await unbooked_closes(key)) | await unsettled_days(key)) - {None}
 
 
-async def unsettled_days(key: str) -> set[date]:
+async def unsettled_days(key: str, today: date | None = None) -> set[date]:
     """QQQ days that are over without a result, until they are booked: a pin, one leg left over, an
     error with contracts still on record. An ordinary held day has its provisional figure and isn't
     here. Never $0, however long it takes."""
@@ -56,7 +56,7 @@ async def unsettled_days(key: str) -> set[date]:
     if key not in QQQ_RECORD_KEYS:
         return set()
     from app.strategies.qqq_credit_spread import store
-    return await store.days_without_figure(key)
+    return await store.days_without_figure(key, today)
 
 
 async def unbooked_closes(key: str) -> dict[date, dict]:

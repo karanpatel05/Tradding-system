@@ -36,6 +36,14 @@ def trades(who):
     return (short, "buy", sp), (long, "sell", lp)
 
 
+def ends_at(day, who, price):
+    """QQQ's last minute of the day, as this strategy's feed shows it."""
+    feed, last = day.feeds[who], datetime(DAY.year, DAY.month, DAY.day, 15, 59, tzinfo=L.ET).timestamp() * 1000
+    assert any(b["time"] == last for b in feed.bars)
+    feed.bars = [{**b, "close": price} if b["time"] == last else b for b in feed.bars]
+    feed.spot_price = price
+
+
 async def a_pass(day):
     from datetime import timezone
     await expiry.reconcile_pending_qqq_expiries(now=day.clock.now(timezone.utc))
@@ -185,7 +193,7 @@ async def test_a_day_without_a_figure_is_unpriced_until_it_is_booked(day, how):
         day.alpaca.orders[oid].update(origin="broker", broker_reason="options_expiration")
     else:
         await day.until(15, 0)
-        day.feeds["main"].spot_price, day.feeds["edge"].spot_price = 652.0, 647.5
+        ends_at(day, "edge", 647.5)
     await day.until(16, 10)
     row = await day.row("edge")
     assert row["status"] == "expiry_pending" and row["realized_pnl"] is None
@@ -235,7 +243,7 @@ async def test_an_ordinary_held_day_shows_exactly_what_it_did(day, when, monkeyp
         await day.next_morning()
     now = await every_figure(day)
 
-    async def none(key):
+    async def none(key, today=None):
         return set()
     with monkeypatch.context() as m:
         m.setattr(unpriced, "unsettled_days", none)
@@ -249,7 +257,7 @@ async def test_a_day_that_is_never_booked_stays_unknown(day, ended):
 
     from app.services import journal
     from app.strategies.qqq_credit_spread import store
-    day.feeds["main"].spot_price, day.feeds["edge"].spot_price = 652.0, 647.5
+    ends_at(day, "edge", 647.5)
     await day.until(16, 10)
     await day.stop()
     row = await day.row("edge")

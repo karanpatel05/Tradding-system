@@ -558,10 +558,10 @@ async def days_marked(key: str, reason: str) -> list[tuple[date, dict]]:
             QqqSpreadSession.reason.startswith(reason)))).all()]
 
 
-async def days_without_figure(key: str) -> set[date]:
+async def days_without_figure(key: str, today: date | None = None) -> set[date]:
     """Days that are over, held contracts and have no result: waiting for the broker's expiry booking
     without a provisional figure, or ended as an error, or never finished, with a leg record still
-    open. However long the booking takes, such a day stays here."""
+    open. However long the booking takes, such a day stays here. ``today``: the caller's day."""
     from app.services.strategy_summary import today_et
     async with session_scope() as db:
         rows = (await db.execute(select(
@@ -569,7 +569,7 @@ async def days_without_figure(key: str) -> set[date]:
             QqqSpreadSession.strategy_key == key, QqqSpreadSession.status.in_(EXPIRY_CANDIDATES)))).all()
         still_open = set((await db.execute(select(TradeRecord.id).where(
             TradeRecord.strategy_key == key, TradeRecord.status == "open"))).scalars())
-    today, out = today_et(), set()
+    today, out = today or today_et(), set()
     for day, status, data in rows:
         data = data or {}
         if status == "expiry_pending":
