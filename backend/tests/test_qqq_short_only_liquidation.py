@@ -199,8 +199,11 @@ async def test_an_untagged_non_broker_fill_is_still_ambiguous(broker, monkeypatc
     broker["activities"] += [_fill("m-fill", P661, "manual-0", "buy", 1),
                              _nta("OPEXP", P660, -1, "exp-long", DEC1)]
     out = await expiry.reconcile_qqq_expiry(sess, now=AFTER_DEC1)
-    assert out["status"] == "error"
-    assert len(broker["alerts"]) == 1 and "External or broker-initiated" in broker["alerts"][0][1]
+    # Part H: named for what it is, still never booked by itself.
+    assert out["status"] == "error" and out["realized_pnl"] is None
+    (_, said, *_), = broker["alerts"]
+    assert "closed at Alpaca, not booked yet (closed so far: short 1 of 1, long 0 of 1)" in said
+    assert "short 0 / long 1 contracts were still held" in said
 
 
 @pytest.mark.parametrize("names", ["leg", "parent"])
