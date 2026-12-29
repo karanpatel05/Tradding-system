@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -297,6 +297,26 @@ async def test_after_a_refusal_it_asks_again_before_another_order():
     assert len(broker.sent_at) == 2 and broker.sent_at[1] >= after(seconds=40)
     assert (await row())["status"] == "open"
     assert feed.reads[-1] >= after(seconds=40)                    # at a fresh price
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["a refusal", "Pause can't be read"])
+async def test_afterwards_the_price_is_read_anew_however_young_it_is(what):
+    broker = Refuses(*[RATE] if what == "a refusal" else [])
+    r, clock, feed, _ = a_day(broker=broker)
+    since, pause = [], r._pause_read
+
+    async def unread():
+        if what != "a refusal" and (await row())["status"] == "entering" and not since:
+            since.append(clock.now())
+            return None
+        return await pause()
+    r._pause_read = unread
+    await run_until(r, clock, after(minutes=2))
+    since = since or broker.sent_at[:1]
+    assert (await row())["status"] == "open"
+    assert broker.sent_at[-1] - since[0] < timedelta(seconds=runner_mod.PRICE_OLD)      # by age alone it would do
+    assert since[0] < feed.reads[-1] <= broker.sent_at[-1]
 
 
 @pytest.mark.asyncio
@@ -645,7 +665,7 @@ async def test_an_order_never_leaves_on_an_old_go(where):
     await run_until(r, clock, after(minutes=5))
     assert slowed and len(sent) == 1 and (await row())["status"] == "open"
     assert sent[0] - gave[-1] < timedelta(seconds=runner_mod.GATE_OLD)
-    assert sent[0] - feed.reads[-1] < timedelta(seconds=runner_mod.GATE_PRICE_OLD)
+    assert sent[0] - feed.reads[-1] < timedelta(seconds=runner_mod.PRICE_OLD)
 
 
 @pytest.mark.asyncio
@@ -882,3 +902,31 @@ async def test_the_check_of_open_orders_also_goes_by_when_it_asked():
     assert [m["ref"] for m in sess["data"]["unsettled"]] == ["R7"]
     await r._settle_unsettled(sess, adopt=True)
     assert sess["data"]["unsettled"] == [] and sess["data"]["entry_late_fills"][0]["id"] == "o1"
+
+
+@pytest.mark.asyncio
+async def test_the_saved_time_is_never_far_from_the_request():
+    """A save of 9 s and then a gate of 4 s: together too long for the saved time, so it is saved again."""
+    r, clock, feed, broker = a_day()
+    saved, sent, submit, track = [], [], broker.submit_spread, r._track
+
+    async def new_ref(opening, qty):
+        return "R1"
+
+    async def slow(sess, m):
+        if m.get("sent_at") and not sent:
+            saved.append(datetime.fromisoformat(m["sent_at"]))
+            await clock.sleep(9 if len(saved) == 1 else 0)
+        return await track(sess, m)
+
+    async def slow_go(*a):
+        await clock.sleep(4 if len(saved) == 1 else 0)
+        return GO()
+
+    async def plain(*a, ref=None, **kw):
+        sent.append(clock.now())
+        return await submit(*a, **kw)
+    broker.new_ref, broker.submit_spread, r._track, r.gate.may_send = new_ref, plain, slow, slow_go
+    await run_until(r, clock, after(minutes=5))
+    assert len(saved) == 2 and len(sent) == 1
+    assert sent[0] - saved[-1] < timedelta(seconds=runner_mod.SAVED_BEFORE)
