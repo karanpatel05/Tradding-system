@@ -9,6 +9,7 @@ import {
   ALL, columnsFor, count, filterComparison, formatDay, formatMonth, formatPublished, money, moneyCents,
   nextSort, percent, ratio, shade, sortStrategies, tone,
 } from "./comparison/comparisonData.js";
+import Daily from "./comparison/Daily.jsx";
 import { freshnessNotes, hasDates, missingCount, staleText } from "./comparison/freshness.js";
 import "./strategies.css";
 import "./comparison/comparison.css";
@@ -192,6 +193,7 @@ export function Comparison({ data }) {
           {notes.map((n) => <li key={n.text}><b>{n.names}:</b> {n.text}</li>)}
         </ul>
       )}
+      <Daily strategies={strategies} />
       <Scorecard strategies={strategies} />
       <div className="cmp-pair">
         <section className="card" aria-labelledby="cmp-ratio">

@@ -65,3 +65,25 @@
   .cmp-table:not(.cmp-months) .cmp-flag { display: block; margin-left: 0; white-space: normal; }
   .cmp-months thead th { min-width: 72px; }
 }
+
+/* P&L by day: one day for every strategy, then the table of all days. */
+.cmp-day-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+.cmp-day-bar .btn { min-width: 44px; min-height: 40px; font-size: 18px; line-height: 1; }
+.cmp-day-name { display: grid; gap: 2px; min-width: 190px; }
+.cmp-day-name b { font-size: 16px; font-weight: 600; }
+.cmp-day-name span { color: var(--muted); font-size: 12px; }
+.cmp-day-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 28px; margin: 0; padding: 0; list-style: none; }
+.cmp-day-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.cmp-day-list b { font-family: var(--num); font-weight: 500; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cmp-day-list b.pos { color: var(--pos); }
+.cmp-day-list b.neg { color: var(--neg); }
+.cmp-why { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.cmp-h3 { margin: 22px 0 10px; font-size: 13px; font-weight: 600; }
+.cmp-more { display: flex; align-items: center; gap: 12px; margin: 12px 0 0; }
+@media (max-width: 600px) {
+  .cmp-day-bar { flex-wrap: nowrap; justify-content: space-between; }
+  .cmp-day-name { flex: 1; min-width: 0; text-align: center; }
+  .cmp-day-name b { font-size: 15px; }
+  .cmp-day-bar .strat-inline-link { position: absolute; right: 24px; margin-top: -92px; }
+  .cmp-days tbody .cmp-first { min-width: 104px; white-space: normal; }
+}
