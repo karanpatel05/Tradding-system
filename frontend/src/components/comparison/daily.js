@@ -1,9 +1,9 @@
 // One day at a time, from what the comparison already sends: the running total per traded day
 // (`equity`), the days without market data and how far each strategy has been tested. A day
 // without a result always says why; it is never $0.
-const cents = (v) => Math.round(v * 100) / 100;
+const cents = (v) => Math.round(v * 100) / 100 + 0; // + 0: never −0
 
-export const NO_DATA = "no data", NO_TRADE = "no trade", NOT_YET = "no result yet", BEFORE = "not started", UNKNOWN = "no result";
+export const NO_DATA = "no data", NO_TRADE = "no trade", NOT_YET = "no result yet", BEFORE = "not started", UNKNOWN = "no result", NO_BACKTEST = "no backtest";
 
 export function dailyResults(strategy) {
   const { dates = [], values = [] } = strategy?.equity || {};
@@ -12,6 +12,7 @@ export function dailyResults(strategy) {
 
 // {pnl} or {why}: `daily` is dailyResults(strategy).
 export function dayState(strategy, daily, date) {
+  if (strategy.none) return { why: NO_BACKTEST };
   if (daily.has(date)) return { pnl: daily.get(date) };
   const first = strategy.equity?.dates?.[0];
   if (!first || date < first) return { why: BEFORE };
