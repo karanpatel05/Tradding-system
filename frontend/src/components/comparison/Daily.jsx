@@ -5,11 +5,13 @@ import { allDays, dailyResults, dayCounts, dayState } from "./daily.js";
 
 const STEP = 30;
 
-export default function Daily({ strategies }) {
+// `all`: every strategy, also the ones filtered out. A day on which none of the shown ones
+// traded is still a trading day, and stays in the list.
+export default function Daily({ strategies, all = strategies }) {
   const [picked, setPicked] = useState(null);
   const [shown, setShown] = useState(STEP);
   const daily = useMemo(() => new Map(strategies.map((s) => [s.strategy, dailyResults(s)])), [strategies]);
-  const days = useMemo(() => allDays(strategies), [strategies]);
+  const days = useMemo(() => allDays(all), [all]);
   const tops = useMemo(() => new Map([...daily].map(([k, m]) => [k, [...m.values()]])), [daily]);
   if (!days.length) return null;
   const at = Math.max(0, days.indexOf(picked));

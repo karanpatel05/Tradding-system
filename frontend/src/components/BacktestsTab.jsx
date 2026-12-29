@@ -193,7 +193,7 @@ export function Comparison({ data }) {
           {notes.map((n) => <li key={n.text}><b>{n.names}:</b> {n.text}</li>)}
         </ul>
       )}
-      <Daily strategies={strategies} />
+      <Daily strategies={strategies} all={data.strategies} />
       <Scorecard strategies={strategies} />
       <div className="cmp-pair">
         <section className="card" aria-labelledby="cmp-ratio">
