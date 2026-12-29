@@ -3,7 +3,7 @@
 // without a result always says why; it is never $0.
 const cents = (v) => Math.round(v * 100) / 100;
 
-export const NO_DATA = "no data", NO_TRADE = "no trade", NOT_YET = "not tested yet", BEFORE = "not started", UNKNOWN = "no result";
+export const NO_DATA = "no data", NO_TRADE = "no trade", NOT_YET = "no result yet", BEFORE = "not started", UNKNOWN = "no result";
 
 export function dailyResults(strategy) {
   const { dates = [], values = [] } = strategy?.equity || {};
@@ -17,6 +17,7 @@ export function dayState(strategy, daily, date) {
   if (!first || date < first) return { why: BEFORE };
   if (strategy.missing_days?.includes(date)) return { why: NO_DATA };
   if (!strategy.checked_through) return { why: UNKNOWN };
+  // Maybe tried already: its prices were missing, or its updates are paused (status_note says).
   if (date > strategy.checked_through) return { why: NOT_YET };
   // Its records can't tell a gap from a day without a trade.
   return { why: Array.isArray(strategy.missing_days) ? NO_TRADE : UNKNOWN };
