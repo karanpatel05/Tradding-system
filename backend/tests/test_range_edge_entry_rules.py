@@ -94,6 +94,16 @@ def test_an_order_main_gave_up_as_lost_keeps_its_money_and_its_place(data, unfil
             assert R.strikes(DAY, now, day).answer.go
 
 
+@pytest.mark.parametrize("status", ["open", "closing", "closed", "expiry_pending", "settled"])
+@pytest.mark.parametrize("held, unfilled", [(3, 0), (2, 1), (0, 3), (4, 0), (None, None), ("?", None), (-1, None)])
+def test_what_main_holds_beside_a_lost_order_needs_no_money_a_second_time(status, held, unfilled):
+    """It landed just after the last look: held and booked, and still named as lost."""
+    for running in (True, False):
+        day = main(status, running, lost=LOST, entry_quantity=held)
+        assert (day.unfilled(at(12)), day.uses(at(12))) == (unfilled, 3)
+    assert main(status, entry_quantity=held).unfilled(at(12)) == 0        # nothing lost: as before
+
+
 @pytest.mark.parametrize("day, uses", [
     (main("pending"), 3), (main("entering"), 3), (main("open"), 3), (main("settled"), 3), (main("skipped"), 0),
     (main("missed"), 0), (main("failed"), 0), (bare("entering"), None), (bare(), None)])

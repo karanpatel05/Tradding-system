@@ -5,6 +5,7 @@ It is a second instance of main's runner. What differs: before it enters it asks
 name, and it is off with cap 0 and 0% of the money until the user changes that."""
 from __future__ import annotations
 
+import ast
 import json
 import logging
 from dataclasses import replace
@@ -16,16 +17,46 @@ from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
 logger = logging.getLogger("trading.qqq_range_edge")
 
 SHORT_NAME = "QQQ edge"              # in alerts and Journal lines
-# What must be in the running version before it may be switched on. Emptied by hand, in a
-# change of its own, when each is live; no setting does it.
-NOT_READY: tuple[str, ...] = (
-    "a Pause that stops every new order at once",
-    "records of interrupted or partly filled entries",
-    "booking of a spread closed at Alpaca",
-    "separate records for the two QQQ strategies",
-    "proof that the main QQQ spread doesn't change",
-    "Emergency stop's bookkeeping on the server for both QQQ strategies",
-)
+# This version holds, watches and books range-edge's spreads itself, so an app that goes back to it may
+# have some (scripts/range_edge_rollback.py reads this line; tests/test_range_edge_switch.py shows it).
+MANAGES_RANGE_EDGE = True
+APP = Path(__file__).parents[2]
+
+
+def _says(file: Path, name: str):
+    """What ``name`` is set to at the top of ``file``, or None. Read, not imported: that would load
+    the broker."""
+    try:
+        for x in ast.parse(file.read_text()).body:
+            names = x.targets if isinstance(x, ast.Assign) else [x.target] if isinstance(x, ast.AnnAssign) else []
+            if any(isinstance(n, ast.Name) and n.id == name for n in names):
+                return ast.literal_eval(x.value)
+    except (OSError, SyntaxError, TypeError, ValueError):
+        pass                                     # can't be read: it still refuses
+    return None
+
+
+def _missing(app: Path = APP) -> tuple[str, ...]:
+    """What this version still lacks. ``BOOKS_CLOSES_FOR`` names the strategies whose closes at
+    Alpaca are booked, ``LOST_ORDERS_FOR`` those whose entry orders are still found when they land
+    after a lost reply; a version for main alone hasn't got range-edge there. The old Emergency
+    stop knew only main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
+    ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+    main = QqqCreditSpreadStrategy.key                 # its folder has the same name
+    books = _says(app / "strategies" / main / "hand_closes.py", "BOOKS_CLOSES_FOR")
+    lost = _says(app / "strategies" / main / "runner.py", "LOST_ORDERS_FOR")
+    gone = _says(app / "routers" / "dashboard.py", "EMERGENCY_STOP_REMOVED")
+
+    def names_it(keys) -> bool:
+        return isinstance(keys, (tuple, list)) and "qqq_range_edge" in keys
+    return ((() if names_it(books) else ("booking of a spread closed at Alpaca",))
+            + (() if names_it(lost) else ("finding an entry order that lands after a lost reply",))
+            + (() if gone is True else ("removal of the old Emergency stop on the server",)))
+
+
+# While anything stands here it can't be switched on. Empty: the user can switch it on, once it
+# has a cap and a share.
+NOT_READY: tuple[str, ...] = _missing()
 
 
 class NotReady(RuntimeError):
@@ -131,6 +162,15 @@ class QqqRangeEdgeStrategy(QqqCreditSpreadStrategy):
         from app.strategies.qqq_credit_spread import store
         row = await super().session_today(today)
         return None if row is None else {**row, "moved_by": _moved_by(await store.get_session(self.key, today))}
+
+    def daemon_status(self) -> None:
+        """The outside runner was main's: nothing to look for."""
+        return None
+
+    async def status_view(self) -> dict:
+        view = await super().status_view()
+        view.pop("daemon")
+        return view
 
     async def notices(self) -> list[dict]:
         """The delivered-shares banner is one for all QQQ spreads (main's)."""

@@ -164,3 +164,35 @@ async def test_its_money_is_kept(monkeypatch, tmp_path, power, enters):
         assert (len(day.alpaca.ours("edge")) == 1) is enters
     finally:
         await day.stop()
+
+
+@pytest.mark.parametrize("cash", [205, 305])
+async def test_a_lost_order_of_mains_that_lands_after_the_last_look_isnt_paid_for_twice(monkeypatch, tmp_path, cash):
+    """Main holds it and names it as lost. Its money has left the account: the rest is enough for range-edge."""
+    day = await two_day(monkeypatch, tmp_path, last_entry="10:45")
+    al = day.alpaca
+    al.power = lambda: cash - 100 * sum(o["status"] == "filled" for o in al.orders.values())
+    lost, answer = Lost(monkeypatch, day, "main"), al._answer
+
+    def lands_after(req):
+        out = answer(req)
+        if (out.status_code == 404 and WHO["main"] in str(req.url) and not al.ours("main")
+                and day.clock.now() - lost.at["main"] >= timedelta(seconds=20)):
+            lost.land("main")
+        return out
+    monkeypatch.setattr(al, "_answer", lands_after)
+    try:
+        day.start("main")
+
+        async def is_lost():
+            return "main" in lost.reqs
+        await when(day, is_lost, step=0.25)
+        day.paused.add("main")
+        day.start("edge")
+        await day.until(10, 50)
+        main, edge = await day.row("main"), await day.row("edge")
+        assert main["status"] == "open" and main["data"]["entry_quantity"] == 1 and len(main["data"]["lost"]) == 1
+        assert edge["status"] == "open", edge["reason"]
+        assert len(al.ours("main")) == len(al.ours("edge")) == 1
+    finally:
+        await day.stop()
