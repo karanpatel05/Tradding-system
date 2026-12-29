@@ -1105,6 +1105,8 @@
 
 /* ===================== allocation tab ===================== */
 .alloc-figures { margin-bottom: 20px; }
+/* A date and time is longer than an amount: it wraps instead of leaving its box. */
+.alloc-figures dd { white-space: normal; }
 .alloc-figures dd small { margin-left: 8px; font-family: var(--sans); font-size: 12px; color: var(--muted); }
 .alloc-split { margin-bottom: 20px; }
 .alloc-split-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; }

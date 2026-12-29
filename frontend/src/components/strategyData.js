@@ -225,7 +225,7 @@ export function recordFigures(record) {
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.
 export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {
-  if (today.provisional) return "Provisional: the max loss of a spread held to expiry, booked after the close; replaced by the confirmed figure once the broker settles it";
+  if (today.provisional) return "Provisional: the result of a spread held to expiry, booked after the close; replaced by the confirmed figure once the broker settles it";
   if (!today.live) {
     if (externalRunner) return "Tracked by the external runner, not this app";
     return liveFailed ? "Realized P&L today. Live P&L unavailable" : "Realized P&L today; live open P&L not loaded yet";
@@ -329,11 +329,12 @@ export function resultOpen(session) {
   const h = heldToExpiry(session);
   return Boolean(h) && !h.settled && h.expectedPnl === null && session.pnl_status !== "provisional";
 }
-// The live-positions rows without those figures: unknown, not $0.
+// The live-positions rows without those figures: unknown, not $0. A row the server already
+// counts as unpriced stays as it is, so it isn't reported a second time as missing.
 export function withoutOpenResults(rows, strategies) {
   const open = new Set((strategies || []).filter((s) => resultOpen(s?.session)).map((s) => s.key));
   if (!rows || !open.size) return rows;
-  return Object.fromEntries(Object.entries(rows).map(([key, r]) => [key, r && open.has(key) ? { ...r, realized_pnl: null, unrealized_pnl: null } : r]));
+  return Object.fromEntries(Object.entries(rows).map(([key, r]) => [key, r && open.has(key) && !unpricedCount(r) ? { ...r, realized_pnl: null, unrealized_pnl: null } : r]));
 }
 
 // "Tue, Dec 15" for an ISO session date, or null.

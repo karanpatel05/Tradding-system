@@ -100,7 +100,7 @@ function TodayBlock({ s, today, compact = false }) {
         {today.approximate && <small className="strat-approx"> approx.</small>}
         <PctOfFund value={today.value} fund={fund} />
       </dd>
-      {today.provisional && <p className="strat-card-breakdown strat-prov-note">Max loss, awaiting broker exercise/assignment</p>}
+      {today.provisional && <p className="strat-card-breakdown strat-prov-note">Held to expiry, awaiting the broker&apos;s records</p>}
       {today.live && !today.provisional && (
         <p className="strat-card-breakdown">
           Realized <span className={tone(today.realized)}>{signedUsd(today.realized)}</span>

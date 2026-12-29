@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { anyFees, feesText, periodFeesText } from "./feesData.js";
 import { breakdown, dayFigure, hasSplit, monthTotal, signedUsd, shortName, signedUsdWhole, strategiesIn, tellApart } from "./journalData.js";
+import { NOT_BOOKED, hasUnbooked, openText, tradeStatus } from "./closedOutside.js";
 import { PRICE_UNKNOWN, unpricedCount, unpricedNote } from "./unpriced.js";
 import "./journal.css";
 
@@ -28,7 +29,7 @@ export function DayCell({ day, dateStr, row, filter = "all", selected = false, l
       className={`cal-cell ${cls} ${row ? "has-data" : ""} ${fig?.provisional ? "provisional" : ""}`}
       disabled={!row || loading}
       aria-label={`${dateStr}${row ? `, ${row.trade_count} trades` : ", no trades"}${fig?.provisional ? ", provisional" : ""}${note ? `, ${note}` : ""}`}
-      title={[fig?.provisional && "Includes a provisional max loss (spread held to expiry), confirmed when the broker settles it", note].filter(Boolean).join("\n") || undefined}
+      title={[fig?.provisional && "Includes a provisional result (spread held to expiry), confirmed when the broker settles it", note].filter(Boolean).join("\n") || undefined}
       aria-pressed={selected}
       onClick={() => row && onSelect?.(dateStr)}
     >
@@ -53,7 +54,7 @@ export function DayCell({ day, dateStr, row, filter = "all", selected = false, l
           )}
           <div className="cal-trades">
             {row.trade_count} trades
-            {row.open_count > 0 && <span className="cal-open"> · {row.open_count} open</span>}
+            {openText(row) && <span className="cal-open"> · {openText(row)}</span>}
           </div>
         </>
       )}
@@ -81,7 +82,7 @@ export function StrategyBreakdown({ detail }) {
                 {b.unpriced && <small className="unpriced-note">{unpricedNote(b.unpriced, b.pnl !== null)}</small>}
               </td>
               {anyFees(rows) && <td className="num">{Number.isFinite(b.fees) ? feesText(b.fees, b.fees_status) : "—"}</td>}
-              <td>{b.provisional ? <span className="cal-prov">Provisional</span> : <span className="muted">Settled</span>}</td>
+              <td>{b.provisional ? <span className="cal-prov">Provisional</span> : <span className="muted">{detail.trades?.some((t) => t.strategy_key === b.key && tradeStatus(t, detail) === NOT_BOOKED) ? "Not booked" : "Settled"}</span>}</td>
             </tr>
           ))}
         </tbody>
@@ -294,8 +295,8 @@ export default function CalendarTab() {
             </div>
             {unpricedCount(detail) > 0 && (
               <p className="cal-prov-note">
-                {sentence(unpricedNote(unpricedCount(detail), detail.realized_pnl != null))} It fills in once the
-                broker's fill price is read.
+                {sentence(unpricedNote(unpricedCount(detail), detail.realized_pnl != null))} {hasUnbooked(detail)
+                  ? "It fills in once the trade is booked. If it stays like this, check Alpaca." : "It fills in once the broker's fill price is read."}
               </p>
             )}
             {periodFeesText(detail.fees, detail.gross, detail.fees_status, signedUsd) && (
@@ -309,7 +310,7 @@ export default function CalendarTab() {
                 {Number.isFinite(detail.provisional_pnl)
                   ? `${signedUsd(detail.provisional_pnl)} `
                   : ""}
-                max loss from a spread held to expiry, awaiting broker exercise/assignment. Replaced by the
+                from a spread held to expiry, awaiting the broker&apos;s records. Replaced by the
                 confirmed figure once the broker settles it.
               </p>
             )}
@@ -357,9 +358,9 @@ export default function CalendarTab() {
                       </td>
                       <td>
                         <span
-                          className={`pill tiny ${t.status === "open" ? "live" : "idle"}`}
+                          className={`pill tiny ${tradeStatus(t, detail) === "open" ? "live" : "idle"}`}
                         >
-                          {t.status}
+                          {tradeStatus(t, detail)}
                         </span>
                       </td>
                     </tr>
