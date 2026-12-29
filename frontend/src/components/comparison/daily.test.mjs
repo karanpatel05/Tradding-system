@@ -60,7 +60,8 @@ test("the app's strategies come first, under the app's own names; a new one appe
   const { app: first, others } = splitByApp(tests, app);
   assert.deepEqual(first.map((s) => [s.label, s.backtest ?? null, Boolean(s.none)]), [
     ["QQQ First-Hour Credit Spread", "QQQ first-hour spread $1", false], ["XSP 0DTE Iron Fly", "XSP iron fly 10-pt", false],
-    ["QQQ range-edge spread $1", null, false], ["Brand new", null, true]]);
+    ["QQQ range-edge spread $1", "QQQ range-edge spread $1", false], ["Brand new", null, true]]);
+  assert.deepEqual(first.map((s) => s.differs || null), [null, null, "On some days the app sells further out.", null]);
   assert.deepEqual(others.map((s) => s.label), ["Later added"]);
   assert.deepEqual(splitByApp([tests[2]], app, "QQQ").app.map((s) => [s.label, Boolean(s.none)]), [["QQQ First-Hour Credit Spread", false], ["QQQ range-edge spread $1", true]]);
   for (const unread of [null, undefined, []]) {

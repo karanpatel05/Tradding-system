@@ -66,7 +66,7 @@
   .cmp-months thead th { min-width: 72px; }
 }
 
-/* P&L by day: one day for every strategy, then the table of all days. */
+/* Backtest results by day: one day for every strategy, then the table of all days. */
 .cmp-day-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .cmp-day-bar .btn { flex: none; min-width: 44px; min-height: 44px; font-size: 18px; line-height: 1; }
 .cmp-day-name { display: grid; justify-items: center; gap: 2px; min-width: 220px; text-align: center; }

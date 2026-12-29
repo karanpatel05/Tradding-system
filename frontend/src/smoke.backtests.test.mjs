@@ -48,7 +48,7 @@ test("the Backtests tab renders", async (t) => {
       assert.match(page, /aria-sort="descending"/);
     });
 
-    await t.test("P&L by day: the latest day of every strategy first, under the app's names, then every day", () => {
+    await t.test("Backtest results by day: the latest day of every strategy first, under the app's names, then every day", () => {
       const fresh = { checked_through: "2026-02-04", missing_days: ["2026-01-06"] };
       const data = { ...DATA, strategies: [{ ...DATA.strategies[0], checked_through: "2026-02-03", missing_days: [] }, { ...DATA.strategies[1], ...fresh, equity: { dates: ["2026-01-05", "2026-02-04"], values: [40, 28.5] } }] };
       const appRows = [{ key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread", ready: true, universe: ["QQQ"] }];
@@ -56,7 +56,9 @@ test("the Backtests tab renders", async (t) => {
       assert.ok(page.indexOf('id="cmp-days"') < page.indexOf('id="cmp-score"'), "at the top");
       const day = page.slice(page.indexOf('id="cmp-days"'), page.indexOf('id="cmp-score"'));
       assert.match(day, /Wed, Feb 4, 2026<\/b><span>0 up, 1 down, 1 without a result<\/span><span>Latest day/);
-      assert.match(day, /On the Strategies page.*QQQ First-Hour Credit Spread<small>Backtest: QQQ first-hour spread \$1<\/small>.*−\$11\.50.*Other backtests.*SPY short straddle.*no result yet/s);
+      assert.match(day, /Backtest results by day<\/h2>.*Not your account&#x27;s results; those are in the Journal/s);
+      assert.doesNotMatch(day, /P&amp;L by day|On the Strategies page/);
+      assert.match(day, /Backtests of your strategies.*QQQ First-Hour Credit Spread<small>Backtest: QQQ first-hour spread \$1<\/small>.*−\$11\.50.*Other backtests.*SPY short straddle.*no result yet/s);
       const body = day.slice(day.indexOf("<tbody>"));
       assert.deepEqual([...body.matchAll(/scope="row"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Wed, Feb 4, 2026", "Tue, Feb 3, 2026", "Tue, Jan 6, 2026", "Mon, Jan 5, 2026"]);
       assert.match(body, /Tue, Jan 6, 2026<\/th><td class="cmp-why">no data<\/td><td class="cmp-why">no trade<\/td>/);

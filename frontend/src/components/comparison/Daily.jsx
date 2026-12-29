@@ -1,4 +1,4 @@
-// P&L by day: the latest day for every strategy without opening anything, then every day.
+// Backtest results by day, never the account's: the latest day for every strategy without opening anything, then every day.
 import { useMemo, useState } from "react";
 import { ALL, formatWeekday, moneySigned, shade, tone } from "./comparisonData.js";
 import { splitByApp } from "./appStrategies.js";
@@ -6,7 +6,7 @@ import { NO_BACKTEST, allDays, dailyResults, dayCounts, dayState } from "./daily
 
 const STEP = 30;
 
-const Label = ({ s }) => <>{s.label}{s.backtest && <small>Backtest: {s.backtest}</small>}</>;
+const Label = ({ s }) => <>{s.label}{s.backtest && <small>Backtest: {s.backtest}</small>}{s.differs && <small>{s.differs}</small>}</>;
 
 function DayList({ title, rows, daily, day }) {
   if (!rows.length) return null;
@@ -43,8 +43,8 @@ export default function Daily({ strategies, all = strategies, appRows = null, un
   const left = days.length - shown;
   return (
     <section className="card" aria-labelledby="cmp-days">
-      <h2 id="cmp-days">P&amp;L by day</h2>
-      <p className="cmp-sub">Dollars per 1 unit of each strategy, the same as the totals on this page. A day without a result says why.</p>
+      <h2 id="cmp-days">Backtest results by day</h2>
+      <p className="cmp-sub">What each strategy would have made that day, in dollars per 1 unit, like the totals on this page. <b>Not your account&apos;s results; those are in the Journal.</b> A day without a result says why.</p>
       <div className="cmp-day-bar">
         <button type="button" className="btn" aria-label="One day back" disabled={at >= days.length - 1} onClick={() => setPicked(days[at + 1])}>‹</button>
         <div className="cmp-day-name" aria-live="polite">
@@ -54,10 +54,10 @@ export default function Daily({ strategies, all = strategies, appRows = null, un
         </div>
         <button type="button" className="btn" aria-label="One day forward" disabled={at === 0} onClick={() => setPicked(days[at - 1])}>›</button>
       </div>
-      <DayList title="On the Strategies page" rows={app} daily={daily} day={day} />
+      <DayList title="Backtests of your strategies" rows={app} daily={daily} day={day} />
       <DayList title={app.length ? "Other backtests" : "Backtests"} rows={others} daily={daily} day={day} />
       <h3 className="cmp-h3">Every day, newest first</h3>
-      <div className="cmp-month-box" role="region" aria-label="P&L of every day" tabIndex={0}>
+      <div className="cmp-month-box" role="region" aria-label="Backtest results of every day" tabIndex={0}>
         <table className="table cmp-table cmp-months cmp-days">
           <thead><tr><th scope="col" className="txt cmp-first">Day</th>{rows.map((s) => <th key={s.strategy} scope="col" title={s.backtest ? `Backtest: ${s.backtest}` : undefined}>{s.label}</th>)}</tr></thead>
           <tbody>
