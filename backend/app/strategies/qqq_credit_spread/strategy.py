@@ -312,20 +312,17 @@ class QqqCreditSpreadStrategy(BaseStrategy):
     async def notices(self) -> list[dict]:
         """ADR-0022 §10: the red banner while QQQ shares delivered by a pin day stay
         open, and from 16:04 on a pin day before the broker's booking (DB only)."""
-        from app.strategies.qqq_credit_spread import expiry, store
+        from app.strategies.qqq_credit_spread import expiry
         lots = await expiry.delivered_shares()
         if not lots:
             return []
         def what(xs):
-            return ", ".join(f"{x['quantity']:+d} QQQ ({x['session_date']})" for x in xs)
+            return ", ".join(f"{x['quantity']:+d} QQQ ({expiry._who(x)} {x['session_date']})" for x in xs)
         held = [x for x in lots if not x.get("expected")]
         coming = [x for x in lots if x.get("expected")]
         parts = []
         if held:
-            sizes = [x["quantity"] for x in held]
-            side = min(sizes) if min(sizes) > 0 or max(sizes) < 0 else 0
-            parts.append(f"Open QQQ shares from a pin day: {what(held)}. "
-                         f"{store.shares_advice(side)}")
+            parts.append(f"QQQ shares from a pin day, not booked as closed: {what(held)}. {held[0]['advice']}")
         if coming:
             parts.append(f"QQQ shares may be delivered tomorrow from a pin day: {what(coming)}.")
         return [{"strategy_key": self.key, "kind": "delivered_shares", "level": "warn",

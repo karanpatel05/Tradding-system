@@ -177,7 +177,7 @@ async def test_two_lots_of_one_day_are_booked_to_their_owners(broker, orders):  
     await both_deliver(broker)
     lots = await expiry.delivered_shares()
     assert [(x["strategy_key"], x["quantity"]) for x in lots] == [(MAIN, -100), (EDGE, -100)]
-    assert "2026-12-02 spread are" in lots[0]["message"] and "2026-12-02 QQQ edge spread are" in lots[1]["message"]
+    assert "2026-12-02 spread aren't" in lots[0]["message"] and "2026-12-02 QQQ edge spread aren't" in lots[1]["message"]
     alpaca_buys_back(broker, *orders)
     shares(broker, 0)
     await expiry.reconcile_pending_qqq_expiries(now=MORNING)
@@ -233,10 +233,11 @@ async def test_a_refused_share_booking_is_alerted_on_the_day_that_caused_it(brok
 
 
 @pytest.mark.parametrize("key, name", [(expiry.KEY, "spread"), ("qqq_range_edge", "QQQ edge spread")])
-@pytest.mark.parametrize("shares, do, kind", [(100, "Sell them", "sale"), (-100, "Buy them back", "purchase")])
-def test_the_texts_about_delivered_shares_name_the_spread_and_the_right_side(key, name, shares, do, kind):
+@pytest.mark.parametrize("shares, do", [(100, "Sell"), (-100, "Buy back")])
+def test_the_texts_about_delivered_shares_name_the_spread_and_the_right_side(key, name, shares, do):
     """A put spread delivers shares to sell, a call spread shares to buy back."""
-    text = expiry._lot_message(shares, date(2026, 12, 21), expiry._spread({"strategy_key": key}))
-    assert text.startswith(f"{shares:+d} QQQ shares delivered by the 2026-12-21 {name} are still open. ")
-    assert f"{do} at Alpaca" in text and f"A {kind} by hand isn't booked yet" in text
+    text = expiry._lot_message(shares, date(2026, 12, 21), expiry._spread({"strategy_key": key}),
+                               store.shares_advice(shares, shares))
+    assert text.startswith(f"{shares:+d} QQQ shares delivered by the 2026-12-21 {name} aren't booked as closed. ")
+    assert f"{do} 100 in all at Alpaca" in text and "a trade by hand isn't booked yet" in text
     assert "Kill" not in text and "kill switch" not in text

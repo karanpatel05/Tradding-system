@@ -442,15 +442,17 @@ async def test_each_ending_is_booked_to_its_own_strategy(both, main_ends, edge_e
         if how != "between":
             assert r["realized_pnl"] == pytest.approx((credit - (how == "max_loss")) * 100 - 0.08, abs=0.02)
     told = [m for m in day.alerts if m.startswith("Delivered")]
-    assert [f"from the {PLAN.day} spread. The app doesn't sell them. Sell them at Alpaca" in m
-            or f"from the {PLAN.day} QQQ edge spread. The app doesn't sell them. Sell them at Alpaca" in m for m in told] == [True] * len(told)
-    assert sorted("QQQ edge" in m for m in told) == sorted(w == "edge" for w, how in (("main", main_ends), ("edge", edge_ends))
-                                                           if how == "between")
+    lots = 100 * [main_ends, edge_ends].count("between")
+    named = [f"Delivered +100 QQQ shares from the {PLAN.day} {name}. " for name, how in (
+        ("spread", main_ends), ("QQQ edge spread", edge_ends)) if how == "between"]
+    assert sorted(named) == sorted(n for n in named for m in told if m.startswith(n)) and len(told) == len(named)
+    if told:                                             # the last one knows all of the account's shares
+        assert f"Sell {lots} in all at Alpaca" in told[-1]
+        assert all("check Alpaca before you buy or sell any" in m for m in told[:-1])
     async with session_scope() as db:
         rows = (await db.execute(select(TradeRecord.strategy_key, TradeRecord.symbol, TradeRecord.status))).all()
     assert {(k, s) for k, s, _ in rows if s != "QQQ"} == {(k, s) for k, legs in LEGS.items() for s in legs}
     assert {k for k, s, _ in rows if s == "QQQ"} == {k for k, how in ((MAIN, main_ends), (EDGE, edge_ends)) if how == "between"}
-    lots = 100 * [main_ends, edge_ends].count("between")
     assert await ledger.app_net_positions() == ({"QQQ": lots} if lots else {})
 
 
