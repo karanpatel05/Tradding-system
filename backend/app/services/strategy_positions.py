@@ -47,13 +47,19 @@ def is_expired_option(symbol: str, as_of: datetime) -> bool:
     return close is not None and as_of >= close
 
 
+def is_share(symbol: str) -> bool:
+    """Shares delivered by an exercise or assignment (SPY, QQQ), not an option in either spelling:
+    a share has its own quote, counts once and not times 100, and is never worth $0 for lack of one."""
+    return re.fullmatch(r"[A-Z]+", symbol) is not None
+
+
 async def _marks(symbols) -> dict[str, float]:
     async def read(symbol):
         contract = parse_occ(symbol)
         if contract:
             root, expiry, right, strike = contract
             quotes = await option_nbbo(root, expiry, strike, right, max_age=MAX_QUOTE_AGE)
-        elif symbol == "SPY":  # stock delivered on exercise or assignment
+        elif is_share(symbol):
             quotes = await symbol_nbbo(symbol, max_age=MAX_QUOTE_AGE)
         else:
             return None
@@ -490,8 +496,8 @@ async def live_positions(strat, as_of: datetime) -> dict:
     the money (``SHORT_FAR_OTM_FRACTION`` of the underlying's spot beyond its strike).
     Either way the leg and the total are ``approximate`` with the reason, and the leg's
     ``mark`` stays null. A SHORT option near or in the money with no quote and no last
-    mark leaves the open P&L unknown (null): the cost to buy it back has no bound. Long
-    stock with no quote and no last mark stays unknown too ($0 is no floor for shares)."""
+    mark leaves the open P&L unknown (null): the cost to buy it back has no bound. Shares
+    with no quote and no last mark stay unknown too ($0 is no floor for shares)."""
     snapshot = await tracked_holdings(strat, as_of)
     active = snapshot["positions"]
     if active is None:
@@ -506,7 +512,7 @@ async def live_positions(strat, as_of: datetime) -> dict:
         mark = marks.get(symbol)
         entry = position["entry_price"]
         action = "SELL" if position["side"] == "short" else "BUY"
-        multiplier = 1 if symbol == "SPY" else 100
+        multiplier = 1 if is_share(symbol) else 100
         value = mark
         if mark is None and entry is not None:
             last = _last_mark(symbol, day)

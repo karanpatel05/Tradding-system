@@ -419,3 +419,84 @@ def test_strategy_detail_skips_expired_options_at_close(client, monkeypatch, sur
             return await db.scalar(select(TradeRecord.status).where(TradeRecord.symbol == symbol))
 
     assert asyncio.run(ledger_status()) == "open"
+
+
+# --- shares delivered by an expiry --------------------------------------------------------------------
+def delivered(side, quantity=100, entry=650.0, key=QQQ):
+    """A QQQ day that ended in shares, booked at the strike, as seen the next morning."""
+    from app.db.models import TradeRecord
+
+    async def book():
+        async with base.session_scope() as db:
+            db.add(TradeRecord(strategy_key=key, symbol="QQQ", side=side, quantity=quantity, entry_price=entry,
+                               entry_time=datetime(2026, 11, 28, 14, tzinfo=timezone.utc), status="open"))
+    asyncio.run(book())
+
+
+def share_price(monkeypatch, *quotes):
+    """The price connection answers with these bid/ask pairs, one per look (None: no quote)."""
+    left, asked = list(quotes), []
+
+    async def symbol_nbbo(symbol, *, max_age=None):
+        asked.append(symbol)
+        return left.pop(0) if len(left) > 1 else left[0]
+    monkeypatch.setattr(strategy_positions, "symbol_nbbo", symbol_nbbo)
+    monkeypatch.setattr(strategy_positions, "_last_marks", {})
+    return asked
+
+
+@pytest.mark.parametrize("key", [QQQ, "qqq_range_edge"])
+@pytest.mark.parametrize("side, want", [("buy", -200.0), ("sell", 200.0)])
+def test_delivered_qqq_shares_count_as_shares_at_their_own_price(client, monkeypatch, side, want, key):
+    """They were valued at $0 and as 100 contracts: a false loss of $6.5 million."""
+    delivered(side, key=key)
+    asked = share_price(monkeypatch, (647.99, 648.01))
+    spread = client.get(URL).json()["strategies"][key]
+    (p,), = [spread["positions"]]
+    assert (p["symbol"], p["quantity"], p["mark"], p["unrealized_pnl"]) == ("QQQ", 100, 648.0, want)
+    assert spread["unrealized_pnl"] == want and not spread["approximate"] and asked == ["QQQ"]
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_shares_without_a_price_stay_unknown_never_worth_nothing(client, monkeypatch, side):
+    from app.services.chart_overlay import pnl_parts
+    delivered(side)
+    share_price(monkeypatch, None)
+    spread = client.get(URL).json()["strategies"][QQQ]
+    assert spread["positions"][0]["unrealized_pnl"] is None
+    assert spread["unrealized_pnl"] is None and not spread["approximate"]
+    assert pnl_parts(spread)["total"] is None                  # what the chart shows and saves
+
+
+@pytest.mark.parametrize("quote, shares, total", [((647.99, 648.01), -200.0, -220.0), (None, None, None)])
+def test_shares_beside_the_new_days_open_spread(client, monkeypatch, quote, shares, total):
+    """The spread's own open result is -20; with the shares unknown, the total is unknown too."""
+    opened = datetime.combine(SESSION_DATE, time(15), timezone.utc)
+    asyncio.run(partially_closed_spread(SESSION_DATE, opened))
+    delivered("buy")
+    share_price(monkeypatch, quote)
+
+    async def option_nbbo(root, expiry, strike, right, *, max_age=None):
+        mark = {640: .90, 639: .40}[int(strike)]
+        return mark - .01, mark + .01
+    monkeypatch.setattr(strategy_positions, "option_nbbo", option_nbbo)
+    spread = client.get(URL).json()["strategies"][QQQ]
+    legs = {p["symbol"]: p["unrealized_pnl"] for p in spread["positions"]}
+    assert len(legs) == 3 and legs["QQQ"] == shares and sorted(v for k, v in legs.items() if k != "QQQ") == [-100, 80]
+    assert spread["unrealized_pnl"] == total
+
+
+def test_shares_keep_their_last_price_of_the_day_when_a_quote_is_missing(client, monkeypatch):
+    delivered("buy")
+    share_price(monkeypatch, (651.99, 652.01), None)
+    assert client.get(URL).json()["strategies"][QQQ]["unrealized_pnl"] == 200
+    spread = client.get(URL).json()["strategies"][QQQ]
+    assert spread["unrealized_pnl"] == 200 and spread["approximate"]
+    assert "QQQ at its last mark 652.00" in spread["approximate_reason"]
+
+
+@pytest.mark.parametrize("symbol, shares", [
+    ("SPY", True), ("QQQ", True), ("QQQ261130P00640000", False), ("QQQ   261130P00640000", False),
+    (".XSP261130P660", False), (".XSP", False), ("", False)])
+def test_only_a_plain_ticker_is_a_share(symbol, shares):
+    assert strategy_positions.is_share(symbol) == shares
