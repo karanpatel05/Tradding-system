@@ -360,19 +360,24 @@ class QqqCreditSpreadStrategy(BaseStrategy):
         sess = await store.get_session(self.key, today_et())
         data = (sess or {}).get("data") or {}
         status = (sess or {}).get("status")
-        left = data.get("unsettled") or []
-        order = ("may_fill" if status == "entering" or left else
+        left, lost = data.get("unsettled") or [], data.get("lost")
+        order = ("may_fill" if status == "entering" or left or lost else
                  "cancelled" if status == "skipped" and
                  (data.get("entry_order") or {}).get("order_ids") else "none")
         if left:
             held = None
         elif status in ("open", "closing", "expiry_pending"):
             held = int(data.get("open_qty") or 0)
+        elif lost:
+            held = None
         else:
             held = 0 if status in (None, "pending", "skipped", "missed", "failed", "closed",
                                    "settled") else None
-        return {"order": order, "order_ids": [str(m["id"]) for m in left if m.get("id")],
-                "held": held}
+        out = {"order": order, "order_ids": [str(m["id"]) for m in left if m.get("id")],
+               "held": held}
+        if lost and status != "entering" and not left:
+            out["lost"] = True                   # only an order Alpaca never confirmed
+        return out
 
     async def _finish_pause(self) -> None:
         from sqlalchemy import update

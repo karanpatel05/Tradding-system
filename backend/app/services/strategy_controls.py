@@ -188,7 +188,7 @@ async def _entry_left(strat) -> dict:
             logger.exception("The state of %s's entry can't be read", strat.key)
             state = UNKNOWN
             continue
-        if state["order"] != "may_fill":
+        if state["order"] != "may_fill" or state.get("lost"):
             break
     order, held = state["order"], state["held"]
     ids = f" ({', '.join(state['order_ids'])})" if state["order_ids"] else ""
@@ -197,6 +197,8 @@ async def _entry_left(strat) -> dict:
             "may_fill": f"An entry order may still fill{ids}. Check Alpaca.",
             "cancelled": "The entry order was cancelled.",
             "none": "No entry order is working."}[order]
+    if state.get("lost"):
+        text = "Alpaca never confirmed an entry order of today: it may still fill. Check Alpaca."
     if held:
         text += (f" {held} spreads are held; pausing doesn't close them." if held > 1 else
                  " 1 spread is held; pausing doesn't close it.")

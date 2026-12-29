@@ -73,6 +73,35 @@ def test_a_signal_on_a_pending_day_is_not_used_even_late():
     assert (pick.strikes.short, pick.strikes.distance) == (498.0, 2)
 
 
+LOST = [{"ref": "x", "next": "2027-01-20T10:31:00-05:00"}]
+
+
+@pytest.mark.parametrize("data, unfilled, uses", [
+    ({}, 0, 0), ({"lost": []}, 0, 0),
+    ({"lost": LOST}, 3, 3), ({"lost": "?"}, 3, 3),                   # it can still fill; or not readable
+    ({"lost": LOST, "late_filled": 1}, 3, 3),                        # one found, another still looked for
+    ({"late_filled": 0}, 0, 0),                                      # found and cancelled without a fill
+    ({"late_filled": 1}, 0, 1), ({"late_filled": 3}, 0, 3),          # its money is used up already
+    ({"late_filled": None}, 0, 3), ({"late_filled": "?"}, 0, 3), ({"late_filled": -1}, 0, 3),
+    ({"lost": LOST, "sized_qty": None}, None, None)])
+def test_an_order_main_gave_up_as_lost_keeps_its_money_and_its_place(data, unfilled, uses):
+    """Its day is "skipped", so range-edge doesn't wait for it; but the order can still land."""
+    for running in (True, False):
+        day = bare("skipped", running, **{"sized_qty": 3, "signal": signal(), **data})
+        for now in (at(10, 30, 40), at(12)):
+            assert day.finished(now) and R.may_start(now, day, start=START, xsp=None).go
+            assert (day.unfilled(now), day.uses(now)) == (unfilled, uses)
+            assert R.strikes(DAY, now, day).answer.go
+
+
+@pytest.mark.parametrize("day, uses", [
+    (main("pending"), 3), (main("entering"), 3), (main("open"), 3), (main("settled"), 3), (main("skipped"), 0),
+    (main("missed"), 0), (main("failed"), 0), (bare("entering"), None), (bare(), None)])
+def test_what_main_uses_of_the_limit_for_both(day, uses):
+    assert day.uses(at(10, 32)) == uses
+    assert bare(running=False).uses(START_BY + timedelta(seconds=1)) == 0
+
+
 def test_a_day_stopped_before_it_began_never_starts():
     """Main paused seconds after 10:30: its row stays "pending" all day, and after its grace a new
     start would only save it as missed. Range-edge doesn't wait for it until 15:00."""
