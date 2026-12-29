@@ -1,4 +1,4 @@
-"""Market data, Alpaca paper account views, and the emergency stop."""
+"""Market data and Alpaca account views."""
 
 from __future__ import annotations
 
@@ -116,9 +116,25 @@ def _now_et():
     return datetime.now(L.ET)
 
 
+# Range-edge's switch reads this line and refuses while it is missing.
+EMERGENCY_STOP_REMOVED = True
+EMERGENCY_STOP_GONE = ("Emergency stop was removed. Pause the strategy here, then close its position "
+                       "at Alpaca.")
+
+
 @router.post("/kill")
+async def emergency_stop_gone() -> None:
+    """The user closes at Alpaca (their decision of 2026-12-27). Whoever still calls this, an old page
+    or a script, is told so. It does nothing else: no order, no pause, no record."""
+    logger.warning("POST /api/kill was called; it does nothing any more")
+    raise HTTPException(status_code=410, detail=EMERGENCY_STOP_GONE)
+
+
 async def kill_switch() -> dict:
-    """Immediately cancel all strategy workers and flatten all positions.
+    """What a press of Emergency stop did. NOT REACHABLE: no route and no code calls it. It stays
+    until what finishes days from earlier presses is removed too, and their tests press it here.
+
+    Immediately cancel all strategy workers and flatten all positions.
 
     Idempotent and partial-failure-aware (see EngineManager.kill_all). Returns a
     structured report so the UI can show whether exposure actually reached zero.

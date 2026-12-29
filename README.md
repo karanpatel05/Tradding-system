@@ -161,18 +161,11 @@ deploy/    backtest-refresher.sh
     ```
 
   - Every write and the kill switch are refused with the token.
-- **The kill switch** (`POST /api/kill`; the dashboard no longer has a button for it):
-  - it cancels every strategy worker and flattens only the app's own tagged orders and
-    positions;
-  - it reports `fully_flat`;
-  - **known risk, accepted 2026-12-26:** it closes a QQQ spread with two market orders, the
-    short's buy-back first, then the long's sale, without waiting for the first to fill. If
-    only the long fills, the short is left without its protection and its loss is not
-    limited. The kill's reply and an alert say so at once: check Alpaca and close it there;
-  - afterwards, a read-and-alert check reconciles QQQ's unsettled orders. It never sends
-    a new order.
-  - One case leads to a later order: a kill with delivered QQQ shares out of hours sells
-    the app's lot at the next session's open, from 09:30:05 ET.
+- **Emergency stop is gone** (the user's decision, 2026-12-27). To get out: pause the strategy in the
+  dashboard, then close its position at Alpaca.
+  - `POST /api/kill` answers 410 with that sentence and does nothing else.
+  - What an earlier press left behind is still finished: its prices, its records, and its sale of
+    delivered QQQ shares at the next open. That code goes in a later step.
 
 ## Strategies
 
