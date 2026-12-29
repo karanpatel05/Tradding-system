@@ -13,7 +13,7 @@ import pytest
 from app.broker import account_mode
 from app.services import strategy_comparison as sc
 from scripts import refresh_comparison_backtest as job
-from scripts.comparison_rules import ET, Missing, Result, Session
+from scripts.comparison_rules import ET, RULES, Missing, Result, Session
 
 SEED = "2026-12-21"
 DAYS = ["2026-12-22", "2026-12-23", "2026-12-24"]
@@ -452,6 +452,40 @@ def test_it_refuses_to_run_with_the_live_account(monkeypatch, capsys):
     monkeypatch.setenv(account_mode.ENV, "live")
     monkeypatch.setattr(job, "refresh", lambda *a, **k: pytest.fail("ran in live mode"))
     assert job.main([]) == 1 and "paper keys only" in capsys.readouterr().err
+
+
+def _no_later_than(allowed, close, asked):
+    """Alpaca on the free plan: a request for prices up to a moment after ``allowed`` is refused."""
+    def answer(request):
+        q = request.url.params
+        asked.append(datetime.fromisoformat(q["end"]))
+        if asked[-1] > allowed:
+            return httpx.Response(403, json={"message": "subscription does not permit querying recent SIP data"})
+        opened, bars = close.replace(hour=9, minute=30), {}
+        for symbol in q["symbols"].split(","):
+            if q["timeframe"] == "1Day":
+                times = [close.replace(hour=0)]
+            else:
+                times = [opened + timedelta(minutes=m) for m in range(int((close - opened).total_seconds()) // 60 + 1)]
+            level = 5 + int(symbol[-8:]) / 1000 * 0.05 if "options" in request.url.path else 700.0
+            bars[symbol] = [{"t": t.isoformat(), "vw": level, **{k: level + i / 1000 for k in "ohlc"}}
+                            for i, t in enumerate(times)]
+        return httpx.Response(200, json={"bars": bars})
+    return httpx.Client(base_url=job.DATA_URL, transport=httpx.MockTransport(answer))
+
+
+@pytest.mark.parametrize("close", [datetime(2026, 12, 28, 16, tzinfo=ET), datetime(2026, 12, 24, 13, tzinfo=ET)])
+def test_every_strategy_can_be_worked_out_the_same_evening(close):
+    """Also on a half day: nothing asks for prices the plan doesn't give yet at close + 90 minutes."""
+    session, asked = Session(close), []
+    index = [{"t": session.at(9, 30) + timedelta(minutes=5 * i), **{k: 700.0 + i / 100 for k in "ohlc"}}
+             for i in range(session.five_minute_bars)]
+    alpaca = _no_later_than(close + job.PUBLISH_DELAY - timedelta(minutes=15), close, asked)
+    for key, rule in RULES.items():
+        day = job.DayData(session, alpaca, lambda _s: index,
+                          lambda _s: [{k: v if k == "t" else v * 10 for k, v in b.items()} for b in index])
+        assert rule(session, day).pnl is not None, key
+    assert asked
 
 
 class Clock:

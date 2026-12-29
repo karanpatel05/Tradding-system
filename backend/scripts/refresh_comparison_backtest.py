@@ -97,7 +97,8 @@ class DayData:
         return self._qqq_bars
 
     def spy_close(self) -> float:
-        bars = [b for b in self._stock("SPY", self.session.at(0), self.session.at(20), "1Day")
+        # Not past the close: Alpaca refuses a time that is still to come.
+        bars = [b for b in self._stock("SPY", self.session.at(0), self.session.close, "1Day")
                 if b["t"].date() == self.session.day]
         if not bars:
             raise Missing("no SPY closing price")
