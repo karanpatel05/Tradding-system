@@ -51,6 +51,8 @@ test("Running now: whoever is on, or whose pause isn't done and read yet", () =>
   assert.deepEqual(keys(list, {}, { b: true }), ["a", "b", "c"], "still waiting for its answer");
   assert.deepEqual(keys(list, { b: { text: "Paused." } }), ["a", "b", "c"], "its answer hasn't been closed");
   assert.deepEqual(keys(list, { b: { text: "x", closed: true } }), ["a", "c"]);
+  const saved = pauseRow([s("a", "paused", { status: "scanning" })])[0];
+  assert.deepEqual([saved.on, saved.s.controls.label, saved.s.controls.can_pause], [true, "Saved as on, not running now", true]);
   const unsaved = pauseRow([s("b", "paused", { status: "scanning" })], { b: { again: true, closed: true } });
   assert.equal(unsaved[0].on, true, "a pause that wasn't saved still offers Pause");
   assert.deepEqual(keys(null), []);
@@ -62,6 +64,11 @@ test("a card's month: an open trade alone is no result", () => {
   assert.deepEqual(m(0, 2), { value: null, note: "a trade is still open" });
   assert.deepEqual(m(12, 2), { value: 12, note: "without what is still open" });
   assert.equal(periodFigure({ year_pnl: -67, session: { pnl_status: "provisional" } }, "year").note, "today's part is provisional");
+  const past = (month_pnl, more) => periodFigure({ month_pnl, holdings: { available: true, open_legs: 0, pending_settlement: true }, ...more }, "month");
+  assert.deepEqual(past(0), { value: null, note: "a trade isn't booked yet" });
+  assert.deepEqual(past(-2.2), { value: -2.2, note: "a trade isn't booked yet, this can change" }, "XSP's evening: only its fees are in it");
+  assert.equal(past(32.92, { session: { pnl_status: "provisional" } }).note, "today's part is provisional");
+  assert.deepEqual(periodFigure({ month_pnl: 0, holdings: { available: false, open_legs: null } }, "month"), { value: null, note: "the app can't tell if a trade is open" });
   assert.deepEqual(m(0, 0), { value: 0, note: null });
   assert.deepEqual(m(null, 1, 1), { value: null, note: "1 trade, price unknown" });
   assert.deepEqual(m(12, 0, 1), { value: 12, note: "excludes 1 trade, price unknown" });

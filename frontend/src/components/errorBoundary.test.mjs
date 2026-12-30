@@ -90,6 +90,6 @@ test("Pause all strategies is only on the error screens", () => {
 
 test("the Strategies page locks the buttons of one strategy, never of all", () => {
   const tab = readFileSync(new URL("./StrategiesTab.jsx", import.meta.url), "utf8");
-  assert.match(tab, /busy=\{Boolean\(busy\[s\.key\]\)\}/);
+  assert.match(tab, /busy=\{busy\[s\.key\] === "pause" \|\| \(busy\[s\.key\] === "start" && !isOn\(s\)\)\}/);
   assert.doesNotMatch(tab, /setBusy\((true|false)\)/);
 });

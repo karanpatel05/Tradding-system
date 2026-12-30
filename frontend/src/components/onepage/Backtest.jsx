@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { api } from "../../api.js";
 import { formatDay, formatMonth, formatWeekday, money, moneySigned, percent, tone, totalSigned } from "../comparison/comparisonData.js";
 import { allDays, dailyResults, dayState } from "../comparison/daily.js";
-import { appKeyOf, backtestFor, splitByApp } from "../comparison/appStrategies.js";
+import { appKeyOf, backtestFor, differsOf, splitByApp } from "../comparison/appStrategies.js";
 import { staleText } from "../comparison/freshness.js";
 import { FlyTrade, QqqTrade } from "../backtests/BacktestPnlTree.jsx";
 import { ONLY_RESULT, OTHER_PRICES, WHY, backtestTree, fits, savedForm, savedReport } from "./backtestDays.js";
@@ -41,6 +41,7 @@ export function BacktestBand({ state, keyName, onOpen }) {
           <button type="button" className="strat-inline-link" onClick={onOpen}>Results and positions</button>
         </div>
       )}
+      {s && differsOf(keyName) && <p className="op-sub">{differsOf(keyName)}</p>}
       {data?.stale === true && <p className="op-sub re-warn">{staleText(data)}</p>}
     </div>
   );
@@ -118,7 +119,7 @@ export function BacktestFull({ strategy: s, data }) {
     <section className="op-bt op-bt-full" aria-labelledby="op-backtest">
       <div className="op-bt-head"><Badge /><span>{s.name} · 1 unit</span></div>
       <h2 id="op-backtest">Backtest result</h2>
-      <p className="op-sub">What it would have made on past prices, for 1 unit. Prices and costs: {s.fills}.{s.checked_through && ` Tested through ${formatDay(s.checked_through)}.`}{s.flag && ` ${s.flag}.`}</p>
+      <p className="op-sub">What it would have made on past prices, for 1 unit. Prices and costs: {s.fills}.{s.checked_through && ` Tested through ${formatDay(s.checked_through)}.`}{s.flag && ` ${s.flag}.`}{differsOf(appKeyOf(s.strategy)) && ` ${differsOf(appKeyOf(s.strategy))}`}</p>
       {data.stale === true && <p className="op-sub re-warn">{staleText(data)}</p>}
       {s.status_note && <p className="op-sub re-warn">{s.status_note}</p>}
       <dl className="op-stats">

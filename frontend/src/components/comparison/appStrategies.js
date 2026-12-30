@@ -6,6 +6,7 @@ const BACKTEST_OF = { qqq_credit_spread: "qqq_1w", qqq_range_edge: "qqq_re_1w", 
 const DIFFERS = { qqq_range_edge: "On some days the app sells further out." };
 
 export const backtestFor = (strategies, key) => (strategies || []).find((s) => s.strategy === BACKTEST_OF[key]) ?? null;
+export const differsOf = (key) => DIFFERS[key] ?? null;
 export const appKeyOf = (backtest) => Object.keys(BACKTEST_OF).find((k) => BACKTEST_OF[k] === backtest) ?? null;
 
 // {app, others} for the daily view. `appRows`: the strategies list ([] or null while unread:

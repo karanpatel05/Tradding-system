@@ -94,8 +94,15 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   // the parts above it have their data.
   const [pnlRead, setPnlRead] = useState(false);
   const filled = `${sessions !== null} ${pnlRead} ${Boolean(backtests.data || backtests.error)}`;
+  const moved = useRef(false); // the user scrolled or pressed something: the page stays where it is
   useEffect(() => {
-    if (ready && part !== "rules") page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView();
+    const seen = () => { moved.current = true; };
+    const events = ["wheel", "touchmove", "keydown", "pointerdown"];
+    events.forEach((e) => window.addEventListener(e, seen, { passive: true }));
+    return () => events.forEach((e) => window.removeEventListener(e, seen));
+  }, []);
+  useEffect(() => {
+    if (ready && !moved.current && part !== "rules") page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView();
   }, [ready, part, filled]);
 
   // ?strategy=key (or ?backtest=key when it was opened at the backtest) in the URL.
@@ -265,7 +272,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 
             <div className="sd-main sd-results" data-part="performance">
               <h2>Your results</h2>
-              <p className="strat-caption">What this strategy really made, after fees, with the same figures as in the Journal.</p>
+              <p className="strat-caption">What this strategy really made, after fees.</p>
               <dl className="sd-perf-figs" aria-label="Performance">
                 <div title="Realized this month (New York dates), net of fees"><dt>This month</dt><dd className={tone(month.value)}>{signedUsd(month.value)}</dd>
                   {month.note && <p className="unpriced-note">{month.note}</p>}</div>

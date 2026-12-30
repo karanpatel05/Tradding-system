@@ -6,7 +6,7 @@ import { createCachedResource, legsVersion } from "../components/strategyCache.j
 // immediately; `updating` is true while a refresh runs behind it.
 export function useStrategies({ refreshMs = 0 } = {}) {
   const cache = api.strategiesCache;
-  const [state, setState] = useState(() => ({ data: cache.peek(), error: null, updating: false }));
+  const [state, setState] = useState(() => ({ data: cache.peek(), error: null, updating: false, behind: false }));
   const alive = useRef(true);
 
   const refresh = useCallback(
@@ -14,7 +14,7 @@ export function useStrategies({ refreshMs = 0 } = {}) {
       if (opts.force || !cache.isFresh()) setState((s) => ({ ...s, updating: true }));
       return cache.load(opts).then(
         (data) => {
-          if (alive.current) setState({ data, error: null, updating: false });
+          if (alive.current) setState({ data, error: null, updating: false, behind: false });
           return data;
         },
         (e) => {
@@ -29,13 +29,18 @@ export function useStrategies({ refreshMs = 0 } = {}) {
   useEffect(() => {
     alive.current = true;
     const off = cache.subscribe((data) => {
-      if (alive.current) setState((s) => ({ ...s, data, error: null }));
+      if (alive.current) setState((s) => ({ ...s, data, error: null, behind: false }));
+    });
+    // The last read failed, also one another part of the page asked for: the data may be old.
+    const offFailed = cache.subscribeFailed(() => {
+      if (alive.current) setState((s) => ({ ...s, behind: true }));
     });
     if (!cache.isFresh()) refresh().catch(() => {});
     const timer = refreshMs ? setInterval(() => refresh().catch(() => {}), refreshMs) : null;
     return () => {
       alive.current = false;
       off();
+      offFailed();
       if (timer) clearInterval(timer);
     };
   }, [cache, refresh, refreshMs]);

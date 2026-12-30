@@ -45,7 +45,10 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const loading = directory.updating || (!directory.data && !directory.error);
   const error = directory.error;
   const [detail, setDetail] = useState(focus);
-  const [busy, setBusy] = useState({}); // by strategy: one that waits never locks another
+  // By strategy: "start" or "pause" while it waits. One never locks another, and a start that
+  // gets no answer never locks Pause: the server lets a pause win.
+  const [busy, setBusy] = useState({});
+  const last = useRef({});
   const [actionMsg, setActionMsg] = useState(null);
   const [reloads, setReloads] = useState(0);
   const [asked, setAsked] = useState(0); // Refresh pressed: also reads every day of the results again
@@ -139,11 +142,15 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
 
   // On = start (api.activate); Off = the existing pause (api.stop), whose answer stands on the card.
   const setOn = async (s, turnOn) => {
-    setBusy((b) => ({ ...b, [s.key]: true }));
+    const turn = (last.current[s.key] || 0) + 1;
+    last.current[s.key] = turn;
+    const latest = () => last.current[s.key] === turn;
+    setBusy((b) => ({ ...b, [s.key]: turnOn ? "start" : "pause" }));
     setActionMsg(null);
     try {
       if (turnOn) {
         const result = await api.activate(s.key);
+        if (!latest()) return; // paused meanwhile: that answer stands
         dropNotice(s.key);
         setActionMsg(result?.note ? { tone: "warn", text: `${s.name} turned on. ${result.note}` } : { tone: "ok", text: `${s.name} turned on` });
       } else {
@@ -152,9 +159,9 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
       // A list that doesn't answer mustn't keep the buttons locked.
       await within(load(), 5000).catch(() => {});
     } catch (e) {
-      setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
+      if (latest()) setActionMsg({ tone: "error", text: `Could not turn on ${s.name}: ${e.message}` });
     } finally {
-      setBusy((b) => ({ ...b, [s.key]: false }));
+      if (latest()) setBusy((b) => ({ ...b, [s.key]: null }));
     }
   };
 
@@ -181,7 +188,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
       {actionMsg && <div className={"banner " + actionMsg.tone} role={actionMsg.tone === "ok" ? "status" : "alert"}>{actionMsg.text}</div>}
 
       <PartBoundary name="Running now">
-        <RunningNow strategies={ready} loaded={Boolean(directory.data)} error={error} busy={busy} onPause={(s) => setOn(s, false)} />
+        <RunningNow strategies={ready} loaded={Boolean(directory.data)} error={error || directory.behind} busy={busy} onPause={(s) => setOn(s, false)} />
       </PartBoundary>
       <PartBoundary name="Your account">
         <YourAccount strategies={directory.data ? ready : null} listFailed={Boolean(error)} reload={asked} />
@@ -198,7 +205,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
               key={s.key}
               s={s}
               record={records[s.key]}
-              busy={Boolean(busy[s.key])}
+              busy={busy[s.key] === "pause" || (busy[s.key] === "start" && !isOn(s))}
               reload={reloads}
               onTurnOn={() => setOn(s, true)}
               onTurnOff={() => setOn(s, false)}

@@ -5,9 +5,9 @@ import { useAccountMode } from "../../hooks/useAccountMode.js";
 import { isPaper } from "../accountMode.js";
 import { shortName, signedUsd } from "../journalData.js";
 import "./onepage.css";
-import { NO_TRADE, calendarReader, cellOf, figuresOf, holdingNow, noteOf, nyToday, otherOf, withHolding } from "./accountDays.js";
+import { NO_TRADE, calendarReader, cellOf, figuresOf, holdingNow, morningOf, noteOf, nyToday, otherOf, withHolding } from "./accountDays.js";
 
-const FIRST = 6, STEP = 30;
+const FIRST = 6, STEP = 30, RETRY_MS = 60_000;
 const text = (options) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options });
 const dayText = text({ weekday: "short", month: "short", day: "numeric" });
 const yearText = text({ weekday: "short", month: "short", day: "numeric", year: "numeric" });
@@ -17,7 +17,8 @@ const at = (iso) => new Date(iso + "T12:00:00Z");
 const tone = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
 
 // The calendar, read when the page opens, on Refresh, and when the strategies' own figures
-// have changed (`stamp`; null: the list isn't read yet). No timer. A failed read keeps the last answer and says so.
+// have changed (`stamp`; null: the list isn't read yet). A failed read keeps the last
+// answer, says so, and is tried again every minute.
 const readDays = calendarReader((from, to) => api.calendar(from, to));
 function useCalendar(stamp, reload) {
   const [state, setState] = useState({ days: null, error: null });
@@ -31,6 +32,11 @@ function useCalendar(stamp, reload) {
     );
     return () => { alive = false; };
   }, [stamp, reload, attempt]);
+  useEffect(() => {
+    if (!state.error) return undefined;
+    const id = setTimeout(() => setAttempt((n) => n + 1), RETRY_MS);
+    return () => clearTimeout(id);
+  }, [state]);
   return { ...state, retry: () => setAttempt((n) => n + 1) };
 }
 
@@ -44,7 +50,7 @@ function Figure({ label, p, none }) {
 function Cell({ x }) {
   if (!x) return <span className="op-why">{NO_TRADE}</span>;
   if (x.why) return <span className="op-why">{x.why}</span>;
-  const note = [x.provisional && "provisional", x.unpriced > 0 && `without ${x.unpriced} unknown`, x.open && "a part is open"].filter(Boolean).join(", ");
+  const note = [x.provisional && "provisional", x.unpriced > 0 && `without ${x.unpriced} unknown`, x.open && (x.open === true ? "without what is still open" : "a part may still be open")].filter(Boolean).join(", ");
   return <><b className={tone(x.pnl)}>{signedUsd(x.pnl)}</b>{note && <small className={x.provisional ? "op-prov" : undefined}>{note}</small>}</>;
 }
 
@@ -104,7 +110,9 @@ export function AccountView({ days: read, strategies, today = nyToday(), paper =
 export default function YourAccount({ strategies, listFailed = false, reload = 0 }) {
   const paper = isPaper(useAccountMode());
   // The list is read again every minute; only a changed figure reads the calendar again.
-  const stamp = JSON.stringify([(strategies || []).map((s) => [s.key, s.month_unpriced_count, s.holdings?.open_legs, s.session?.realized_pnl, s.session?.pnl_status])]);
+  // Once more on every day, and at 10 in the morning: by then yesterday's results are booked, also
+  // those of a month or year that is over, which no figure in the list shows.
+  const stamp = JSON.stringify([morningOf(), (strategies || []).map((s) => [s.key, s.month_pnl, s.year_pnl, s.month_unpriced_count, s.holdings?.open_legs, s.holdings?.pending_settlement, s.session?.realized_pnl, s.session?.pnl_status])]);
   const { days, error, retry } = useCalendar(strategies || listFailed ? stamp : null, reload);
   return (
     <section className="card op-account" aria-labelledby="op-account">

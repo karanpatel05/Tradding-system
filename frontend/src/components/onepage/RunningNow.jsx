@@ -28,7 +28,7 @@ export default function RunningNow({ strategies, loaded, error, busy = {}, onPau
             <li key={s.key}>
               <div className="op-run-line">
                 <span className="op-run-name"><b>{s.name}</b><StatusMark s={s} /></span>
-                <StrategySwitch s={s} pauseOnly busy={Boolean(busy[s.key] || waiting[s.key])} onTurnOff={() => onPause(row)} />
+                <StrategySwitch s={s} pauseOnly busy={busy[s.key] === "pause" || Boolean(waiting[s.key])} onTurnOff={() => onPause(row)} />
               </div>
               <PauseNotice keyName={s.key} s={row} />
             </li>
