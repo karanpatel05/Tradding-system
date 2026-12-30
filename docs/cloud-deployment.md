@@ -126,9 +126,9 @@ On your **Mac**, from the repository folder (replace the hostname):
 rsync -av backend/data_cache/ root@trade.example.com:/opt/trading-system/backend/data_cache/
 ```
 
-### The Backtests tab (strategy comparison)
+### The strategy comparison (the backtests on Strategies)
 
-The tab shows one published file, `backend/data_cache/strategy_comparison/snapshot.json`.
+The page shows one published file, `backend/data_cache/strategy_comparison/snapshot.json`.
 The full copy above includes it. The nightly job adds each session to it at the close + 90
 min (`scripts/refresh_comparison_backtest.py`). The server never reads the research folder,
 and neither does the job: it uses the rules in `backend/scripts/comparison_rules.py`. A rule
