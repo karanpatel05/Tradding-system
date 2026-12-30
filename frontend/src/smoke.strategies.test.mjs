@@ -149,13 +149,61 @@ test("redesigned Strategies pieces render without throwing", async (t) => {
       const { hasPerformanceOverview } = await vite.ssrLoadModule("/src/components/strategyUi.jsx");
       assert.ok(hasPerformanceOverview(edge.key), "its Backtests view offers no Run button");
     });
-    await t.test("StrategyDetail (loading) and its tab mapping", async () => {
+    await t.test("one page: Pause first, then the real results, the cards, and the backtests apart", async () => {
+      const { api } = await vite.ssrLoadModule("/src/api.js");
+      const { default: Tab } = await vite.ssrLoadModule("/src/components/StrategiesTab.jsx");
+      const { AccountView } = await vite.ssrLoadModule("/src/components/onepage/YourAccount.jsx");
+      const { daysOf } = await vite.ssrLoadModule("/src/components/onepage/accountDays.js");
+      const draw = (c, props) => renderToString(React.createElement(c, props)).replace(/<!-- -->/g, "");
+      const realFetch = globalThis.fetch;
+      const bt = (strategy, name) => ({ strategy, name, underlying: "QQQ", config: "Rules", fills: "Gross", note: null, flag: null, years: { 2026: 100 }, months: { "2026-12": 100 },
+        stats: { days: 2, total: 100, win_pct: 50, worst_day: -20 }, equity: { dates: ["2026-12-28", "2026-12-29"], values: [120, 100] }, checked_through: "2026-12-29", missing_days: [] });
+      try {
+        const none = draw(Tab, {});
+        assert.match(none, /Reading your strategies/);
+        assert.doesNotMatch(none, /No strategy is on/, "nothing is claimed before the list is here");
+        const qqq = { ...ROWS.on, key: "qqq_credit_spread", name: "QQQ First-Hour Credit Spread" };
+        const answers = { "/api/strategies": { strategies: [qqq, ROWS.off], session_date: "2026-12-29" }, "/api/research/strategy-comparison": { status: "published", strategies: [bt("qqq_1w", "QQQ $1"), bt("spx_5w", "SPX five")] } };
+        globalThis.fetch = async (url) => new Response(JSON.stringify(answers[url.replace(/^https?:..[^/]+/, "")]), { headers: { "content-type": "application/json" } });
+        await api.strategiesCache.load({ force: true });
+        await api.comparisonCache.load({ force: true });
+        const page = draw(Tab, { onOpenPositions: noop });
+        const order = ['id="op-run"', 'id="op-account"', "<article", 'id="op-others"'].map((x) => page.indexOf(x));
+        assert.deepEqual(order, [...order].sort((a, b) => a - b));
+        assert.ok(order[0] > 0);
+        const run = page.slice(order[0], order[1]);
+        assert.match(run, /aria-label="Pause QQQ First-Hour Credit Spread"/);
+        assert.doesNotMatch(run, /role="switch"|Iron Fly/, "nothing there can turn a strategy on");
+        // Every backtest figure stands in a striped part that says what it is, without a control.
+        const parts = page.split(/class="op-bt(?: op-bt-full)?"/).slice(1);
+        assert.equal(parts.length, 3);
+        for (const p of parts) assert.match(p, /^[^>]*>(<div class="op-bt-head">)<b class="op-badge">Backtest, not your results/);
+        assert.doesNotMatch(page.slice(order[3]), />Pause<|role="switch"/);
+        assert.match(page.slice(order[3]), /SPX five.*−\$20\.00.*\+\$100.*Compare all 2 backtests/s);
+        assert.doesNotMatch(page.slice(order[3]), /QQQ \$1/, "it belongs to a strategy above");
+        // The results: an open day is never $0.
+        const M = "qqq_credit_spread";
+        const days = daysOf({ days: [{ date: "2026-12-29", realized_pnl: 0, open_count: 2, by_strategy: [] }, { date: "2026-12-28", realized_pnl: 12.5, open_count: 0, by_strategy: [{ key: M, pnl: 12.5, status: "settled" }] }] });
+        const view = draw(AccountView, { days, strategies: [{ ...qqq, holdings: { open_legs: 2 } }, ROWS.off], today: "2026-12-29" });
+        assert.match(view, /Today, closed trades<\/dt><dd class="">—<\/dd><p>a trade is still open/);
+        assert.match(view, /December<\/dt><dd class="pos">\+\$12\.50<\/dd><p>without what is still open/);
+        assert.match(view, /Since Dec 28, 2026/);
+        assert.doesNotMatch(view, /\$0\.00/);
+        assert.match(draw(AccountView, { days: [], strategies: [], today: "2026-12-29" }), /No trades yet/);
+        assert.match(draw(AccountView, { days: [], strategies: [], today: "2026-12-29", paper: true }), /not real money/);
+      } finally {
+        globalThis.fetch = realFetch;
+        api.strategiesCache.clear();
+        api.comparisonCache.clear();
+      }
+    });
+    await t.test("StrategyDetail (loading) and where it opens", async () => {
       assert.ok((await render("/src/components/StrategyDetail.jsx", { keyName: "xsp_iron_fly", summary: ROWS.on, record: RECORD, onBack: noop })).length > 0);
-      const { tabOf } = await vite.ssrLoadModule("/src/components/StrategyDetail.jsx");
-      assert.equal(tabOf("overview"), "rules");
-      assert.equal(tabOf("backtests"), "backtests");
-      assert.equal(tabOf("performance"), "performance");
-      assert.equal(tabOf(undefined), "rules");
+      const { partOf } = await vite.ssrLoadModule("/src/components/StrategyDetail.jsx");
+      assert.equal(partOf("overview"), "rules");
+      assert.equal(partOf("backtests"), "backtests");
+      assert.equal(partOf("performance"), "performance");
+      assert.equal(partOf(undefined), "rules");
     });
   } finally {
     await vite.close();

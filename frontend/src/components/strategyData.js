@@ -222,6 +222,10 @@ export function recordFigures(record) {
   };
 }
 
+// Only what really happened: a server without recorded results answers with a backtest's
+// record, which must never stand among a strategy's own figures.
+export const realRecord = (record) => (record?.source === "backtest" ? null : recordFigures(record));
+
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.
 export function todayTitle(today, { externalRunner = false, liveFailed = false } = {}) {

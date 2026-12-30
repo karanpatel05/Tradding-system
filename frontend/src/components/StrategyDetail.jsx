@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { useStrategyRisk } from "../hooks/useStrategies.js";
 import BacktestResults from "./backtests/BacktestResults.jsx";
 import StrategyPnl from "./StrategyPnl.jsx";
+import BackToStrategies from "./BackToStrategies.jsx";
+import { BacktestFull, Badge, Missing } from "./onepage/Backtest.jsx";
+import { backtestFor } from "./comparison/appStrategies.js";
 import {
   usd,
   signedUsd,
-  signedPercent,
   pct,
   tone,
   humanize,
@@ -15,10 +17,10 @@ import {
   canToggle,
   strategyStatus,
   StatusMark,
-  ChevronLeft,
 } from "./strategyUi.jsx";
-import { fundSizing, heldToExpiry, recordFigures, riskFigures, unitsText } from "./strategyData.js";
+import { fundSizing, heldToExpiry, realRecord, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
+import { PartBoundary } from "./ErrorBoundary.jsx";
 import PauseNotice from "./PauseNotice.jsx";
 import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
 import { dropNotice, pauseStrategy, within } from "./pauseNotice.js";
@@ -50,23 +52,19 @@ function fmt(v) {
   return v === null || v === undefined || v === "" ? "—" : String(v);
 }
 
-function BackLink({ onBack }) {
-  return (
-    <button className="strat-back" onClick={onBack}>
-      <ChevronLeft />
-      Strategies
-    </button>
-  );
-}
+const NO_BACKTESTS = { data: null, error: null };
 
-// The three tabs; older callers pass "overview" (the first tab) or "backtests".
-const TABS = [["rules", "Rules & sizing"], ["performance", "Performance"], ["backtests", "Backtests"]];
-export const tabOf = (view) => (view === "backtests" || view === "performance" ? view : "rules");
+// One page, in this order. `initialView` is the part to open at; older callers and addresses
+// pass "overview" or "backtests".
+export const partOf = (view) => (view === "backtests" || view === "performance" ? view : "rules");
+// The older QQQ and XSP backtests with their own prices and costs, below the published one.
+// Off: the page shows one backtest figure per day. The user decides (asked 2026-12-29).
+const SHOW_OLDER_BACKTEST = false;
 
-export default function StrategyDetail({ keyName, summary, record, sessionDate = null, onBack, initialView = "rules", onOpenAllocation, onOpenPositions, focusCap = false }) {
+export default function StrategyDetail({ keyName, summary, record, sessionDate = null, onBack, initialView = "rules", onOpenAllocation, onOpenPositions, focusCap = false, backtests = NO_BACKTESTS }) {
   const [detail, setDetail] = useState(null);
-  const performanceOverview = hasPerformanceOverview(keyName);
-  const [tab, setTab] = useState(focusCap ? "rules" : tabOf(initialView));
+  const part = focusCap ? "rules" : partOf(initialView);
+  const page = useRef(null);
   const [sessions, setSessions] = useState(null);
   const [alloc, setAlloc] = useState("");
   const [msg, setMsg] = useState(null);
@@ -93,10 +91,17 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 
   const ready = detail?.overview?.ready;
 
-  // ?strategy=key (or ?backtest=key on the Backtests tab of other strategies) in the URL.
+  // Opened at its results or its backtest: go there once the page is drawn, and again when
+  // the parts above it have their data.
+  const filled = sessions !== null && Boolean(backtests.data || backtests.error);
+  useEffect(() => {
+    if (ready && part !== "rules") page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView();
+  }, [ready, part, filled]);
+
+  // ?strategy=key (or ?backtest=key when it was opened at the backtest) in the URL.
   useEffect(() => {
     const url = new URL(window.location.href);
-    const param = tab === "backtests" && !performanceOverview ? "backtest" : "strategy";
+    const param = part === "backtests" ? "backtest" : "strategy";
     url.searchParams.delete(param === "strategy" ? "backtest" : "strategy");
     url.searchParams.set(param, keyName);
     window.history.replaceState(window.history.state, "", url);
@@ -107,11 +112,11 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
         window.history.replaceState(window.history.state, "", current);
       }
     };
-  }, [keyName, performanceOverview, tab]);
+  }, [keyName, part]);
 
   useEffect(() => {
     let alive = true;
-    if (ready && tab === "performance") {
+    if (ready) {
       api
         .strategySessions(keyName)
         .then((d) => alive && setSessions(d?.sessions || []))
@@ -120,7 +125,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
     return () => {
       alive = false;
     };
-  }, [ready, keyName, tab]);
+  }, [ready, keyName]);
 
   const shown = useShown(detail && { key: keyName, name: detail.overview.name, ready: detail.overview.ready, running: detail.running, status: detail.status,
     archived: Boolean(detail.archived), external_runner: detail.external_runner, activation_blocked: detail.activation_blocked, controls: detail.controls });
@@ -145,7 +150,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   if (!detail)
     return (
       <div className="strategy-detail">
-        <BackLink onBack={onBack} />
+        <BackToStrategies onBack={onBack} />
         <div className={loadError ? "banner error" : "empty"} role="status">
           {loadError ? `Could not load strategy: ${loadError}` : "Loading strategy…"}
         </div>
@@ -157,11 +162,12 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   const s = shown;
   const meta = [summary?.category, summary?.universe?.join(", "), summary?.execution].filter(Boolean);
   const k = riskFigures(risk);
-  const r = recordFigures(record);
+  const r = realRecord(record);
+  const published = backtests.data?.status === "published" ? backtestFor(backtests.data.strategies, keyName) : null;
 
   return (
-    <div className="strategy-detail">
-      <BackLink onBack={onBack} />
+    <div className="strategy-detail" ref={page}>
+      <BackToStrategies onBack={onBack} />
       <header className="sd-head">
         <div className="sd-title">
           {sessionLabel(sessionDate) && <span className="strat-eyebrow"><i aria-hidden="true" />{sessionLabel(sessionDate)} · New York session</span>}
@@ -201,13 +207,6 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
         </section>
       ) : (
         <>
-          <div className="sd-tabs" role="tablist" aria-label="Strategy view">
-            {TABS.map(([id, label]) => (
-              <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}</button>
-            ))}
-          </div>
-
-          {tab === "rules" && (
             <div className={archived ? "sd-archive" : "sd-grid"}>
               <div className="sd-main">
                 <section className="card sd-rules" aria-label="How it trades">
@@ -262,10 +261,10 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                 )}
               </aside>}
             </div>
-          )}
 
-          {tab === "performance" && (
-            <div className="sd-main">
+            <div className="sd-main sd-results" data-part="performance">
+              <h2>Your results</h2>
+              <p className="strat-caption">What this strategy really made, after fees, with the same figures as in the Journal.</p>
               <dl className="sd-perf-figs" aria-label="Performance">
                 <div title="Realized this month (New York dates), net of fees"><dt>Month to date</dt><dd className={tone(summary?.month_pnl)}>{signedUsd(summary?.month_pnl)}</dd>
                   {unpricedCount(summary, "month_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "month_unpriced_count"), summary.month_pnl != null)}</p>}</div>
@@ -273,12 +272,12 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                   {unpricedCount(summary, "year_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "year_unpriced_count"), summary.year_pnl != null)}</p>}</div>
                 <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
                   <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
-                  {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
+                  {r && r.wins != null && <p>{`${r.wins} of ${r.count}`}</p>}
                 </div>
-                <div title={r?.drawdownPct != null ? "Largest peak-to-trough fall in the backtest" : "Largest fall from a running peak of recorded results"}>
+                <div title="Largest fall from a running peak of recorded results">
                   <dt>Max drawdown</dt>
-                  <dd className={tone(r?.drawdownUsd ?? r?.drawdownPct)}>
-                    {r ? (r.drawdownPct != null ? signedPercent(r.drawdownPct * 100) : r.drawdownUsd ? signedUsd(r.drawdownUsd) : usd(0)) : "—"}
+                  <dd className={tone(r?.drawdownUsd)}>
+                    {r ? (r.drawdownUsd ? signedUsd(r.drawdownUsd) : usd(0)) : "—"}
                   </dd>
                 </div>
               </dl>
@@ -325,11 +324,17 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                 </section>
               )}
             </div>
-          )}
 
-          {tab === "backtests" && (performanceOverview
-            ? <BacktestResults keyName={keyName} strategyName={ov.name} overview />
-            : <BacktestResults keyName={keyName} strategyName={ov.name} />)}
+            <div data-part="backtests">
+              <PartBoundary name="The backtest">
+                {published ? <BacktestFull strategy={published} data={backtests.data} />
+                  : hasPerformanceOverview(keyName) ? <section className="op-bt op-bt-full"><Badge /><h2>Backtest result</h2>
+                    {backtests.data?.status === "published" ? <p className="op-sub">There is no backtest for this strategy.</p> : <Missing state={backtests} />}</section> : null}
+                {(SHOW_OLDER_BACKTEST || !hasPerformanceOverview(keyName)) && (
+                  <div className="op-bt op-bt-full"><Badge /><BacktestResults keyName={keyName} strategyName={ov.name} overview={hasPerformanceOverview(keyName)} /></div>
+                )}
+              </PartBoundary>
+            </div>
         </>
       )}
     </div>

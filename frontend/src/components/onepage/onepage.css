@@ -1,0 +1,93 @@
+/* Strategies on one page: "Running now", "Your account", and the striped backtests. */
+.op-run, .op-account { margin: 0 0 20px; }
+.op-run { padding: 14px 20px; }
+.op-run h2 { margin: 0; color: var(--muted); font-size: 12px; font-weight: 500; }
+.op-run ul { margin: 0; padding: 0; list-style: none; }
+.op-run li { display: grid; gap: 8px; padding: 8px 0; }
+.op-run li + li { border-top: 1px solid var(--border); }
+.op-run li:last-child { padding-bottom: 0; }
+.op-run-line { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; }
+/* While the question is open it takes the full width, below the name. */
+.op-run-line:has(.sr-confirm) { display: grid; }
+.op-run-line .sr-confirm { max-width: none; }
+.op-run-name { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; font-size: 14px; }
+.op-run-name b { font-weight: 500; }
+.op-run .sr-pause { min-height: 44px; padding: 4px 20px; }
+.op-run-none { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+
+.op-account { border-color: #2c6b4c; }
+.op-account h2, .op-bt-full h2, .sd-results > h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.op-sub { max-width: 78ch; margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.op-sub.re-warn, .op-run-none.re-warn { color: var(--amber); }
+.op-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.op-stats > div { min-width: 0; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); }
+.op-stats dt { color: var(--muted); font-size: 12px; }
+.op-stats dd { margin: 2px 0 0; font-family: var(--num); font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.op-stats p { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.op-days, .op-others { font-variant-numeric: tabular-nums; }
+.op-days th, .op-days td, .op-others th, .op-others td { text-align: right; vertical-align: top; }
+.op-days th:first-child, .op-others th:first-child { text-align: left; white-space: nowrap; }
+.op-days th:last-child, .op-days td:last-child { position: sticky; right: 0; background: var(--card); }
+.op-days thead th:last-child { background: var(--surface-2); }
+.op-days tbody th, .op-others tbody th { background: none; color: var(--text); font-size: 13px; font-weight: 500; }
+.op-days b, .op-others b, .op-bt-figs b, .op-row > b { font-family: var(--num); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.op-days small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.op-why { color: var(--muted); font-size: 12px; font-weight: 400; }
+.op-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 0; color: var(--muted); font-size: 12px; }
+
+.op-rules-box summary { padding: 4px 0; color: var(--accent-bright); font-size: 13px; cursor: pointer; }
+.op-rules { display: grid; gap: 10px; margin: 0; padding: 6px 0 4px; font-size: 13px; line-height: 1.5; }
+.op-rules dt { color: var(--muted); font-size: 12px; }
+.op-rules dd { margin: 1px 0 0; }
+.op-rules ul { display: grid; gap: 4px; margin: 0; padding-left: 18px; }
+
+/* Backtests: dashed and striped everywhere, so they never look like the account's results. */
+.op-bt { min-width: 0; padding: 14px 16px; border: 1px dashed #4a4a52; border-radius: 12px; background: repeating-linear-gradient(135deg, transparent 0 8px, #ffffff06 8px 16px); }
+.op-bt-full { margin: 24px 0 0; padding: 20px; border-radius: 16px; }
+.op-bt-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; color: var(--muted); font-size: 12px; }
+.op-badge { color: var(--amber); font-size: 12px; font-weight: 500; }
+.op-bt-full h2 { margin-top: 4px; }
+.op-bt-figs { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: end; margin-top: 8px; }
+.op-bt-figs span { display: block; color: var(--muted); font-size: 12px; }
+.op-bt-figs button { min-height: 28px; font-size: 13px; text-align: right; }
+.op-bt-rules { margin-top: 16px; }
+.op-others { margin-top: 10px; }
+.op-others button { text-align: left; white-space: normal; }
+
+.op-tree { margin-top: 12px; border-top: 1px solid var(--border); }
+.op-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; min-height: 44px; padding: 7px 4px; border: 0; border-bottom: 1px solid var(--border); background: none; color: var(--text); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.op-row:hover { background: #ffffff08; }
+.op-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.op-row small { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.op-chev { color: var(--muted); transition: transform 0.15s; }
+.op-row[aria-expanded="true"] .op-chev { transform: rotate(90deg); }
+.op-l1 { font-weight: 600; }
+.op-l2 { padding-left: 20px; }
+.op-l3 { padding-left: 40px; }
+.op-day-body { margin: 0 0 6px 40px; padding: 10px 14px; overflow-x: auto; border-radius: 0 0 10px 10px; background: var(--surface-2); }
+.op-day-body .op-sub { margin: 0; }
+.sd-results { margin-top: 28px; }
+.sd-results > .strat-caption { margin: 4px 0 14px; }
+.op-row b.pos, .op-bt-figs b.pos, .op-others b.pos, .op-days b.pos, .op-stats dd.pos { color: var(--pos); }
+.op-row b.neg, .op-bt-figs b.neg, .op-others b.neg, .op-days b.neg, .op-stats dd.neg { color: var(--neg); }
+
+@media (prefers-reduced-motion: reduce) { .op-chev { transition: none; } }
+@media (max-width: 600px) {
+  .op-xs { display: none; }
+  .op-run { padding: 12px 16px; }
+  .op-stats { gap: 8px; }
+  .op-stats > div { padding: 9px 10px; }
+  .op-stats dd { font-size: 14px; }
+  .op-stats p { font-size: 11px; }
+  .table.op-days th, .table.op-days td, .table.op-others th, .table.op-others td { padding-left: 5px; padding-right: 5px; }
+  .op-days .op-why, .op-others .op-why { font-size: 11px; }
+  .op-days b, .op-others b { font-size: 12.5px; }
+  .op-others th:first-child { white-space: normal; }
+  .op-bt-full { padding: 16px; }
+  .op-bt-figs { grid-template-columns: 1fr 1fr; }
+  .op-bt-figs button { grid-column: 1 / -1; min-height: 40px; text-align: left; }
+  .op-row small { display: block; margin: 0; }
+  .op-l2 { padding-left: 10px; }
+  .op-l3 { padding-left: 22px; }
+  .op-day-body { margin-left: 0; padding: 10px 12px; }
+}

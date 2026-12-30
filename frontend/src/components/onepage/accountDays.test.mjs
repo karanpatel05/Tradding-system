@@ -1,0 +1,91 @@
+// Made-up answers in the shape the real calendar gives for each state of a QQQ trade.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { monthTotal } from "../journalData.js";
+import { calendarReader, cellOf, dayOf, daysOf, figuresOf, noteOf, nyToday, otherOf, periodOf, recentFrom } from "./accountDays.js";
+
+const M = "qqq_credit_spread", E = "qqq_range_edge", X = "xsp_iron_fly";
+const by = (key, pnl, status = "settled", unpriced_count = 0) => ({ key, name: key, pnl, status, unpriced_count });
+const row = (date, realized_pnl, open_count, by_strategy, extra = {}) => ({ date, realized_pnl, unpriced_count: 0, closed_count: 0, open_count, by_strategy, ...extra });
+const HELD = row("2027-01-05", 0, 2, []);
+const PROVISIONAL = row("2027-01-05", 32.92, 2, [by(M, 32.92, "provisional")], { pnl_status: "provisional" });
+const UNBOOKED = row("2027-01-05", null, 2, [by(M, null, "settled", 1)], { unpriced_count: 1 });
+const BOOKED = row("2027-01-05", 2.84, 0, [by(M, 2.84)], { closed_count: 2 });
+const T = "2027-01-05";
+
+test("an open trade is never $0, and never hides a result that is known", () => {
+  assert.deepEqual([dayOf(HELD).pnl, dayOf(HELD).open], [null, true]);
+  assert.deepEqual([dayOf(PROVISIONAL).pnl, dayOf(PROVISIONAL).open, dayOf(PROVISIONAL).provisional], [32.92, false, true], "held to expiry: its legs are still open in the records");
+  assert.deepEqual([dayOf(UNBOOKED).pnl, dayOf(UNBOOKED).open, dayOf(UNBOOKED).unpriced], [null, false, 1]);
+  assert.deepEqual([dayOf(BOOKED).pnl, dayOf(BOOKED).open], [2.84, false]);
+});
+
+test("one trade booked, the other still open", () => {
+  const mixed = dayOf(row(T, 2.84, 2, [by(M, 2.84)], { closed_count: 2 }));
+  assert.deepEqual([mixed.pnl, mixed.open], [2.84, true]);
+  assert.deepEqual(cellOf(mixed, M, { today: T, holding: new Set([E]) }), { pnl: 2.84, provisional: false, unpriced: 0 });
+  assert.deepEqual(cellOf(mixed, E, { today: T, holding: new Set([E]) }), { why: "open" });
+  assert.deepEqual(cellOf(mixed, X, { today: T, holding: new Set([E]) }), { why: "no trade" });
+  for (const ctx of [{ today: T, holding: null }, { today: "2027-01-06", holding: new Set() }])
+    assert.deepEqual(cellOf(mixed, E, ctx), { why: "—" }, "whose it is isn't known, so nobody is said to have no trade");
+  assert.equal(noteOf(periodOf([mixed])), "without what is still open");
+  assert.equal(dayOf(row(T, 32.92, 4, [by(M, 32.92, "provisional")], { pnl_status: "provisional" })).open, true, "one held to expiry, one more open");
+});
+
+test("cells: a strategy without a trade says so, an unknown one too", () => {
+  assert.deepEqual(cellOf(dayOf(BOOKED), E, { today: T, holding: new Set() }), { why: "no trade" });
+  assert.deepEqual(cellOf(dayOf(UNBOOKED), M, { today: T, holding: new Set() }), { why: "not known" });
+  assert.deepEqual(cellOf(dayOf({ date: T, realized_pnl: 5, closed_count: 1, open_count: 0 }), M), { why: "—" }, "an older server sends no split");
+});
+
+test("periods: only open trades, no trades and unknown ones have no figure", () => {
+  assert.equal(monthTotal([HELD]).pnl, 0, "why the Journal's own total can't be used here");
+  for (const rows of [[], [HELD], [UNBOOKED], [HELD, UNBOOKED]]) assert.equal(periodOf(rows.map(dayOf)).pnl, null);
+  const days = daysOf({ days: [row("2027-01-04", 10.1, 0, [by(M, 10.1)]), row("2027-01-06", 0.2, 0, [by(M, 0.2)]), PROVISIONAL] });
+  assert.deepEqual(days.map((d) => d.date), ["2027-01-06", "2027-01-05", "2027-01-04"]);
+  assert.equal(periodOf(days).pnl, 43.22);
+  assert.equal(periodOf(days).pnl, monthTotal(days.map((d) => d.row)).pnl, "the Journal's figure");
+  assert.equal(noteOf(periodOf(days)), "estimated");
+  const all = [...days, dayOf({ ...UNBOOKED, date: "2027-01-07" }), dayOf({ ...HELD, date: "2027-01-08" })];
+  assert.equal(periodOf(all).pnl, 43.22);
+  assert.equal(noteOf(periodOf(all)), "estimated, without 1 unknown trade and what is still open");
+});
+
+test("a real $0 result stays $0", () => {
+  assert.equal(periodOf([dayOf(row(T, 0, 0, [by(M, 0)], { closed_count: 2 }))]).pnl, 0);
+});
+
+test("today, this month and since the first day", () => {
+  const days = daysOf({ days: [row("2026-12-30", 20, 0, [by(M, 20)]), row("2027-01-04", -5, 0, [by(M, -5)]), HELD] });
+  const f = figuresOf(days, T, new Set([M]));
+  assert.deepEqual([f.today.pnl, noteOf(f.today)], [null, "a trade is still open"]);
+  assert.deepEqual([f.month.pnl, noteOf(f.month)], [-5, "without what is still open"]);
+  assert.deepEqual([f.all.pnl, f.since], [15, "2026-12-30"]);
+  const none = figuresOf([], T, new Set());
+  assert.deepEqual([none.today.pnl, noteOf(none.today, "no trade yet"), none.since], [null, "no trade yet", null]);
+  assert.equal(noteOf(figuresOf([], T, new Set([M])).today, "no trade yet"), "a trade is still open", "the list knows first");
+});
+
+test("what no column names goes under Other, so the columns add up", () => {
+  const day = dayOf(row(T, 12, 0, [by(M, 10), by("unattributed", 5), by("old", -3)]));
+  assert.equal(otherOf(day, [M]).pnl, 2);
+  assert.equal(cellOf(day, M).pnl + otherOf(day, [M]).pnl, day.pnl);
+  assert.equal(otherOf(dayOf(BOOKED), [M]), null);
+});
+
+test("the day is New York's", () => {
+  assert.equal(nyToday(new Date("2027-01-06T03:00:00Z")), "2027-01-05");
+});
+
+test("the whole history is read once, then only the recent part, over what is there", async () => {
+  assert.deepEqual([recentFrom("2027-01-05"), recentFrom("2027-03-31")], ["2026-12-01", "2027-02-01"]);
+  let now = 0;
+  const asked = [], answers = [[row("2026-11-20", 1, 0, [by(M, 1)]), row("2026-12-30", 2, 0, [by(M, 2)]), HELD], [row("2026-12-30", 3, 0, [by(M, 3)]), BOOKED]];
+  const read = calendarReader(async (from) => { asked.push(from); return { days: answers[Math.min(asked.length, 2) - 1] }; }, () => now);
+  assert.deepEqual((await read(T)).map((d) => d.pnl), [null, 2, 1]);
+  assert.deepEqual((await read(T)).map((d) => [d.date, d.pnl]), [[T, 2.84], ["2026-12-30", 3], ["2026-11-20", 1]], "each day once, the newest answer");
+  await read(T, 1);
+  now = 61 * 60_000;
+  await read(T, 1);
+  assert.deepEqual(asked, ["2020-01-01", "2026-12-01", "2020-01-01", "2020-01-01"], "all of it again on Refresh and after an hour");
+});

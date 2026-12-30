@@ -1,10 +1,9 @@
-// Backtests: research strategies side by side. Read-only, and apart from live and
-// paper P&L and from the per-strategy reports on Strategies. The server computes every
+// "All backtests" on Strategies: research strategies side by side. Read-only, and apart from
+// live and paper P&L. The server computes every
 // statistic from the published snapshot (GET /api/research/strategy-comparison). No
 // strategy is called the best: sizes, fills and costs differ too much for that.
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../api.js";
-import { useStrategies } from "../hooks/useStrategies.js";
+import { useMemo, useState } from "react";
+import BackToStrategies from "./BackToStrategies.jsx";
 import { EquityCurves, RatioChart } from "./comparison/ComparisonCharts.jsx";
 import {
   ALL, columnsFor, count, filterComparison, formatDay, formatMonth, formatPublished, money, moneyCents,
@@ -171,7 +170,7 @@ function Rules({ strategies }) {
 }
 
 // Everything once a snapshot is here. Exported for the render tests.
-// `appRows`: the Strategies page's list, for its names in the daily view.
+// `appRows`: the app's own strategies, for their names in the daily view.
 export function Comparison({ data, appRows = null }) {
   const [underlying, setUnderlying] = useState(ALL);
   const { strategies, group, months, years } = useMemo(() => filterComparison(data, underlying), [data, underlying]);
@@ -187,8 +186,7 @@ export function Comparison({ data, appRows = null }) {
       </div>
       <p className="cmp-basis">
         P&amp;L is in dollars per 1 unit: 1 contract, spread, fly or condor. Sizes differ, and most strategies leave out trading
-        costs while a few include them, so totals are not like for like. The per-strategy backtests under Strategies can show
-        different numbers for QQQ and XSP, because their data and rules differ.
+        costs while a few include them, so totals are not like for like.
       </p>
       {notes.length > 0 && (
         <ul className="cmp-notes" aria-label="Missing or late data">
@@ -233,38 +231,25 @@ export function ComparisonState({ data, error, onRetry }) {
   );
 }
 
-export default function BacktestsTab() {
-  const [state, setState] = useState({ data: null, error: null });
-  const [attempt, setAttempt] = useState(0);
-  const directory = useStrategies();
-  useEffect(() => {
-    let alive = true;
-    setState({ data: null, error: null });
-    api.strategyComparison().then(
-      (data) => alive && setState({ data, error: null }),
-      (e) => alive && setState({ data: null, error: e.message || "Request failed" }),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [attempt]);
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  const { data, error } = state;
+// All backtests side by side, opened from Strategies. `state`: useComparison's answer.
+export default function BacktestsTab({ state, appRows = null, onBack }) {
+  const { data, error, retry } = state;
   const published = data?.status === "published";
   return (
     <div className="cmp-tab">
+      {onBack && <BackToStrategies onBack={onBack} />}
       <header className="page-head">
         <div>
-          <h1>Backtests</h1>
-          <p className="page-description">Research strategies compared on past prices. Separate from live and paper P&amp;L.</p>
+          <h1>All backtests</h1>
+          <p className="page-description">Strategies compared on past prices. Nothing on this page trades.</p>
           <p className="cmp-meta">
-            <span className="cmp-badge">Backtest, not live results</span>
+            <span className="cmp-badge">Backtest, not your results</span>
             {published && <span>Data through {formatDay(data.data_through)}</span>}
             {published && <span>Published {formatPublished(data.published_at)}</span>}
           </p>
         </div>
       </header>
-      {published ? <Comparison data={data} appRows={directory.data?.strategies} /> : <ComparisonState data={data} error={error} onRetry={retry} />}
+      {published ? <Comparison data={data} appRows={appRows} /> : <ComparisonState data={data} error={error} onRetry={retry} />}
     </div>
   );
 }

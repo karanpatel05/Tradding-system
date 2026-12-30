@@ -13,8 +13,8 @@ const app = readFileSync(new URL("../App.jsx", import.meta.url), "utf8");
 
 test("each part of the app is contained", () => {
   const tabs = app.slice(app.indexOf("<TabBoundary"), app.indexOf("</TabBoundary>"));
-  assert.match(tabs, /^<TabBoundary key=\{tab\} name=\{NAV_LABELS\[tab\]\} pause=\{tab === "Strategies"\}>/, "another tab starts clean");
-  for (const name of ["ChartWorkspace", "Dashboard", "PositionsTab", "StrategiesTab", "AllocationTab", "BacktestsTab", "CalendarTab", "ApiTab"]) {
+  assert.match(tabs, /^<TabBoundary key=\{`\$\{tab\}-\$\{lists\}`\} name=\{NAV_LABELS\[tab\]\} pause=\{tab === "Strategies"\}>/, "another tab starts clean");
+  for (const name of ["ChartWorkspace", "Dashboard", "PositionsTab", "StrategiesTab", "AllocationTab", "CalendarTab", "ApiTab"]) {
     assert.equal(app.split(`<${name}`).length - 1, 1, name);
     assert.ok(tabs.includes(`<${name}`), `${name} is inside the tab boundary`);
   }

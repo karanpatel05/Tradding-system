@@ -5,10 +5,12 @@ import { useAccountMode } from "../hooks/useAccountMode.js";
 import { switchModel } from "./strategySwitch.js";
 import "./strategies-redesign.css";
 
-export default function StrategySwitch({ s, busy = false, note = null, onTurnOn, onTurnOff }) {
+export default function StrategySwitch({ s, busy = false, note = null, pauseOnly = false, onTurnOn, onTurnOff }) {
   const mode = useAccountMode();
   const [confirming, setConfirming] = useState(false);
   const m = switchModel(s, mode);
+  // In the "Running now" row: only Pause, so nothing there can turn a strategy on.
+  if (pauseOnly && !m.on) return null;
   return (
     <span className="sr-switch-wrap">
       {/* On: the word itself is a button too, so pausing is easy to find and to hit on a phone. */}
@@ -16,7 +18,7 @@ export default function StrategySwitch({ s, busy = false, note = null, onTurnOn,
         <button type="button" className="btn ghost sr-pause" disabled={busy || confirming} onClick={() => setConfirming(true)}
           aria-label={`Pause ${s?.name || "strategy"}`}>Pause</button>
       ) : <span className="sr-switch-label">{m.on ? "On" : "Off"}</span>}
-      <button
+      {!pauseOnly && <button
         type="button"
         role="switch"
         aria-checked={m.on}
@@ -25,7 +27,7 @@ export default function StrategySwitch({ s, busy = false, note = null, onTurnOn,
         disabled={!m.enabled || busy || confirming}
         title={m.title}
         onClick={() => setConfirming(true)}
-      />
+      />}
       {confirming && (
         <span className={"sr-confirm" + (m.confirm.realMoney ? " real" : "")} role="alertdialog" aria-label="Confirm">
           {m.confirm.lines.map((l) => <span key={l} className={m.confirm.realMoney ? "real-money" : "small"}>{l}</span>)}
