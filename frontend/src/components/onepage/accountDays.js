@@ -99,18 +99,19 @@ export function periodOf(days) {
   const priced = days.filter((d) => d.pnl !== null);
   return {
     pnl: priced.length ? cents(priced.reduce((n, d) => n + d.pnl, 0)) : null,
-    provisional: priced.some((d) => d.provisional),
+    provisional: priced.filter((d) => d.provisional).length,
     unpriced: days.reduce((n, d) => n + d.unpriced, 0),
     open: days.some((d) => d.open),
     days: days.length,
   };
 }
 
-// The words under a figure, or null. `none`: what to say when there was no trade at all.
+// The words under a figure, or null. A provisional result (the Journal's word) can still change
+// the next morning: a day says so, a period says how many of its days are. `none`: what to say when there was no trade at all.
 export function noteOf(p, none = "no trades") {
   const left = [p.unpriced > 0 && `${p.unpriced} unknown trade${p.unpriced === 1 ? "" : "s"}`, p.open && "what is still open"].filter(Boolean);
   if (p.pnl === null) return p.open ? (p.unpriced ? `a trade is open, ${p.unpriced} not known` : "a trade is still open") : p.unpriced ? "result not known yet" : none;
-  return [p.provisional && "estimated", left.length && `without ${left.join(" and ")}`].filter(Boolean).join(", ") || null;
+  return [p.provisional === true ? "provisional" : p.provisional > 0 && `${p.provisional} day${p.provisional === 1 ? "" : "s"} provisional`, left.length && `without ${left.join(" and ")}`].filter(Boolean).join(", ") || null;
 }
 
 // The three figures at the top. Today's day is there as soon as a trade was opened.
@@ -119,7 +120,7 @@ export function figuresOf(days, today, holding = null) {
   // The list may know of an open trade before the calendar was read again.
   const now = periodOf(one);
   return {
-    today: { ...now, open: now.open || (holding?.size > 0 && !one.length) },
+    today: { ...now, provisional: now.provisional > 0, open: now.open || (holding?.size > 0 && !one.length) },
     month: periodOf(days.filter((d) => d.date.slice(0, 7) === today.slice(0, 7))),
     all: periodOf(days),
     since: days.at(-1)?.date ?? null,

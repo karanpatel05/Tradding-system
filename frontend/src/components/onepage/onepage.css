@@ -32,6 +32,7 @@
 .op-days tbody th, .op-others tbody th { background: none; color: var(--text); font-size: 13px; font-weight: 500; }
 .op-days b, .op-others b, .op-bt-figs b, .op-row > b { font-family: var(--num); font-size: 14px; font-weight: 500; white-space: nowrap; }
 .op-days small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+.op-days small.op-prov, .op-stats p.op-prov { color: var(--amber); }
 .op-why { color: var(--muted); font-size: 12px; font-weight: 400; }
 .op-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 0; color: var(--muted); font-size: 12px; }
 

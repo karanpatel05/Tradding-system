@@ -229,7 +229,8 @@ export function periodFigure(s, span) {
   const n = unpricedCount(s, `${span}_unpriced_count`);
   const open = s?.holdings?.open_legs > 0;
   const none = open && value === 0 && !n;
-  return { value: none ? null : value, note: [unpricedNote(n, value != null), none ? "a trade is still open" : open && value != null && "without what is still open"].filter(Boolean).join(", ") || null };
+  return { value: none ? null : value, note: [unpricedNote(n, value != null), none ? "a trade is still open" : open && value != null && "without what is still open",
+    !open && value != null && s?.session?.pnl_status === "provisional" && "today's part is provisional"].filter(Boolean).join(", ") || null };
 }
 
 // Only what really happened: a server without recorded results answers with a backtest's

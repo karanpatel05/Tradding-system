@@ -37,15 +37,15 @@ function useCalendar(stamp, reload) {
 function Figure({ label, p, none }) {
   const note = noteOf(p, none);
   return (
-    <div><dt>{label}</dt><dd className={tone(p.pnl)}>{p.pnl === null ? "—" : signedUsd(p.pnl)}</dd>{note && <p>{note}</p>}</div>
+    <div><dt>{label}</dt><dd className={tone(p.pnl)}>{p.pnl === null ? "—" : signedUsd(p.pnl)}</dd>{note && <p className={p.provisional ? "op-prov" : undefined}>{note}</p>}</div>
   );
 }
 
 function Cell({ x }) {
   if (!x) return <span className="op-why">{NO_TRADE}</span>;
   if (x.why) return <span className="op-why">{x.why}</span>;
-  const note = [x.provisional && "estimated", x.unpriced > 0 && `without ${x.unpriced} unknown`, x.open && "a part is open"].filter(Boolean).join(", ");
-  return <><b className={tone(x.pnl)}>{signedUsd(x.pnl)}</b>{note && <small>{note}</small>}</>;
+  const note = [x.provisional && "provisional", x.unpriced > 0 && `without ${x.unpriced} unknown`, x.open && "a part is open"].filter(Boolean).join(", ");
+  return <><b className={tone(x.pnl)}>{signedUsd(x.pnl)}</b>{note && <small className={x.provisional ? "op-prov" : undefined}>{note}</small>}</>;
 }
 
 // Exported for the render tests. `strategies`: the ready ones, null while unread.
@@ -85,7 +85,7 @@ export function AccountView({ days: read, strategies, today = nyToday(), paper =
                     {columns.map((s) => <td key={s.key} className={empty(s.key) ? "op-xs" : undefined}><Cell x={cellOf(d, s.key, ctx)} /></td>)}
                     {other && <td><Cell x={otherOf(d, keys)} /></td>}
                     <td>{d.pnl === null ? <span className="op-why">{noteOf({ ...d, provisional: false })}</span>
-                      : <><b className={tone(d.pnl)}>{signedUsd(d.pnl)}</b>{noteOf(d) && <small>{noteOf(d)}</small>}</>}</td>
+                      : <><b className={tone(d.pnl)}>{signedUsd(d.pnl)}</b>{noteOf(d) && <small className={d.provisional ? "op-prov" : undefined}>{noteOf(d)}</small>}</>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -93,7 +93,7 @@ export function AccountView({ days: read, strategies, today = nyToday(), paper =
           </div>
           <p className="op-more">
             {left > 0 && <button type="button" className="btn" onClick={() => setShown((n) => n + STEP)}>Show {Math.min(STEP, left)} more days</button>}
-            <span>Days without a trade aren&apos;t listed.</span>
+            <span>Days without a trade aren&apos;t listed.{f.all.provisional > 0 && " Provisional: a trade held to expiry that Alpaca hasn't booked yet. Its result can still change the next morning."}</span>
           </p>
         </>
       )}

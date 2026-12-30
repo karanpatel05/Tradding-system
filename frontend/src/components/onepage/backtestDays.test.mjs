@@ -5,7 +5,7 @@ import { appKeyOf, backtestFor } from "../comparison/appStrategies.js";
 import { totalSigned } from "../comparison/comparisonData.js";
 import { periodFigure, realRecord } from "../strategyData.js";
 import { backtestTree, fits, savedForm, savedReport } from "./backtestDays.js";
-import { pauseRow } from "./pauseRow.js";
+import { UNREAD, pauseRow } from "./pauseRow.js";
 
 const S = { strategy: "qqq_1w", equity: { dates: ["2026-12-30", "2027-01-04", "2027-01-06"], values: [10, 5, 25] }, years: { 2026: 10, 2027: 15 },
   months: { "2026-12": 10, "2027-01": 15 }, missing_days: ["2027-01-05"], checked_through: "2027-01-06" };
@@ -54,12 +54,14 @@ test("Running now: whoever is on, or whose pause isn't done and read yet", () =>
   const unsaved = pauseRow([s("b", "paused", { status: "scanning" })], { b: { again: true, closed: true } });
   assert.equal(unsaved[0].on, true, "a pause that wasn't saved still offers Pause");
   assert.deepEqual(keys(null), []);
+  assert.deepEqual(keys(UNREAD), ["qqq_credit_spread", "qqq_range_edge", "xsp_iron_fly"], "without the list each one can still be paused");
 });
 
 test("a card's month: an open trade alone is no result", () => {
   const m = (month_pnl, open_legs, month_unpriced_count = 0) => periodFigure({ month_pnl, month_unpriced_count, holdings: { open_legs } }, "month");
   assert.deepEqual(m(0, 2), { value: null, note: "a trade is still open" });
   assert.deepEqual(m(12, 2), { value: 12, note: "without what is still open" });
+  assert.equal(periodFigure({ year_pnl: -67, session: { pnl_status: "provisional" } }, "year").note, "today's part is provisional");
   assert.deepEqual(m(0, 0), { value: 0, note: null });
   assert.deepEqual(m(null, 1, 1), { value: null, note: "1 trade, price unknown" });
   assert.deepEqual(m(12, 0, 1), { value: 12, note: "excludes 1 trade, price unknown" });

@@ -45,10 +45,10 @@ test("periods: only open trades, no trades and unknown ones have no figure", () 
   assert.deepEqual(days.map((d) => d.date), ["2027-01-06", "2027-01-05", "2027-01-04"]);
   assert.equal(periodOf(days).pnl, 43.22);
   assert.equal(periodOf(days).pnl, monthTotal(days.map((d) => d.row)).pnl, "the Journal's figure");
-  assert.equal(noteOf(periodOf(days)), "estimated");
+  assert.equal(noteOf(periodOf(days)), "1 day provisional");
   const all = [...days, dayOf({ ...UNBOOKED, date: "2027-01-07" }), dayOf({ ...HELD, date: "2027-01-08" })];
   assert.equal(periodOf(all).pnl, 43.22);
-  assert.equal(noteOf(periodOf(all)), "estimated, without 1 unknown trade and what is still open");
+  assert.equal(noteOf(periodOf(all)), "1 day provisional, without 1 unknown trade and what is still open");
 });
 
 test("a real $0 result stays $0", () => {
@@ -100,4 +100,14 @@ test("an open trade isn't hidden by another one that closed without a price", ()
   const part = dayOf(row(T, -40, 3, [by(X, -40)], { closed_count: 1 }));
   assert.equal(cellOf(part, X, { today: T, holding: new Set([X]) }).open, true, "one leg stopped, the rest open");
   assert.equal(withHolding([dayOf(PROVISIONAL)], T, new Set([M]))[0].open, false);
+});
+
+test("held to expiry in the money: the full loss counts at once, and says it isn't final", () => {
+  const loss = row(T, -67.08, 2, [by(M, -67.08, "provisional")], { pnl_status: "provisional" });
+  const days = daysOf({ days: [loss, { ...PROVISIONAL, date: "2027-01-04" }, row("2027-01-06", 5, 0, [by(M, 5)])] });
+  const f = figuresOf(days, T, new Set());
+  assert.deepEqual([f.today.pnl, noteOf(f.today)], [-67.08, "provisional"]);
+  assert.deepEqual([f.month.pnl, noteOf(f.month)], [-29.16, "2 days provisional"]);
+  assert.deepEqual([noteOf(days[1]), noteOf(days[0])], ["provisional", null]);
+  assert.equal(cellOf(days[1], M, { today: T, holding: new Set() }).provisional, true);
 });
