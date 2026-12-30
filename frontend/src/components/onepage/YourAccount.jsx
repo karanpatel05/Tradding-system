@@ -5,7 +5,7 @@ import { useAccountMode } from "../../hooks/useAccountMode.js";
 import { isPaper } from "../accountMode.js";
 import { shortName, signedUsd } from "../journalData.js";
 import "./onepage.css";
-import { NO_TRADE, calendarReader, cellOf, figuresOf, holdingNow, noteOf, nyToday, otherOf } from "./accountDays.js";
+import { NO_TRADE, calendarReader, cellOf, figuresOf, holdingNow, noteOf, nyToday, otherOf, withHolding } from "./accountDays.js";
 
 const FIRST = 6, STEP = 30;
 const text = (options) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options });
@@ -18,14 +18,14 @@ const tone = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
 
 // The calendar, read when the page opens, on Refresh, and when the strategies' own figures
 // have changed (`stamp`; null: the list isn't read yet). No timer. A failed read keeps the last answer and says so.
-const read = calendarReader((from, to) => api.calendar(from, to));
+const readDays = calendarReader((from, to) => api.calendar(from, to));
 function useCalendar(stamp, reload) {
   const [state, setState] = useState({ days: null, error: null });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (stamp === null) return undefined;
     let alive = true;
-    read(nyToday(), reload).then(
+    readDays(nyToday(), reload).then(
       (days) => alive && setState({ days, error: null }),
       (e) => alive && setState((s) => ({ ...s, error: e.message || "Request failed" })),
     );
@@ -44,14 +44,15 @@ function Figure({ label, p, none }) {
 function Cell({ x }) {
   if (!x) return <span className="op-why">{NO_TRADE}</span>;
   if (x.why) return <span className="op-why">{x.why}</span>;
-  const note = [x.provisional && "estimated", x.unpriced > 0 && `without ${x.unpriced} unknown`].filter(Boolean).join(", ");
+  const note = [x.provisional && "estimated", x.unpriced > 0 && `without ${x.unpriced} unknown`, x.open && "a part is open"].filter(Boolean).join(", ");
   return <><b className={tone(x.pnl)}>{signedUsd(x.pnl)}</b>{note && <small>{note}</small>}</>;
 }
 
 // Exported for the render tests. `strategies`: the ready ones, null while unread.
-export function AccountView({ days, strategies, today = nyToday(), paper = false }) {
+export function AccountView({ days: read, strategies, today = nyToday(), paper = false }) {
   const [shown, setShown] = useState(FIRST);
   const holding = useMemo(() => holdingNow(strategies), [strategies]);
+  const days = useMemo(() => withHolding(read, today, holding), [read, today, holding]);
   const f = useMemo(() => figuresOf(days, today, holding), [days, today, holding]);
   const columns = (strategies || []).filter((s) => !s.external_runner);
   const keys = columns.map((s) => s.key);

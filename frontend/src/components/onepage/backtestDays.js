@@ -21,9 +21,10 @@ export function backtestTree(strategy, all) {
 }
 
 // The backtests whose days have their options saved, and in which form.
-const SAVED = { xsp_ironfly: { kind: "full-backtest", form: "fly" }, qqq_1w: { kind: "daily-backtest", form: "spread" } };
+// QQQ has two saved series; the published result holds to expiry, like the app.
+const SAVED = { xsp_ironfly: { id: "full-backtest", form: "fly" }, qqq_1w: { id: "first-hour-hold-to-expiry", form: "spread" } };
 export const savedForm = (backtest) => SAVED[backtest] ?? null;
-export const savedReport = (backtest, reports) => (reports || []).find((r) => r.kind === SAVED[backtest]?.kind) ?? null;
+export const savedReport = (backtest, reports) => (reports || []).find((r) => r.id === SAVED[backtest]?.id) ?? null;
 
 const same = (a, b) => typeof a === "number" && Math.abs(a - b) < 0.011;
 

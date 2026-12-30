@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { appKeyOf, backtestFor } from "../comparison/appStrategies.js";
 import { totalSigned } from "../comparison/comparisonData.js";
-import { realRecord } from "../strategyData.js";
+import { periodFigure, realRecord } from "../strategyData.js";
 import { backtestTree, fits, savedForm, savedReport } from "./backtestDays.js";
 import { pauseRow } from "./pauseRow.js";
 
@@ -29,7 +29,9 @@ test("a day's options are shown only when they make up exactly that day's result
   assert.equal(fits("fly", { ...fly, legs: null }, 20), false);
   for (const t of [undefined, { status: "skipped", gross_pnl: 20 }]) assert.equal(fits("spread", t, 20), false);
   assert.deepEqual([savedForm("qqq_1w").form, savedForm("xsp_ironfly").form, savedForm("spx_5w")], ["spread", "fly", null]);
-  assert.equal(savedReport("qqq_1w", [{ id: "a", kind: "other" }, { id: "b", kind: "daily-backtest" }]).id, "b");
+  const both = [{ id: "first-hour-hold-to-expiry", kind: "daily-backtest" }, { id: "first-hour-alpaca-zero-spread", kind: "daily-backtest" }];
+  for (const list of [both, [...both].reverse()]) assert.equal(savedReport("qqq_1w", list).id, "first-hour-hold-to-expiry", "never the one that closed at 15:50");
+  assert.equal(savedReport("qqq_1w", both.slice(1)), null);
 });
 
 test("pairs, totals and records", () => {
@@ -52,4 +54,13 @@ test("Running now: whoever is on, or whose pause isn't done and read yet", () =>
   const unsaved = pauseRow([s("b", "paused", { status: "scanning" })], { b: { again: true, closed: true } });
   assert.equal(unsaved[0].on, true, "a pause that wasn't saved still offers Pause");
   assert.deepEqual(keys(null), []);
+});
+
+test("a card's month: an open trade alone is no result", () => {
+  const m = (month_pnl, open_legs, month_unpriced_count = 0) => periodFigure({ month_pnl, month_unpriced_count, holdings: { open_legs } }, "month");
+  assert.deepEqual(m(0, 2), { value: null, note: "a trade is still open" });
+  assert.deepEqual(m(12, 2), { value: 12, note: "without what is still open" });
+  assert.deepEqual(m(0, 0), { value: 0, note: null });
+  assert.deepEqual(m(null, 1, 1), { value: null, note: "1 trade, price unknown" });
+  assert.deepEqual(m(12, 0, 1), { value: 12, note: "excludes 1 trade, price unknown" });
 });

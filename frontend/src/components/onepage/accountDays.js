@@ -62,14 +62,25 @@ export function calendarReader(fetchDays, now = () => Date.now()) {
   };
 }
 
+// Today's day with what the strategies list knows: the calendar's count alone can miss an open
+// trade behind another one that closed without a price.
+export const withHolding = (days, today, holding) => days.map((d) => {
+  if (d.date !== today || d.open || !holding) return d;
+  const rows = splitOf(d.row) || [];
+  return { ...d, open: [...holding].some((key) => !rows.some((s) => s.key === key && (s.status === "provisional" || unpricedCount(s) > 0))) };
+});
+
 // What one strategy shows for a day: {pnl, provisional, unpriced} or {why}. The calendar doesn't
 // say whose an open trade is; for today the strategies list does (`holding`).
 export function cellOf(day, key, { today, holding } = {}) {
   const s = (splitOf(day.row) || []).find((x) => x?.key === key);
-  if (s) return known(s.pnl) ? { pnl: s.pnl, provisional: s.status === "provisional", unpriced: unpricedCount(s) } : { why: NOT_KNOWN };
+  const holds = day.date === today && Boolean(holding?.has(key));
+  // A part closed, the rest still open: that is only a part of the day's result.
+  if (s) return known(s.pnl) ? { pnl: s.pnl, provisional: s.status === "provisional", unpriced: unpricedCount(s), ...(holds && s.status !== "provisional" ? { open: true } : {}) } : { why: NOT_KNOWN };
+  if (holds) return { why: OPEN };
   if (!splitOf(day.row)) return { why: UNCLEAR };
   if (!day.open) return { why: NO_TRADE };
-  if (day.date === today && holding) return { why: holding.has(key) ? OPEN : NO_TRADE };
+  if (day.date === today && holding) return { why: NO_TRADE };
   return { why: UNCLEAR };
 }
 

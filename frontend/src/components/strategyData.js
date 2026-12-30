@@ -1,7 +1,7 @@
 // Data logic shared by the Strategies screens. Reads the server's Strategies contract
 // (controls, sizing, session, holdings) and falls back to the older flat fields when a
 // response predates it, so the screens never need to check strategy names.
-import { sumUnpriced, unpricedCount } from "./unpriced.js";
+import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 
 const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 const text = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
@@ -220,6 +220,16 @@ export function recordFigures(record) {
     net: Number.isFinite(record.net_pnl) ? record.net_pnl : null,
     since: record.first_date || null,
   };
+}
+
+// A strategy's month or year as its card shows it: {value, note}. The server's 0 with only an
+// open trade behind it is not a result.
+export function periodFigure(s, span) {
+  const value = s?.[`${span}_pnl`];
+  const n = unpricedCount(s, `${span}_unpriced_count`);
+  const open = s?.holdings?.open_legs > 0;
+  const none = open && value === 0 && !n;
+  return { value: none ? null : value, note: [unpricedNote(n, value != null), none ? "a trade is still open" : open && value != null && "without what is still open"].filter(Boolean).join(", ") || null };
 }
 
 // Only what really happened: a server without recorded results answers with a backtest's

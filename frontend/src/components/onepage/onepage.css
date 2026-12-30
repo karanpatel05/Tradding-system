@@ -59,7 +59,9 @@
 .op-row:hover { background: #ffffff08; }
 .op-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .op-row small { margin-left: 10px; color: var(--muted); font-size: 12px; font-weight: 400; }
-.op-chev { color: var(--muted); transition: transform 0.15s; }
+/* The bar at the top stays in view: a part that is opened directly must not start behind it. */
+[data-part] { scroll-margin-top: 80px; }
+.op-chev { display: grid; place-items: center; width: 16px; height: 16px; line-height: 1; color: var(--muted); transition: transform 0.15s; }
 .op-row[aria-expanded="true"] .op-chev { transform: rotate(90deg); }
 .op-l1 { font-weight: 600; }
 .op-l2 { padding-left: 20px; }

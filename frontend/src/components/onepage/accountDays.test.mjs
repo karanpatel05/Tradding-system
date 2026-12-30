@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { monthTotal } from "../journalData.js";
-import { calendarReader, cellOf, dayOf, daysOf, figuresOf, noteOf, nyToday, otherOf, periodOf, recentFrom } from "./accountDays.js";
+import { calendarReader, cellOf, dayOf, daysOf, figuresOf, noteOf, nyToday, otherOf, periodOf, recentFrom, withHolding } from "./accountDays.js";
 
 const M = "qqq_credit_spread", E = "qqq_range_edge", X = "xsp_iron_fly";
 const by = (key, pnl, status = "settled", unpriced_count = 0) => ({ key, name: key, pnl, status, unpriced_count });
@@ -88,4 +88,16 @@ test("the whole history is read once, then only the recent part, over what is th
   now = 61 * 60_000;
   await read(T, 1);
   assert.deepEqual(asked, ["2020-01-01", "2026-12-01", "2020-01-01", "2020-01-01"], "all of it again on Refresh and after an hour");
+});
+
+test("an open trade isn't hidden by another one that closed without a price", () => {
+  const day = dayOf(row(T, null, 2, [by(M, null, "settled", 1)], { unpriced_count: 1, closed_count: 2 }));
+  assert.equal(day.open, false, "the count alone can't tell");
+  const ctx = { today: T, holding: new Set([E]) };
+  assert.equal(withHolding([day], T, ctx.holding)[0].open, true);
+  assert.deepEqual(cellOf(day, E, ctx), { why: "open" });
+  assert.equal(withHolding([day], T, new Set([M]))[0].open, false, "closed at Alpaca, not booked: not said to be open");
+  const part = dayOf(row(T, -40, 3, [by(X, -40)], { closed_count: 1 }));
+  assert.equal(cellOf(part, X, { today: T, holding: new Set([X]) }).open, true, "one leg stopped, the rest open");
+  assert.equal(withHolding([dayOf(PROVISIONAL)], T, new Set([M]))[0].open, false);
 });

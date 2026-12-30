@@ -18,7 +18,7 @@ import {
   strategyStatus,
   StatusMark,
 } from "./strategyUi.jsx";
-import { fundSizing, heldToExpiry, realRecord, riskFigures, unitsText } from "./strategyData.js";
+import { fundSizing, heldToExpiry, periodFigure, realRecord, riskFigures, unitsText } from "./strategyData.js";
 import CapEditor from "./CapEditor.jsx";
 import { PartBoundary } from "./ErrorBoundary.jsx";
 import PauseNotice from "./PauseNotice.jsx";
@@ -33,7 +33,6 @@ import { useAccountMode } from "../hooks/useAccountMode.js";
 import { brokerLabel, needsRealMoneyCare, realMoneyWarning } from "./accountMode.js";
 import "./strategies-redesign.css";
 import { closedOutside, closedOutsideText } from "./closedOutside.js";
-import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 // The session date as Overview shows it ("Tue, Dec 23"), from the server's session_date.
 const sessionLabel = (iso) =>
@@ -93,7 +92,8 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
 
   // Opened at its results or its backtest: go there once the page is drawn, and again when
   // the parts above it have their data.
-  const filled = sessions !== null && Boolean(backtests.data || backtests.error);
+  const [pnlRead, setPnlRead] = useState(false);
+  const filled = `${sessions !== null} ${pnlRead} ${Boolean(backtests.data || backtests.error)}`;
   useEffect(() => {
     if (ready && part !== "rules") page.current?.querySelector(`[data-part="${part}"]`)?.scrollIntoView();
   }, [ready, part, filled]);
@@ -163,6 +163,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
   const meta = [summary?.category, summary?.universe?.join(", "), summary?.execution].filter(Boolean);
   const k = riskFigures(risk);
   const r = realRecord(record);
+  const month = periodFigure(summary, "month"), year = periodFigure(summary, "year");
   const published = backtests.data?.status === "published" ? backtestFor(backtests.data.strategies, keyName) : null;
 
   return (
@@ -266,10 +267,10 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
               <h2>Your results</h2>
               <p className="strat-caption">What this strategy really made, after fees, with the same figures as in the Journal.</p>
               <dl className="sd-perf-figs" aria-label="Performance">
-                <div title="Realized this month (New York dates), net of fees"><dt>Month to date</dt><dd className={tone(summary?.month_pnl)}>{signedUsd(summary?.month_pnl)}</dd>
-                  {unpricedCount(summary, "month_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "month_unpriced_count"), summary.month_pnl != null)}</p>}</div>
-                <div title="Realized this year (New York dates), net of fees"><dt>Year to date</dt><dd className={tone(summary?.year_pnl)}>{signedUsd(summary?.year_pnl)}</dd>
-                  {unpricedCount(summary, "year_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(summary, "year_unpriced_count"), summary.year_pnl != null)}</p>}</div>
+                <div title="Realized this month (New York dates), net of fees"><dt>This month</dt><dd className={tone(month.value)}>{signedUsd(month.value)}</dd>
+                  {month.note && <p className="unpriced-note">{month.note}</p>}</div>
+                <div title="Realized this year (New York dates), net of fees"><dt>This year</dt><dd className={tone(year.value)}>{signedUsd(year.value)}</dd>
+                  {year.note && <p className="unpriced-note">{year.note}</p>}</div>
                 <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
                   <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
                   {r && r.wins != null && <p>{`${r.wins} of ${r.count}`}</p>}
@@ -281,7 +282,7 @@ export default function StrategyDetail({ keyName, summary, record, sessionDate =
                   </dd>
                 </div>
               </dl>
-              <StrategyPnl keyName={keyName} />
+              <StrategyPnl keyName={keyName} onRead={() => setPnlRead(true)} />
               {sessions?.length > 0 && (
                 <section className="card sd-sessions" aria-label="Sessions">
                   <div className="sd-card-head">

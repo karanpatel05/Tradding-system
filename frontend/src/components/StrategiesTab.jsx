@@ -48,6 +48,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const [busy, setBusy] = useState({}); // by strategy: one that waits never locks another
   const [actionMsg, setActionMsg] = useState(null);
   const [reloads, setReloads] = useState(0);
+  const [asked, setAsked] = useState(0); // Refresh pressed: also reads every day of the results again
   // Above the detail view's early return: hooks must run on every render (React #300).
   const mode = useAccountMode();
   const ready = strategies.filter((s) => s.ready && !s.archived);
@@ -78,8 +79,9 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
   const records = useStrategyRecords(ready.map((s) => s.key), reloads);
 
   // Explicit reloads (Refresh, after on/off) bypass the cache.
-  const load = () => {
+  const load = ({ all = false } = {}) => {
     setReloads((n) => n + 1);
+    if (all) setAsked((n) => n + 1);
     return directory.refresh({ force: true }).catch(() => {});
   };
   useEffect(() => {
@@ -170,7 +172,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
           </p>
         </div>
         <div className="strat-session">
-          <button className="btn strat-refresh" onClick={load} disabled={loading} aria-label="Refresh strategies">
+          <button className="btn strat-refresh" onClick={() => load({ all: true })} disabled={loading} aria-label="Refresh strategies">
             {loading ? (directory.data ? "Updating…" : "Refreshing…") : "Refresh"}
           </button>
         </div>
@@ -182,7 +184,7 @@ export default function StrategiesTab({ focus, onFocusHandled, onOpenAllocation,
         <RunningNow strategies={ready} loaded={Boolean(directory.data)} error={error} busy={busy} onPause={(s) => setOn(s, false)} />
       </PartBoundary>
       <PartBoundary name="Your account">
-        <YourAccount strategies={directory.data ? ready : null} listFailed={Boolean(error)} reload={reloads} />
+        <YourAccount strategies={directory.data ? ready : null} listFailed={Boolean(error)} reload={asked} />
       </PartBoundary>
 
       <section className="sr-cards" aria-label="Strategies">
