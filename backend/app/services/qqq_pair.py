@@ -32,7 +32,7 @@ def saved_limit(rows: dict[str, int] | None) -> int | None:
 
 def most() -> int | None:
     """The highest limit that can mean anything: every spread at its own most."""
-    return None if qqq_keys.QQQ_MOST is None else qqq_keys.QQQ_MOST * len(qqq_keys.QQQ_KEYS)
+    return qqq_keys.most_together()
 
 
 async def _today(key: str, day: date) -> tuple[str, dict] | None:

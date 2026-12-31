@@ -196,7 +196,7 @@ async def set_cap(key: str, cap: int, expected: int | None, *, session: str, cli
         if expected != old:
             raise CapConflict(old)
         had_row = key in (account_mode.db_caps() or {})
-        # The stored number can be higher than the one in force (qqq_keys.QQQ_MOST).
+        # The stored number can be higher than the one in force (qqq_keys.most).
         stored = (account_mode.db_caps() or {}).get(key)
         if cap == old and (stored is None or stored == cap):
             return old, cap                   # nothing changes: no row, audit or alert

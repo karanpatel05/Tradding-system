@@ -10,9 +10,18 @@ QQQ_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
 # so a version gone back to still counts the days a newer one saved.
 QQQ_RECORD_KEYS: tuple[str, ...] = ("qqq_credit_spread", "qqq_range_edge")
 
-# The most spreads a day each of them may trade in live mode, whatever cap is saved: an entry
-# that fills in parts isn't recorded part by part yet. None, once it is, lifts this.
-QQQ_MOST: int | None = 1
+# The most spreads a day each of them may trade in live mode, whatever cap is saved. Raised one
+# step and one strategy at a time; a key that isn't listed gets none. None lifts this.
+QQQ_MOST: dict[str, int] | None = {"qqq_credit_spread": 2, "qqq_range_edge": 1}
+
+
+def most(key: str) -> int | None:
+    """The most for one of ``QQQ_KEYS``; None: no such limit."""
+    return None if QQQ_MOST is None or key not in QQQ_KEYS else QQQ_MOST.get(key, 0)
+
+
+def most_together() -> int | None:
+    return None if QQQ_MOST is None else sum(QQQ_MOST.get(k, 0) for k in QQQ_KEYS)
 
 # Not a strategy: the saved limit for all QQQ spreads together (services/qqq_pair.py).
 QQQ_BOTH = "qqq_both"

@@ -160,10 +160,10 @@ def test_mains_and_xsps_shares_and_sizes_are_what_they_were(monkeypatch, either,
     asyncio.run(go())
 
 
-def test_until_part_fills_are_recorded_a_qqq_spread_trades_one_at_most(monkeypatch, edge):
-    """Every answer from before, with QQQ's live cap cut to 1. Main's is 1 at most today, so
-    nothing changes for it; XSP and paper aren't touched."""
-    assert qqq_keys.QQQ_MOST == 1
+def test_main_trades_two_at_most_and_range_edge_one(monkeypatch, edge):
+    """Every answer from before, with QQQ's live cap cut to 2. XSP and paper aren't touched, and a
+    strategy that isn't listed gets nothing."""
+    assert qqq_keys.QQQ_MOST == {QQQ: 2, EDGE: 1}
     s = get_settings()
     for mode, (cn, caps), (en, env) in product((True, False), CAPS.items(), ENV.items()):
         monkeypatch.setattr(am, "is_live", lambda mode=mode: mode)
@@ -172,16 +172,21 @@ def test_until_part_fills_are_recorded_a_qqq_spread_trades_one_at_most(monkeypat
         am.set_db_caps(caps)
         xsp, qqq, xsp7, qqq7 = BEFORE["caps"][f"{'live' if mode else 'paper'} | {cn} | {en}"]
         if mode:
-            qqq, qqq7 = min(qqq, 1), min(qqq7, 1)
+            qqq, qqq7 = min(qqq, 2), min(qqq7, 2)
         assert [am.strategy_cap(XSP), am.strategy_cap(QQQ), am.capped(XSP, 7), am.capped(QQQ, 7)] == [
             xsp, qqq, xsp7, qqq7]
     monkeypatch.setattr(am, "is_live", lambda: True)
     am.set_db_caps({EDGE: 5, BOTH: 9})
-    assert am.strategy_cap(EDGE) == 1 and qqq_pair.saved_limit(am.db_caps()) == 2
+    assert am.strategy_cap(EDGE) == 1 and qqq_pair.saved_limit(am.db_caps()) == 3
+    am.set_db_caps({QQQ: 1})                             # the saved cap still decides below that
+    assert am.strategy_cap(QQQ) == am.capped(QQQ, 7) == 1
+    monkeypatch.setattr(qqq_keys, "QQQ_MOST", {QQQ: 2})
+    am.set_db_caps({EDGE: 5})
+    assert am.strategy_cap(EDGE) == 0
 
 
 def test_the_cap_address_refuses_more_than_the_most(client, alerts, edge):        # noqa: F811
-    for key, was, most in ((QQQ, 1, 1), (EDGE, 0, 1), (BOTH, None, 2)):
+    for key, was, most in ((QQQ, 1, 2), (EDGE, 0, 1), (BOTH, None, 3)):
         r = put(client, key, most + 1, was)
         assert r.status_code == 422 and r.json()["detail"].startswith(f"At most {most} "), key
     assert put(client, BOTH, 2, None).status_code == 200 == put(client, EDGE, 1, 0).status_code
@@ -190,7 +195,7 @@ def test_the_cap_address_refuses_more_than_the_most(client, alerts, edge):      
 
 @pytest.mark.parametrize("cap", [0, 1])
 def test_a_higher_cap_saved_before_can_still_be_changed(client, alerts, cap):      # noqa: F811
-    """Shown and used as 1. Saving 0 must work at once, and saving 1 must replace the stored
+    """Shown and used as 2. Saving 0 must work at once, and saving 1 must replace the stored
     number, or it would come back when the limit is lifted."""
     async def saved(value=None):
         async with session_scope() as db:
@@ -199,8 +204,8 @@ def test_a_higher_cap_saved_before_can_still_be_changed(client, alerts, cap):   
                 return None
             return (await db.get(StrategyCap, QQQ)).cap
     asyncio.run(saved(10))
-    assert client.get(f"/api/strategies/{QQQ}/cap").json()["cap"] == 1
-    r = put(client, QQQ, cap, 1)
+    assert client.get(f"/api/strategies/{QQQ}/cap").json()["cap"] == 2
+    r = put(client, QQQ, cap, 2)
     assert r.status_code == 200 and r.json()["cap"] == cap and am.strategy_cap(QQQ) == cap
     assert asyncio.run(saved()) == cap
     hist = client.get(f"/api/strategies/{QQQ}/cap/history").json()

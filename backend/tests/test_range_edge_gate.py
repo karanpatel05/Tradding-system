@@ -456,8 +456,11 @@ async def test_the_limit_for_both_follows_main_until_it_is_saved(monkeypatch, li
     monkeypatch.setattr(account_mode, "env_cap", lambda _key: None)
     monkeypatch.setattr(qqq_keys, "QQQ_MOST", None)
     assert await G.Facts().both_limit() == want
-    monkeypatch.setattr(qqq_keys, "QQQ_MOST", 1)            # until part fills are recorded
-    most = len(qqq_keys.QQQ_KEYS) if QQQ_BOTH in (rows or {}) else 1    # one each
+    monkeypatch.undo()
+    monkeypatch.setattr(strategy_caps, "refresh", refresh)
+    monkeypatch.setattr(account_mode, "is_live", lambda: live)
+    monkeypatch.setattr(account_mode, "env_cap", lambda _key: None)
+    most = 3 if QQQ_BOTH in (rows or {}) else 2             # main's two and range-edge's one
     known, limit = await G.Facts().both_limit()
     assert known == want[0] and limit == (want[1] if want[1] is None else min(want[1], most))
 
