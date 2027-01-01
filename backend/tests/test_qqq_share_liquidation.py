@@ -566,28 +566,14 @@ async def test_review_6_a_multi_leg_or_option_order_is_never_a_share_sale(broker
 
 
 def test_the_texts_about_delivered_shares_send_the_user_to_alpaca():
-    """The Emergency stop button is gone: no text may promise that the app closes them."""
-    assert store.shares_advice(100) == (
-        "The app doesn't sell them. Sell them at Alpaca; Alpaca may also sell them itself. "
-        "The app books that when it matches exactly. A sale by hand isn't booked yet.")
-    assert store.shares_advice(-100) == (
-        "The app doesn't buy them back. Buy them back at Alpaca; Alpaca may also buy them back "
-        "itself. The app books that when it matches exactly. A purchase by hand isn't booked yet.")
-    assert store.shares_advice(0).startswith("The app doesn't close them. Close them at Alpaca;")
-    for n in (100, -100):
-        assert store.shares_advice(n) in expiry._lot_message(n, DEC2)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("sizes, side", [((100,), 1), ((-100, -200), -1), ((100, -100), 0)])
-async def test_the_banner_names_the_right_side(monkeypatch, sizes, side):
-    from app.strategies.qqq_credit_spread.strategy import QqqCreditSpreadStrategy
-
-    async def lots():
-        return [{"quantity": n, "session_date": "2026-12-02"} for n in sizes]
-    monkeypatch.setattr(expiry, "delivered_shares", lots)
-    [notice] = await QqqCreditSpreadStrategy().notices()
-    assert store.shares_advice(side) in notice["text"] and "Kill" not in notice["text"]
+    """The Emergency stop button is gone: no text may promise that the app closes them. The cases are in
+    test_qqq_share_messages.py."""
+    assert store.shares_advice(100, 100) == (
+        "Alpaca shows +100 QQQ shares in all, and the app doesn't trade them. Sell 100 in all at Alpaca, unless you "
+        "have already traded them or an order for them already works there: Alpaca may do it itself. The app books "
+        "Alpaca's own trade when it matches exactly; a trade by hand isn't booked yet.")
+    assert "Buy back 100 in all at Alpaca" in store.shares_advice(-100, -100)
+    assert "check Alpaca before you buy or sell any" in store.shares_advice(100)
 
 
 def test_no_text_for_the_user_promises_what_the_removed_button_did():

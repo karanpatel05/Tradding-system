@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { pairView } from "./rangeEdge.js";
-import { appliesText, capErrorText, capText, confirmText, parseCap, serverTime } from "./capEdit.js";
+import { appliesText, capErrorText, capText, confirmText, inputLabel, limitText, parseCap, serverTime } from "./capEdit.js";
 
 const whenEt = (iso) =>
   serverTime(iso)
@@ -89,7 +89,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
   const title = both ? "Both QQQ spreads" : "Daily cap";
   const pair = both ? pairView(view?.pair) : null;
   // A value in the history or the confirm: null means it followed the main spread.
-  const valueText = (v, unit) => (both && v == null ? "the main spread's limit" : capText(v, unit));
+  const valueText = (v, unit) => (both ? limitText(v, unit) : capText(v, unit));
   const parsed = parseCap(input);
   const changed = parsed.value != null && view && parsed.value !== view.cap;
 
@@ -103,7 +103,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
       if (!fresh) return;
       if (fresh.mode !== "live") return;
       if (parsed.value === fresh.cap) {
-        setNotice(`The ${both ? "limit" : "cap"} is already ${capText(fresh.cap, fresh.unit)}.`);
+        setNotice(`The ${both ? "limit" : "cap"} is already ${valueText(fresh.cap, fresh.unit)}.`);
         return;
       }
       setPending({ from: fresh.cap, to: parsed.value, applies: fresh.applies, unit: fresh.unit });
@@ -140,6 +140,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
       <div className="sd-size-figure">
         <span>{title}</span>
         <b>{!view ? "…" : both ? pair?.limit.replace(/^At most /, "") || "Unknown" : capText(view.cap, view.unit)}</b>
+        {pair?.zero && <p>{pair.zero}</p>}
         {pair && <p>{[pair.follows, pair.loss].filter(Boolean).join(". ")}.</p>}
         {both && view?.cap != null && <p>No longer follows the main spread&apos;s limit. It can be changed, not removed.</p>}
         {view && (!both || view.updated_at) && (
@@ -159,7 +160,7 @@ export default function CapEditor({ keyName, name, onSaved, focus = false, both 
             openConfirm();
           }}
         >
-          <label htmlFor={`sd-cap-${keyName}`}>{both ? "New limit for both" : "New cap"} (whole number, 0 stops new entries)</label>
+          <label htmlFor={`sd-cap-${keyName}`}>{inputLabel(both)}</label>
           <div className="sd-size-input">
             <input
               id={`sd-cap-${keyName}`}

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from copy import deepcopy
 from datetime import date, datetime, timezone
 from urllib.parse import quote
@@ -491,7 +492,7 @@ async def reconcile_qqq_expiry(session: dict, *, now: datetime | None = None) ->
             await _alert_once(sess, f"P&L unknown: {_no_price(unpriced)}", key="kill-no-price")
         if shares:
             msg = (f"Delivered {shares:+d} QQQ shares from the {day} {_spread(sess)}. "
-                   f"{store.shares_advice(shares)} {XSP_BUYING_POWER_NOTE}")
+                   f"{await share_advice()} {XSP_BUYING_POWER_NOTE}")
             await _journal(sess, msg, level="error")
             try:
                 from app.services.alerts import send_alert
@@ -812,9 +813,10 @@ async def book_alpaca_share_liquidations(now: datetime | None = None) -> None:
                 logger.debug("QQQ ledger check skipped: feed unreadable", exc_info=True)
         return
     if len({lots[s["id"]]["side"] for s in sessions}) > 1:
+        advice = await share_advice()
         for sess in sessions:                                                    # S11
-            await _alert_once(sess, "long and short delivered QQQ lots offset each other; "
-                                    "Alpaca's liquidation can't be matched - close by hand",
+            await _alert_once(sess, "long and short delivered QQQ lots offset each other, so the app can't "
+                                    f"book how they were closed: book these days by hand. {advice}",
                               key="liq-offset")
         return
     side = lots[sessions[0]["id"]]["side"] if sessions else recent[-1][1]
@@ -1045,22 +1047,66 @@ XSP_BUYING_POWER_NOTE = ("Open QQQ shares can reduce the account's buying power 
                          "block the XSP entry on the same Alpaca account.")
 
 
-def _lot_message(n: int, day, spread: str = "spread") -> str:
-    return (f"{n:+d} QQQ shares delivered by the {day} {spread} are still open. "
-            f"{store.shares_advice(n)} "
-            f"{XSP_BUYING_POWER_NOTE}")
+_ACCOUNT_KEPT = 30.0          # s: the banner is read every few seconds by every open page
+_account_seen: tuple[float, float | None] | None = None
+
+
+async def _account_shares(*, fresh: bool = False) -> float | None:
+    """The account's QQQ shares at Alpaca now (signed), or None when that can't be read. The banner is
+    part of the strategy list, so for it a slow Alpaca costs one short wait, then nothing until the kept
+    answer is too old: also "can't be read" is kept."""
+    global _account_seen
+    if not fresh and _account_seen is not None and time.monotonic() - _account_seen[0] < _ACCOUNT_KEPT:
+        return _account_seen[1]
+    try:
+        rows = await asyncio.wait_for(ac.request("GET", "/v2/positions"), 5.0 if fresh else 1.5)
+        if not isinstance(rows, list):              # an unreadable answer is never "no shares"
+            raise ValueError("Alpaca's positions can't be read")
+        held: float | None = 0.0
+        for p in rows:
+            if p.get("symbol") == "QQQ":
+                held = -abs(float(p["qty"])) if p.get("side") == "short" else float(p["qty"])
+    except Exception as exc:  # noqa: BLE001 - then the text says "check Alpaca"
+        logger.warning("QQQ shares: the account can't be read for the message: %r", exc)
+        held = None
+    _account_seen = (time.monotonic(), held)
+    return held
+
+
+def _shares_of(sess: dict) -> int:
+    return int(((sess["data"].get("expiry") or {}).get("shares")) or 0)
+
+
+async def share_advice(*, fresh: bool = True) -> str:
+    """The one advice for the open share lots of all QQQ spreads together, each lot named. Never
+    raises: what can't be read makes it "check Alpaca"."""
+    try:
+        lots = [s for s in await _all(store.shares_open_sessions) if _shares_of(s)]
+    except Exception:  # noqa: BLE001
+        logger.exception("The open QQQ share days can't be read for the message")
+        return store.shares_advice()
+    total = sum(_shares_of(s) for s in lots)
+    parts = ", ".join(f"{_shares_of(s):+d} from {_who(s)} {s['session_date']}" for s in lots)
+    text = store.shares_advice(total, await _account_shares(fresh=fresh))
+    return f"Open days together: {parts}; in all {store.signed(total)}. {text}" if len(lots) > 1 else text
+
+
+def _lot_message(n: int, day, spread: str, advice: str) -> str:
+    return (f"{n:+d} QQQ shares delivered by the {day} {spread} aren't booked as closed. "
+            f"{advice} {XSP_BUYING_POWER_NOTE}")
 
 
 async def delivered_shares() -> list[dict]:
     """The dashboard banner's source: QQQ share lots delivered at an expiry and still
     open (a ``shares_open`` session), signed (short < 0). [] when flat."""
     out = []
-    for sess in await _all(store.shares_open_sessions):
-        n = int(((sess["data"].get("expiry") or {}).get("shares")) or 0)
-        if n:
-            day = str(sess["session_date"])
-            out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
-                        "strategy_key": sess["strategy_key"], "message": _lot_message(n, day, _spread(sess))})
+    held = [s for s in await _all(store.shares_open_sessions) if _shares_of(s)]
+    advice = await share_advice(fresh=False) if held else ""
+    for sess in held:
+        n, day = _shares_of(sess), str(sess["session_date"])
+        out.append({"symbol": "QQQ", "quantity": n, "since": day, "session_date": day,
+                    "strategy_key": sess["strategy_key"], "advice": advice,
+                    "message": _lot_message(n, day, _spread(sess), advice)})
     for sess in await _all(store.held_pin_sessions):
         # A pin day before the broker's booking: shares MAY be delivered (the evening
         # that matters for the next morning's XSP entry).
@@ -1076,12 +1122,14 @@ async def delivered_shares() -> list[dict]:
 
 
 async def alert_open_shares(now: datetime) -> None:
-    """§10A: one alert per open lot each session morning (from 09:00 ET), persisted on
-    the row so restarts and the 300 s loop never repeat it the same day."""
+    """§10A: one alert each session morning (from 09:00 ET) for all open lots together, persisted on
+    their rows so restarts and the 300 s loop never repeat it the same day. One for all: two alerts
+    could make the user trade the same shares twice."""
     et = now.astimezone(L.ET)
     if L.session_plan(et.date()) is None or (et.hour, et.minute) < SHARES_ALERT_FROM:
         return
     today = et.date().isoformat()
+    due = []
     for sess in await _all(store.shares_open_sessions):
         exp = sess["data"].get("expiry") or {}
         n = int(exp.get("shares") or 0)
@@ -1095,9 +1143,17 @@ async def alert_open_shares(now: datetime) -> None:
             pass
         sess["data"]["shares_alert_day"] = today
         await store.save(sess)
-        from app.services.alerts import send_alert
-        await send_alert("qqq_spread", _lot_message(n, sess["session_date"], _spread(sess)),
-                         {"shares": n, "session_date": str(sess["session_date"])})
+        due.append(sess)
+    if not due:
+        return
+    advice = await share_advice()
+    if len(due) == 1:
+        text = _lot_message(_shares_of(due[0]), due[0]["session_date"], _spread(due[0]), advice)
+    else:
+        text = f"QQQ shares delivered by several days aren't booked as closed. {advice} {XSP_BUYING_POWER_NOTE}"
+    from app.services.alerts import send_alert
+    await send_alert("qqq_spread", text, {"shares": sum(_shares_of(s) for s in due),
+                                          "session_date": str(due[-1]["session_date"])})
 
 
 async def monitor_qqq_expiries(interval: float = INTERVAL) -> None:

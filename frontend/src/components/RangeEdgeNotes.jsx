@@ -11,7 +11,7 @@ export default function RangeEdgeNotes({ s, pair, priceRecord, failed = false, o
   return (
     <div className="re-lines">
       {moved && <p>{moved}</p>}
-      {p && <p><b>Both QQQ spreads:</b> {p.limit.charAt(0).toLowerCase() + p.limit.slice(1)}{p.follows ? ` (${p.follows.toLowerCase()})` : ""}. {p.loss}.
+      {p && <p><b>Both QQQ spreads:</b> {p.limit.charAt(0).toLowerCase() + p.limit.slice(1)}{p.follows ? ` (${p.follows.toLowerCase()})` : ""}. {p.zero ? `${p.zero} ` : ""}{p.loss}.
         {onEditLimit && <> <button type="button" className="strat-inline-link" onClick={onEditLimit}>Change the limit</button></>}</p>}
       {!p && failed && <p><b>Both QQQ spreads:</b> limit unknown right now.</p>}
       {p?.full && !off && <p className="re-warn">{NO_ROOM}</p>}
