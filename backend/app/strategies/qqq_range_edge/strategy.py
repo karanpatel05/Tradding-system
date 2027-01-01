@@ -40,8 +40,7 @@ def _missing(app: Path = APP) -> tuple[str, ...]:
     """What this version still lacks. ``BOOKS_CLOSES_FOR`` names the strategies whose closes at
     Alpaca are booked, ``LOST_ORDERS_FOR`` those whose entry orders are still found when they land
     after a lost reply; a version for main alone hasn't got range-edge there. The old Emergency
-    stop knew only main. Partly filled entries of several spreads aren't recorded right yet, but can't happen:
-    ``qqq_keys.QQQ_MOST`` allows 1. Don't raise that before they are."""
+    stop knew only main. How many spreads it may trade: ``qqq_keys.QQQ_MOST``."""
     main = QqqCreditSpreadStrategy.key                 # its folder has the same name
     books = _says(app / "strategies" / main / "hand_closes.py", "BOOKS_CLOSES_FOR")
     lost = _says(app / "strategies" / main / "runner.py", "LOST_ORDERS_FOR")

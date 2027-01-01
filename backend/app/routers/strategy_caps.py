@@ -63,7 +63,7 @@ async def _fund_units(key: str) -> int | None:
 def _most(key: str) -> int | None:
     if key == QQQ_BOTH:
         return qqq_pair.most()
-    return qqq_keys.QQQ_MOST if key in qqq_keys.QQQ_KEYS else None
+    return qqq_keys.most(key)
 
 
 async def _view(key: str) -> dict:
@@ -117,8 +117,8 @@ async def put_cap(key: str, request: Request):
     if (most := _most(key)) is not None and body.cap > most:
         logger.info("Cap change for %s refused: %s is more than %s", key, body.cap, most)
         return JSONResponse({"detail": f"At most {most} {'together ' if key == QQQ_BOTH else ''}for now: "
-                                       "the app can't handle several spreads of one QQQ strategy "
-                                       "safely yet."}, status_code=422)
+                                       "more spreads of the QQQ strategies come one step at a time."},
+                            status_code=422)
     from app.auth import session as app_login
     sid = request.cookies.get(app_login.COOKIE) or ""
     fund = await _fund_units(key)

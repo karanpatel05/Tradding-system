@@ -284,7 +284,7 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
     QQQ_SPREAD_MAX_SPREADS when set (a starting value, never a ceiling); else 1. If the
     saved caps could not be read yet, 0: nothing is sized from an unknown cap.
     Paper: the environment value when set, else no cap (the table is ignored).
-    A QQQ spread never gets more than ``qqq_keys.QQQ_MOST``.
+    A QQQ spread never gets more than ``qqq_keys.most`` allows it.
     A strategy that is off by default has 0 where the others have 1 or no cap, and a key that
     isn't listed always has 0."""
     global _caps_unread_warned
@@ -308,8 +308,8 @@ def strategy_cap(key: str, saved: dict[str, int] | None = None) -> int | None:
 
 
 def _most(key: str, cap: int) -> int:
-    """Never more than ``QQQ_MOST`` for a QQQ spread, also with a higher cap saved before."""
-    most = qqq_keys.QQQ_MOST if key in qqq_keys.QQQ_KEYS else None
+    """Never more than ``qqq_keys.most`` for a QQQ spread, also with a higher cap saved before."""
+    most = qqq_keys.most(key)
     return cap if most is None else min(cap, most)
 
 

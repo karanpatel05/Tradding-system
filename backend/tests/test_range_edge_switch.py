@@ -227,16 +227,16 @@ async def test_on_a_version_without_one_of_them_it_refuses_and_names_it(day, mon
 
 
 async def test_one_spread_is_the_most_while_part_fills_arent_recorded(monkeypatch):
-    """Why ``NOT_READY`` can be empty: no saved cap gives it, or main, a second spread."""
+    """No saved cap gives it a second spread, or main a third."""
     monkeypatch.setattr(am, "is_live", lambda: True)
     before = am.db_caps()
     try:
         am.set_db_caps({KEYS["main"]: 5, EDGE: 5})
-        assert [am.strategy_cap(k) for k in KEYS.values()] == [am.capped(k, 5) for k in KEYS.values()] == [1, 1]
+        assert [am.strategy_cap(k) for k in KEYS.values()] == [am.capped(k, 5) for k in KEYS.values()] == [2, 1]
     finally:
         am.set_db_caps(before)
     from app.routers import strategy_caps as address
-    assert [address.qqq_keys.QQQ_MOST, EDGE in address.qqq_keys.QQQ_KEYS] == [1, True]      # a higher one is refused
+    assert address._most(EDGE) == 1 and address._most(KEYS["main"]) == 2       # a higher one is refused
 
 
 @pytest.mark.parametrize("edge, why", [(40.0, None), (0.0, "Its share of the money is 0%")])
