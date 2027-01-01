@@ -489,6 +489,15 @@ def test_the_monitor_token_is_accepted_only_on_its_exact_list(app, client, passw
     assert ws_close_code(client, "/ws", **head, **ORIGIN) == 4403
 
 
+def test_the_monitor_reads_range_edges_days_and_writes_nothing(client, password):
+    head = {auth.MONITOR_HEADER: _token(auth.MONITOR_TOKEN_FILE), **ORIGIN}
+    base = "/api/strategies/qqq_range_edge"
+    assert client.get(f"{base}/sessions", headers=head).status_code == 200
+    for method, path in (("POST", f"{base}/sessions"), ("PUT", f"{base}/cap"), ("POST", f"{base}/activate"),
+                         ("POST", f"{base}/stop"), ("PUT", f"{base}/allocation"), ("GET", f"{base}/backtest")):
+        assert client.request(method, path, headers=head, json={}).status_code in (403, 405), path
+
+
 def test_the_monitor_token_is_rate_limited(monkeypatch, client, password):
     head = {auth.MONITOR_HEADER: _token(auth.MONITOR_TOKEN_FILE)}
     monkeypatch.setattr(auth, "MONITOR_RATE", 3)

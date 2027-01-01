@@ -265,6 +265,20 @@ async def test_a_lost_order_of_mains_keeps_its_money_and_its_place():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("held, power, more", [(1, 100.08, 2.0), (0, 200.16, 102.08)])
+async def test_a_lost_order_main_holds_after_all_isnt_paid_for_twice(held, power, more):
+    """``power`` is enough for a new order, ``more`` for a new price: a cent less isn't."""
+    s = await mine()
+    f = Facts("open", entry_quantity=held, lost=[{"ref": "x"}])
+    assert (await make(f).room(PLAN, 5))[0] == 1                      # it counts once for the limit
+    for cents, want in ((0, GO), (0.01, WAIT)):
+        f.power = round(power - cents, 2)
+        assert (await make(f).may_send(PLAN, s, 1, Own())).decision == want
+        f.power = round(more - cents, 2)
+        assert (await make(f).may_replace(PLAN, s, 1, 2.0)).decision == want
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_limit_or_size_is_a_wait():
     f = Facts()
     f.limit = (False, None)
