@@ -146,3 +146,18 @@ test("the results are read once more each day, and at 10 in the morning", () => 
   const at = ["2027-01-05T04:59:00Z", "2027-01-05T05:01:00Z", "2027-01-05T14:59:00Z", "2027-01-05T15:00:00Z", "2027-01-05T23:00:00Z"].map((x) => morningOf(new Date(x)));
   assert.deepEqual(at, ["2027-01-04 after", "2027-01-05 before", "2027-01-05 before", "2027-01-05 after", "2027-01-05 after"]);
 });
+
+test("while an entry runs nothing is said to be sure: the server can't tell what is held", () => {
+  // 1 of 2 spreads filled, nothing recorded yet: no row for today, and the strategy's count is unknown.
+  const list = [{ key: M, holdings: { available: true, open_legs: null, pending_settlement: false } }, { key: E, holdings: { available: true, open_legs: 0, pending_settlement: false } }];
+  const holding = holdingNow(list, new Date("2027-01-05T15:31:00Z"));
+  const f = figuresOf([], T, holding);
+  for (const p of [f.today, f.month, f.all]) assert.equal(noteOf(p, "no trade yet"), "the app can't tell yet if there is a trade");
+  const old = daysOf({ days: [row("2027-01-04", 10, 0, [by(M, 10)])] });
+  assert.equal(noteOf(figuresOf(old, T, holding).month), "without what the app can't tell yet");
+  // Range-edge is booked already, main's entry still runs.
+  const [day] = withHolding([dayOf(row(T, 5, 0, [by(E, 5)], { closed_count: 2 }))], T, holding);
+  assert.equal(noteOf(day), "without what the app can't tell yet");
+  assert.deepEqual(cellOf(day, M, { today: T, holding }), { why: "not known" });
+  assert.equal(noteOf(figuresOf([], T, has()).today, "no trade yet"), "no trade yet", "sure: nothing runs and nothing is held");
+});

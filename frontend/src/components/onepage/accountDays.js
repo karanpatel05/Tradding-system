@@ -85,9 +85,10 @@ export function calendarReader(fetchDays, now = () => Date.now()) {
 // Today's day with what the strategies list knows: the calendar's count alone can miss an open
 // trade behind another one that closed without a price.
 export const withHolding = (days, today, holding) => days.map((d) => {
-  if (d.date !== today || d.open || !holding) return d;
+  if (d.date !== today || !holding) return d;
   const rows = splitOf(d.row) || [];
-  return { ...d, open: [...holding].some(([key, state]) => held(state) && !rows.some((s) => s.key === key && (s.status === "provisional" || unpricedCount(s) > 0))) };
+  const unsure = [...holding].some(([key, state]) => state === "unknown" && !rows.some((s) => s.key === key));
+  return { ...d, unsure, open: d.open || [...holding].some(([key, state]) => held(state) && !rows.some((s) => s.key === key && (s.status === "provisional" || unpricedCount(s) > 0))) };
 });
 
 // A known part with the rest still open. Later than its day a trade is open only as delivered
@@ -132,6 +133,7 @@ export function periodOf(days) {
     provisional: priced.filter((d) => d.provisional).length,
     unpriced: days.reduce((n, d) => n + d.unpriced, 0),
     open: days.some((d) => d.open),
+    unsure: days.some((d) => d.unsure),
     days: days.length,
   };
 }
@@ -139,8 +141,9 @@ export function periodOf(days) {
 // The words under a figure, or null. A provisional result (the Journal's word) can still change
 // the next morning: a day says so, a period says how many of its days are. `none`: what to say when there was no trade at all.
 export function noteOf(p, none = "no trades") {
-  const left = [p.unpriced > 0 && `${p.unpriced} unknown trade${p.unpriced === 1 ? "" : "s"}`, p.open && "what is still open"].filter(Boolean);
-  if (p.pnl === null) return p.open ? (p.unpriced ? `a trade is open, ${p.unpriced} not known` : "a trade is still open") : p.unpriced ? "result not known yet" : none;
+  const left = [p.unpriced > 0 && `${p.unpriced} unknown trade${p.unpriced === 1 ? "" : "s"}`, p.open && "what is still open",
+    p.unsure && "what the app can't tell yet"].filter(Boolean);
+  if (p.pnl === null) return p.open ? (p.unpriced ? `a trade is open, ${p.unpriced} not known` : "a trade is still open") : p.unpriced ? "result not known yet" : p.unsure ? "the app can't tell yet if there is a trade" : none;
   return [p.provisional === true ? "provisional" : p.provisional > 0 && `${p.provisional} day${p.provisional === 1 ? "" : "s"} provisional`, left.length && `without ${left.join(" and ")}`].filter(Boolean).join(", ") || null;
 }
 
@@ -149,10 +152,14 @@ export function figuresOf(days, today, holding = null) {
   const one = days.filter((d) => d.date === today);
   // The list may know of an open trade before the calendar was read again.
   const now = periodOf(one);
+  const states = one.length ? [] : [...(holding?.values() || [])];
+  // While an entry runs the server can't say what is held: then it isn't "no trade yet" either.
+  const unsure = states.includes("unknown");
+  const withToday = (p) => ({ ...p, unsure: p.unsure || unsure });
   return {
-    today: { ...now, provisional: now.provisional > 0, open: now.open || (!one.length && [...(holding?.values() || [])].includes("open")) },
-    month: periodOf(days.filter((d) => d.date.slice(0, 7) === today.slice(0, 7))),
-    all: periodOf(days),
+    today: { ...now, provisional: now.provisional > 0, open: now.open || states.includes("open"), unsure: now.unsure || unsure },
+    month: withToday(periodOf(days.filter((d) => d.date.slice(0, 7) === today.slice(0, 7)))),
+    all: withToday(periodOf(days)),
     since: days.at(-1)?.date ?? null,
   };
 }

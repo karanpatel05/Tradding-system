@@ -77,7 +77,7 @@ export function AccountView({ days: read, strategies, today = nyToday(), paper =
         <Figure label={monthText.format(at(today))} p={f.month} />
         <Figure label={f.since ? `Since ${sinceText.format(at(f.since))}` : "All days"} p={f.all} />
       </dl>
-      {days.length === 0 ? <p className="op-sub">No trades yet. Each day with a trade appears here.</p> : (
+      {days.length === 0 ? <p className="op-sub">{f.today.unsure ? "" : "No trades yet. "}Each day with a trade appears here.</p> : (
         <>
           <div className="table-scroll" role="region" aria-label="Your results by day" tabIndex={0}>
             <table className="table op-days">
