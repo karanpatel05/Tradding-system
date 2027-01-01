@@ -37,6 +37,8 @@ function dollars(v, format) {
 }
 export const money = (v) => dollars(v, whole);
 export const moneyCents = (v) => dollars(v, cents);
+// "+$12.50" / "−$8.00"; a day at $0 has no sign.
+export const moneySigned = (v) => (finite(v) && cents.format(Math.abs(v)) !== "0.00" && v > 0 ? "+" : "") + dollars(v, cents);
 export const percent = (v) => (finite(v) ? v.toFixed(1) + "%" : "—");
 export const ratio = (v) => (finite(v) ? v.toFixed(2).replace("-", "−") : "—");
 export const count = (v) => (finite(v) ? whole.format(v) : "—");
@@ -44,6 +46,7 @@ export const tone = (v) => (!finite(v) || v === 0 ? "" : v > 0 ? "pos" : "neg");
 
 const utc = (options) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options });
 const dayText = utc({ month: "short", day: "numeric", year: "numeric" });
+const weekdayText = utc({ weekday: "short", month: "short", day: "numeric", year: "numeric" });
 const monthText = utc({ month: "short", year: "numeric" });
 const publishedText = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric",
@@ -51,6 +54,7 @@ const publishedText = new Intl.DateTimeFormat("en-US", {
 });
 const safe = (format, date) => (Number.isNaN(date.getTime()) ? "—" : format.format(date));
 export const formatDay = (iso) => safe(dayText, new Date(iso + "T12:00:00Z"));
+export const formatWeekday = (iso) => safe(weekdayText, new Date(iso + "T12:00:00Z"));
 export const formatMonth = (ym) => safe(monthText, new Date(ym + "-15T12:00:00Z"));
 export const formatPublished = (iso) => safe(publishedText, new Date(iso));
 

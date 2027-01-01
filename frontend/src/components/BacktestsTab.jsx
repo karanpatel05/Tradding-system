@@ -4,11 +4,13 @@
 // strategy is called the best: sizes, fills and costs differ too much for that.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
+import { useStrategies } from "../hooks/useStrategies.js";
 import { EquityCurves, RatioChart } from "./comparison/ComparisonCharts.jsx";
 import {
   ALL, columnsFor, count, filterComparison, formatDay, formatMonth, formatPublished, money, moneyCents,
   nextSort, percent, ratio, shade, sortStrategies, tone,
 } from "./comparison/comparisonData.js";
+import Daily from "./comparison/Daily.jsx";
 import { freshnessNotes, hasDates, missingCount, staleText } from "./comparison/freshness.js";
 import "./strategies.css";
 import "./comparison/comparison.css";
@@ -169,7 +171,8 @@ function Rules({ strategies }) {
 }
 
 // Everything once a snapshot is here. Exported for the render tests.
-export function Comparison({ data }) {
+// `appRows`: the Strategies page's list, for its names in the daily view.
+export function Comparison({ data, appRows = null }) {
   const [underlying, setUnderlying] = useState(ALL);
   const { strategies, group, months, years } = useMemo(() => filterComparison(data, underlying), [data, underlying]);
   const notes = freshnessNotes(strategies);
@@ -192,6 +195,7 @@ export function Comparison({ data }) {
           {notes.map((n) => <li key={n.text}><b>{n.names}:</b> {n.text}</li>)}
         </ul>
       )}
+      <Daily strategies={strategies} all={data.strategies} appRows={appRows} underlying={underlying} />
       <Scorecard strategies={strategies} />
       <div className="cmp-pair">
         <section className="card" aria-labelledby="cmp-ratio">
@@ -232,6 +236,7 @@ export function ComparisonState({ data, error, onRetry }) {
 export default function BacktestsTab() {
   const [state, setState] = useState({ data: null, error: null });
   const [attempt, setAttempt] = useState(0);
+  const directory = useStrategies();
   useEffect(() => {
     let alive = true;
     setState({ data: null, error: null });
@@ -259,7 +264,7 @@ export default function BacktestsTab() {
           </p>
         </div>
       </header>
-      {published ? <Comparison data={data} /> : <ComparisonState data={data} error={error} onRetry={retry} />}
+      {published ? <Comparison data={data} appRows={directory.data?.strategies} /> : <ComparisonState data={data} error={error} onRetry={retry} />}
     </div>
   );
 }
