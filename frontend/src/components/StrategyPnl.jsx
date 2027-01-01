@@ -42,7 +42,7 @@ const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_
 // The line under a figure that leaves out trades with no known price.
 const Left = ({ n, known }) => (n ? <p className="unpriced-note">{unpricedNote(n, known)}</p> : null);
 
-export default function StrategyPnl({ keyName }) {
+export default function StrategyPnl({ keyName, onRead }) {
   const today = nyToday();
   const thisYear = Number(today.slice(0, 4));
   const [year, setYear] = useState(thisYear);
@@ -65,7 +65,8 @@ export default function StrategyPnl({ keyName }) {
           setMonth(last ? last.month : 12);
         }
       })
-      .catch((e) => alive && setError(e.status === 404 ? "This server does not provide P&L history yet" : e.message));
+      .catch((e) => alive && setError(e.status === 404 ? "This server does not provide P&L history yet" : e.message))
+      .finally(() => alive && onRead?.());
     return () => {
       alive = false;
     };

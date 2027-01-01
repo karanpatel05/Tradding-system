@@ -1,6 +1,6 @@
 // One strategy on the Strategies list: what it is, whether it's on, how big it trades and
-// how it has done. No live legs or today's P&L (those live on Positions).
-import { capLine, fundSizing, recordFigures, unitsText, allocationBudget } from "./strategyData.js";
+// how it has done, with its backtest apart below. No live legs or today's P&L (Positions).
+import { capLine, fundSizing, periodFigure, realRecord, unitsText, allocationBudget } from "./strategyData.js";
 import { basisText, closePosition } from "./strategySwitch.js";
 import { StatusMark, pct, signedUsd, tone, usd } from "./strategyUi.jsx";
 import StrategySwitch from "./StrategySwitch.jsx";
@@ -9,19 +9,22 @@ import { usePauseWaiting, useShown } from "../hooks/usePauseNotices.js";
 import RangeEdgeNotes from "./RangeEdgeNotes.jsx";
 import { useRangeEdge } from "../hooks/useRangeEdge.js";
 import HeldContracts from "./HeldContracts.jsx";
+import { PartBoundary } from "./ErrorBoundary.jsx";
+import StrategyRules from "./onepage/StrategyRules.jsx";
+import { BacktestBand } from "./onepage/Backtest.jsx";
 import { RANGE_EDGE_KEY, cardReason, isQqqSpread, switchNote } from "./rangeEdge.js";
 import "./strategies-redesign.css";
 import { closedOutside, closedOutsideText } from "./closedOutside.js";
-import { unpricedCount, unpricedNote } from "./unpriced.js";
 
 const etTime = (ms) => `${new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })} ET`;
 const universeOf = (s) => (s.universe?.length ? s.universe.join(", ") : s.selected_symbol || "—");
 
-export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onEditLimit, onOpenPositions, live }) {
+export default function StrategyListCard({ s: row, record, busy, reload, onTurnOn, onTurnOff, onDetails, onEditCap, onEditLimit, onOpenPositions, live, backtests, onOpenBacktest }) {
   const s = useShown(row);
   const pausing = usePauseWaiting(s.key);
   const f = fundSizing(s);
-  const r = recordFigures(record);
+  const r = realRecord(record);
+  const month = periodFigure(s, "month"), year = periodFigure(s, "year");
   // The list or the live answer, whichever knows of a close at Alpaca first.
   const liveRow = live?.snapshot?.strategies?.[s.key];
   const outside = closedOutside(liveRow) === "waiting" ? liveRow : s.session;
@@ -51,6 +54,7 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
       {closedOutsideText(outside, s.holdings?.open_legs) && <p className={unbooked && s.holdings?.open_legs > 0 ? "re-warn" : "sr-desc"} role="status">{closedOutsideText(outside, s.holdings?.open_legs)}</p>}
       {cardReason(s) && <p className="sr-blocked">{cardReason(s)}</p>}
       {s.description && <p className="sr-desc">{s.description}</p>}
+      <PartBoundary name="The rules"><StrategyRules keyName={s.key} name={s.name} /></PartBoundary>
       <dl className="sr-figs">
         {f ? (
           <>
@@ -62,13 +66,13 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
         ) : (
           <div><dt>Allocation</dt><dd>{usd(allocationBudget(s))}</dd></div>
         )}
-        <div title="Realized this month (New York dates), net of fees"><dt>MTD</dt><dd className={tone(s.month_pnl)}>{signedUsd(s.month_pnl)}</dd>
-          {unpricedCount(s, "month_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(s, "month_unpriced_count"), s.month_pnl != null)}</p>}</div>
-        <div title="Realized this year (New York dates), net of fees"><dt>YTD</dt><dd className={tone(s.year_pnl)}>{signedUsd(s.year_pnl)}</dd>
-          {unpricedCount(s, "year_unpriced_count") > 0 && <p className="unpriced-note">{unpricedNote(unpricedCount(s, "year_unpriced_count"), s.year_pnl != null)}</p>}</div>
+        <div title="Realized this month (New York dates), net of fees"><dt>This month</dt><dd className={tone(month.value)}>{signedUsd(month.value)}</dd>
+          {month.note && <p className="unpriced-note">{month.note}</p>}</div>
+        <div title="Realized this year (New York dates), net of fees"><dt>This year</dt><dd className={tone(year.value)}>{signedUsd(year.value)}</dd>
+          {year.note && <p className="unpriced-note">{year.note}</p>}</div>
         <div title={r ? `Winning ${r.unit} out of all recorded ${r.unit}` : "No recorded results yet"}>
           <dt>Win rate</dt><dd>{r ? pct(r.winRate) : "—"}</dd>
-          {r && r.wins != null && <p>{r.source === "backtest" ? `backtest · ${r.wins} of ${r.count}` : `${r.wins} of ${r.count}`}</p>}
+          {r && r.wins != null && <p>{`${r.wins} of ${r.count}`}</p>}
         </div>
       </dl>
       {s.key === RANGE_EDGE_KEY && <RangeEdgeNotes s={s} {...edge} onEditLimit={onEditLimit} />}
@@ -77,6 +81,7 @@ export default function StrategyListCard({ s: row, record, busy, reload, onTurnO
         {onDetails && <button className="btn" onClick={onDetails} aria-label={`Details for ${s.name}`}>Details</button>}
         {onOpenPositions && !s.external_runner && <button className="strat-inline-link" onClick={onOpenPositions}>Today's position →</button>}
       </div>
+      {backtests && <PartBoundary name="The backtest"><BacktestBand state={backtests} keyName={s.key} onOpen={onOpenBacktest} /></PartBoundary>}
     </article>
   );
 }

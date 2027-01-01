@@ -27,7 +27,7 @@ function DayList({ title, rows, daily, day }) {
 }
 
 // `all`: every backtest, also the ones filtered out. A day on which none of the shown ones
-// traded is still a trading day, and stays in the list. `appRows`: the Strategies page's list.
+// traded is still a trading day, and stays in the list. `appRows`: the app's own strategies.
 export default function Daily({ strategies, all = strategies, appRows = null, underlying = ALL }) {
   const [picked, setPicked] = useState(null);
   const [shown, setShown] = useState(STEP);
@@ -82,7 +82,7 @@ export default function Daily({ strategies, all = strategies, appRows = null, un
           <span className="muted small">{shown} of {days.length} days</span>
         </p>
       )}
-      {app.some((s) => s.none) && <p className="cmp-sub">“{NO_BACKTEST}”: a strategy on the Strategies page that isn&apos;t backtested here.</p>}
+      {app.some((s) => s.none) && <p className="cmp-sub">“{NO_BACKTEST}”: a strategy of the app that isn&apos;t backtested here.</p>}
     </section>
   );
 }

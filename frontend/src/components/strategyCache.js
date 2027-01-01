@@ -18,6 +18,7 @@ export function createCachedResource(fetcher, { freshMs = FRESH_MS, ttlMs = TTL_
   let issued = 0; // request sequence
   let storedSeq = 0; // sequence of the request that produced `entry`
   const listeners = new Set();
+  const failed = new Set();
 
   const age = () => (entry ? now() - entry.at : Infinity);
   const peek = () => (entry && age() <= ttlMs ? entry.data : null);
@@ -37,6 +38,10 @@ export function createCachedResource(fetcher, { freshMs = FRESH_MS, ttlMs = TTL_
           listeners.forEach((fn) => fn(data));
         }
         return data;
+      })
+      .catch((e) => {
+        if (seq > storedSeq) failed.forEach((fn) => fn(e));
+        throw e;
       })
       .finally(() => {
         if (inflight?.promise === promise) inflight = null;
@@ -61,6 +66,11 @@ export function createCachedResource(fetcher, { freshMs = FRESH_MS, ttlMs = TTL_
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    // Told about every read that failed with no newer answer, whoever asked for it.
+    subscribeFailed(fn) {
+      failed.add(fn);
+      return () => failed.delete(fn);
     },
   };
 }

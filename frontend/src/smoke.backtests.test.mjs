@@ -1,4 +1,4 @@
-// Render checks for the Backtests tab: the full comparison and each state without data.
+// Render checks for "All backtests" on Strategies: the full comparison and each state without data.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,7 @@ const DATA = {
     best_month: { month: "2026-02", total: 160 }, worst_month: { month: "2026-01", total: 40 } } },
 };
 
-test("the Backtests tab renders", async (t) => {
+test("All backtests renders", async (t) => {
   const vite = await createServer({
     root, logLevel: "error", appType: "custom",
     server: { middlewareMode: true, hmr: false, watch: null },
@@ -39,7 +39,7 @@ test("the Backtests tab renders", async (t) => {
       for (const text of ["Scorecard", "Return/drawdown", "P&amp;L by year", "P&amp;L by month", "Equity curves", "Rules and caveats"]) assert.ok(page.includes(text), text);
       for (const u of ["All", "SPY", "QQQ", "XSP", "SPX"]) assert.ok(page.includes(`>${u}</button>`), u);
       assert.match(page, /It is not a portfolio result/);
-      assert.match(page, /The per-strategy backtests under Strategies can show\s+different numbers/);
+      assert.doesNotMatch(page, /under Strategies|Strategies page/, "it is on Strategies itself now");
       assert.match(page, /1 unit: 1 contract, spread, fly or condor/);
       assert.doesNotMatch(page, /striped bar|Data through|Days left out|cmp-notes/, "nothing flagged, and no freshness fields in this file");
       assert.match(page, /Month total<\/th>/);
@@ -105,7 +105,7 @@ test("the Backtests tab renders", async (t) => {
     });
 
     await t.test("the page itself: the badge is there before any data", () => {
-      assert.match(html(tab.default, {}), /Backtest, not live results/);
+      assert.match(html(tab.default, { state: { data: null, error: null, retry() {} }, onBack() {} }), /Backtest, not your results/);
     });
   } finally {
     await vite.close();

@@ -1,7 +1,8 @@
 // Data logic shared by the Strategies screens. Reads the server's Strategies contract
 // (controls, sizing, session, holdings) and falls back to the older flat fields when a
 // response predates it, so the screens never need to check strategy names.
-import { sumUnpriced, unpricedCount } from "./unpriced.js";
+import { tradeState } from "./onepage/accountDays.js";
+import { sumUnpriced, unpricedCount, unpricedNote } from "./unpriced.js";
 
 const humanize = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
 const text = (v) => (v === null || v === undefined || v === "" ? "—" : String(v));
@@ -221,6 +222,27 @@ export function recordFigures(record) {
     since: record.first_date || null,
   };
 }
+
+const ALONE = { open: "a trade is still open", pending: "a trade isn't booked yet", unknown: "the app can't tell if a trade is open" };
+// "pending" may already be in the figure (provisional since the day before), so it isn't said to be missing.
+const BESIDE = { open: "without what is still open", pending: "a trade isn't booked yet, this can change", unknown: ALONE.unknown };
+
+// A strategy's month or year as its card shows it: {value, note}. The server's 0 with only an
+// open trade behind it is not a result.
+export function periodFigure(s, span) {
+  const value = s?.[`${span}_pnl`];
+  const n = unpricedCount(s, `${span}_unpriced_count`);
+  const state = tradeState(s);
+  // The server's 0 is a result only when no trade is behind it.
+  const none = Boolean(state) && value === 0 && !n;
+  const provisional = s?.session?.pnl_status === "provisional";
+  return { value: none ? null : value, note: [unpricedNote(n, value != null), provisional && state !== "open" ? value != null && "today's part is provisional"
+    : (none ? ALONE : value != null ? BESIDE : {})[state]].filter(Boolean).join(", ") || null };
+}
+
+// Only what really happened: a server without recorded results answers with a backtest's
+// record, which must never stand among a strategy's own figures.
+export const realRecord = (record) => (record?.source === "backtest" ? null : recordFigures(record));
 
 // Tooltip for a card's Today figure. `liveFailed` means the live-positions poll is
 // failing, as opposed to not having answered yet.

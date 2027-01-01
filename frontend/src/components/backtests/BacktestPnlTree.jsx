@@ -39,7 +39,7 @@ function Toggle({ open, onClick, children }) {
   );
 }
 
-function Costs({ t }) {
+export function Costs({ t }) {
   return (
     <dl className="bt-trade-costs">
       <div><dt>Gross</dt><dd className={tone(t.gross_pnl)}>{signedUsd(t.gross_pnl)}</dd></div>
@@ -50,7 +50,7 @@ function Costs({ t }) {
   );
 }
 
-function FlyTrade({ t, underlying }) {
+export function FlyTrade({ t, underlying }) {
   if (t.status !== "traded") return <p className="bt-trade-note">No fly was entered on this day.</p>;
   if (!t.legs) {
     return (
@@ -110,7 +110,7 @@ function FlyTrade({ t, underlying }) {
   );
 }
 
-function QqqTrade({ t }) {
+export function QqqTrade({ t, costs = true }) {
   if (t.status !== "traded") {
     return <p className="bt-trade-note">{SESSION[t.status] ?? t.status}{t.reason ? `: ${reasonLabel(t.reason)}` : ""}</p>;
   }
@@ -127,7 +127,7 @@ function QqqTrade({ t }) {
         <div><dt>Exit</dt><dd>{qqqExitLabel(t.exit_method)}</dd></div>
       </dl>
       <p className="bt-trade-note">Credit and debit are per share for one spread.</p>
-      <Costs t={t} />
+      {costs && <Costs t={t} />}
     </>
   );
 }

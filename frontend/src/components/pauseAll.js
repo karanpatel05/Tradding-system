@@ -4,7 +4,7 @@ import { pauseStrategy, readNotices, within, withUnsavedPause } from "./pauseNot
 import { ON_ITS_WAY, isPausing } from "./strategySwitch.js";
 
 // On, or saved as on: after a restart it may only be waiting to start (main.py resumes both).
-const isOn = (s) => Boolean(s?.controls?.running ?? s?.running) || s?.status === "scanning" || s?.status === "active";
+export const isOn = (s) => Boolean(s?.controls?.running ?? s?.running) || s?.status === "scanning" || s?.status === "active";
 
 // {rows: [{key, name, ok, text}]}, one row per strategy, or {error} when the list can't be
 // read, so nothing was paused. One failure never stops the others.

@@ -274,8 +274,13 @@ European: no assignment and no shares.
   - P&L is the same figure Positions shows: realized after fees, plus open before the
     fees to close.
 - **Strategies:**
-  - each strategy has an **On/Off** switch and an editable cap;
-  - its **Details** have three tabs: *Rules & sizing*, *Performance* and *Backtests*.
+  - **Running now**, at the top: **Pause** for each strategy that is on;
+  - **Your account**: the real results per day, the Journal's figures. An open or unknown
+    result is never shown as $0;
+  - each strategy with its **On/Off** switch, editable cap, rules and backtest. Its
+    **Details** page holds rules and sizing, its results, and the backtest by year, month and day;
+  - the backtests without a live strategy, and **Compare all backtests**. Backtests always
+    stand in a striped band and never have a switch.
 - **Allocation:** the percent split and today's frozen snapshot.
 - **Journal:** a month calendar of each day's P&L **by strategy**, net of fees, settled or
   provisional.
@@ -287,9 +292,9 @@ actions keep their confirmation dialogs.
 ## Backtests
 
 - **One job, three updates.** The LaunchAgent `com.tradingsystem.backtest-refresh`
-  (`deploy/backtest-refresher.sh`) keeps the QQQ and XSP backtests and the Backtests tab current.
+  (`deploy/backtest-refresher.sh`) keeps the QQQ and XSP backtests and the strategy comparison current.
   - It publishes after each close: QQQ at close + 60 min, XSP at close + 75 min, the
-    Backtests tab at close + 90 min.
+    strategy comparison at close + 90 min.
   - It catches up after sleep or login.
   - It reads its list of jobs only when it starts: restart it after adding one.
   - Install it with `python3 scripts/install_backtest_refresh.py --install`, outside

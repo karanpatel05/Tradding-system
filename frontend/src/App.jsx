@@ -8,7 +8,6 @@ import PositionsTab from "./components/PositionsTab.jsx";
 import StrategiesTab from "./components/StrategiesTab.jsx";
 import AllocationTab from "./components/AllocationTab.jsx";
 import CalendarTab from "./components/CalendarTab.jsx";
-import BacktestsTab from "./components/BacktestsTab.jsx";
 import ApiTab from "./components/ApiTab.jsx";
 import ConnectionBanner from "./components/ConnectionBanner.jsx";
 import { AppBoundary, PartBoundary, TabBoundary } from "./components/ErrorBoundary.jsx";
@@ -27,7 +26,6 @@ const Icon = ({ name }) => {
     Positions: "M4 5h16v2H4V5zm0 6h16v2H4v-2zm0 6h10v2H4v-2z",
     Strategies: "M13 2L3 14h7l-1 8 10-12h-7l1-8z",
     Allocation: "M11 2v9H2a10 10 0 0 1 9-9zm2 0a10 10 0 0 1 9 9h-9V2zM2 13h9v9a10 10 0 0 1-9-9zm11 0h9a10 10 0 0 1-9 9v-9z",
-    Backtests: "M4 20V10h4v10H4zm6 0V4h4v16h-4zm6 0v-7h4v7h-4z",
     Journal: "M7 2h10a2 2 0 012 2v16l-7-3-7 3V4a2 2 0 012-2z",
     API: "M12.65 10A6 6 0 1 0 7 14h.65l4.35 4.35V21h3v-3h3v-3h2v-5h-7.35zM7 12a2 2 0 1 1 0-4 2 2 0 0 1 0 4z",
   };
@@ -50,7 +48,6 @@ const NAV_LABELS = {
   Chart: "Chart",
   Strategies: "Strategies",
   Allocation: "Allocation",
-  Backtests: "Backtests",
   Journal: "Journal",
   API: "Connections",
 };
@@ -105,11 +102,20 @@ function Shell() {
   const [auth, setAuth] = useState(null); // null = loading
   const [strategyFocus, setStrategyFocus] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    const key = params.get("strategy") || params.get("backtest");
-    return key && /^[a-z0-9_]+$/.test(key)
-      ? { key, view: params.get("strategy") ? "overview" : "backtests" } : null;
+    const key = params.get("strategy") || params.get("backtest") || params.get("backtests");
+    if (!key || !/^[a-z0-9_]+$/.test(key)) return null;
+    return params.get("strategy") ? { key, view: "overview" } : params.get("backtest") ? { key, view: "backtests" } : { compare: key };
   });
   const [tab, setTab] = useState(strategyFocus ? "Strategies" : "Dashboard");
+  // "Strategies" in the menu always leads to the list, also from a page opened from it.
+  const [lists, setLists] = useState(0);
+  const open = (key) => {
+    if (key === "Strategies" && tab === key) {
+      setLists((n) => n + 1);
+      window.scrollTo(0, 0);
+    }
+    setTab(key);
+  };
   const [connecting, setConnecting] = useState(false);
   const [acct, setAcct] = useState(null);
   const [accountError, setAccountError] = useState(null);
@@ -194,7 +200,7 @@ function Shell() {
       {Object.entries(NAV_LABELS).map(([key, label]) => (
         <button key={key} title={label} aria-label={label}
           className={key === tab ? "nav-item active" : "nav-item"}
-          aria-current={key === tab ? "page" : undefined} onClick={() => setTab(key)}>
+          aria-current={key === tab ? "page" : undefined} onClick={() => open(key)}>
           <Icon name={key} /><span>{label}</span>
         </button>
       ))}
@@ -257,7 +263,7 @@ function Shell() {
             {!chartOpen && <div className="workspace-breadcrumb">
               Workspace / {NAV_LABELS[tab]}
             </div>}
-            <TabBoundary key={tab} name={NAV_LABELS[tab]} pause={tab === "Strategies"}>
+            <TabBoundary key={`${tab}-${lists}`} name={NAV_LABELS[tab]} pause={tab === "Strategies"}>
             {tab === "Chart" && (
               <ChartWorkspace
                 account={acct}
@@ -295,7 +301,6 @@ function Shell() {
               />
             )}
             {tab === "Allocation" && <AllocationTab />}
-            {tab === "Backtests" && <BacktestsTab />}
             {tab === "Journal" && <CalendarTab />}
             {tab === "API" && <ApiTab onChange={refresh} />}
             </TabBoundary>

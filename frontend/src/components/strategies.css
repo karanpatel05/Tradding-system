@@ -669,7 +669,7 @@
 .rail.compact .rail-plot { margin-bottom: 24px; }
 
 /* ---- detail page ---------------------------------------------------------- */
-.strategy-detail .strat-back {
+.strat-back {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -683,7 +683,7 @@
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
 }
-.strategy-detail .strat-back:hover { color: var(--text); background: var(--surface-3); }
+.strat-back:hover { color: var(--text); background: var(--surface-3); }
 .sd-head { margin-bottom: 16px; align-items: flex-start; }
 .sd-head-actions {
   display: flex;

@@ -9,6 +9,7 @@ const API_BASE = import.meta.env?.DEV ? "http://localhost:8000" : "";
 
 // Shared by Overview and Strategies; any write marks it stale (see strategyCache.js).
 const strategiesCache = createCachedResource(() => request("/api/strategies"));
+const comparisonCache = createCachedResource(() => request("/api/research/strategy-comparison"), { freshMs: 5 * 60_000, ttlMs: 60 * 60_000 });
 
 // Writes mark the cached summary stale before and after they land, so a read
 // that raced the write is never kept as fresh.
@@ -71,8 +72,8 @@ export const api = {
   // Account mode, broker, live keys and the trader state (live-mode spec §6; logged in).
   systemStatus: () => request("/api/system/status"),
 
-  // Research backtests side by side (the Backtests tab). Read-only.
-  strategyComparison: () => request("/api/research/strategy-comparison"),
+  // Research backtests side by side (on Strategies). Read-only; new ones come once a night.
+  comparisonCache,
   account: () => request("/api/account"),
   marketStatus: () => request("/api/market/status"),
   marketOverview: () => request("/api/market/overview"),

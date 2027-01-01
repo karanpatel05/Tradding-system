@@ -1,4 +1,4 @@
-// Pure helpers for the Backtests tab (the strategy comparison). Every statistic
+// Pure helpers for the strategy comparison (the backtests on Strategies). Every statistic
 // comes from the server; here they are only filtered, sorted and formatted. Values are
 // rounded for display and nowhere else.
 export const ALL = "All";
@@ -39,6 +39,7 @@ export const money = (v) => dollars(v, whole);
 export const moneyCents = (v) => dollars(v, cents);
 // "+$12.50" / "−$8.00"; a day at $0 has no sign.
 export const moneySigned = (v) => (finite(v) && cents.format(Math.abs(v)) !== "0.00" && v > 0 ? "+" : "") + dollars(v, cents);
+export const totalSigned = (v) => (finite(v) && v > 0 && whole.format(v) !== "0" ? "+" : "") + money(v);
 export const percent = (v) => (finite(v) ? v.toFixed(1) + "%" : "—");
 export const ratio = (v) => (finite(v) ? v.toFixed(2).replace("-", "−") : "—");
 export const count = (v) => (finite(v) ? whole.format(v) : "—");
